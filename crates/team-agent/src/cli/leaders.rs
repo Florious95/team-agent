@@ -215,7 +215,7 @@ fn format_prune_human(report: &RegistryPruneReport) -> String {
 }
 
 fn cmd_prune(args: &LeadersArgs, dir: &str) -> Result<CmdResult, CliError> {
-    let report = crate::leader::registry::prune_registry_in(args.dry_run, args.workspace.as_deref());
+    let report = crate::leader::registry::prune_registry(args.dry_run, args.workspace.as_deref());
     let value = json!({
         "ok": report.errors.is_empty(),
         "registry_dir": dir,

@@ -57,7 +57,7 @@ fn leader_port_ws(tag: &str) -> std::path::PathBuf {
 #[test]
 #[serial_test::serial(env)]
 fn leader_port_takeover_refuses_without_confirm_byte_parity_obsolete_now_unconditional() {
-    let _home = crate::test_home::IsolatedHome::enter("leader");
+    let _home = crate::cli::IsolatedHome::enter("leader");
     let ws = leader_port_ws("tk_unconditional_live");
     let team_id = crate::model::ids::TeamKey::new("current");
     let caller = crate::transport::PaneId::new("%5");

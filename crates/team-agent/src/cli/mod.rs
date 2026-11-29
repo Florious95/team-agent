@@ -103,6 +103,8 @@ pub(crate) use helpers::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::IsolatedHome;
 
 #[cfg(test)]
 #[path = "../../tests/support/hermetic.rs"]

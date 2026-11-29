@@ -2572,7 +2572,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn external_exec_provider_publishes_complete_binding_before_provider_exec() {
-        let _home = crate::test_home::IsolatedHome::enter("leader");
+        let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace = exec_binding_workspace();
         let (mut plan, authority) = exec_binding_fixture(&workspace);
         let state_path = crate::state::persist::runtime_state_path(&workspace);
@@ -2676,7 +2676,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn exec_provider_non_prefixed_receiver_produces_fresh_quick_start_bootstrap() {
-        let _home = crate::test_home::IsolatedHome::enter("leader");
+        let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace = exec_binding_workspace();
         let (plan, authority) = exec_binding_fixture(&workspace);
         persist_exec_provider_leader_binding(&plan, &workspace, &authority, false).unwrap();
@@ -2693,7 +2693,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn exec_provider_preserves_existing_workers_and_never_clears_runtime_markers() {
-        let _home = crate::test_home::IsolatedHome::enter("leader");
+        let _home = crate::cli::IsolatedHome::enter("leader");
         for status in ["running", "stopped", "unknown"] {
             let workspace = exec_binding_workspace();
             let (plan, authority) = exec_binding_fixture(&workspace);
@@ -2736,7 +2736,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn default_exec_provider_persists_current_pane_binding_before_provider_exec() {
-        let _home = crate::test_home::IsolatedHome::enter("leader");
+        let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace =
             std::env::temp_dir().join(format!("ta-current-pane-pre-exec-{}", std::process::id()));
         std::fs::create_dir_all(&workspace).unwrap();
@@ -3549,7 +3549,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn launch_and_cleanup_preserve_a_live_same_numbered_leader_on_another_socket() {
-        let _home = crate::test_home::IsolatedHome::enter("leader");
+        let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace =
             std::env::temp_dir().join(format!("ta-launch-no-steal-{}", std::process::id()));
         std::fs::create_dir_all(&workspace).unwrap();
@@ -3578,7 +3578,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn multi_leader_persist_keeps_first_pane_id() {
-        let _home = crate::test_home::IsolatedHome::enter("leader");
+        let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace =
             std::env::temp_dir().join(format!("ta-multi-leader-persist-{}", std::process::id()));
         std::fs::create_dir_all(workspace.join(".team").join("runtime")).unwrap();
@@ -3616,7 +3616,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn pi_managed_leader_persists_native_identity_with_the_canonical_pane() {
-        let _home = crate::test_home::IsolatedHome::enter("leader");
+        let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace = std::env::temp_dir().join(format!(
             "ta-pi-leader-native-binding-{}",
             std::process::id()
@@ -3677,7 +3677,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn multi_leader_persist_keeps_first_owner_uuid() {
-        let _home = crate::test_home::IsolatedHome::enter("leader");
+        let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace =
             std::env::temp_dir().join(format!("ta-multi-leader-uuid-{}", std::process::id()));
         std::fs::create_dir_all(workspace.join(".team").join("runtime")).unwrap();

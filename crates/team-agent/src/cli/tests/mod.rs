@@ -105,6 +105,7 @@ mod lane_c;
 mod leader_watch;
 mod main_preserved;
 mod missing_subcommands;
+pub(crate) use missing_subcommands::IsolatedHome;
 mod named_address;
 mod run_delegation;
 mod shutdown_kill_plan;

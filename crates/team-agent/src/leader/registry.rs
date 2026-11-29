@@ -599,15 +599,6 @@ pub(crate) fn snapshots() -> Vec<LeaderRegistryEntry> {
     read_all_entries().into_iter().map(|(_, entry)| entry).collect()
 }
 
-/// Validate a registry entry against its canonical workspace state.
-/// Returns the wire status label — LIVE when canonical `leader_receiver`
-/// matches, STALE otherwise. This is the pruning gate for GC and the
-/// per-entry classification the `leaders` CLI reports.
-#[must_use]
-pub fn classify(entry: &LeaderRegistryEntry) -> (&'static str, Option<String>) {
-    inspect(entry, &mut Probes::new()).0
-}
-
 type Classification = (&'static str, Option<String>);
 type Probes = HashMap<String, Option<HashMap<String, crate::tmux_backend::LeaderPane>>>;
 
@@ -705,11 +696,7 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Prob
 
 /// Explicit only: prune proven retirement; keep unavailable or ambiguous probes.
 #[must_use]
-pub fn prune_registry(dry_run: bool) -> RegistryPruneReport {
-    prune_registry_in(dry_run, None)
-}
-
-pub(crate) fn prune_registry_in(dry_run: bool, workspace: Option<&Path>) -> RegistryPruneReport {
+pub(crate) fn prune_registry(dry_run: bool, workspace: Option<&Path>) -> RegistryPruneReport {
     let mut probes = Probes::new();
     let mut report = RegistryPruneReport {
         dry_run,
@@ -841,7 +828,7 @@ mod tests {
         let registered = entry(&workspace, "retired");
         let path = write_entry_best_effort(&registered).expect("register terminal team");
 
-        let report = prune_registry(false);
+        let report = prune_registry(false, None);
         assert_eq!(report.candidates.len(), 1);
         assert_eq!(report.removed.len(), 1);
         assert!(report.skipped.is_empty());
@@ -856,7 +843,7 @@ mod tests {
         let registered = entry(&workspace, "gone");
         let path = write_entry_best_effort(&registered).expect("register missing team");
 
-        let report = prune_registry(false);
+        let report = prune_registry(false, None);
         assert_eq!(report.removed.len(), 1);
         assert!(
             !path.exists(),
@@ -881,7 +868,7 @@ mod tests {
             let registered = entry(&workspace, "retired");
             let path = write_entry_best_effort(&registered).expect("register malformed state");
 
-            let report = prune_registry(false);
+            let report = prune_registry(false, None);
             assert!(
                 report.candidates.is_empty(),
                 "malformed shape became candidate: {label}"

@@ -37,7 +37,40 @@ impl Drop for WorkspaceCleanup {
     }
 }
 
-use crate::test_home::IsolatedHome;
+pub(crate) struct IsolatedHome {
+    prev: Option<std::ffi::OsString>,
+    dir: std::path::PathBuf,
+}
+
+impl IsolatedHome {
+    pub(crate) fn enter(tag: &str) -> Self {
+        let base = std::env::var_os("TEAM_AGENT_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "ta-cli-home-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join(".team-agent").join("leaders")).unwrap();
+        let prev = std::env::var_os("HOME");
+        std::env::set_var("HOME", &dir);
+        Self { prev, dir }
+    }
+}
+
+impl Drop for IsolatedHome {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
 
 fn seed_self_signed_attached_leader(ws: &std::path::Path) {
     std::fs::write(
