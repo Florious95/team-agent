@@ -348,6 +348,10 @@ fn team_has_attached_leader_receiver(team: &Value) -> bool {
             .is_some_and(|pane| !pane.is_empty())
 }
 
+pub(crate) fn team_status_is_terminal(status: &str) -> bool {
+    matches!(status, "down" | "stopped" | "shutdown" | "archived" | "terminal")
+}
+
 fn all_present_agents_terminal(team: &Value) -> bool {
     let Some(agents) = team.get("agents").and_then(Value::as_object) else {
         return false;

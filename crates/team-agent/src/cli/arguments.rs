@@ -179,7 +179,7 @@ fn schema(command: &str) -> Option<Schema> {
     Some(Schema {
         flags,
         max_positionals,
-        workspace: !matches!(command, "models" | "leaders" | "install-skill" | "kiro"),
+        workspace: !matches!(command, "models" | "install-skill" | "kiro"),
         team: !matches!(
             command,
             "models" | "leaders" | "install-skill" | "kiro" | "wait"
@@ -191,6 +191,7 @@ fn canonical_flag<'a>(command: &str, flag: &'a str) -> &'a str {
     match (command, flag) {
         (_, "-h") => "--help",
         ("inbox", "-n") => "--limit",
+        ("leaders", "-w") => "--workspace",
         ("send", "--target" | "--to") => "--targets",
         _ => flag,
     }

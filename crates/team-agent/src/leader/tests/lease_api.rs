@@ -19,7 +19,9 @@ use super::*;
 // claim_leader:无 ambiguous incident → 走 claim_lease_no_incident 直接 acquire/CAS。
 // 现 unimplemented → RED;锁住返回 LeaseResult。
 #[test]
+#[serial_test::serial(env)]
 fn claim_leader_returns_lease_result() {
+    let _home = crate::cli::IsolatedHome::enter("leader");
     let ws = std::env::temp_dir().join(format!("ta_rs_claim_{}", std::process::id()));
     std::fs::create_dir_all(&ws).unwrap();
     let r = claim_leader(&ws, None, false).unwrap();
@@ -44,7 +46,9 @@ fn claim_leader_returns_lease_result() {
 // of `write_lease_dual_state`. This test enforces exactly that:
 // canonical root gets the owner tuple, and the legacy per-session
 // path stays absent unless a diagnostic path explicitly writes it.
+#[serial_test::serial(env)]
 fn write_lease_dual_state_persists_canonical_root_only_no_legacy_side_effect() {
+    let _home = crate::cli::IsolatedHome::enter("leader");
     let ws = std::env::temp_dir().join(format!("ta_rs_dual_{}", std::process::id()));
     std::fs::create_dir_all(&ws).unwrap();
     let state = serde_json::json!({
@@ -74,7 +78,9 @@ fn write_lease_dual_state_persists_canonical_root_only_no_legacy_side_effect() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn lease_divergence_reads_restart_snapshot_for_special_session_names() {
+    let _home = crate::cli::IsolatedHome::enter("leader");
     // Foundation-0 F0-2 conversion: `write_lease_dual_state` no longer
     // side-effects a legacy snapshot; the divergence detector is a
     // diagnostic reader that fires only when a legacy sidecar is present.
@@ -242,7 +248,9 @@ fn detect_dual_state_divergence_reports_diverging_panes() {
 // tests are Unix-only too.
 #[cfg(unix)]
 #[test]
+#[serial_test::serial(env)]
 fn app_server_attach_writes_transport_kind_tuple_and_advances_epoch() {
+    let _home = crate::cli::IsolatedHome::enter("leader");
     let ws = std::env::temp_dir().join(format!(
         "ta_rs_app_attach_{}_{}",
         std::process::id(),

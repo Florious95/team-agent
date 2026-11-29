@@ -28,7 +28,9 @@ use team_agent::state::persist::{load_runtime_state, save_runtime_state};
 use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
 const CALLER_PANE: &str = "%7";
-const TMUX_SOCKET: &str = "/private/tmp/tmux-501/ta-0515-auto-attach";
+/// File name of the R5 leader endpoint. The path lives inside each case root
+/// (`RestartAutoAttachCase::tmux_socket`), never in the shared real tmux dir.
+const TMUX_SOCKET_NAME: &str = "ta-0515-auto-attach";
 const TEAM_KEY: &str = "ctxteam";
 const WORKER: &str = "alpha";
 
@@ -104,7 +106,7 @@ fn r5_restart_auto_attach_registers_isolated_live_leader_entry() {
     seed_healthy_coordinator(&case.workspace);
 
     let live = crate::transport::test_support::OfflineTransport::default()
-        .with_tmux_endpoint(TMUX_SOCKET)
+        .with_tmux_endpoint(case.tmux_socket.as_str())
         .with_targets(vec![PaneInfo {
             pane_id: PaneId::new(CALLER_PANE),
             session: SessionName::new("team-agent-leader-0515"),
@@ -119,7 +121,7 @@ fn r5_restart_auto_attach_registers_isolated_live_leader_entry() {
             leader_env: Default::default(),
         }]);
     let report = crate::transport_factory::with_leader_endpoint_transport(
-        TMUX_SOCKET,
+        case.tmux_socket.as_str(),
         live,
         || {
             restart_with_transport_with_readiness_deadline(
@@ -445,6 +447,7 @@ struct RestartAutoAttachCase {
     workspace: PathBuf,
     home: PathBuf,
     fake_bin: PathBuf,
+    tmux_socket: String,
 }
 
 impl RestartAutoAttachCase {
@@ -473,11 +476,20 @@ impl RestartAutoAttachCase {
         )
         .expect("write team.spec.yaml");
         let fake_bin = fake_tmux_bin(&root, &workspace);
+        // The fake `tmux` on PATH serves this endpoint, but the endpoint itself
+        // must physically exist: a leaders listing never spawns tmux for a
+        // socket path that is absent (that server is gone), so an absent path
+        // would report this leader STALE. A placeholder inside the case root
+        // keeps the fixture hermetic and is removed with the root.
+        let tmux_socket = root.join(TMUX_SOCKET_NAME);
+        std::fs::write(&tmux_socket, b"").expect("create fixture tmux endpoint");
+        let tmux_socket = tmux_socket.to_string_lossy().to_string();
         Self {
             root,
             workspace,
             home,
             fake_bin,
+            tmux_socket,
         }
     }
 
@@ -492,7 +504,7 @@ impl RestartAutoAttachCase {
                     std::env::var("PATH").unwrap_or_default()
                 )),
             ),
-            ("TMUX", Some(format!("{TMUX_SOCKET},12345,0"))),
+            ("TMUX", Some(format!("{},12345,0", self.tmux_socket))),
             ("TMUX_PANE", Some(CALLER_PANE.to_string())),
             ("TEAM_AGENT_LEADER_PROVIDER", Some("codex".to_string())),
             (
@@ -526,8 +538,8 @@ impl RestartAutoAttachCase {
                 "team_dir": self.workspace.to_string_lossy().to_string(),
                 "spec_path": self.workspace.join("team.spec.yaml").to_string_lossy().to_string(),
                 "session_name": "team-ctxteam",
-                "tmux_endpoint": TMUX_SOCKET,
-                "tmux_socket": TMUX_SOCKET,
+                "tmux_endpoint": self.tmux_socket.as_str(),
+                "tmux_socket": self.tmux_socket.as_str(),
                 "agents": { WORKER: worker.clone() },
                 "teams": {
                     TEAM_KEY: {
@@ -536,8 +548,8 @@ impl RestartAutoAttachCase {
                         "team_dir": self.workspace.to_string_lossy().to_string(),
                         "spec_path": self.workspace.join("team.spec.yaml").to_string_lossy().to_string(),
                         "session_name": "team-ctxteam",
-                        "tmux_endpoint": TMUX_SOCKET,
-                        "tmux_socket": TMUX_SOCKET,
+                        "tmux_endpoint": self.tmux_socket.as_str(),
+                        "tmux_socket": self.tmux_socket.as_str(),
                         "team_owner": {
                             "pane_id": CALLER_PANE,
                             "owner_epoch": 1,
@@ -549,7 +561,7 @@ impl RestartAutoAttachCase {
                             "pane_id": CALLER_PANE,
                             "owner_epoch": 1,
                             "provider": "codex",
-                            "tmux_socket": TMUX_SOCKET
+                            "tmux_socket": self.tmux_socket.as_str()
                         },
                         "agents": { WORKER: worker }
                     }
@@ -596,7 +608,7 @@ impl RestartAutoAttachCase {
                     std::env::var("PATH").unwrap_or_default()
                 ),
             )
-            .env("TMUX", format!("{TMUX_SOCKET},12345,0"))
+            .env("TMUX", format!("{},12345,0", self.tmux_socket))
             .env("TMUX_PANE", CALLER_PANE)
             .env_remove("TEAM_AGENT_LEADER_PANE_ID")
             .env_remove("TEAM_AGENT_LEADER_SESSION_UUID")
@@ -742,22 +754,43 @@ fn fake_tmux_bin(root: &Path, cwd: &Path) -> PathBuf {
     let bin = root.join("fake-bin");
     std::fs::create_dir_all(&bin).expect("create fake bin dir");
     let tmux = bin.join("tmux");
-    let line = format!(
-        "{CALLER_PANE}\tteam-agent-leader-0515\t0\tleader\t0\t/dev/ttys0515\tcodex\t1\t{}\t1\t0\t{}\n",
-        cwd.display(),
-        std::process::id()
-    );
+    // A fake server holding one leader pane. Like a real tmux server it
+    // renders whatever `-F` (or display-message) format the caller requests;
+    // unknown `#{...}` variables render empty, as unset options do in tmux.
     let script = format!(
         r#"#!/bin/sh
+render() {{
+  printf '%s\n' "$1" | sed \
+    -e 's|#{{pane_id}}|{CALLER_PANE}|g' \
+    -e 's|#{{session_name}}|team-agent-leader-0515|g' \
+    -e 's|#{{window_index}}|0|g' \
+    -e 's|#{{window_name}}|leader|g' \
+    -e 's|#{{pane_index}}|0|g' \
+    -e 's|#{{pane_tty}}|/dev/ttys0515|g' \
+    -e 's|#{{pane_current_command}}|codex|g' \
+    -e 's|#{{pane_active}}|1|g' \
+    -e 's|#{{pane_current_path}}|{cwd}|g' \
+    -e 's|#{{session_attached}}|1|g' \
+    -e 's|#{{pane_in_mode}}|0|g' \
+    -e 's|#{{pane_pid}}|{pid}|g' \
+    -e 's|#{{pane_dead}}|0|g' \
+    -e 's|#{{[^}}]*}}||g'
+}}
+fmt=
+prev=
+for arg in "$@"; do
+  [ "$prev" = "-F" ] && fmt=$arg
+  prev=$arg
+done
 case " $* " in
-  *" list-panes "*) printf '%s' '{line}'; exit 0 ;;
+  *" list-panes "*) render "$fmt"; exit 0 ;;
   *" list-sessions "*) printf '%s\n' 'team-agent-leader-0515: 1 windows'; exit 0 ;;
-  *" display-message "*) printf '%s\n' '{pid}'; exit 0 ;;
+  *" display-message "*) [ -n "$fmt" ] || fmt=$prev; render "$fmt"; exit 0 ;;
   *" has-session "*) exit 0 ;;
   *) exit 0 ;;
 esac
 "#,
-        line = shell_single_quoted_payload(&line),
+        cwd = shell_single_quoted_payload(&cwd.display().to_string()),
         pid = std::process::id()
     );
     std::fs::write(&tmux, script).expect("write fake tmux");

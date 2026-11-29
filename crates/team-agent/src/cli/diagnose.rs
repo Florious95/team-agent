@@ -379,9 +379,7 @@ pub(crate) fn workspace_has_existing_team_runtime(
         let terminal = team_state
             .get("status")
             .and_then(Value::as_str)
-            .is_some_and(|status| {
-                matches!(status, "stopped" | "shutdown" | "archived" | "terminal")
-            });
+            .is_some_and(crate::state::projection::team_status_is_terminal);
         if terminal {
             return false;
         }

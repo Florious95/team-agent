@@ -37,13 +37,13 @@ impl Drop for WorkspaceCleanup {
     }
 }
 
-struct IsolatedHome {
-    prev: Option<String>,
+pub(crate) struct IsolatedHome {
+    prev: Option<std::ffi::OsString>,
     dir: std::path::PathBuf,
 }
 
 impl IsolatedHome {
-    fn enter(tag: &str) -> Self {
+    pub(crate) fn enter(tag: &str) -> Self {
         let base = std::env::var_os("TEAM_AGENT_TEST_TMP")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
@@ -56,7 +56,7 @@ impl IsolatedHome {
                 .as_nanos()
         ));
         std::fs::create_dir_all(dir.join(".team-agent").join("leaders")).unwrap();
-        let prev = std::env::var("HOME").ok();
+        let prev = std::env::var_os("HOME");
         std::env::set_var("HOME", &dir);
         Self { prev, dir }
     }

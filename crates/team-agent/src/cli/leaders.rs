@@ -36,33 +36,13 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
         return cmd_prune(args, &dir);
     }
 
-    let mut classified = crate::leader::registry::list_validated_no_gc();
+    let mut classified = crate::leader::registry::list_validated_no_gc(args.workspace.as_deref());
     classified.sort_by(|left, right| {
         left.0
             .workspace
             .cmp(&right.0.workspace)
             .then_with(|| left.0.team_key.cmp(&right.0.team_key))
     });
-    let mut active_candidates: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for (entry, status, _) in &classified {
-        if *status == "LIVE" {
-            active_candidates
-                .entry(entry.delivery_name.clone())
-                .or_default()
-                .push(candidate_json(entry));
-        }
-    }
-    let ambiguous_names = active_candidates
-        .iter()
-        .filter(|(_, candidates)| candidates.len() > 1)
-        .map(|(name, candidates)| {
-            json!({
-                "name": name,
-                "candidates": candidates,
-            })
-        })
-        .collect::<Vec<_>>();
-
     let rows = classified
         .into_iter()
         .map(|(entry, status, reason)| {
@@ -81,38 +61,35 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
             }
         })
         .collect::<Vec<_>>();
-    let rows = filter_rows(rows, args.view, args.query.as_deref());
+    let rows = filter_rows(rows, LeadersView::All, args.query.as_deref());
+    let hidden = rows.iter().filter(|r| r.status == "STALE").count();
+    let rows = filter_rows(rows, args.view, None);
 
-    let leaders = rows.iter().map(row_json).collect::<Vec<_>>();
-    let value = json!({
-        "ok": true,
-        "registry_dir": dir,
-        "leaders": leaders,
-        "ambiguous_names": if matches!(args.view, LeadersView::Stale) {
-            Vec::<Value>::new()
-        } else {
-            ambiguous_names
-        },
-        "status_wire_values": ["LIVE", "STALE", "AMBIGUOUS"],
-    });
-    if args.json {
-        return Ok(CmdResult::from_json(value, true));
+    if !args.json {
+        let mut text = format_leaders_human(&rows, args.view);
+        if args.view == LeadersView::Live && hidden > 0 {
+            text.push_str(&format!("hidden {hidden} stale entries; use --stale to view or --prune to clean\n"));
+        }
+        return Ok(CmdResult::human(text));
     }
-    Ok(CmdResult::human(format_leaders_human(&rows, args.view)))
+    let mut names = BTreeMap::new();
+    for row in rows.iter().filter(|r| r.status == "LIVE") {
+        *names.entry(&row.entry.delivery_name).or_insert(0usize) += 1;
+    }
+    let ambiguous_names: Vec<_> = names.into_iter().filter_map(|(name, n)| (n > 1).then_some(name)).collect();
+    Ok(CmdResult::from_json(json!({
+        "schema": "team-agent.leaders.v2", "ok": true, "registry_dir": dir,
+        "leaders": rows.iter().map(row_json).collect::<Vec<_>>(),
+        "ambiguous_names": ambiguous_names,
+    }), true))
 }
 
-fn candidate_json(entry: &LeaderRegistryEntry) -> Value {
-    json!({
-        "name": entry.qualified_name,
-        "workspace": entry.workspace.display().to_string(),
-        "team_key": entry.team_key,
-        "workspace_hash": entry.workspace_hash,
-        "stable_qualified_name": entry.stable_qualified_name,
-    })
+fn address(entry: &LeaderRegistryEntry) -> String {
+    format!("{}::{}/leader", entry.workspace.display(), entry.team_key)
 }
 
 fn send_hint(entry: &LeaderRegistryEntry) -> String {
-    let to = format!("{}::{}/leader", entry.workspace.display(), entry.team_key);
+    let to = address(entry);
     format!(
         "team-agent send {} {}",
         quote_cli_arg(&to),
@@ -121,29 +98,18 @@ fn send_hint(entry: &LeaderRegistryEntry) -> String {
 }
 
 fn row_json(row: &LeaderRow) -> Value {
-    let state = crate::state::persist::load_runtime_state_without_migrations(&row.entry.workspace).ok();
-    let receiver = state.as_ref().and_then(|v| v["teams"][&row.entry.team_key].get("leader_receiver"));
-    let locator = |key: &str| receiver.and_then(|r| r.get(key));
-    json!({
-        "pane_id": locator("pane_id"),
-        "tmux_endpoint": locator("tmux_socket").or_else(|| locator("tmux_endpoint")),
-        "tmux_socket": locator("tmux_socket"),
-        "provider": locator("provider"),
-        "leader_session_uuid": locator("leader_session_uuid"),
-        "name": row.entry.delivery_name,
-        "delivery_name": row.entry.delivery_name,
-        "qualified_name": row.entry.qualified_name,
-        "stable_qualified_name": row.entry.stable_qualified_name,
-        "workspace": row.entry.workspace.display().to_string(),
-        "workspace_hash": row.entry.workspace_hash,
-        "workspace_short": row.entry.workspace_short,
-        "team_key": row.entry.team_key,
-        "transport_kind": row.entry.transport_kind,
-        "owner_epoch": row.entry.owner_epoch,
-        "status": row.status,
-        "stale_reason": row.stale_reason,
-        "send_hint": row.send_hint,
-    })
+    let receiver = &row.entry.channel;
+    let mut value = json!({
+        "pane_id": receiver.get("pane_id"), "provider": receiver.get("provider"),
+        "leader_session_uuid": receiver.get("leader_session_uuid"),
+        "tmux_endpoint": receiver.get("tmux_socket").or_else(|| receiver.get("tmux_endpoint")),
+        "workspace": row.entry.workspace, "team_key": row.entry.team_key,
+        "status": row.status, "send_hint": row.send_hint,
+    });
+    if let Some(reason) = &row.stale_reason {
+        value["stale_reason"] = json!(reason);
+    }
+    value
 }
 
 fn filter_rows(rows: Vec<LeaderRow>, view: LeadersView, query: Option<&str>) -> Vec<LeaderRow> {
@@ -176,9 +142,7 @@ fn quote_cli_arg(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\\''"))
 }
 
-/// Human face: status, complete workspace path, canonical team key, and a
-/// copyable SEND command. Tabs keep paths and commands intact without a table
-/// dependency or truncation.
+/// Human face: status plus one full, unambiguous target. No socket or command templates.
 fn format_leaders_human(rows: &[LeaderRow], view: LeadersView) -> String {
     if rows.is_empty() {
         return match view {
@@ -189,33 +153,9 @@ fn format_leaders_human(rows: &[LeaderRow], view: LeadersView) -> String {
             LeadersView::Stale => "No stale leader registrations.\n".to_string(),
         };
     }
-    let mut out = String::from("leader\tstatus\tworkspace\tteam\tsend command\n");
+    let mut out = String::from("status\taddress\n");
     for row in rows {
-        out.push_str("leader\t");
-        out.push_str(match row.status {
-            "LIVE" => "LIVE",
-            "STALE" => "STALE",
-            "AMBIGUOUS" => "AMBIGUOUS",
-            other => other,
-        });
-        out.push('\t');
-        out.push_str(&row.entry.workspace.display().to_string());
-        out.push('\t');
-        out.push_str(&row.entry.team_key);
-        out.push('\t');
-        if row.status == "STALE" {
-            out.push('-');
-        } else {
-            out.push_str(
-                &super::adapters::send_command(
-                    "leader",
-                    &row.entry.workspace,
-                    Some(&row.entry.team_key),
-                )
-                .unwrap_or_else(|| "Verify the workspace path".to_string()),
-            );
-        }
-        out.push('\n');
+        out.push_str(&format!("{}\t{}\n", row.status, address(&row.entry)));
     }
     out
 }
@@ -275,7 +215,7 @@ fn format_prune_human(report: &RegistryPruneReport) -> String {
 }
 
 fn cmd_prune(args: &LeadersArgs, dir: &str) -> Result<CmdResult, CliError> {
-    let report = crate::leader::registry::prune_registry(args.dry_run);
+    let report = crate::leader::registry::prune_registry(args.dry_run, args.workspace.as_deref());
     let value = json!({
         "ok": report.errors.is_empty(),
         "registry_dir": dir,
@@ -335,38 +275,9 @@ mod tests {
         let out = format_leaders_human(&rows, LeadersView::All);
         let lines: Vec<_> = out.lines().collect();
         assert_eq!(lines.len(), 3, "one header and both selected rows: {out}");
-        let header = lines[0];
-        assert_eq!(header.split('\t').count(), 5);
-        assert!(header.contains("status") && header.contains("workspace") && header.contains("team"));
-        let live: Vec<_> = lines[1].split('\t').collect();
-        assert_eq!(
-            &live[..4],
-            &[
-                "leader",
-                "LIVE",
-                "/private/tmp/Projects/讨论team-agent",
-                "wiki-team"
-            ]
-        );
-        assert_eq!(
-            super::super::adapters::split_shell_argv(live[4]),
-            [
-                "team-agent",
-                "send",
-                "leader",
-                "Complete the task and reply to the leader.",
-                "--workspace",
-                "/private/tmp/Projects/讨论team-agent",
-                "--team",
-                "wiki-team"
-            ]
-        );
-        let stale: Vec<_> = lines[2].split('\t').collect();
-        assert_eq!(
-            &stale[..4],
-            &["leader", "STALE", "/Users/runner/stale", "old-team"]
-        );
-        assert_eq!(stale[4], "-", "stale rows must never suggest a send: {out}");
+        assert_eq!(lines[0], "status\taddress");
+        assert_eq!(lines[1], "LIVE\t/private/tmp/Projects/讨论team-agent::wiki-team/leader");
+        assert_eq!(lines[2], "STALE\t/Users/runner/stale::old-team/leader");
     }
 
     #[test]

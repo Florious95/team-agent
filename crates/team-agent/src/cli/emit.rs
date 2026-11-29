@@ -27,6 +27,14 @@ fn emit_with_json_order(
         CmdOutput::Json(value) => {
             let value = crate::redaction::redact_external_value(value);
             if as_json {
+                if value["schema"] == "team-agent.leaders.v2" {
+                    // Keep a single JSON document, but give each route one searchable line.
+                    let mut fields = value.as_object()?.iter().filter(|(k, _)| *k != "leaders")
+                        .map(|(k, v)| format!("{}:{v}", json!(k))).collect::<Vec<_>>();
+                    let rows = value["leaders"].as_array()?.iter().map(Value::to_string).collect::<Vec<_>>().join(",\n");
+                    fields.push(format!("\"leaders\":[\n{rows}\n]"));
+                    return Some(format!("{{{}}}", fields.join(",")));
+                }
                 if value.get("schema").and_then(Value::as_str) == Some("team-agent.doctor.v1") {
                     return serde_json::to_string(&value).ok();
                 }
@@ -574,7 +582,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         "remove-agent" => ("Explicit removal requires --confirm. Spec-defined agents also require --from-spec; dynamic agents do not.\nDeletes only the managed role copy, not external user files. Stop a running agent first.\n--force stops/removes a running agent only with explicit authorization and the original safety checks.",
             "team-agent agent remove reviewer --confirm\nteam-agent agent remove reviewer --from-spec --confirm --workspace . --team help-demo --json", "Prefer team-agent agent remove reviewer --confirm with any required --from-spec. Save replies first and verify the resulting scope/status; do not force-clean other agents."),
         "leaders" => ("Lists live leaders by default; --all includes stale registrations and --stale selects stale entries.\nQUERY/--search filters workspace/team/name. --prune removes verified retired registrations; preview with --dry-run.",
-            "team-agent leaders\nteam-agent leaders --all --json\nteam-agent leaders --prune --dry-run", "Select --workspace/--team from the reported scope. Registry cleanup is not process shutdown."),
+            "team-agent leaders\nteam-agent leaders --all --json\nteam-agent leaders --prune --dry-run", "Use a reported address to select the leader. Registry cleanup is not process shutdown."),
         "doctor" => ("Checks the selected team’s six runtime links: scope, host, seats, storage, dispatch, and return.\nDiagnosis does not execute repairs. The storage probe uses a self-cleaning scratch file.",
             "team-agent doctor --workspace .\nteam-agent doctor --workspace . --team help-demo --json", "Follow the actual issue and selected-team scope. A suggested repair is not an executed repair. Do not poll; rerun only after a new event, relevant action or explicit request."),
         "approvals" => ("Optional <agent> selects one agent. Observes permission prompts without granting approval.",
@@ -604,6 +612,8 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         "Use --json for the structured capability refusal. Native arguments and attach options cannot enable this capability."
     } else if matches!(spec.kind, CommandKind::LeaderPassthrough { .. }) {
         "Use --json for structured output. --workspace/--team are not launcher options here; they pass to the native provider."
+    } else if name == "leaders" {
+        "Use --json for structured output; --workspace PATH limits discovery to one workspace."
     } else {
         "Use --json for structured output. --workspace selects the project; supported commands use --team to select the team."
     };
@@ -1939,7 +1949,8 @@ fn doctor_gate(raw: Option<&str>) -> Option<DoctorGate> {
     }
 }
 
-fn leaders_args(args: &[String], _cwd: &Path) -> Result<LeadersArgs, CliError> {
+fn leaders_args(args: &[String], cwd: &Path) -> Result<LeadersArgs, CliError> {
+    let mut workspace = None;
     let mut view = None;
     let mut query = None;
     let mut prune = false;
@@ -1950,6 +1961,10 @@ fn leaders_args(args: &[String], _cwd: &Path) -> Result<LeadersArgs, CliError> {
         let arg = &args[i];
         match arg.as_str() {
             "--json" => json = true,
+            value if value.starts_with("--workspace=") => {
+                let path = cwd.join(&value["--workspace=".len()..]);
+                workspace = Some(path.canonicalize().unwrap_or(path));
+            }
             "--all" => {
                 if view.replace(LeadersView::All).is_some() {
                     return Err(CliError::Usage(
@@ -2036,6 +2051,7 @@ fn leaders_args(args: &[String], _cwd: &Path) -> Result<LeadersArgs, CliError> {
         ));
     }
     Ok(LeadersArgs {
+        workspace,
         view: view.unwrap_or(LeadersView::Live),
         query,
         prune,

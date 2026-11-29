@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::transport::Transport;
+use std::collections::HashMap;
 
 /// Current file schema_version for `~/.team-agent/leaders/*.json`.
 pub const REGISTRY_SCHEMA_VERSION: u32 = 1;
@@ -405,34 +405,14 @@ fn prune_item(entry: &LeaderRegistryEntry, reason: impl Into<String>) -> Registr
     }
 }
 
-fn prune_reason_from_state(entry: &LeaderRegistryEntry, state: &Value) -> Option<&'static str> {
-    let (status, reason) = classify_loaded(entry, state);
-    if status != "STALE" {
-        return None;
-    }
-    match reason.as_deref() {
-        Some("team_key_not_found") => Some("team_key_not_found"),
-        Some("team_not_alive") => Some("team_not_alive"),
-        _ => None,
-    }
+/// Only an absent leaf under an available parent proves a removed workspace.
+fn workspace_removed(workspace: &Path) -> bool {
+    workspace.parent().is_some_and(Path::is_dir)
+        && std::fs::symlink_metadata(workspace).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
 }
 
-fn prune_reason(
-    entry: &LeaderRegistryEntry,
-    status: &str,
-    reason: Option<&str>,
-) -> Option<&'static str> {
-    if status != "STALE" || !crate::state::persist::runtime_state_path(&entry.workspace).is_file() {
-        // A missing state file is unavailable rather than proof that the
-        // workspace was retired. Only an existing, readable canonical state
-        // can authorize the team-key cleanup below.
-        return None;
-    }
-    match reason {
-        Some("team_key_not_found") => Some("team_key_not_found"),
-        Some("team_not_alive") => Some("team_not_alive"),
-        _ => None,
-    }
+fn prune_reason(reason: Option<&str>) -> Option<&str> {
+    reason.filter(|r| matches!(*r, "workspace_removed" | "team_key_not_found" | "team_not_alive" | "leader_pane_dead"))
 }
 
 fn prune_entry_if_current(
@@ -443,9 +423,7 @@ fn prune_entry_if_current(
     let result = crate::state::persist::with_runtime_state_lock_without_migrations(
         &expected.workspace,
         |state| {
-            let Some(state) = state.as_ref() else {
-                return PruneAttempt::Skipped("canonical_state_unavailable");
-            };
+
             // Lock ordering is canonical state -> host registry. The state
             // remains unchanged while the exact registry bytes are checked.
             with_registry_lock(|_| {
@@ -461,7 +439,12 @@ fn prune_entry_if_current(
                 if current != *expected {
                     return PruneAttempt::Skipped("registry_entry_changed");
                 }
-                if prune_reason_from_state(&current, state).is_none() {
+                // Never act on a listing's cached probe; refresh the evidence inside the lock.
+                let retired = match state.as_ref() {
+                    Some(state) => prune_reason(classify_loaded(&current, state, &mut Probes::new()).1.as_deref()).is_some(),
+                    None => workspace_removed(&current.workspace),
+                };
+                if !retired {
                     return PruneAttempt::Skipped("canonical_state_changed");
                 }
                 if std::fs::remove_file(path).is_ok() {
@@ -616,19 +599,24 @@ pub(crate) fn snapshots() -> Vec<LeaderRegistryEntry> {
     read_all_entries().into_iter().map(|(_, entry)| entry).collect()
 }
 
-/// Validate a registry entry against its canonical workspace state.
-/// Returns the wire status label — LIVE when canonical `leader_receiver`
-/// matches, STALE otherwise. This is the pruning gate for GC and the
-/// per-entry classification the `leaders` CLI reports.
-#[must_use]
-pub fn classify(entry: &LeaderRegistryEntry) -> (&'static str, Option<String>) {
-    let Ok(state) = crate::state::persist::load_runtime_state(&entry.workspace) else {
-        return ("STALE", Some("workspace_no_state".to_string()));
+type Classification = (&'static str, Option<String>);
+type Probes = HashMap<String, Option<HashMap<String, crate::tmux_backend::LeaderPane>>>;
+
+fn stale(reason: &str) -> Classification { ("STALE", Some(reason.into())) }
+
+fn inspect(entry: &LeaderRegistryEntry, probes: &mut Probes) -> (Classification, Value) {
+    if workspace_removed(&entry.workspace) {
+        return (stale("workspace_removed"), Value::Null);
+    }
+    let Ok(state) = crate::state::persist::load_runtime_state_without_migrations(&entry.workspace) else {
+        return (stale("workspace_no_state"), Value::Null);
     };
-    classify_loaded(entry, &state)
+    let classification = classify_loaded(entry, &state, probes);
+    let receiver = state["teams"][&entry.team_key]["leader_receiver"].clone();
+    (classification, receiver)
 }
 
-fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value) -> (&'static str, Option<String>) {
+fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Probes) -> Classification {
     // A missing or malformed `teams` root is an unavailable/legacy state,
     // not proof that this registry entry's team was retired. Keep it out of
     // the prune candidate set unless a valid map was independently found.
@@ -646,7 +634,7 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value) -> (&'static str,
         .get("status")
         .and_then(|v| v.as_str())
         .unwrap_or("alive");
-    if team_status == "down" || team_status == "stopped" || team_status == "archived" {
+    if crate::state::projection::team_status_is_terminal(team_status) {
         return ("STALE", Some("team_not_alive".to_string()));
     }
     let receiver = team.get("leader_receiver");
@@ -668,39 +656,48 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value) -> (&'static str,
             )),
         );
     }
-    // Verify the recorded leader pane is actually live on its recorded
-    // tmux endpoint. A killed tmux session (test's kill_session) means
-    // the receiver is stale even though the state hasn't been updated.
-    let pane_id = receiver.get("pane_id").and_then(|v| v.as_str());
-    let socket = receiver.get("tmux_socket").and_then(|v| v.as_str());
-    if receiver.get("status").and_then(Value::as_str).is_some_and(|s| s == "exited") {
-        return ("STALE", Some("leader_pane_dead".into()));
+    if receiver.get("status").and_then(Value::as_str) == Some("exited") {
+        return stale("leader_pane_dead");
     }
-    if let (Some(pane), Some(sock)) = (pane_id, socket) {
-        if !tmux_pane_live(sock, pane) {
-            return ("STALE", Some("leader_pane_dead".to_string()));
-        }
+    match receiver.get("transport_kind").and_then(Value::as_str).unwrap_or(&entry.transport_kind) {
+        "codex_app_server" => return ("LIVE", None), // This binding has no tmux pane.
+        "direct_tmux" => {}
+        _ => return stale("leader_transport_unknown"),
+    }
+    let text = |key: &str| receiver.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let (Some(id), Some(socket)) = (text("pane_id"), text("tmux_socket").or_else(|| text("tmux_endpoint"))) else {
+        return stale("leader_locator_missing");
+    };
+    if !id.strip_prefix('%').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+        return stale("leader_locator_invalid");
+    }
+    let session = text("session_name");
+    let pid = receiver.get("pane_pid").filter(|v| !v.is_null());
+    let socket_path = if Path::new(socket).is_absolute() { Some(PathBuf::from(socket)) }
+        else { crate::tmux_backend::socket_path_for_name(socket) };
+    if socket_path.as_deref().is_some_and(|path| matches!(path.try_exists(), Ok(false))) {
+        return stale("leader_pane_dead");
+    }
+    let panes = probes.entry(socket.into()).or_insert_with(|| {
+        crate::transport_factory::tmux_endpoint_transport(socket).leader_panes()
+    });
+    let Some(panes) = panes else { return stale("leader_probe_unavailable"); };
+    let Some(pane) = panes.get(id) else { return stale("leader_pane_dead"); };
+    if pane.exited { return stale("leader_pane_dead"); }
+    if session.is_none() && pid.is_none() {
+        return stale("leader_identity_missing");
+    }
+    if session.is_some_and(|name| name != pane.session)
+        || pid.is_some_and(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()) != Some(u64::from(pane.pid))) {
+        return stale("leader_identity_mismatch");
     }
     ("LIVE", None)
 }
 
-fn tmux_pane_live(socket: &str, pane_id: &str) -> bool {
-    // Best-effort tmux liveness check via the same transport factory the
-    // main runtime uses. On error we treat the pane as NOT live so a
-    // send never routes through a socket we could not verify.
-    let backend = crate::transport_factory::tmux_endpoint_transport(socket);
-    match backend.list_targets() {
-        Ok(targets) => targets.iter().any(|t| t.pane_id.as_str() == pane_id)
-            && matches!(backend.provider_exit_status(&crate::transport::PaneId::new(pane_id)), Ok(None)),
-        Err(_) => false,
-    }
-}
-
-/// Explicitly prune only entries whose readable canonical state proves that
-/// the team is gone or terminal. Dead panes, old epochs, unattached leaders,
-/// missing/unreadable state, and probe failures remain untouched.
+/// Explicit only: prune proven retirement; keep unavailable or ambiguous probes.
 #[must_use]
-pub fn prune_registry(dry_run: bool) -> RegistryPruneReport {
+pub(crate) fn prune_registry(dry_run: bool, workspace: Option<&Path>) -> RegistryPruneReport {
+    let mut probes = Probes::new();
     let mut report = RegistryPruneReport {
         dry_run,
         candidates: Vec::new(),
@@ -711,8 +708,11 @@ pub fn prune_registry(dry_run: bool) -> RegistryPruneReport {
     };
     let mut registry_lock_unavailable = false;
     for (path, entry, snapshot) in read_all_entries_with_bytes() {
-        let (status, classified_reason) = classify(&entry);
-        let reason = prune_reason(&entry, status, classified_reason.as_deref());
+        if workspace.is_some_and(|w| w != entry.workspace) { continue; }
+        let ((_, classified_reason), _) = inspect(&entry, &mut probes);
+        let reason = prune_reason(classified_reason.as_deref()).filter(|reason| {
+            *reason == "workspace_removed" || crate::state::persist::runtime_state_path(&entry.workspace).is_file()
+        });
         let kept_reason = classified_reason.as_deref().unwrap_or("LIVE");
         let Some(reason) = reason else {
             report.kept.push(prune_item(&entry, kept_reason));
@@ -748,11 +748,14 @@ pub fn prune_registry(dry_run: bool) -> RegistryPruneReport {
 /// `registry_stale` (and never silently fall through to
 /// `leader_name_not_found` just because a listing ran first).
 #[must_use]
-pub fn list_validated_no_gc() -> Vec<(LeaderRegistryEntry, &'static str, Option<String>)> {
+pub fn list_validated_no_gc(workspace: Option<&Path>) -> Vec<(LeaderRegistryEntry, &'static str, Option<String>)> {
+    let mut probes = Probes::new();
     read_all_entries()
         .into_iter()
-        .map(|(_path, entry)| {
-            let (status, reason) = classify(&entry);
+        .filter(|(_, entry)| workspace.is_none_or(|w| w == entry.workspace))
+        .map(|(_path, mut entry)| {
+            let ((status, reason), receiver) = inspect(&entry, &mut probes);
+            entry.channel = receiver;
             (entry, status, reason)
         })
         .collect()
@@ -825,7 +828,7 @@ mod tests {
         let registered = entry(&workspace, "retired");
         let path = write_entry_best_effort(&registered).expect("register terminal team");
 
-        let report = prune_registry(false);
+        let report = prune_registry(false, None);
         assert_eq!(report.candidates.len(), 1);
         assert_eq!(report.removed.len(), 1);
         assert!(report.skipped.is_empty());
@@ -840,7 +843,7 @@ mod tests {
         let registered = entry(&workspace, "gone");
         let path = write_entry_best_effort(&registered).expect("register missing team");
 
-        let report = prune_registry(false);
+        let report = prune_registry(false, None);
         assert_eq!(report.removed.len(), 1);
         assert!(
             !path.exists(),
@@ -865,7 +868,7 @@ mod tests {
             let registered = entry(&workspace, "retired");
             let path = write_entry_best_effort(&registered).expect("register malformed state");
 
-            let report = prune_registry(false);
+            let report = prune_registry(false, None);
             assert!(
                 report.candidates.is_empty(),
                 "malformed shape became candidate: {label}"

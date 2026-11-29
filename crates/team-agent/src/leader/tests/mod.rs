@@ -14,10 +14,12 @@ static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// RAII env override: restores prior values on drop (incl. panic unwind), so a
 /// RED assertion-panic cannot leak a dirty env into other tests.
 struct EnvGuard {
+    _home: crate::cli::IsolatedHome,
     saved: Vec<(String, Option<String>)>,
 }
 impl EnvGuard {
     fn apply(vars: &[(&str, Option<&str>)]) -> Self {
+        let home = crate::cli::IsolatedHome::enter("leader");
         let saved = vars
             .iter()
             .map(|(k, _)| ((*k).to_string(), std::env::var(k).ok()))
@@ -28,7 +30,7 @@ impl EnvGuard {
                 None => std::env::remove_var(k),
             }
         }
-        Self { saved }
+        Self { saved, _home: home }
     }
 }
 impl Drop for EnvGuard {

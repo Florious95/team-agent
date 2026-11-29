@@ -55,7 +55,9 @@ fn leader_port_ws(tag: &str) -> std::path::PathBuf {
 // it is not a permission gate and must replace a live owner, advancing owner_epoch.
 // `--confirm` may remain a UX affordance, but it is not the authority check.
 #[test]
+#[serial_test::serial(env)]
 fn leader_port_takeover_refuses_without_confirm_byte_parity_obsolete_now_unconditional() {
+    let _home = crate::cli::IsolatedHome::enter("leader");
     let ws = leader_port_ws("tk_unconditional_live");
     let team_id = crate::model::ids::TeamKey::new("current");
     let caller = crate::transport::PaneId::new("%5");
