@@ -467,6 +467,7 @@ pub enum LeadersView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeadersArgs {
+    pub workspace: Option<std::path::PathBuf>,
     pub view: LeadersView,
     pub query: Option<String>,
     pub prune: bool,

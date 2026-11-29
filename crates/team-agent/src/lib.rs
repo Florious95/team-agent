@@ -143,3 +143,6 @@ pub mod transport_factory;
 // --tests --target x86_64-pc-windows-msvc` compilable.
 #[cfg(all(test, unix))]
 pub(crate) mod app_server_test_support;
+
+#[cfg(test)]
+pub(crate) mod test_home;
