@@ -190,7 +190,9 @@ pub(crate) fn protected_target(
             // parent is publicly observable. Only a proven chain is disjoint.
             #[cfg(target_os = "macos")]
             let parent = parent.or_else(|| crate::platform::argv::parent_pid_unix(child));
-            let Some(parent) = parent.filter(|parent| *parent > 0) else {
+            // An observed PPID 0 ends the visible tree (e.g. Linux kthreadd).
+            // Only a missing observation leaves this live process's ancestry unknown.
+            let Some(parent) = parent else {
                 return !matches!(
                     crate::platform::process::pid_liveness(child),
                     Ok(crate::platform::process::ProcessLiveness::Dead)
