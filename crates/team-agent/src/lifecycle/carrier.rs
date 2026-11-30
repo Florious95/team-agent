@@ -67,6 +67,14 @@ pub(crate) fn observe(row: &Value, pid: u32) -> CarrierObservation {
         .map(|time| time.with_timezone(&Utc));
     let (state, reason) = if pid <= 1 {
         (CarrierState::Unknown, "invalid carrier PID")
+    } else if birth.is_none() && matches!(
+        crate::platform::process::pid_liveness(pid),
+        Ok(crate::platform::process::ProcessLiveness::Dead)
+    ) {
+        // No current occupant to protect, even when the recorded seat predates boot.
+        (CarrierState::Dead, "recorded PID is dead")
+    } else if boot.zip(spawned).is_some_and(|(boot, spawned)| boot > spawned) {
+        (CarrierState::Reused, "host booted after the recorded spawn")
     } else if let Some(actual) = birth.as_deref() {
         // Other historical PID aliases do not share pane_pid's exact birth.
         if let Some(expected) = row
@@ -81,9 +89,7 @@ pub(crate) fn observe(row: &Value, pid: u32) -> CarrierObservation {
                 None => (CarrierState::Unknown, "recorded birth is unreadable"),
             }
         } else if let Some(spawned) = spawned {
-            if boot.is_some_and(|boot| boot > spawned) {
-                (CarrierState::Reused, "host booted after the recorded spawn")
-            } else if started.is_some_and(|started| started > spawned + Duration::seconds(120)) {
+            if started.is_some_and(|started| started > spawned + Duration::seconds(120)) {
                 (
                     CarrierState::Reused,
                     "process birth is after the recorded spawn window",
@@ -107,11 +113,6 @@ pub(crate) fn observe(row: &Value, pid: u32) -> CarrierObservation {
         } else {
             (CarrierState::Unknown, "recorded spawn time is unreadable")
         }
-    } else if matches!(
-        crate::platform::process::pid_liveness(pid),
-        Ok(crate::platform::process::ProcessLiveness::Dead)
-    ) {
-        (CarrierState::Dead, "recorded PID is dead")
     } else {
         (CarrierState::Unknown, "live process birth is unreadable")
     };
@@ -127,12 +128,14 @@ pub(crate) fn observe(row: &Value, pid: u32) -> CarrierObservation {
     }
 }
 
-/// Denials apply across projections and PID aliases, not just selected roots.
-pub(crate) fn protected_roots(state: &Value) -> std::collections::BTreeMap<u32, CarrierObservation> {
+/// The projected root holds the selected team's seats. Signal protection includes
+/// siblings too; a scoped shutdown verdict only needs its own unresolved identities.
+pub(crate) fn protected_roots(state: &Value, include_siblings: bool) -> std::collections::BTreeMap<u32, CarrierObservation> {
     let mut roots = std::collections::BTreeMap::new();
     for scope in std::iter::once(state).chain(
         state
             .get("teams")
+            .filter(|_| include_siblings)
             .and_then(Value::as_object)
             .into_iter()
             .flat_map(|teams| teams.values()),
@@ -182,7 +185,14 @@ pub(crate) fn protected_target(
             if child == ancestor {
                 return true;
             }
-            let Some(parent) = crate::platform::argv::parent_pid(child) else {
+            let parent = crate::platform::argv::parent_pid(child);
+            // On Darwin a root daemon's birth record can be private while its
+            // parent is publicly observable. Only a proven chain is disjoint.
+            #[cfg(target_os = "macos")]
+            let parent = parent.or_else(|| crate::platform::argv::parent_pid_unix(child));
+            // An observed PPID 0 ends the visible tree (e.g. Linux kthreadd).
+            // Only a missing observation leaves this live process's ancestry unknown.
+            let Some(parent) = parent else {
                 return !matches!(
                     crate::platform::process::pid_liveness(child),
                     Ok(crate::platform::process::ProcessLiveness::Dead)

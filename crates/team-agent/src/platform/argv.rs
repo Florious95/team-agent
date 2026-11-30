@@ -227,12 +227,12 @@ fn argv_tokens_ps_fallback(pid: u32) -> Option<Vec<String>> {
     (!argv_tokens.is_empty()).then_some(argv_tokens)
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn parent_pid_unix(pid: u32) -> Option<u32> {
-    let output = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "ppid="])
-        .output()
-        .ok()?;
+#[cfg(unix)]
+pub(crate) fn parent_pid_unix(pid: u32) -> Option<u32> {
+    let output = crate::os_probe::bounded_command_output_with_probe(
+        std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "ppid="]),
+        "parent_pid", Some(pid),
+    ).ok()?;
     if !output.status.success() {
         return None;
     }

@@ -126,7 +126,7 @@ pub(in crate::lifecycle) fn require_safe_carrier_targets(
     transport: &dyn crate::transport::Transport,
     selected: impl Fn(&crate::transport::PaneInfo) -> bool,
 ) -> Result<(), LifecycleError> {
-    let roots = crate::lifecycle::carrier::protected_roots(state);
+    let roots = crate::lifecycle::carrier::protected_roots(state, true);
     if roots.is_empty() { return Ok(()); }
     let panes = transport.list_targets()
         .map_err(|error| LifecycleError::Transport(error.to_string()))?;
