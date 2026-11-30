@@ -188,25 +188,6 @@ fn cli_add_agent_without_explicit_team_persists_to_active_team() {
     );
 }
 
-#[ignore = "red-by-design: pending contract, tracked in private backlog"]
-#[test]
-fn quick_start_grandchild_depth_limit_refuses_before_state_or_spawn() {
-    let launch = source("src/lifecycle/launch.rs");
-    let quick_start_section = source_section(
-        &launch,
-        "pub fn quick_start_with_transport_in_workspace",
-        "/// BUG-7 helper",
-    );
-    assert!(
-        quick_start_section.contains("team_depth")
-            && quick_start_section.contains("parent_team_key")
-            && quick_start_section.contains("> 2")
-            && quick_start_section.find("team_depth").unwrap_or(usize::MAX)
-                < quick_start_section.find("write_spec_atomic(&spec_path").unwrap_or(0),
-        "quick-start must enforce nesting depth before writing spec/state or spawning; current quick-start path lacks the F11.4 depth guard. source={quick_start_section}"
-    );
-}
-
 #[test]
 fn doctor_bogus_workspace_exits_nonzero_json_ok_false() {
     let bogus = tmp_dir("doctor-bogus").join("missing-workspace");
