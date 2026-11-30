@@ -1315,6 +1315,37 @@ fn registry_entries(rig: &Rig, team: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Baseline for the exited peer team, taken only after the peer leader's own launcher has written
+/// its legitimate exit receipt (`cleanup_managed_leader_resources` ->
+/// `apply_clear_to_leader_receiver`: `leader_receiver.status = "exited"`, pane pointer removed).
+/// The registry stops listing the peer as LIVE before that asynchronous write lands, so a snapshot
+/// taken right after `leaders` turned could still hold `attached` and later differ for a reason that
+/// has nothing to do with the caller. The receipt must land and the peer's team node and registry
+/// entry must then stay identical for a full second. Any later change is still attributed to the
+/// commands under test.
+fn exited_peer_baseline(rig: &Rig, team: &str, peer_pane: &str) -> (Value, BTreeMap<String, String>) {
+    let receipt = wait_until("peer leader exit receipt", SETTLE, || {
+        let receiver = rig.state()["teams"][team]["leader_receiver"].clone();
+        receiver["status"] == json!("exited") && receiver["pane_id"].as_str() != Some(peer_pane)
+    });
+    assert!(receipt,
+        "fixture: the exited peer leader's own launcher must write its exit receipt (leader_receiver.status=exited, \
+         pane pointer removed) before the baseline: {}", rig.state()["teams"][team]["leader_receiver"]);
+    let sample = || (rig.state()["teams"][team].clone(), registry_entries(rig, team));
+    let mut last = sample();
+    let mut stable_since = Instant::now();
+    let quiet = wait_until("peer team quiescent", SETTLE, || {
+        let now = sample();
+        if now != last {
+            last = now;
+            stable_since = Instant::now();
+        }
+        stable_since.elapsed() >= Duration::from_secs(1)
+    });
+    assert!(quiet, "fixture: the exited peer team's node and registry entry must settle before the baseline: {:?}", last);
+    last
+}
+
 /// Live run #3 (c59f5f46): every bare `start`/`stop` from one leader evaluated a leader claim on
 /// the PEER team (`leader_receiver.claim_refused reason=previous_owner_alive_refused`, team_id =
 /// peer, new_pane_id = caller). It was refused only because the peer leader was alive. Phase B
@@ -1347,8 +1378,7 @@ fn r22_lifecycle_commands_never_claim_or_touch_a_peer_team_whose_leader_exited()
         rig.leaders().1.iter().all(|e| e["pane_id"].as_str() != Some(l2.pane.as_str()) || e["status"] != "LIVE")
     });
     assert!(rig.pane_alive(&l2.socket, &w2.id), "M6.3: the exit of L2's provider must not kill its team's worker {}", w2.id);
-    let team_before = rig.state()["teams"][&t2].clone();
-    let registry_before = registry_entries(&rig, &t2);
+    let (team_before, registry_before) = exited_peer_baseline(&rig, &t2, &l2.pane);
     let mark = rig.events().len();
     ok(&rig.as_leader(&l1, &["stop", "helper", "--json"]), "D7: L1 bare stop helper");
     let team_stop = ok(&rig.as_leader(&l1, &["stop", "--json"]), "D7: L1 bare team stop");
@@ -1395,8 +1425,7 @@ fn r23_after_its_own_team_stop_a_leader_never_falls_back_to_the_exited_peer_team
         rig.leaders().1.iter().all(|e| e["pane_id"].as_str() != Some(l2.pane.as_str()) || e["status"] != "LIVE")
     });
     assert!(rig.pane_alive(&l2.socket, &w2.id), "M6.3: the exit of L2's provider must not kill its team's worker {}", w2.id);
-    let team_before = rig.state()["teams"][&t2].clone();
-    let registry_before = registry_entries(&rig, &t2);
+    let (team_before, registry_before) = exited_peer_baseline(&rig, &t2, &l2.pane);
     let mark = rig.events().len();
     // Any mention of the peer team key or the peer leader's uuid means the command resolved to the peer team.
     let names_peer = |out: &Out| out.all().contains(&t2) || out.all().contains(&l2.uuid());

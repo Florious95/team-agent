@@ -106,11 +106,11 @@ pub fn check_team_owner(
     if same_uuid && (caller_pane.is_empty() || same_pane) {
         return None;
     }
-    // 否则拒绝。reason_kind / action 按 same_uuid 分流(sticky_bind vs takeover)。
-    let (reason_kind, action) = if same_uuid {
-        ("sticky_bind_collision", "team-agent claim-leader --confirm")
+    let reason_kind = if same_uuid { "sticky_bind_collision" } else { "owner_takeover_required" };
+    let action = if has_team_agent_id {
+        "Ask the owning leader to manage this team, or start your authorized sub-team with a new --team name."
     } else {
-        ("owner_takeover_required", "team-agent claim-leader --confirm")
+        "team-agent claim-leader --confirm"
     };
     // 键序对齐 Python dict 字面(preserve_order)。
     Some(json!({
@@ -343,7 +343,9 @@ mod tests {
         let r = check_team_owner(&s, &caller("%intruder", "uuid-intruder"), true, &LIVE).unwrap();
         assert_eq!(r["reason"], json!("team_owner_mismatch"));
         assert_eq!(r["reason_kind"], json!("owner_takeover_required"));
-        assert_eq!(r["action"], json!("team-agent claim-leader --confirm"));
+        assert!(r["action"].as_str().unwrap().contains("sub-team"));
+        let operator = check_team_owner(&s, &caller("%intruder", "uuid-intruder"), false, &LIVE).unwrap();
+        assert_eq!(operator["action"], json!("team-agent claim-leader --confirm"));
         assert_eq!(r["error"], json!("not_owner"));
         assert_eq!(r["ok"], json!(false));
     }
@@ -366,7 +368,7 @@ mod tests {
         // 同 uuid 但不同 live pane → sticky_bind_collision 拒绝。
         let r = check_team_owner(&s, &caller("%other", "uuid-shared"), true, &LIVE).unwrap();
         assert_eq!(r["reason_kind"], json!("sticky_bind_collision"));
-        assert_eq!(r["action"], json!("team-agent claim-leader --confirm"));
+        assert!(r["action"].as_str().unwrap().contains("sub-team"));
     }
 
 

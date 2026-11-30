@@ -77,7 +77,7 @@ fn bug1_quick_start_child_preserves_runtime_teams_and_status_bindings() {
     failures.extend(status_failures);
     assert!(
         failures.is_empty(),
-        "Bug 1 contract: quick-start must upsert launched parent/child teams into state.teams and status --json must expose every allowed team owner/receiver. Grandchild depth refusal is covered by sweep_new_reds_254_red::quick_start_grandchild_depth_limit_refuses_before_state_or_spawn.\nstate_after_child={after_child}\nstatus={status}\nfailures:\n{}",
+        "Bug 1 contract: quick-start must upsert launched parent/child teams into state.teams and status --json must expose every allowed team owner/receiver. Nesting beyond depth 2 (no depth cap) is covered by tests/team_nesting_depth_unbounded_red.rs.\nstate_after_child={after_child}\nstatus={status}\nfailures:\n{}",
         failures.join("\n")
     );
 }

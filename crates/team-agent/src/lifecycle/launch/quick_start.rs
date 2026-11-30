@@ -1295,13 +1295,6 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
         requested_team.as_deref(),
         matches!(transport.kind(), crate::transport::BackendKind::Tmux),
     )?;
-    if team_depth.team_depth > 2 {
-        let parent = team_depth.parent_team_key.as_deref().unwrap_or("");
-        return Err(LifecycleError::RequirementUnmet(format!(
-            "team nesting depth limit exceeded: parent_team_key={parent} parent_depth={} max_depth=2",
-            team_depth.team_depth.saturating_sub(1)
-        )));
-    }
     let state_path = crate::state::persist::runtime_state_path(&workspace);
     let mut leader_bootstrap = None;
     if state_path.exists() {

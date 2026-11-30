@@ -96,67 +96,6 @@ fn rc6_shutdown_real_cli_fake_team_json_no_residuals_and_runner_survives() {
 #[test]
 #[ignore = "real-machine: needs real tmux/coordinator/binary"]
 #[file_serial(tmux)]
-fn depth_real_nested_cli_persists_child_depth_and_refuses_grandchild() {
-    let case = RealCase::new("depth-nested");
-    let parent = case.unique_team("parent");
-    let child = case.unique_team("child");
-    let grandchild = case.unique_team("grandchild");
-    write_fake_team(case.root(), &parent, "parent_worker");
-    write_fake_team(case.root(), &child, "child_worker");
-    write_fake_team(case.root(), &grandchild, "grand_worker");
-
-    let parent_out = case.quick_start(&parent, "parent_worker", &[]);
-    assert_success_json("parent quick-start fixture", &parent_out);
-    let child_env = [
-        ("TEAM_AGENT_OWNER_TEAM_ID", parent.as_str()),
-        ("TEAM_AGENT_TEAM_ID", parent.as_str()),
-        ("TEAM_AGENT_ID", "parent_worker"),
-    ];
-    let child_out = case.quick_start(&child, "child_worker", &child_env);
-    assert_success_json("child quick-start from worker context", &child_out);
-
-    let state = state_value(case.root());
-    assert_eq!(
-        state.pointer(&format!("/teams/{child}/team_depth")).and_then(Value::as_u64),
-        Some(2),
-        "child quick-start from TEAM_AGENT_OWNER_TEAM_ID=parent must persist teams.child.team_depth=2 after final launch writeback; state={state}"
-    );
-    assert_eq!(
-        state
-            .pointer(&format!("/teams/{child}/parent_team_key"))
-            .and_then(Value::as_str),
-        Some(parent.as_str()),
-        "child quick-start must persist teams.child.parent_team_key=parent; state={state}"
-    );
-
-    let grand_env = [
-        ("TEAM_AGENT_OWNER_TEAM_ID", child.as_str()),
-        ("TEAM_AGENT_TEAM_ID", child.as_str()),
-        ("TEAM_AGENT_ID", "child_worker"),
-    ];
-    let grand_out = case.quick_start(&grandchild, "grand_worker", &grand_env);
-    let after = maybe_state_value(case.root()).unwrap_or(Value::Null);
-    assert!(
-        grand_out.code != Some(0)
-            || parse_json_or_null(&grand_out.stdout).get("ok").and_then(Value::as_bool) == Some(false),
-        "grandchild quick-start from child context must fail before state/tmux mutation; rc={:?} stdout={} stderr={} state={after}",
-        grand_out.code,
-        grand_out.stdout,
-        grand_out.stderr
-    );
-    assert!(
-        after.pointer(&format!("/teams/{grandchild}")).is_none(),
-        "grandchild refusal must not write teams.grandchild; state={after}"
-    );
-    assert!(
-        !case.has_session(&format!("team-{grandchild}")),
-        "grandchild refusal must not create tmux session team-{grandchild}"
-    );
-}
-
-#[test]
-#[ignore = "real-machine: needs real tmux/coordinator/binary"]
-#[file_serial(tmux)]
 #[serial_test::serial(env)]
 fn depth_independent_domain_teams_remain_roots_with_leader_named_workers() {
     let _hermetic_env =

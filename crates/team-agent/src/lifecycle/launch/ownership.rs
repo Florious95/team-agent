@@ -63,8 +63,10 @@ pub(crate) fn ensure_owner_allowed_for_state(
         None,
     )
     .map_err(|e| LifecycleError::StatePersist(e.to_string()))?;
+    let is_worker = std::env::var_os("TEAM_AGENT_ID").is_some()
+        || std::env::var_os("TEAM_AGENT_AGENT_ID").is_some();
     if let Some(refusal) =
-        crate::state::owner_gate::check_team_owner(state, &caller, false, &NoopLiveness)
+        crate::state::owner_gate::check_team_owner(state, &caller, is_worker, &NoopLiveness)
     {
         return Err(LifecycleError::OwnerRefused(refusal.to_string()));
     }
