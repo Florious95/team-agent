@@ -67,6 +67,12 @@ pub(crate) fn observe(row: &Value, pid: u32) -> CarrierObservation {
         .map(|time| time.with_timezone(&Utc));
     let (state, reason) = if pid <= 1 {
         (CarrierState::Unknown, "invalid carrier PID")
+    } else if birth.is_none() && matches!(
+        crate::platform::process::pid_liveness(pid),
+        Ok(crate::platform::process::ProcessLiveness::Dead)
+    ) {
+        // No current occupant to protect, even when the recorded seat predates boot.
+        (CarrierState::Dead, "recorded PID is dead")
     } else if boot.zip(spawned).is_some_and(|(boot, spawned)| boot > spawned) {
         (CarrierState::Reused, "host booted after the recorded spawn")
     } else if let Some(actual) = birth.as_deref() {
@@ -107,11 +113,6 @@ pub(crate) fn observe(row: &Value, pid: u32) -> CarrierObservation {
         } else {
             (CarrierState::Unknown, "recorded spawn time is unreadable")
         }
-    } else if matches!(
-        crate::platform::process::pid_liveness(pid),
-        Ok(crate::platform::process::ProcessLiveness::Dead)
-    ) {
-        (CarrierState::Dead, "recorded PID is dead")
     } else {
         (CarrierState::Unknown, "live process birth is unreadable")
     };
