@@ -5,14 +5,23 @@ Use only when the user/Leader explicitly authorizes a child Team Agent team. Ord
 ## Protect the parent
 
 - Never create, reuse, edit or delete the parent team's `.team/current` as a child workspace.
-- Choose an independent child workspace before writing TEAM/role files. The role directory is not the workspace.
+- To record parentage, start the child in the **same runtime workspace** with a new team key and a separate role file or declaration directory. Choose an independent workspace only for an independent team; the role directory is not the runtime workspace.
 - Never stop the parent because a name, session or directory already exists. Treat collisions as scope/refusal evidence.
 - Loading a skill or receiving a task does not change caller authority. If original native caller admission refuses creation, preserve the receipt and ask the authorized Leader to bootstrap; do not spoof or clear CALLER/Leader identity, claim another pane, or copy authentication.
 - MCP remains team-scoped: `send_message`, `report_result`, optional `get_team_status`. Lifecycle stays on the separately authorized public CLI.
 
 ## Create the child through start
 
-The following paths are placeholders for a new, explicitly authorized workspace, not a command to reuse a live team:
+From the delegated seat, leave its caller environment intact and choose an unused team key:
+
+```sh
+team-agent start reviewer --workspace "$TEAM_AGENT_WORKSPACE" --team review-audit \
+  --role-file ./roles/reviewer.md
+```
+
+Each delegated seat can do the same for its own sub-team; there is no fixed nesting depth. The creator owns the new team, not its parent. A scoped team stop shuts down that subtree, not its ancestors.
+
+For an **independent workspace** instead, the following paths are placeholders:
 
 ```sh
 CHILD_WORKSPACE=/absolute/new/child-workspace

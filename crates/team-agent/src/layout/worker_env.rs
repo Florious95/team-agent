@@ -72,7 +72,14 @@ const STRIP_EXACT: &[&str] = &[
     "TMUX_PANE",
 ];
 
-const WORKER_IDENTITY_EXACT: &[&str] = &["CLAUDECODE", "CLAUDE_EFFORT", "CODEX_THREAD_ID"];
+// Unset these in the worker pane, not just in our launch map: a tmux server
+// created by a leader can retain its identity after the launcher has exited.
+const WORKER_IDENTITY_EXACT: &[&str] = &[
+    "CLAUDECODE", "CLAUDE_EFFORT", "CODEX_THREAD_ID",
+    "TEAM_AGENT_LEADER_PROVIDER", "TEAM_AGENT_LEADER_PANE_ID",
+    "TEAM_AGENT_LEADER_SESSION_UUID", "TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE",
+    "TEAM_AGENT_MACHINE_FINGERPRINT",
+];
 
 const WORKER_IDENTITY_PREFIXES: &[&str] = &["CLAUDE_CODE_"];
 
