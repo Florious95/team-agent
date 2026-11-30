@@ -1706,7 +1706,7 @@ pub mod lifecycle_port {
         // PERF-6 C-①-1: ONE process-table snapshot for the whole happy path; the
         // protected / pgid / kill / wait sets all derive from it (N39 same-source).
         // A probe failure is observable, not a silent empty table (swallow batch 1).
-        let unverified_carriers = crate::lifecycle::carrier::protected_roots(&state).into_values()
+        let unverified_carriers = crate::lifecycle::carrier::protected_roots(&state, team.is_none()).into_values()
             .filter(|observation| observation.state != crate::lifecycle::carrier::CarrierState::Reused)
             .map(|observation| observation.detail).collect::<Vec<_>>();
         let mut probe_degraded = !unverified_carriers.is_empty();
@@ -3441,7 +3441,7 @@ pub mod lifecycle_port {
         state: &Value,
         table: &[ProcessInfo],
     ) {
-        for root in crate::lifecycle::carrier::protected_roots(state).keys() {
+        for root in crate::lifecycle::carrier::protected_roots(state, true).keys() {
             extend_protection_with_process_root(protected, *root, table);
         }
     }
