@@ -668,8 +668,8 @@ delivery_locks_share_but_exclude_lifecycle_mutation	1	1	P
 dependency_cycle_python_golden_cases	1	1	P	
 depth_ignores_domain_names_and_active_team_without_owner_context	1	1	P	
 depth_independent_domain_teams_remain_roots_with_leader_named_workers	1	0	P	
-# retired 2026-11-30 (team nesting depth cap removed by user directive; see tests/team_nesting_depth_unbounded_red.rs)
-depth_real_nested_cli_persists_child_depth_and_refuses_grandchild	0	0	X	tests/sweep_new_reds_254_real_red.rs
+# retired 2026-11-30 outside the Stage 3 X list (must_survive 0; team nesting depth cap removed by user directive; see tests/team_nesting_depth_unbounded_red.rs)
+depth_real_nested_cli_persists_child_depth_and_refuses_grandchild	0	0	P	
 depth_uses_only_workspace_scoped_owner_context	1	1	P	
 dest_dir_all_is_none_not_single_dir	1	1	P	
 dest_dir_claude_resolves_to_dot_claude	1	1	P	
@@ -1961,8 +1961,8 @@ quick_start_default_receipt_is_compact_but_detail_preserves_readiness	1	1	P
 quick_start_default_workspace_compiled_spec_uses_project_root	1	1	P	
 quick_start_empty_dir_returns_typed_report_not_error_path_only	1	1	P	
 quick_start_full_ready_real_spawn	1	0	P	
-# retired 2026-11-30 (team nesting depth cap removed by user directive; see tests/team_nesting_depth_unbounded_red.rs)
-quick_start_grandchild_depth_limit_refuses_before_state_or_spawn	0	0	X	tests/sweep_new_reds_254_red.rs
+# retired 2026-11-30 outside the Stage 3 X list (must_survive 0; team nesting depth cap removed by user directive; see tests/team_nesting_depth_unbounded_red.rs)
+quick_start_grandchild_depth_limit_refuses_before_state_or_spawn	0	0	P	
 quick_start_guidance_lists_every_known_agent_without_guessing	1	1	P	
 quick_start_human_preserves_original_error_and_actions	1	1	P	
 quick_start_human_preserves_typed_refusals_without_error_field	1	1	P	
