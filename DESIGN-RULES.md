@@ -20,6 +20,7 @@ worktree-specific so compiled contracts cannot retain another worktree's
 | `cli/send` | [C1: send dependency direction](#c1-send-dependency-direction) |
 | `cli/status_port` | [C2: status read-model direction](#c2-status-read-model-direction) |
 | `lifecycle/launch` | [C3: launch dependency direction](#c3-launch-dependency-direction) |
+| `station` | [C4: station to coordinator ratchet](#c4-station-to-coordinator-ratchet) |
 | `state` | [State-write authority](#state-write-authority) |
 | Runtime `state.json` reads | [Raw-read surface](#raw-read-surface) |
 | Split source surfaces | [Composite source guards](#composite-source-guards) |
@@ -63,6 +64,19 @@ worktree-specific so compiled contracts cannot retain another worktree's
 - **Negative example:** `approval.rs` imports `spec_state`, or `launch.rs`
   wildcard-re-exports any of these modules.
 - **Probe:** `scripts/gate.sh` item `reverse-edge-c3-launch`.
+
+## C4: station to coordinator ratchet
+
+- **Why:** the station is the delivery core; each direct reach into the
+  legacy coordinator couples sends to a retiring daemon and its process probes.
+- **Boundary:** non-comment `crate::coordinator` references under `station/`
+  may not exceed the ratchet floor (currently 1: the legacy-coordinator
+  retirement call in `station/send.rs`). The floor only moves down.
+- **Positive example:** the station retires legacy coordinators through the
+  single existing call, once per admitted workspace.
+- **Negative example:** a new `crate::coordinator::` call or import anywhere
+  under `station/`.
+- **Probe:** `scripts/gate.sh` item `reverse-edge-c4-station`.
 
 ## State-write authority
 

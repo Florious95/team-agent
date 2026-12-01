@@ -99,6 +99,16 @@ cargo_test() {
     cargo test -p team-agent "$@"
 }
 
+check_c4_station_coordinator() {
+  local floor=1 n
+  n=$(grep -rnE 'crate::coordinator|super::super::coordinator' crates/team-agent/src/station |
+    grep -vcE '^[^:]+:[0-9]+:[[:space:]]*//')
+  if (( n > floor )); then
+    printf 'station -> coordinator references grew: %s > ratchet floor %s\n' "$n" "$floor"
+    return 1
+  fi
+}
+
 check_state_ratchet() {
   cargo_test --test s1a_governance_hardening \
     hard1_ratchet_pins_current_snapshot_and_monotone_baseline -- --exact &&
@@ -174,6 +184,7 @@ check_r6_static_guard() {
 run_gate reverse-edge-c1-send check_c1_send
 run_gate reverse-edge-c2-status check_c2_status
 run_gate reverse-edge-c3-launch check_c3_launch
+run_gate reverse-edge-c4-station check_c4_station_coordinator
 run_gate state-write-ratchet check_state_ratchet
 run_gate raw-read-scanner check_raw_read_surface
 run_gate composite-source-guards check_source_guards
