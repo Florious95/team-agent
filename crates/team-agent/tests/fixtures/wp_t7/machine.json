@@ -1,0 +1,168 @@
+[
+  {
+    "argv": [
+      "wait"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: wait requires --task <id>\nUse team-agent wait --help.\n"
+  },
+  {
+    "argv": [
+      "wait",
+      "--json"
+    ],
+    "code": 2,
+    "stdout": "{\"ok\": false, \"error\": \"usage error: wait requires --task <id>\", \"action\": \"Use team-agent wait --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "wait",
+      "--help"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "Use team-agent --help to list available commands.\n"
+  },
+  {
+    "argv": [
+      "attach-app-server-leader"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: missing --socket\nUse team-agent attach-app-server-leader --help.\n"
+  },
+  {
+    "argv": [
+      "attach-app-server-leader",
+      "--json"
+    ],
+    "code": 2,
+    "stdout": "{\"ok\": false, \"error\": \"usage error: missing --socket\", \"action\": \"Use team-agent attach-app-server-leader --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "attach-app-server-leader",
+      "--help"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "Use team-agent --help to list available commands.\n"
+  },
+  {
+    "argv": [
+      "route",
+      "set",
+      "pi",
+      "--json",
+      "--",
+      "",
+      "--help",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"argv\": [\n    \"\",\n    \"--help\",\n    \"--json\"\n  ],\n  \"config_path\": \"{ROOT}/home/.team-agent/argv-routing.json\",\n  \"configured\": true,\n  \"effective_enabled\": false,\n  \"enabled_source\": \"config\",\n  \"ok\": true,\n  \"operation\": \"set\",\n  \"override_status\": \"unset\",\n  \"persisted_enabled\": false,\n  \"provider\": \"pi\"\n}\n",
+    "stderr": "",
+    "changes": {
+      "home/.team-agent": "dir",
+      "home/.team-agent/argv-routing.json": {
+        "file": "{\n  \"schema_version\": 1,\n  \"enabled\": false,\n  \"providers\": {\n    \"pi\": [\n      \"\",\n      \"--help\",\n      \"--json\"\n    ]\n  }\n}\n"
+      },
+      "home/.team-agent/argv-routing.lock": {
+        "file": ""
+      }
+    }
+  },
+  {
+    "argv": [
+      "route",
+      "add",
+      "pi",
+      "--json",
+      "--",
+      "--",
+      "two words"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"argv\": [\n    \"\",\n    \"--help\",\n    \"--json\",\n    \"--\",\n    \"two words\"\n  ],\n  \"config_path\": \"{ROOT}/home/.team-agent/argv-routing.json\",\n  \"configured\": true,\n  \"effective_enabled\": false,\n  \"enabled_source\": \"config\",\n  \"ok\": true,\n  \"operation\": \"add\",\n  \"override_status\": \"unset\",\n  \"persisted_enabled\": false,\n  \"provider\": \"pi\"\n}\n",
+    "stderr": "",
+    "changes": {
+      "home/.team-agent/argv-routing.json": {
+        "file": "{\n  \"schema_version\": 1,\n  \"enabled\": false,\n  \"providers\": {\n    \"pi\": [\n      \"\",\n      \"--help\",\n      \"--json\",\n      \"--\",\n      \"two words\"\n    ]\n  }\n}\n"
+      }
+    }
+  },
+  {
+    "argv": [
+      "route",
+      "show",
+      "pi",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"argv\": [\n    \"\",\n    \"--help\",\n    \"--json\",\n    \"--\",\n    \"two words\"\n  ],\n  \"config_path\": \"{ROOT}/home/.team-agent/argv-routing.json\",\n  \"configured\": true,\n  \"effective_enabled\": false,\n  \"enabled_source\": \"config\",\n  \"ok\": true,\n  \"operation\": \"show\",\n  \"override_status\": \"unset\",\n  \"persisted_enabled\": false,\n  \"provider\": \"pi\"\n}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "leader-prompt",
+      "set",
+      "--json",
+      "--",
+      "--help"
+    ],
+    "code": 0,
+    "stdout": "{\"operation\":\"set\",\"configured\":true,\"config_path\":\"{ROOT}/home/.team-agent/leader-prompt.txt\"}\n",
+    "stderr": "",
+    "changes": {
+      "home/.team-agent": "dir",
+      "home/.team-agent/leader-prompt.lock": {
+        "file": ""
+      },
+      "home/.team-agent/leader-prompt.txt": {
+        "file": "--help"
+      }
+    }
+  },
+  {
+    "argv": [
+      "leader-prompt",
+      "append",
+      "--json",
+      "--",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\"operation\":\"append\",\"configured\":true,\"config_path\":\"{ROOT}/home/.team-agent/leader-prompt.txt\"}\n",
+    "stderr": "",
+    "changes": {
+      "home/.team-agent/leader-prompt.txt": {
+        "file": "--help\n\n--json"
+      }
+    }
+  },
+  {
+    "argv": [
+      "leader-prompt",
+      "show",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\"configured\":true,\"config_path\":\"{ROOT}/home/.team-agent/leader-prompt.txt\",\"prompt\":\"--help\\n\\n--json\"}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "leader-prompt",
+      "append",
+      "--",
+      "",
+      "extra"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "leader_prompt_invalid_input: Invalid or incomplete leader-prompt arguments; use one input for set/append; provider=None; carrier=None; config=None; io_path=None; io_kind=None; exit_code=None; action: Inspect the reported path; use team-agent leader-prompt --help to set, append or clear the text\n"
+  }
+]

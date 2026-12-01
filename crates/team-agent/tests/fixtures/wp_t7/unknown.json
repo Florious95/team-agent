@@ -1,0 +1,58 @@
+[
+  {
+    "argv": [
+      "statu"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Usage: team-agent <command>; list commands with team-agent --help\nError: Unknown command: 'statu'. Use team-agent --help to list available commands.\nDid you mean `status`? See team-agent status --help for examples.\n"
+  },
+  {
+    "argv": [
+      "start-agen"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Usage: team-agent <command>; list commands with team-agent --help\nError: Unknown command: 'start-agen'. Use team-agent --help to list available commands.\nDid you mean `start`? See team-agent start --help for examples.\n"
+  },
+  {
+    "argv": [
+      "sta"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Usage: team-agent <command>; list commands with team-agent --help\nError: Unknown command: 'sta'. Use team-agent --help to list available commands.\nDid you mean `start`? See team-agent start --help for examples.\n"
+  },
+  {
+    "argv": [
+      "zzzzzzzz"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Usage: team-agent <command>; list commands with team-agent --help\nError: Unknown command: 'zzzzzzzz'. Use team-agent --help to list available commands.\n"
+  },
+  {
+    "argv": [
+      ""
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Usage: team-agent <command>; list commands with team-agent --help\nError: Unknown command: ''. Use team-agent --help to list available commands.\n"
+  },
+  {
+    "argv": [
+      "wiat"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Usage: team-agent <command>; list commands with team-agent --help\nError: Unknown command: 'wiat'. Use team-agent --help to list available commands.\n"
+  },
+  {
+    "argv": [
+      "migrat"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "Usage: team-agent <command>; list commands with team-agent --help\nError: Unknown command: 'migrat'. Use team-agent --help to list available commands.\nDid you mean `migrate`? See team-agent migrate --help for examples.\n"
+  }
+]

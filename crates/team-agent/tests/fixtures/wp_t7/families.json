@@ -1,0 +1,174 @@
+[
+  {
+    "argv": [
+      "start",
+      "--from",
+      "./source",
+      "--dry-run"
+    ],
+    "code": 0,
+    "stdout": "ok: True\naction: start\nsurface: canonical\nscope: {\"workspace\": \"{ROOT}/ws/source\", \"team\": null}\nsession_policy: preserve\ndry_run: True\nsummary: creates team current led by this leader\nsteps: [{\"action\": \"quick_start\", \"agent\": null}]\nskipped: []\ndeferred: [\"original lock-held owner/cohort admission\", \"native/session admission not performed by the readonly planner\"]\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "team",
+      "start",
+      "--from",
+      "./source",
+      "--dry-run"
+    ],
+    "code": 0,
+    "stdout": "ok: True\naction: start\nsurface: canonical\nscope: {\"workspace\": \"{ROOT}/ws/source\", \"team\": null}\nsession_policy: preserve\ndry_run: True\nsummary: creates team current led by this leader\nsteps: [{\"action\": \"quick_start\", \"agent\": null}]\nskipped: []\ndeferred: [\"original lock-held owner/cohort admission\", \"native/session admission not performed by the readonly planner\"]\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "kiro",
+      "--json"
+    ],
+    "code": 1,
+    "stdout": "{\n  \"action\": \"Use provider: kiro in a worker role, then run `team-agent start --from .`. Worker support does not grant leader capability.\",\n  \"capability\": \"leader_launch\",\n  \"error\": \"Kiro leader launching is not admitted by this candidate; no native process was started.\",\n  \"ok\": false,\n  \"provider\": \"kiro\",\n  \"reason\": \"kiro_leader_not_admitted\",\n  \"schema_version\": \"leader_launch.v1\"\n}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "agent",
+      "add",
+      "worker",
+      "--provider",
+      "pi",
+      "--dry-run"
+    ],
+    "code": 0,
+    "stdout": "ok: True\naction: start\nsurface: canonical\nscope: {\"workspace\": \"{ROOT}/ws\", \"team\": \"current\"}\nsession_policy: preserve\ndry_run: True\nsummary: creates team current led by this leader\nsteps: [{\"action\": \"start\", \"agent\": \"worker\", \"op\": \"created\", \"declaration\": {\"provider\": \"pi\", \"model\": null, \"effort\": null, \"bypass\": false}, \"defaulted\": [\"bypass\", \"model\", \"effort\"]}]\nskipped: []\ndeferred: [\"original lock-held owner/cohort admission\", \"native/session admission not performed by the readonly planner\"]\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "agent",
+      "restart"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "Provide an agent name.\n\nPurpose:\nSelect an agent lifecycle operation explicitly without guessing a team directory.\nUsage: team-agent agent <start|stop|restart|remove|reset|clone|fork> AGENT [OPTIONS]\n\nOptions:\n--workspace PATH and --team KEY select the team.\nstart creates, adopts or resumes a seat with explicit defaults and session policy; matching live seats are unchanged.\nrestart defaults to --session auto; --session preserve keeps the original refusal policy.\nSingle-agent restart checks roles and capabilities before stop, then uses original stop/start.\n--dry-run on start/restart is read-only; role patches are not accepted by restart.\nremove/reset/clone/fork retain their capability and confirmation flags.\nreset requires --discard-session; fork requires --as NEW_ID; --in-place is not supported.\n\nExamples:\n  team-agent agent start reviewer --dry-run --json\n  team-agent agent restart reviewer --session preserve --dry-run --json\n\nNext Action:\nInspect team-agent status before using agent start after a partial result; an unknown replacement must not be retried blindly.\n"
+  },
+  {
+    "argv": [
+      "leaders",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\"schema\":\"team-agent.leaders.v2\",\"ok\":true,\"registry_dir\":\"{ROOT}/home/.team-agent/leaders\",\"ambiguous_names\":[],\"leaders\":[\n\n]}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "leaders",
+      "--not-an-option"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: unknown option for leaders: --not-an-option\nUse team-agent leaders --help.\n"
+  },
+  {
+    "argv": [
+      "route",
+      "status",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"config_path\": \"{ROOT}/home/.team-agent/argv-routing.json\",\n  \"effective_enabled\": false,\n  \"enabled_source\": \"default\",\n  \"ok\": true,\n  \"operation\": \"status\",\n  \"override_status\": \"unset\",\n  \"persisted_enabled\": false\n}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "route",
+      "show",
+      "no-such-provider",
+      "--json"
+    ],
+    "code": 2,
+    "stdout": "{\n  \"action\": \"Follow the Examples in team-agent route --help, such as team-agent route set pi -- --mode text\",\n  \"config_path\": null,\n  \"error\": \"Invalid or incomplete arguments; set/add require a provider name, -- and at least one provider argument\",\n  \"next_actions\": [\n    \"team-agent route --help\"\n  ],\n  \"ok\": false,\n  \"reason\": \"argv_route_usage\"\n}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "claim-leader",
+      "--help"
+    ],
+    "code": 0,
+    "stdout": "Purpose:\nRegister the current terminal as leader only when diagnosis recommends it.\nUsage: team-agent claim-leader [--workspace WORKSPACE] [--team TEAM] [--confirm] [--json] [--detail]\n\nOptions:\nAcquire or refresh this terminal's leader binding and discovery entry.\n--confirm authorizes replacing a live leader on another terminal; this command never opens a provider.\nUse --json for structured output. --workspace selects the project; supported commands use --team to select the team.\nExamples:\nteam-agent claim-leader --workspace . --json\nteam-agent claim-leader --workspace . --team help-demo --confirm --json\n\nNext Action:\nVerify doctor findings and terminal ownership first. A refusal without confirmation is not successful registration.\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "claim-leader",
+      "--not-an-option",
+      "--json"
+    ],
+    "code": 2,
+    "stdout": "{\"ok\": false, \"error\": \"usage error: unknown option for claim-leader: --not-an-option\", \"action\": \"Use team-agent claim-leader --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "pi",
+      "--help"
+    ],
+    "code": 0,
+    "stdout": "Purpose:\nOpen a leader session with Pi.\nUsage: team-agent pi [--attach-existing] [--confirm] [--attach-session SESSION] [--external-leader] [--allow-nested-attach] [--json] [-- TOOL_ARGS...]\n\nOptions:\nInstall the provider and complete native sign-in first. The current directory is the workspace.\nLaunch automatically incepts a leader when none is live; an existing live leader is preserved.\n--attach-existing is a claim-leader alias (no provider launch); --confirm authorizes preemption. --attach-session selects a verified session.\n--external-leader selects an external leader; --allow-nested-attach requires explicit authorization for nested terminals.\nArguments after -- pass through unchanged. Bare --help/-h displays this help without starting the provider.\nUse --json for structured output. --workspace/--team are not launcher options here; they pass to the native provider.\nExamples:\nteam-agent pi\nteam-agent pi -- --model openai-codex/gpt-6-luna\npi --help\n\nNext Action:\nPrepare complete TEAM.md/roles with explicit user choices, then run team-agent start in the opened Leader's tool context, never an ordinary worker conversation.\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "pi",
+      "--attach-existing",
+      "--",
+      "extra"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: --attach-existing is an alias for claim-leader; provider/session arguments are not accepted\nUse team-agent pi --help.\n"
+  },
+  {
+    "argv": [
+      "status",
+      "--bogus"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: unknown option for status: --bogus\nUse team-agent status --help.\n\n[Advisory: do not poll]\nDo not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live\nmessages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific\ninspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,\nthen stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\n"
+  },
+  {
+    "argv": [
+      "team",
+      "status",
+      "--bogus"
+    ],
+    "code": 1,
+    "stdout": "",
+    "stderr": "error: usage error: unknown option for status: --bogus\n\n[Advisory: do not poll]\nDo not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live\nmessages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific\ninspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,\nthen stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\n"
+  },
+  {
+    "argv": [
+      "status",
+      "--bogus",
+      "--json"
+    ],
+    "code": 2,
+    "stdout": "{\"ok\": false, \"error\": \"usage error: unknown option for status: --bogus\", \"action\": \"Use team-agent status --help to correct the command arguments.\", \"log\": \"\", \"polling_advisory\": \"Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\"}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "team",
+      "status",
+      "--bogus",
+      "--json"
+    ],
+    "code": 1,
+    "stdout": "{\"ok\": false, \"error\": \"usage error: unknown option for status: --bogus\", \"action\": \"Run team-agent doctor --workspace . for the selected team, or inspect the error log shown here.\", \"log\": \"\", \"polling_advisory\": \"Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\"}\n",
+    "stderr": ""
+  }
+]

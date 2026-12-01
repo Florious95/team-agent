@@ -1,0 +1,183 @@
+[
+  {
+    "argv": [
+      "restart"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: restart: workspace has multiple alive teams (alpha, beta); pass `--team <key>` to choose one (refusing to default to any single team — Stage 4 identity-boundary contract)\nUse team-agent restart --help.\n"
+  },
+  {
+    "argv": [
+      "restart",
+      "--allow-fresh"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: restart: workspace has multiple alive teams (alpha, beta); pass `--team <key>` to choose one (refusing to default to any single team — Stage 4 identity-boundary contract)\nUse team-agent restart --help.\n"
+  },
+  {
+    "argv": [
+      "restart",
+      "./restart"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: restart: workspace has multiple alive teams (inner-a, inner-b); pass `--team <key>` to choose one (refusing to default to any single team — Stage 4 identity-boundary contract)\nUse team-agent restart --help.\n"
+  },
+  {
+    "argv": [
+      "restart",
+      "./restart",
+      "--allow-fresh"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: restart: workspace has multiple alive teams (inner-a, inner-b); pass `--team <key>` to choose one (refusing to default to any single team — Stage 4 identity-boundary contract)\nUse team-agent restart --help.\n"
+  },
+  {
+    "argv": [
+      "restart",
+      "restart"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: ambiguous restart target: use agent restart ID or --workspace PATH\nUse team-agent restart --help.\n"
+  },
+  {
+    "argv": [
+      "restart",
+      "--dry-run"
+    ],
+    "code": 1,
+    "stdout": "error: multiple teams found in this workspace; pass --team <team> to choose. Candidates: alpha session=- agents=-; beta session=- agents=-\nrestart workspace: unknown\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "restart",
+      "./restart",
+      "--dry-run"
+    ],
+    "code": 1,
+    "stdout": "error: multiple teams found in this workspace; pass --team <team> to choose. Candidates: inner-a session=- agents=-; inner-b session=- agents=-\nrestart workspace: unknown\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "restart",
+      "./restart",
+      "--session",
+      "auto",
+      "--dry-run"
+    ],
+    "code": 1,
+    "stdout": "error: multiple teams found in this workspace; pass --team <team> to choose. Candidates: inner-a session=- agents=-; inner-b session=- agents=-\nrestart workspace: unknown\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "restart",
+      "./restart",
+      "--session",
+      "auto",
+      "--team",
+      "inner-a",
+      "--dry-run"
+    ],
+    "code": 1,
+    "stdout": "ok: False\naction: restart\nsurface: canonical\nscope: {\"workspace\": \"{ROOT}/ws/restart\", \"team\": \"inner-a\"}\nsession_policy: auto\ndry_run: True\nstatus: no_eligible_agents\nphase: planning\nerror: stopped roster requires explicit team start\nsteps: []\nskipped: []\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "restart",
+      "--session",
+      "fresh",
+      "--allow-fresh",
+      "--dry-run"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: invalid value for --session\nUse team-agent restart --help.\n"
+  },
+  {
+    "argv": [
+      "restart",
+      "--session",
+      "preserve",
+      "--allow-fresh",
+      "--dry-run"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: --allow-fresh conflicts with explicit preserve/fresh session policy\nUse team-agent restart --help.\n"
+  },
+  {
+    "argv": [
+      "agent",
+      "restart",
+      "restart",
+      "--dry-run"
+    ],
+    "code": 1,
+    "stdout": "error: multiple teams found in this workspace; pass --team <team> to choose. Candidates: alpha session=- agents=-; beta session=- agents=-\nagent workspace: unknown\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "team",
+      "restart",
+      "--dry-run"
+    ],
+    "code": 1,
+    "stdout": "error: multiple teams found in this workspace; pass --team <team> to choose. Candidates: alpha session=- agents=-; beta session=- agents=-\nteam workspace: unknown\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "team",
+      "restart",
+      "--team",
+      "alpha",
+      "--dry-run"
+    ],
+    "code": 1,
+    "stdout": "ok: False\naction: restart\nsurface: canonical\nscope: {\"workspace\": \"{ROOT}/ws\", \"team\": \"alpha\"}\nsession_policy: auto\ndry_run: True\nstatus: no_eligible_agents\nphase: planning\nerror: stopped roster requires explicit team start\nsteps: []\nskipped: []\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "team",
+      "stop",
+      "--dry-run"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: unknown option for intent-stop: --dry-run\nUse team-agent team --help.\n"
+  },
+  {
+    "argv": [
+      "add-agent",
+      "worker",
+      "--provider",
+      "pi",
+      "--dry-run"
+    ],
+    "code": 0,
+    "stdout": "ok: True\naction: start\nsurface: canonical\nscope: {\"workspace\": \"{ROOT}/ws\", \"team\": \"current\"}\nsession_policy: preserve\ndry_run: True\nsummary: creates team current led by this leader\nsteps: [{\"action\": \"start\", \"agent\": \"worker\", \"op\": \"created\", \"declaration\": {\"provider\": \"pi\", \"model\": null, \"effort\": null, \"bypass\": false}, \"defaulted\": [\"bypass\", \"model\", \"effort\"]}]\nskipped: []\ndeferred: [\"original lock-held owner/cohort admission\", \"native/session admission not performed by the readonly planner\"]\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "start-agent",
+      "worker",
+      "--provider",
+      "pi",
+      "--dry-run"
+    ],
+    "code": 0,
+    "stdout": "ok: True\naction: start\nsurface: canonical\nscope: {\"workspace\": \"{ROOT}/ws\", \"team\": \"current\"}\nsession_policy: preserve\ndry_run: True\nsummary: creates team current led by this leader\nsteps: [{\"action\": \"start\", \"agent\": \"worker\", \"op\": \"created\", \"declaration\": {\"provider\": \"pi\", \"model\": null, \"effort\": null, \"bypass\": false}, \"defaulted\": [\"bypass\", \"model\", \"effort\"]}]\nskipped: []\ndeferred: [\"original lock-held owner/cohort admission\", \"native/session admission not performed by the readonly planner\"]\n",
+    "stderr": ""
+  }
+]
