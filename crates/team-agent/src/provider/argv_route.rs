@@ -1,15 +1,15 @@
 //! Global, opt-in native CLI argv routing. No workspace state or child processes.
 
 use super::{wire, Provider};
+use crate::platform::lock_wait::{self, LockGuard};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 pub const ENV_NAME: &str = "TEAM_AGENT_CLI_ARGV_ROUTING";
 
@@ -272,13 +272,6 @@ pub enum Mutation {
     Clear(Provider),
 }
 
-struct Lock(File);
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = crate::platform::file_lock::unlock(&self.0);
-    }
-}
-
 fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
@@ -290,7 +283,7 @@ fn private_options() -> OpenOptions {
     options
 }
 
-fn acquire_lock(path: &Path) -> Result<Lock, RouteError> {
+fn acquire_lock(path: &Path) -> Result<LockGuard, RouteError> {
     let parent = path.parent().ok_or_else(|| RouteError::invalid(path))?;
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -308,23 +301,15 @@ fn acquire_lock(path: &Path) -> Result<Lock, RouteError> {
         .truncate(false)
         .open(parent.join("argv-routing.lock"))
         .map_err(|error| RouteError::io(path, error))?;
-    let started = Instant::now();
-    loop {
-        match crate::platform::file_lock::try_lock_once_nonblocking(&file) {
-            Ok(true) => return Ok(Lock(file)),
-            Ok(false) if started.elapsed() < Duration::from_secs(5) => {
-                std::thread::sleep(Duration::from_millis(25))
-            }
-            Ok(false) => {
-                return Err(RouteError::new(
-                    "argv_route_lock_timeout",
-                    "argv-routing write lock timed out",
-                    Some(path),
-                ))
-            }
-            Err(error) => return Err(RouteError::io(path, error)),
-        }
-    }
+    lock_wait::acquire(file)
+        .map_err(|error| RouteError::io(path, error))?
+        .ok_or_else(|| {
+            RouteError::new(
+                "argv_route_lock_timeout",
+                "argv-routing write lock timed out",
+                Some(path),
+            )
+        })
 }
 
 fn write_config(path: &Path, config: &Config) -> Result<(), RouteError> {

@@ -1,13 +1,15 @@
 //! Host-global supplemental text, read only by new Leader launch plans.
 //! Native argv adaptation is pure; no Worker path reads this configuration.
 
+use crate::platform::lock_wait::{self, LockGuard};
 use crate::provider::{wire::provider_wire, Provider};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 pub(crate) const OPERATING_PREAMBLE: &str = "Operate teams only through `team-agent` (start with `team-agent --help`) and your team tools; receipts and Next Action lines are authoritative. Do not read other workspaces, binaries, runtime state files or worker terminals.";
@@ -206,13 +208,7 @@ pub(crate) enum Mutation {
     Append(String),
     Clear,
 }
-struct Lock(File);
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = crate::platform::file_lock::unlock(&self.0);
-    }
-}
-fn acquire_lock(path: &Path) -> Result<Lock, PromptError> {
+fn acquire_lock(path: &Path) -> Result<LockGuard, PromptError> {
     let parent = path.parent().ok_or_else(|| {
         PromptError::new(
             "leader_prompt_write_failed",
@@ -259,28 +255,17 @@ fn acquire_lock(path: &Path) -> Result<Lock, PromptError> {
         )
         .at_config(path));
     }
-    let started = Instant::now();
-    loop {
-        match crate::platform::file_lock::try_lock_once_nonblocking(&file) {
-            Ok(true) => return Ok(Lock(file)),
-            Ok(false) if started.elapsed() < Duration::from_secs(5) => {
-                std::thread::sleep(Duration::from_millis(25))
-            }
-            Ok(false) => {
-                return Err(PromptError::new(
-                    "leader_prompt_lock_timeout",
-                    "Leader prompt write lock timed out",
-                    Some(path),
-                ))
-            }
-            Err(error) => {
-                return Err(
-                    PromptError::io("leader_prompt_write_failed", &lock_path, error)
-                        .at_config(path),
-                )
-            }
-        }
-    }
+    lock_wait::acquire(file)
+        .map_err(|error| {
+            PromptError::io("leader_prompt_write_failed", &lock_path, error).at_config(path)
+        })?
+        .ok_or_else(|| {
+            PromptError::new(
+                "leader_prompt_lock_timeout",
+                "Leader prompt write lock timed out",
+                Some(path),
+            )
+        })
 }
 fn write_atomic(path: &Path, text: &str) -> Result<(), PromptError> {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
