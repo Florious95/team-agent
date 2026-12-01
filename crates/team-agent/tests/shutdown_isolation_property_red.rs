@@ -168,13 +168,17 @@ fn p3_nested_tmux_host_endpoint_is_never_a_shutdown_authority() {
 
 #[test]
 fn p4_destructive_actions_require_exact_positive_identity_and_no_pgid_broadcast() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cli/mod.rs"))
-        .expect("read shutdown implementation for the public no-broadcast contract");
-    assert!(
-        !source.contains("reap_process_groups(")
-            && !source.contains("terminate_group("),
-        "P4 shutdown must not use process-group broadcast termination"
-    );
+    // The shutdown process-table read side lives in platform/process_table.rs (Train-1 t6);
+    // the no-broadcast contract covers it together with the cli/mod.rs signal sites.
+    for rel in ["/src/cli/mod.rs", "/src/platform/process_table.rs"] {
+        let source = std::fs::read_to_string(format!("{}{rel}", env!("CARGO_MANIFEST_DIR")))
+            .expect("read shutdown implementation for the public no-broadcast contract");
+        assert!(
+            !source.contains("reap_process_groups(")
+                && !source.contains("terminate_group("),
+            "P4 shutdown must not use process-group broadcast termination ({rel})"
+        );
+    }
 
     let case = Case::new("p4-exact-target");
     save_state(
