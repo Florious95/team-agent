@@ -414,7 +414,7 @@ pub(crate) fn save_runtime_state_with_receiver_authority_and_expected(
         &[],
         Some(receiver_team_key),
         None,
-        Some((expected_owner, expected_receiver)),
+        Some((expected_owner, expected_receiver, false)),
         None,
         None,
         false,
@@ -487,7 +487,7 @@ fn persist_runtime_state_with_merge_options_and_expected(
     topology_update_agent_ids: &[&str],
     receiver_update_team_key: Option<&str>,
     exact_owner_seed_to_clear: Option<&Value>,
-    expected_owner_receiver: Option<(&Value, &Value)>,
+    expected_owner_receiver: Option<(&Value, &Value, bool)>,
     exact_owner_receiver_to_clear: Option<(&str, &Value, &Value)>,
     exact_owner_receiver_to_restore: Option<(&str, &Value, &Value, &Value, &Value)>,
     preserve_latest_fork_targets: bool,
@@ -549,8 +549,8 @@ fn persist_runtime_state_with_merge_options_and_expected(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let latest = read_latest_state_under_lock(workspace, &path);
-    if let Some((expected_owner, expected_receiver)) = expected_owner_receiver {
+    let mut latest = read_latest_state_under_lock(workspace, &path);
+    if let Some((expected_owner, expected_receiver, _)) = expected_owner_receiver {
         // Claim inception also compares an absent ownership slot. Legacy root
         // records participate only when their team identity matches the target.
         let entry = latest
@@ -583,22 +583,46 @@ fn persist_runtime_state_with_merge_options_and_expected(
             ));
         }
     }
-    if let Some(latest) = latest.as_ref() {
-        // A scoped lifecycle/lease writer cannot replace an independently
-        // advancing canonical sibling with a pre-lock snapshot. Leave legacy
-        // aliases to the existing compatibility merge.
+    let mut claim_rows = None;
+    if let Some(latest) = latest.as_mut() {
         if let Some(team) = topology_update_team_key.or(receiver_update_team_key) {
+            let scoped_claim = matches!(expected_owner_receiver, Some((_, _, true)));
+            if scoped_claim && latest["teams"].get(team).is_some() && latest["station_projection"] != true {
+                migrate_team_key_to_match_active_team(latest);
+            }
             let root_key = team_state_key(&migrated);
-            if root_key != team && latest["teams"][&root_key]["team_key"] == root_key
-                && migrated["teams"][team]["team_key"] == team
-            {
-                // This writer submitted a sibling's old root mirror along
-                // with its own team. Rebase only its team on the lock-held
-                // document; neither the sibling roster nor primary may revert.
+            let canonical_rebase = root_key != team && latest["teams"][&root_key]["team_key"] == root_key
+                && migrated["teams"][team]["team_key"] == team;
+            if canonical_rebase {
+                // Preserve the existing primary and same-session projection rules.
                 migrated = super::projection::merge_committed_team(latest, &migrated["teams"][team], team);
                 crate::state::ownership::strip_top_level_ownership_if_canonical_present(&mut migrated);
             }
-            if let (Some(rows), Some(on_disk)) = (migrated.get_mut("teams").and_then(Value::as_object_mut),
+            if scoped_claim {
+                // The CAS uses migrated identities, but the claim owns only its target.
+                // Keep the literal sibling rows for publication after the shared merge.
+                let mut raw: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+                let mut rows = raw.get_mut("teams").and_then(Value::as_object_mut)
+                    .map(std::mem::take).unwrap_or_default();
+                let primary = latest.get("session_name").and_then(Value::as_str)
+                    .filter(|name| !name.is_empty()).map(|_| team_state_key(latest));
+                let keep_root = primary.as_deref().map_or(!rows.is_empty(), |key| key != team)
+                    && latest["active_team_key"] != team
+                    && migrated["teams"][team]["topology_convergence"]["status"] != "converged";
+                if let Some(key) = primary.filter(|key| key != team) {
+                    // A legacy primary may live only at the root. Materialize its row
+                    // from the lock-held root, never the claim's pre-lock mirror.
+                    rows.entry(key).or_insert_with(|| super::projection::compact_team_state(latest));
+                }
+                let target = migrated["teams"][team].take();
+                if !canonical_rebase && keep_root {
+                    migrated = latest.clone();
+                }
+                // A stale sibling roster must not trigger a conflict in the shared merge.
+                migrated["teams"] = Value::Object(rows.clone());
+                migrated["teams"][team] = target;
+                claim_rows = Some((team, rows));
+            } else if let (Some(rows), Some(on_disk)) = (migrated.get_mut("teams").and_then(Value::as_object_mut),
                 latest["teams"].as_object()) {
                 for (key, entry) in on_disk {
                     if key != team && entry["team_key"].as_str() == Some(key.as_str()) {
@@ -649,6 +673,10 @@ fn persist_runtime_state_with_merge_options_and_expected(
         )?;
     }
     super::abnormal_watch::compact_after_merge(&mut migrated, latest.as_ref(), deleted_agent_ids);
+    if let Some((team, mut rows)) = claim_rows {
+        rows.insert(team.to_string(), migrated["teams"][team].take());
+        migrated["teams"] = Value::Object(rows);
+    }
     // Stage 3 save-output strip second pass (defence-in-depth): after the
     // `preserve_latest_roster_entries` lock-held merge, a future addition
     // to the preserve path could re-introduce root owner fields from the
@@ -656,6 +684,19 @@ fn persist_runtime_state_with_merge_options_and_expected(
     // canonical-only when a canonical teams.<key>.team_owner is present.
     crate::state::ownership::strip_top_level_ownership_if_canonical_present(&mut migrated);
     write_state_under_lock(workspace, &path, &migrated)
+}
+
+pub(super) fn commit_scoped_claim(
+    workspace: &Path,
+    state: &Value,
+    team: &str,
+    expected_owner: &Value,
+    expected_receiver: &Value,
+) -> Result<(), StateError> {
+    persist_runtime_state_with_merge_options_and_expected(
+        workspace, state, &[], None, &[], None, &[], Some(team), None,
+        Some((expected_owner, expected_receiver, true)), None, None, false,
+    )
 }
 
 /// Apply a bounded writer to disk under state-save, without a cache shortcut.
@@ -1992,6 +2033,25 @@ pub(crate) fn with_runtime_state_lock_without_migrations<T>(
     Ok(callback(state))
 }
 
+/// Select the same migrated view as a normal load without committing its sibling migrations.
+pub(crate) fn select_claim_state(workspace: &Path, team: &str) -> Result<Value, StateError> {
+    let exists = runtime_state_path(workspace).exists();
+    let mut state = load_runtime_state_without_migrations(workspace)?;
+    if exists && state.get("station_projection").and_then(Value::as_bool) != Some(true) {
+        migrate_state_identity(&mut state, &SystemEnv, workspace)?;
+        migrate_active_team_key(&mut state);
+        migrate_team_key_to_match_active_team(&mut state);
+    }
+    super::projection::resolve_runtime_team_scope_loaded(state, Some(team)).map(|scope| scope.state)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+
+    // Test-only raw writer; retire with its two callers in Train 2.
 pub(crate) fn save_runtime_state_without_migrations(
     workspace: &Path,
     state: &Value,
@@ -2008,12 +2068,6 @@ pub(crate) fn save_runtime_state_without_migrations(
     cache_set(&path, state);
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
-    use super::*;
-    use std::sync::atomic::AtomicU32;
 
     #[test]
     fn endpoint_convergence_invalidation_requires_fresh_endpoint_and_dead_same_cohort() {

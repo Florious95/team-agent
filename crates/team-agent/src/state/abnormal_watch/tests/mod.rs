@@ -124,7 +124,7 @@ fn unchanged_normal_save_compacts_large_old_snapshots_and_cannot_resurrect_them(
     let original = serde_json::to_vec(&state).unwrap().len();
     // Warm the old cache without invoking the load-time migrations, which
     // could otherwise compact before the no-change save under test.
-    crate::state::persist::save_runtime_state_without_migrations(&ws, &state).unwrap();
+    crate::state::persist::tests::save_runtime_state_without_migrations(&ws, &state).unwrap();
     let stale = state;
     assert_eq!(
         serde_json::from_slice::<Value>(&std::fs::read(runtime_state_path(&ws)).unwrap())

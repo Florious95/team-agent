@@ -556,7 +556,7 @@ pub fn resolve_runtime_team_scope_readonly(
     resolve_runtime_team_scope_loaded(load_runtime_state_without_migrations(workspace)?, team)
 }
 
-fn resolve_runtime_team_scope_loaded(
+pub(super) fn resolve_runtime_team_scope_loaded(
     state: Value,
     team: Option<&str>,
 ) -> Result<TeamScopeResolution, StateError> {

@@ -395,7 +395,7 @@ pub fn claim_leader(
             .and_then(|teams| teams.get(team))
             .is_some()
         {
-            crate::state::projection::select_runtime_state(workspace, Some(team))?
+            crate::state::persist::select_claim_state(workspace, team)?
         } else {
             crate::state::projection::project_top_level_view(&raw_state, team)
         }
@@ -2448,7 +2448,7 @@ fn save_claim_team_scoped_state(
     // load/merge/compact block above stays in place — repository is a
     // writer facade, not a projection assembler.
     let intent = match expected {
-        Some((expected_owner, expected_receiver)) => crate::state::repository::StateWriteIntent::ClaimLeaderFreshCaller {
+        Some((expected_owner, expected_receiver)) => crate::state::repository::StateWriteIntent::ScopedClaimLeaderFreshCaller {
             team_key: target_key, expected_owner, expected_receiver,
         },
         None => crate::state::repository::StateWriteIntent::ClaimLeader { team_key: target_key },

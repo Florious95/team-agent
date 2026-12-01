@@ -57,7 +57,6 @@ use super::persist::{
         as helper_write_root_with_exact_owner_receiver_restore,
     save_runtime_state_with_team_tombstone_lifecycle_topology_authority as helper_write_root_with_team_tombstone_lifecycle_topology_authority,
     save_runtime_state_with_team_tombstoned_agents as helper_write_root_with_team_tombstoned_agents,
-    save_runtime_state_without_migrations as helper_write_root_without_migrations,
 };
 use super::projection::{
     resolve_team_scoped_state as helper_resolve_team_scoped,
@@ -351,7 +350,11 @@ pub enum StateWriteIntent<'a> {
         previous_owner: &'a Value,
         previous_receiver: &'a Value,
     },
-    LeaderBindingRestoreNonTargetTeams,
+    ScopedClaimLeaderFreshCaller {
+        team_key: &'a str,
+        expected_owner: &'a Value,
+        expected_receiver: &'a Value,
+    },
     /// Strip extra keys written by a failed or degraded quick-start bind attempt.
     QuickStartBindingCleanup,
     LeaderStartBinding {
@@ -590,8 +593,8 @@ fn route_direct(
             previous_receiver,
         ),
         StateWriteIntent::QuickStartBindingCleanup => helper_write_root(workspace, state),
-        StateWriteIntent::LeaderBindingRestoreNonTargetTeams => {
-            helper_write_root_without_migrations(workspace, state)
+        StateWriteIntent::ScopedClaimLeaderFreshCaller { team_key, expected_owner, expected_receiver } => {
+            super::persist::commit_scoped_claim(workspace, state, team_key, expected_owner, expected_receiver)
         }
         // LeaderStartBinding -> managed/exec/external all root-save at
         // leader/start.rs:795/903/946.

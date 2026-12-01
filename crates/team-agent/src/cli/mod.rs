@@ -6346,7 +6346,6 @@ pub mod leader_port {
                 "claim-leader",
                 &mut value,
             );
-            restore_non_target_teams(workspace, &state, resolved_team.as_deref());
         }
         Ok(value)
     }
@@ -6535,38 +6534,6 @@ pub mod leader_port {
         .map(str::to_string)
     }
 
-    fn restore_non_target_teams(workspace: &Path, before: &Value, target: Option<&str>) {
-        let Some(target) = target.filter(|team| !team.is_empty()) else {
-            return;
-        };
-        let Some(before_teams) = before.get("teams").and_then(Value::as_object) else {
-            return;
-        };
-        let Ok(mut latest) =
-            crate::state::persist::load_runtime_state_without_migrations(workspace)
-        else {
-            return;
-        };
-        let Some(latest_teams) = latest.get_mut("teams").and_then(Value::as_object_mut) else {
-            return;
-        };
-        let mut changed = false;
-        for (team, before_entry) in before_teams {
-            if team == target {
-                continue;
-            }
-            if latest_teams.get(team) != Some(before_entry) {
-                latest_teams.insert(team.clone(), before_entry.clone());
-                changed = true;
-            }
-        }
-        if changed {
-            let _ = crate::state::repository::StateRepository::new(workspace).save(
-                crate::state::repository::StateWriteIntent::LeaderBindingRestoreNonTargetTeams,
-                &latest,
-            );
-        }
-    }
 
     fn insert_resolved_team(value: &mut Value, requested: Option<&str>, resolved: Option<&str>) {
         let (Some(requested), Some(resolved)) =
