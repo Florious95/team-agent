@@ -1,0 +1,19 @@
+#!/bin/sh
+# Named samples use the private case directory. Never pass unfiltered host rows to shutdown.
+if [ "$#" != 2 ] || [ "$1" != -axo ] || [ "$2" != 'pid=,ppid=,pgid=,sess=,command=' ]; then
+    exec "$REAL_PS" "$@"
+fi
+a=0
+if [ -f "$CASE/forward.2" ]; then a=$(grep -c 'transport.pre_kill_audit' "$CASE/.team/logs/events.jsonl"); fi
+# One byte per sample, no external counter process. One writer (the CLI samples serially).
+printf '%s' "$a" >> "$CASE/samples"
+IFS= read -r counts < "$CASE/samples"
+n=${#counts}
+if [ -f "$CASE/forward.$n" ]; then
+    read -r only < "$CASE/forward.$n"
+    "$REAL_PS" "$@" | awk -v only="$only" '$1 == only'
+elif [ -f "$CASE/fail" ]; then
+    /bin/cat "$CASE/table.$n"; exit 23
+elif [ -f "$CASE/table.$n" ]; then
+    exec /bin/cat "$CASE/table.$n"
+fi
