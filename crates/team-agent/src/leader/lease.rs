@@ -324,7 +324,9 @@ pub fn claim_leader(
                 .and_then(Value::as_str).and_then(crate::provider::wire::parse_provider)?;
             let leader_marker = target.info.leader_env.get("TEAM_AGENT_LEADER_SESSION_UUID")
                 .is_some_and(|uuid| !uuid.is_empty());
-            (same_binding || leader_marker).then(|| claim_target_with_provider(&target.info, provider))
+            let retained_owner = observed_endpoint.as_deref().is_some_and(|endpoint|
+                retained_owner_session(claim_state, endpoint, &target.info).is_some());
+            (same_binding || leader_marker || retained_owner).then(|| claim_target_with_provider(&target.info, provider))
         }).map(|mut claim_target| {
             claim_target.endpoint.clone_from(&observed_endpoint);
             claim_target
@@ -644,7 +646,20 @@ fn claim_lease_no_incident_with_target(
             "the caller's socket/pane is an active worker; run from the actual leader pane",
             None, bound_pane_id.clone().map(PaneId::new)));
     }
-    if bound_pane_id.as_deref() == Some(caller_pane.as_str()) && bound_endpoint_matches_caller {
+    // A clean stop releases the receiver, not ownership. Restore the selected
+    // team's lease (same UUID and epoch) only for the same live pane instance.
+    let restored = caller_target.as_deref().zip(caller_pane_info)
+        .and_then(|(target, observed)| {
+            let uuid = retained_owner_session(state, target.endpoint.as_deref()?, observed)?;
+            Some(make_receiver(target.provider, &non_empty_caller_pane,
+                &crate::model::ids::LeaderSessionUuid::new(uuid.to_owned()), pre_epoch,
+                Discovery::ClaimLeader, Some(observed.clone())))
+        });
+    let self_renewal = restored.is_some();
+    if let Some(receiver) = restored {
+        write_receiver_to_state(state, &receiver)?;
+    }
+    if bound_pane_id.as_deref() == Some(caller_pane.as_str()) && (self_renewal || (expected_receiver.is_object() && bound_endpoint_matches_caller)) {
         if let Some(target) = caller_target.as_deref_mut() {
             write_claim_target_pane_nonce(target)?;
         }
@@ -736,7 +751,14 @@ fn claim_lease_no_incident_with_target(
             attach_window_failures: None,
         });
     }
-    let owner_live = if caller_target.as_deref().and_then(|target| target.endpoint.as_ref()).is_some() {
+    // Reusing the stopped owner's address is not proof of succession. If the
+    // physical renewal above failed, even a proven-dead predecessor requires
+    // an explicit takeover at this same address.
+    let same_retained_address = caller_target.as_deref().and_then(|target| target.endpoint.as_deref())
+        .zip(caller_pane_info).is_some_and(|(endpoint, pane)| retained_owner_at(state, endpoint, pane));
+    let owner_live = if same_retained_address {
+        true
+    } else if caller_target.as_deref().and_then(|target| target.endpoint.as_ref()).is_some() {
         // Unknown ownership is not proof of death; automatic inception is non-forcing.
         observed_bound_leader_live(state)?.unwrap_or(true)
     } else {
@@ -1320,6 +1342,39 @@ fn bound_pane(state: &Value) -> Option<String> {
 }
 
 
+/// An owner retained after shutdown can renew its own receiver. Never use a
+/// sibling's binding or the worker server's socket to identify the owner.
+fn retained_owner_at(state: &Value, endpoint: &str, observed: &PaneInfo) -> bool {
+    let owner = &state["team_owner"];
+    state["leader_receiver"].is_null()
+        && owner["pane_id"].as_str() == Some(observed.pane_id.as_str())
+        && owner["tmux_socket"].as_str().is_some_and(|socket| tmux_endpoints_match(socket, endpoint))
+}
+
+fn retained_owner_session<'a>(state: &'a Value, endpoint: &str, observed: &PaneInfo) -> Option<&'a str> {
+    if !retained_owner_at(state, endpoint, observed) { return None; }
+    let owner = &state["team_owner"];
+    if let Some(nonce) = owner["binding_nonce"].as_str().filter(|nonce| !nonce.is_empty()) {
+        if observed.leader_env.get(crate::tmux_backend::PANE_BINDING_NONCE_METADATA_KEY)
+            .map(String::as_str) != Some(nonce) { return None; }
+    }
+    // A tmux pane option survives respawn-pane. Verify the carrier as well.
+    let pid = observed.pane_pid?;
+    if crate::lifecycle::carrier::pane_pid(owner).is_some_and(|recorded| recorded != pid) {
+        return None;
+    }
+    if let Some(birth) = owner["pane_birth_identity"].as_str() {
+        if crate::lifecycle::carrier::birth_identity(pid)?.as_str() != birth { return None; }
+    } else {
+        // Legacy owners retain only the time at which their carrier was claimed.
+        let claimed = chrono::DateTime::parse_from_rfc3339(owner["claimed_at"].as_str()?).ok()?;
+        if crate::lifecycle::carrier::process_started_at(pid)? > claimed {
+            return None;
+        }
+    }
+    owner["leader_session_uuid"].as_str().filter(|uuid| !uuid.is_empty())
+}
+
 fn bound_endpoint_matches_current_process(state: &Value) -> bool {
     let Some(bound) =
         get_path_str(state, &["leader_receiver", "tmux_socket"]).filter(|v| !v.is_empty())
@@ -1340,8 +1395,9 @@ fn tmux_endpoints_match(bound: &str, current: &str) -> bool {
 /// another server. A proven worker is not a live old leader; a nonce is optional.
 pub(super) fn observed_bound_leader_live(state: &Value) -> Result<Option<bool>, LeaderError> {
     let Some(pane) = bound_pane(state) else { return Ok(Some(false)); };
-    let receiver = state.get("leader_receiver").unwrap_or(&Value::Null);
-    let Some((endpoint, _)) = crate::tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(receiver))
+    let anchor = state.get("leader_receiver").filter(|receiver| receiver.is_object())
+        .unwrap_or(&state["team_owner"]);
+    let Some((endpoint, _)) = crate::tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(anchor))
         .or_else(|| crate::tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(state))) else {
         return Ok(None);
     };
@@ -1373,10 +1429,10 @@ pub(super) fn observed_bound_leader_live(state: &Value) -> Result<Option<bool>, 
     if crate::topology::active_worker_on_endpoint(state, &endpoint, target).is_some() {
         return Ok(Some(false));
     }
-    if target.pane_pid.is_none() && receiver.get("pane_pid").is_some_and(|pid| !pid.is_null()) {
+    if target.pane_pid.is_none() && anchor.get("pane_pid").is_some_and(|pid| !pid.is_null()) {
         return Ok(None); // An incomplete observation is not proof of death.
     }
-    if crate::topology::leader_pane_identity_error(receiver, target).is_some() {
+    if crate::topology::leader_pane_identity_error(anchor, target).is_some() {
         return Ok(Some(false));
     }
     Ok(Some(true))

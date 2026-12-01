@@ -2039,7 +2039,6 @@ pub(crate) fn restart_leader_public_bind_with_receipt(
     let (attach_window_failures, claim) = match try_autobind_leader_after_restart(workspace, team, in_memory_state) {
         Ok(result) => result,
         Err(failure) => {
-            eprintln!("team_agent::restart auto_attach_leader failed reason={} error={} team={team:?}", failure.reason, failure.error);
             // Preserve the refusal; index absence after failed attachment is a consequence.
             return (Some(serde_json::json!({"leader_attach_error": failure.error})), false, Some(failure.reason), None);
         }
@@ -2136,7 +2135,7 @@ fn try_autobind_leader_after_restart(
             reason: serde_json::to_value(result.reason).ok()
                 .and_then(|reason| reason.as_str().map(str::to_owned))
                 .unwrap_or_else(|| "leader_attach_refused".into()),
-            error: format!("leader attach refused: {:?}", result.reason),
+            error: result.action.unwrap_or_else(|| "Leader live delivery is not attached.".into()),
         }),
         Err(error) => Err(RestartAttachFailure {
             reason: match &error {

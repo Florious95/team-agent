@@ -424,6 +424,23 @@ fn route_direct(
                         }
                         // Clean legacy/root shutdowns may not yet carry the shutdown stamp.
                         current["status"] = Value::String("shutdown".into());
+                        // Retain the owner's physical anchor, not a live delivery
+                        // channel. A rolling upgrade may have an owner without a socket.
+                        let receiver = &current["leader_receiver"];
+                        let owner = &current["team_owner"];
+                        if owner.is_object() && receiver["pane_id"].is_string()
+                            && receiver["pane_id"] == owner["pane_id"]
+                            && receiver["leader_session_uuid"] == owner["leader_session_uuid"]
+                            && receiver["owner_epoch"] == owner["owner_epoch"]
+                            && receiver["tmux_socket"].is_string()
+                            && owner["tmux_socket"].as_str().is_none_or(|socket|
+                                receiver["tmux_socket"].as_str().is_some_and(|s| crate::topology::same_endpoint(socket, s))) {
+                            for key in ["tmux_socket", "binding_nonce", "pane_pid", "pane_birth_identity"] {
+                                if let Some(value) = current["leader_receiver"].get(key).cloned() {
+                                    current["team_owner"][key] = value;
+                                }
+                            }
+                        }
                         current["leader_receiver"] = Value::Null;
                         Ok(super::projection::merge_committed_team(latest, &current, &key))
                     })?;

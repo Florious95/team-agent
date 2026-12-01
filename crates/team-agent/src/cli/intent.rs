@@ -451,7 +451,9 @@ fn intent_human(value: &Value) -> String {
     let completed = steps.iter().filter(|step| step.get("ok").and_then(Value::as_bool) == Some(true)).count();
     if !steps.is_empty() { lines.push(format!("{completed}/{} actions completed; task completion is not implied.", steps.len())); }
     let binding = value.get("leader_bind_ok").and_then(Value::as_bool).or_else(|| steps.iter().find_map(|step| step.pointer("/receipt/leader_bind_ok").and_then(Value::as_bool)));
-    if let Some(bound) = binding { lines.push(format!("Leader: {}.", if bound { "bound" } else { "binding pending" })); }
+    if let Some(bound) = binding {
+        lines.push(if bound { "Leader: bound." } else { "Leader: binding pending; live replies are not attached." }.into());
+    }
     if steps.iter().any(|step| step.pointer("/receipt/readiness/ready").and_then(Value::as_bool) == Some(false)) {
         lines.push("Worker tools: not yet verified; send a task and inspect the actual reply.".into());
     }
@@ -462,7 +464,8 @@ fn intent_human(value: &Value) -> String {
     for blocker in value.get("blockers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
         lines.push(format!("Blocked: {blocker}"));
     }
-    if let Some(action) = value.get("recovery").and_then(Value::as_str).or_else(|| value.get("next_actions").and_then(Value::as_array).and_then(|actions| actions.first()).and_then(Value::as_str)) {
+    let binding_action = value.pointer("/warnings/0/action").and_then(Value::as_str).filter(|_| binding == Some(false));
+    if let Some(action) = binding_action.or_else(|| value.get("recovery").and_then(Value::as_str)).or_else(|| value.get("next_actions").and_then(Value::as_array).and_then(|actions| actions.first()).and_then(Value::as_str)) {
         lines.push(format!("Next: {action}"));
     }
     lines.join("\n")
