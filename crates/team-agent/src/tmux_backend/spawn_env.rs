@@ -199,7 +199,7 @@ pub(super) fn with_command<T>(
         }
         _ => argv,
     };
-    let cmd = match kind {
+    let mut cmd = match kind {
         Invocation::Exec => shell_command_with_env_file(argv, cwd, &public, unset, path),
         Invocation::Worker(label) => {
             worker_shell_wrapper_command(wrapped, cwd, &public, unset, label)
@@ -209,9 +209,12 @@ pub(super) fn with_command<T>(
     };
     // The tmux server may export Pi variables absent from the launcher's own
     // environment. Strip their names in the target shell, not just the overlay.
-    let cmd = if worker && caller_provider_for_invocation(env).is_some_and(|p| p != "pi") {
-        format!(r#"for _ta_k in $(command -p env | command -p sed -n 's/^\(PI_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$_ta_k"; done; unset _ta_k; {cmd}"#)
-    } else { cmd };
+    if worker && caller_provider_for_invocation(env).is_some_and(|p| p != "pi") {
+        // Both worker forms select the quoted cwd before applying unsets.
+        let cd = format!("cd {} && ", shell_quote(&cwd.to_string_lossy()));
+        let start = cmd.find(&cd).ok_or_else(|| std::io::Error::other("missing worker cwd prologue"))? + cd.len();
+        cmd.insert_str(start, r#"for _ta_k in $(command -p env | LC_ALL=C command -p sed -n 's/^\(PI_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$_ta_k"; done && unset _ta_k && "#);
+    }
     let result = spawn(&cmd)?;
     // Acknowledging pane creation does not imply the login shell is running.
     // Hand cleanup to the pane on success; pre-spawn errors retain the RAII guard.
