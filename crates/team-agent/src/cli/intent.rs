@@ -452,7 +452,7 @@ fn intent_human(value: &Value) -> String {
     if !steps.is_empty() { lines.push(format!("{completed}/{} actions completed; task completion is not implied.", steps.len())); }
     let binding = value.get("leader_bind_ok").and_then(Value::as_bool).or_else(|| steps.iter().find_map(|step| step.pointer("/receipt/leader_bind_ok").and_then(Value::as_bool)));
     if let Some(bound) = binding {
-        lines.push(if bound { "Leader: bound." } else { "Leader: live replies are not attached." }.into());
+        lines.push(if bound { "Leader: bound." } else { "Leader: binding pending; live replies are not attached." }.into());
     }
     if steps.iter().any(|step| step.pointer("/receipt/readiness/ready").and_then(Value::as_bool) == Some(false)) {
         lines.push("Worker tools: not yet verified; send a task and inspect the actual reply.".into());
