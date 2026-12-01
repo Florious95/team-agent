@@ -129,7 +129,7 @@ fn receiver_binding_snapshot(workspace: &Path, team: Option<&TeamKey>) -> Value 
 }
 
 fn receiver_pane_stale(socket: &str, pane_id: &str) -> bool {
-    crate::tmux_backend::TmuxBackend::for_tmux_endpoint(socket)
+    crate::transport_factory::tmux_endpoint_transport(socket)
         .list_targets()
         .map(|targets| {
             !targets

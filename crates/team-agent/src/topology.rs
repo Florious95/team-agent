@@ -607,10 +607,31 @@ fn endpoint_server_alive(endpoint: &str) -> Option<bool> {
             command.arg("-L").arg(&normalized);
         }
     }
-    match command.arg("list-sessions").output() {
-        Ok(output) => Some(output.status.success()),
-        Err(_) => None,
+    let output = command.args(["-N", "list-sessions"]).output().ok()?;
+    if output.status.success() {
+        return Some(true);
     }
+
+    // A failed client can still be addressing a live team. Only a missing
+    // socket or tmux's exact, endpoint-bound no-server response proves absence.
+    let socket = if normalized == "default" {
+        match std::env::var_os("TMUX").filter(|value| !value.is_empty()) {
+            // Preserve the exact socket prefix, including valid path whitespace.
+            Some(tmux) => std::path::PathBuf::from(tmux.to_str()?.split(',').next()?),
+            None => crate::tmux_backend::socket_path_for_name(".")?.join("default"),
+        }
+    } else {
+        std::path::PathBuf::from(normalized)
+    };
+    if !socket.is_absolute() {
+        return None;
+    }
+    if let Err(error) = std::fs::symlink_metadata(&socket) {
+        return (error.kind() == std::io::ErrorKind::NotFound).then_some(false);
+    }
+    let no_server = format!("no server running on {}\n", socket.to_str()?);
+    (output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr == no_server.as_bytes())
+        .then_some(false)
 }
 
 /// A nonce is optional, but a recorded PID or conflicting nonce fences a bound leader instance.
