@@ -24,7 +24,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_millis(900);
+pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_millis(900);
 static NEXT_TEMP_OUTPUT_ID: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {

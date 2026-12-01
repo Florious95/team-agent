@@ -3076,81 +3076,41 @@ pub mod lifecycle_port {
         run()
     }
 
-    /// swallow batch 1: the raw ps probe with an explicit error channel — a failed
-    /// probe must never masquerade as "no processes" (CLAUDE.md §5).
-    fn probed_process_table() -> Result<Vec<ProcessInfo>, String> {
+    use crate::platform::process_table::{
+        process_tree_from_table, ProcessRow as ProcessInfo, ProcessTable, SampleCoverage,
+    };
+
+    fn sample_shutdown_processes() -> ProcessTable {
         #[cfg(test)]
         if let Some(probe) = SHUTDOWN_TEST_PROBES.with(|probes| probes.get().process_table) {
-            return probe().map(|lines| {
-                lines
-                    .iter()
-                    .filter_map(|line| parse_process_info(line))
-                    .collect()
-            });
+            return ProcessTable::sample_with(|| probe().map(ProcessTable::parse));
         }
-        match crate::os_probe::bounded_command_output_with_probe(
-            std::process::Command::new("ps").args(["-axo", "pid=,ppid=,pgid=,sess=,command="]),
-            "ps_table",
-            None,
-        ) {
-            Ok(output) if output.status.success() => Ok(String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .filter_map(parse_process_info)
-                .collect()),
-            Ok(output) => Err(format!("ps exited with status {:?}", output.status.code())),
-            Err(error) => Err(error.to_string()),
+        ProcessTable::sample()
+    }
+
+    fn probed_process_table() -> Result<ProcessTable, String> {
+        let table = sample_shutdown_processes();
+        match table.coverage {
+            SampleCoverage::Failed(error) => Err(error),
+            _ => Ok(table),
         }
     }
 
-
-    /// PERF-6 C-①-1 / swallow batch 1: the shutdown-scope snapshot fetch. A probe
-    /// failure writes a `shutdown.process_probe_failed` event (non-null error) and
-    /// marks the run degraded instead of silently treating it as "no processes".
     fn shutdown_table_snapshot(
         workspace: &Path,
         probe_degraded: &mut bool,
         phase: &str,
-    ) -> Vec<ProcessInfo> {
-        match probed_process_table() {
-            Ok(table) => table,
-            Err(error) => {
-                *probe_degraded = true;
-                let _ = crate::event_log::EventLog::new(workspace).write(
-                    "shutdown.process_probe_failed",
-                    json!({
-                        "phase": phase,
-                        "probe": "ps_table",
-                        "error": error,
-                    }),
-                );
-                Vec::new()
-            }
+    ) -> ProcessTable {
+        let table = sample_shutdown_processes();
+        // Successful ps output with malformed rows historically kept its usable rows.
+        if let SampleCoverage::Failed(error) = &table.coverage {
+            *probe_degraded = true;
+            let _ = crate::event_log::EventLog::new(workspace).write(
+                "shutdown.process_probe_failed",
+                json!({ "phase": phase, "probe": "ps_table", "error": error }),
+            );
         }
-    }
-
-    fn parse_process_info(line: &str) -> Option<ProcessInfo> {
-        let mut parts = line.split_whitespace();
-        let pid = parts.next()?.parse::<u32>().ok()?;
-        let ppid = parts.next()?.parse::<u32>().ok()?;
-        let pgid = parts.next().and_then(|raw| raw.parse::<u32>().ok());
-        let session = parts.next().and_then(|raw| raw.parse::<u32>().ok());
-        let command = parts.collect::<Vec<_>>().join(" ");
-        Some(ProcessInfo {
-            pid,
-            ppid,
-            pgid,
-            session,
-            command,
-        })
-    }
-
-    #[derive(Clone, Debug)]
-    struct ProcessInfo {
-        pid: u32,
-        ppid: u32,
-        pgid: Option<u32>,
-        session: Option<u32>,
-        command: String,
+        table
     }
 
     #[derive(Clone, Debug, Default)]
@@ -3635,7 +3595,7 @@ pub mod lifecycle_port {
         root_pids: &[u32],
         protected: &ShutdownProtection,
         scope: ShutdownReapScope,
-        table: &[ProcessInfo],
+        table: &ProcessTable,
     ) -> Vec<Value> {
         let mut residuals = matched_processes(workspace, state, root_pids, protected, scope, table);
         let mut seen = residuals
@@ -3673,7 +3633,7 @@ pub mod lifecycle_port {
         root_pids: &[u32],
         protected: &ShutdownProtection,
         scope: ShutdownReapScope,
-        table: &[ProcessInfo],
+        table: &ProcessTable,
     ) -> Vec<ProcessInfo> {
         let root_tree = root_pids
             .iter()
@@ -3688,26 +3648,6 @@ pub mod lifecycle_port {
             .filter(|process| process_matches_workspace(process, workspace, &spawn_cwds))
             .cloned()
             .collect()
-    }
-
-    fn process_tree_from_table(root_pid: u32, table: &[ProcessInfo]) -> Vec<u32> {
-        if root_pid == 0 {
-            return Vec::new();
-        }
-        let mut out = vec![root_pid];
-        let mut seen = std::collections::BTreeSet::new();
-        seen.insert(root_pid);
-        let mut index = 0;
-        while index < out.len() {
-            let parent = out[index];
-            for process in table {
-                if process.ppid == parent && seen.insert(process.pid) {
-                    out.push(process.pid);
-                }
-            }
-            index += 1;
-        }
-        out
     }
 
     fn state_spawn_cwds(state: &Value, scope: ShutdownReapScope) -> Vec<PathBuf> {
