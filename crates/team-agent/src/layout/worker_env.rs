@@ -261,7 +261,7 @@ fn valid_tmux_endpoint(value: &str) -> bool {
 }
 
 pub(crate) fn isolate_worker_spawn_env(
-    _target_provider: Provider,
+    target_provider: Provider,
     env: &mut BTreeMap<String, String>,
     base_env_unset: impl IntoIterator<Item = String>,
 ) -> Vec<String> {
@@ -273,6 +273,13 @@ pub(crate) fn isolate_worker_spawn_env(
     for key in [CALLER_PROVIDER_ENV, CALLER_PANE_ENV, CALLER_ENDPOINT_ENV, "PI_SESSION_FILE", "PI_SESSION_ID", "PI_MODEL"] {
         env.remove(key);
         env_unset.insert(key.to_string());
+    }
+    if target_provider != Provider::Pi {
+        // A tmux server can retain these even when the caller overlay is empty.
+        for key in ["PI_CODING_AGENT", "PI_PROVIDER", "PI_FFF_MODE", "PI_REASONING_LEVEL"] {
+            env.remove(key);
+            env_unset.insert(key.to_owned());
+        }
     }
     for key in WORKER_IDENTITY_EXACT {
         env.remove(*key);
