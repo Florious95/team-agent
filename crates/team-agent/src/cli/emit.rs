@@ -115,6 +115,7 @@ pub fn run(argv: &[String], cwd: &Path) -> ExitCode {
             Err(error) => emit_cli_error_for_command(command, &error_args, cwd, &error),
         };
     }
+    // Every live route has returned. Only retired names and spelling suggestions remain.
     match dispatch(command, &argv[1..], cwd) {
         Ok(exit) => exit,
         Err(error) => emit_cli_error_for_command(command, &argv[1..], cwd, &error),
@@ -297,37 +298,18 @@ pub(crate) fn __test_dispatch(
     args: &[String],
     cwd: &Path,
 ) -> Result<ExitCode, CliError> {
-    dispatch(command, args, cwd)
+    let argv = [vec![command.to_owned()], args.to_vec()].concat();
+    Ok(run(&argv, cwd))
 }
 
-fn dispatch(command: &str, args: &[String], cwd: &Path) -> Result<ExitCode, CliError> {
-    if command == "quick-start" {
-        return Err(CliError::Usage(
-            "'quick-start' is retired; use team-agent start --from TEAMDIR [--workspace WORKSPACE] [--team TEAM]".into(),
-        ));
-    }
-    if command == "coordinator" {
-        return Err(CliError::Usage(
-            "'coordinator' is retired; use 'team-agent schedule' for timed work.".into(),
-        ));
-    }
-    if matches!(command, "attach-leader" | "takeover") {
-        return Err(CliError::Usage(format!("{command} is retired; use team-agent claim-leader from the intended leader terminal (--confirm to replace a live leader)")));
-    }
-    if command == "route" {
-        return Ok(super::route::run(args));
-    }
-    if command == "leader-prompt" {
-        return Ok(super::leader_prompt::run(args));
-    }
-    if let Some(result) = super::intent::run(command, args, cwd) {
-        return result.map(emit_result);
-    }
-    let machine = is_machine_command(command);
-    if !machine && !matches!(command_spec(command).map(|spec| spec.kind), Some(CommandKind::Dispatch(_))) {
-        return Ok(emit_unknown_subcommand_usage(command));
-    }
-    dispatch_prepared(command, prepare_control_args(command, args, cwd)?, cwd)
+fn dispatch(command: &str, _args: &[String], _cwd: &Path) -> Result<ExitCode, CliError> {
+    let message = match command {
+        "quick-start" => "'quick-start' is retired; use team-agent start --from TEAMDIR [--workspace WORKSPACE] [--team TEAM]".into(),
+        "coordinator" => "'coordinator' is retired; use 'team-agent schedule' for timed work.".into(),
+        "attach-leader" | "takeover" => format!("{command} is retired; use team-agent claim-leader from the intended leader terminal (--confirm to replace a live leader)"),
+        _ => return Ok(emit_unknown_subcommand_usage(command)),
+    };
+    Err(CliError::Usage(message))
 }
 
 fn prepare_control_args(command: &str, args: &[String], cwd: &Path) -> Result<super::arguments::CheckedArgs, CliError> {
