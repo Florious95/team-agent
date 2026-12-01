@@ -299,8 +299,11 @@ pub(super) fn spawn_agent_window(
     // (agent row → active_team_key) for back-compat with non-restart callers.
     owner_team_id_override: Option<&str>,
 ) -> Result<SpawnedAgentWindow, LifecycleError> {
-    // A pre-upgrade Codex or Grok worker row has no legacy runtime left;
-    // refuse before any MCP file, profile or pane side effect.
+    // Refuse retired workers before any MCP file, profile or pane side effect.
+    #[cfg(unix)]
+    if let Some(error) = crate::provider::wire::legacy_grok_spawn_error(agent) {
+        return Err(LifecycleError::Provider(error.into()));
+    }
     if let Some(retired) = agent
         .get("provider")
         .and_then(serde_json::Value::as_str)

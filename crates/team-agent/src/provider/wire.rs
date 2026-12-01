@@ -43,6 +43,14 @@ pub(crate) fn is_retired_provider(raw: &str) -> bool {
     )
 }
 
+/// Bare `grok` still names a contract provider; only a legacy row needs replacing.
+#[cfg(unix)]
+pub(crate) fn legacy_grok_spawn_error(row: &serde_json::Value) -> Option<&'static str> {
+    (row["provider"] == "grok" && !crate::contract_runtime::framework::is_contract(row)).then_some(
+        "legacy grok seat has no runtime in this release; stop or remove it, then add it again (provider: grok)",
+    )
+}
+
 /// The refusal for a retired state row, naming the provider to re-add it with.
 pub(crate) fn retired_provider_error(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
