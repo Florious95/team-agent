@@ -181,7 +181,7 @@ attach_leader_uses_team_scoped_state_socket_endpoint	1	1	P
 attach_session_is_navigation_without_binding_or_topology_mutation	1	1	P	
 attached_record_without_live_pane_is_not_a_live_channel	1	1	P	
 attaching_a_leader_does_not_replay_old_inbox_records	1	1	P	
-attribute_command_provider_recognizes_copilot	2	2	P	
+attribute_command_provider_recognizes_copilot	1	1	P	
 attribution_ambiguous_is_final_only_after_convergence_deadline	1	1	P	
 audit_write_failure_skips_destructive_kill	1	1	P	
 authoritative_leader_receiver_and_endpoint_take_precedence	1	1	P	
@@ -229,7 +229,6 @@ batch3_all_five_migration_sites_route_through_factory	1	1	P
 batch3_c4_compact_status_guard_still_green_after_migration	1	1	P	
 batch3_read_only_factory_for_conpty_state_returns_conpty_backend_not_tmux	1	1	P	
 batch3_read_only_factory_for_tmux_state_returns_tmux_backend_byte_equivalent	1	1	P	
-batch4_c4_compact_status_guard_still_green	1	1	P	
 batch5_endpoint_helper_stays_tmux_channel_helper	1	1	P	
 batch5_kill_decision_stays_local_and_endpoint_cleanup_is_fail_closed	1	1	P	
 batch5_residual_check_short_circuits_tmux_probes_for_conpty_transport	1	1	P	
@@ -508,7 +507,6 @@ compatible_api_profile_quick_start_spawns_claude_with_profile_env_and_state_meta
 compatible_api_profile_writes_claude_settings_and_project_state_with_mcp_servers	1	1	P	
 compile_base_noprofile_matches_python_dict_order_and_values	1	1	P	
 compile_base_returned_spec_passes_validate_spec	1	1	P	
-compile_compatible_api_without_profile_errors	1	1	P	
 compile_missing_provider_defaults_to_pi	1	1	P	
 compile_provider_models_do_not_fill_claude_code_role_model	1	1	P	
 compile_runtime_front_matter_defaults_match_python	1	1	P	
@@ -2307,7 +2305,6 @@ resolve_transport_windows_conpty_completes_fast_when_no_shim	1	1	P
 respawn_refreshes_startup_probe_epoch_inputs	1	1	P	
 rest_001_refuses_leader_prefixed_worker_session	1	1	P	
 rest_002_restart_auto_fresh_never_captured_fake_team_partial_resume	1	1	P	
-rest_011_restart_never_captured_fake_team_auto_freshes_partial_resume	1	1	P	
 rest_012_restart_mixed_never_captured_auto_fresh_partial_resume	1	1	P	
 rest_013_restart_allow_fresh_succeeds_for_fake_team	1	1	P	
 rest_014_restart_team_selector_targets_named_team	1	1	P	

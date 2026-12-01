@@ -2468,7 +2468,7 @@ pub fn state_top_level_keys(state: &Value) -> BTreeMap<String, String> {
 }
 
 #[cfg(all(test, unix))]
-mod containment_tests {
+pub(super) mod containment_checks {
     use super::*;
     use std::os::unix::net::UnixListener;
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -2530,9 +2530,7 @@ mod containment_tests {
             .len()
     }
 
-    #[test]
-    #[serial_test::serial(env)]
-    fn shutdown_fixture_replacement_waits_for_previous_server_death() {
+    pub(crate) fn assert_shutdown_fixture_replacement() {
         let ws = TestWorkspace::new("shutdown-server-death");
         let tmp = normalize_existing_path(&std::env::temp_dir());
         let endpoint = tmp.join(format!("tmux-{}/ta-shutdown-death-{}-{}",
@@ -2566,9 +2564,7 @@ mod containment_tests {
         }
     }
 
-    #[test]
-    #[serial_test::serial(env)]
-    fn f14_owned_socket_registration_is_exact_and_drop_spares_unregistered_socket() {
+    pub(crate) fn assert_owned_socket_registration_and_drop() {
         let nonce = format!(
             "{}-{}",
             std::process::id(),

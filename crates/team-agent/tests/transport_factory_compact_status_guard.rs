@@ -14,9 +14,50 @@
 //!
 //! (CR C-4, `.team/artifacts/0.5.x-backend-factory-cr-verdict.md:198-202`.)
 
-#[path = "support/composite_source.rs"]
-mod composite_source;
-use std::path::PathBuf;
+// Keep the existing libtest name, but register this test only in this target.
+#[path = "support"]
+mod composite_source {
+    #[path = "composite_source.rs"]
+    mod reader;
+    pub(super) use reader::composite_source;
+
+    mod composite_source_teeth {
+        use super::reader::composite_files_at;
+        use std::fs;
+
+        #[test]
+        fn composite_reads_file_plus_sibling_dir_sorted_and_panics_on_empty() {
+            let root =
+                std::env::temp_dir().join(format!("composite-teeth-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let src = root.join("src/cli");
+            fs::create_dir_all(src.join("send/a")).unwrap();
+            fs::write(src.join("send.rs"), "root_marker\n").unwrap();
+            fs::write(src.join("send/b_part.rs"), "b_marker\n").unwrap();
+            fs::write(src.join("send/a_part.rs"), "a_marker\n").unwrap();
+            fs::write(src.join("send/a/nested.rs"), "nested_marker\n").unwrap();
+
+            // The nested path sorts before either direct child, but the reader
+            // visits directories from its stack after collecting direct files.
+            let expected = [
+                ("src/cli/send.rs", "root_marker\n"),
+                ("src/cli/send/a/nested.rs", "nested_marker\n"),
+                ("src/cli/send/a_part.rs", "a_marker\n"),
+                ("src/cli/send/b_part.rs", "b_marker\n"),
+            ]
+            .map(|(path, text)| (path.to_owned(), text.to_owned()));
+            assert_eq!(composite_files_at(&root, "src/cli/send.rs"), expected);
+            fs::remove_file(src.join("send.rs")).unwrap();
+            assert_eq!(composite_files_at(&root, "src/cli/send.rs"), expected[1..]);
+            assert!(
+                std::panic::catch_unwind(|| composite_files_at(&root, "src/cli/nonexistent.rs"))
+                    .is_err(),
+                "fully missing surface must panic, not read empty"
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
 
 fn status_port_src() -> String {
     composite_source::composite_source("src/cli/status_port.rs")

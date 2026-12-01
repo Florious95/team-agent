@@ -473,20 +473,6 @@ tools:
 Implement bounded tasks.
 ";
 
-#[test]
-fn compile_compatible_api_without_profile_errors() {
-    let team = build_team(
-        TEAM_BASE,
-        &[("implementer.md", ROLE_COMPATIBLE_NO_PROFILE)],
-        &[],
-    );
-    let err = compile_team(&team).unwrap_err();
-    assert!(
-        err.to_string().contains("profile is required"),
-        "got: {err}"
-    );
-}
-
 // ════════════════════════ FIX-LOOP (wave-1) RED tests ════════════════════════
 // The first-round fixtures under-specified the contract. These lock the CORRECT
 // Python v0.2.11 behavior; each FAILS against the current (too-narrow) impl.

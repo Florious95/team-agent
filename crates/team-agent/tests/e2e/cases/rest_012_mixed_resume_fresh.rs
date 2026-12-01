@@ -1,15 +1,8 @@
-//! E2E-REST-012 Restart mixed never-captured workers auto-fresh.
+//! E2E-REST-012: restart auto-freshes two never-captured fake workers.
 //!
-//! 0.4.7 partial-resume note: like rest_002, this fixture's top-level
-//! `/agents` injection is silently overwritten by `project_top_level_view`
-//! before restart classification reads state. Both workers stay as the
-//! original fake-team shape (provider=fake, session_id=null, first_send_at=
-//! null) — i.e. both are NEVER_CAPTURED, and partial-resume correctly
-//! auto-freshes both without --allow-fresh (no context to lose).
-//!
-//! This guards the multi-worker variant of the partial-resume policy:
-//! restart must not refuse a multi-worker team where ALL workers are
-//! never-captured, because there's nothing to recover.
+//! Both workers have a null session ID and no first send. The 0.4.7
+//! partial-resume policy must rebuild both without --allow-fresh because
+//! neither has context to lose. This is not a mixed resume/fresh fixture.
 
 use crate::framework::*;
 

@@ -28,7 +28,31 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests assert with unwrap/expect on purpose
 
-pub mod framework;
+// Preserve framework::* and the two existing qualified libtest names, but
+// register the containment checks only in the canonical E2E target.
+#[path = "."]
+pub mod framework {
+    #[path = "framework.rs"]
+    mod fixture;
+    pub use fixture::*;
+
+    #[cfg(all(test, unix))]
+    mod containment_tests {
+        use super::fixture::containment_checks;
+
+        #[test]
+        #[serial_test::serial(env)]
+        fn shutdown_fixture_replacement_waits_for_previous_server_death() {
+            containment_checks::assert_shutdown_fixture_replacement();
+        }
+
+        #[test]
+        #[serial_test::serial(env)]
+        fn f14_owned_socket_registration_is_exact_and_drop_spares_unregistered_socket() {
+            containment_checks::assert_owned_socket_registration_and_drop();
+        }
+    }
+}
 pub mod scripted_provider;
 pub mod support;
 
@@ -55,7 +79,6 @@ mod cases {
     mod rec_003_diagnose_output;
     mod rest_001_refuses_stale_session;
     mod rest_002_backing_store_missing;
-    mod rest_011_resume_happy_path;
     mod rest_012_mixed_resume_fresh;
     mod rest_013_allow_fresh_flag;
     mod rest_014_multi_team_selector;

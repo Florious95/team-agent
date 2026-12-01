@@ -2640,18 +2640,6 @@ mod tests {
     }
 
     #[test]
-    fn attribute_command_provider_recognizes_copilot() {
-        assert_eq!(
-            super::super::attribute_command_provider("copilot --allow-all-tools"),
-            Some(Provider::Copilot)
-        );
-        assert_eq!(
-            super::super::attribute_command_provider("/usr/local/bin/copilot"),
-            Some(Provider::Copilot)
-        );
-    }
-
-    #[test]
     fn already_bound_refresh_updates_observations_without_reclaiming() {
         let mut state = json!({
             "leader_receiver": {
