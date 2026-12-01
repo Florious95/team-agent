@@ -276,7 +276,7 @@ pub(crate) fn isolate_worker_spawn_env(
     }
     if target_provider != Provider::Pi {
         // A tmux server can retain these even when the caller overlay is empty.
-        for key in ["PI_CODING_AGENT", "PI_PROVIDER", "PI_FFF_MODE", "PI_REASONING_LEVEL"] {
+        for key in ["PI_CODING_AGENT", "PI_CODING_AGENT_DIR", "PI_PROVIDER", "PI_FFF_MODE", "PI_REASONING_LEVEL"] {
             env.remove(key);
             env_unset.insert(key.to_owned());
         }
@@ -287,7 +287,7 @@ pub(crate) fn isolate_worker_spawn_env(
     }
     let dynamic_keys = env
         .keys()
-        .filter(|key| is_worker_identity_key(key))
+        .filter(|key| is_worker_identity_key(key) || (target_provider != Provider::Pi && key.starts_with("PI_")))
         .cloned()
         .collect::<Vec<_>>();
     for key in dynamic_keys {

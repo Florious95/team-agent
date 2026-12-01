@@ -751,7 +751,14 @@ fn claim_lease_no_incident_with_target(
             attach_window_failures: None,
         });
     }
-    let owner_live = if caller_target.as_deref().and_then(|target| target.endpoint.as_ref()).is_some() {
+    // Reusing the stopped owner's address is not proof of succession. If the
+    // physical renewal above failed, even a proven-dead predecessor requires
+    // an explicit takeover at this same address.
+    let same_retained_address = caller_target.as_deref().and_then(|target| target.endpoint.as_deref())
+        .zip(caller_pane_info).is_some_and(|(endpoint, pane)| retained_owner_at(state, endpoint, pane));
+    let owner_live = if same_retained_address {
+        true
+    } else if caller_target.as_deref().and_then(|target| target.endpoint.as_ref()).is_some() {
         // Unknown ownership is not proof of death; automatic inception is non-forcing.
         observed_bound_leader_live(state)?.unwrap_or(true)
     } else {
@@ -1337,22 +1344,31 @@ fn bound_pane(state: &Value) -> Option<String> {
 
 /// An owner retained after shutdown can renew its own receiver. Never use a
 /// sibling's binding or the worker server's socket to identify the owner.
-fn retained_owner_session<'a>(state: &'a Value, endpoint: &str, observed: &PaneInfo) -> Option<&'a str> {
+fn retained_owner_at(state: &Value, endpoint: &str, observed: &PaneInfo) -> bool {
     let owner = &state["team_owner"];
-    if !state["leader_receiver"].is_null()
-        || owner["pane_id"].as_str()? != observed.pane_id.as_str()
-        || !tmux_endpoints_match(owner["tmux_socket"].as_str()?, endpoint)
-    {
-        return None;
-    }
+    state["leader_receiver"].is_null()
+        && owner["pane_id"].as_str() == Some(observed.pane_id.as_str())
+        && owner["tmux_socket"].as_str().is_some_and(|socket| tmux_endpoints_match(socket, endpoint))
+}
+
+fn retained_owner_session<'a>(state: &'a Value, endpoint: &str, observed: &PaneInfo) -> Option<&'a str> {
+    if !retained_owner_at(state, endpoint, observed) { return None; }
+    let owner = &state["team_owner"];
     if let Some(nonce) = owner["binding_nonce"].as_str().filter(|nonce| !nonce.is_empty()) {
         if observed.leader_env.get(crate::tmux_backend::PANE_BINDING_NONCE_METADATA_KEY)
             .map(String::as_str) != Some(nonce) { return None; }
+    }
+    // A tmux pane option survives respawn-pane. Verify the carrier as well.
+    let pid = observed.pane_pid?;
+    if crate::lifecycle::carrier::pane_pid(owner).is_some_and(|recorded| recorded != pid) {
+        return None;
+    }
+    if let Some(birth) = owner["pane_birth_identity"].as_str() {
+        if crate::lifecycle::carrier::birth_identity(pid)?.as_str() != birth { return None; }
     } else {
-        // Older stopped teams have no retained nonce. A recycled socket/pane
-        // cannot belong to a carrier that already existed at the claim time.
+        // Legacy owners retain only the time at which their carrier was claimed.
         let claimed = chrono::DateTime::parse_from_rfc3339(owner["claimed_at"].as_str()?).ok()?;
-        if crate::lifecycle::carrier::process_started_at(observed.pane_pid?)? > claimed {
+        if crate::lifecycle::carrier::process_started_at(pid)? > claimed {
             return None;
         }
     }

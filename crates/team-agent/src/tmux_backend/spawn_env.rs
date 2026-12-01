@@ -207,6 +207,11 @@ pub(super) fn with_command<T>(
         Invocation::Leader(label, None) => leader_shell_wrapper_command(wrapped, cwd, &public, unset, label),
         Invocation::Leader(label, Some(pipe)) => watched_leader_shell_wrapper(wrapped, cwd, &public, unset, label, Some(pipe)),
     };
+    // The tmux server may export Pi variables absent from the launcher's own
+    // environment. Strip their names in the target shell, not just the overlay.
+    let cmd = if worker && caller_provider_for_invocation(env).is_some_and(|p| p != "pi") {
+        format!(r#"for _ta_k in $(command -p env | command -p sed -n 's/^\(PI_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$_ta_k"; done; unset _ta_k; {cmd}"#)
+    } else { cmd };
     let result = spawn(&cmd)?;
     // Acknowledging pane creation does not imply the login shell is running.
     // Hand cleanup to the pane on success; pre-spawn errors retain the RAII guard.

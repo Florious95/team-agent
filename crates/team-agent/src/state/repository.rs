@@ -435,10 +435,11 @@ fn route_direct(
                             && receiver["tmux_socket"].is_string()
                             && owner["tmux_socket"].as_str().is_none_or(|socket|
                                 receiver["tmux_socket"].as_str().is_some_and(|s| crate::topology::same_endpoint(socket, s))) {
-                            let socket = receiver["tmux_socket"].clone();
-                            let nonce = receiver["binding_nonce"].clone();
-                            current["team_owner"]["tmux_socket"] = socket;
-                            if nonce.is_string() { current["team_owner"]["binding_nonce"] = nonce; }
+                            for key in ["tmux_socket", "binding_nonce", "pane_pid", "pane_birth_identity"] {
+                                if let Some(value) = current["leader_receiver"].get(key).cloned() {
+                                    current["team_owner"][key] = value;
+                                }
+                            }
                         }
                         current["leader_receiver"] = Value::Null;
                         Ok(super::projection::merge_committed_team(latest, &current, &key))
