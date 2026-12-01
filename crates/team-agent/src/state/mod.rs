@@ -30,6 +30,7 @@ pub mod persist;
 pub mod projection;
 pub mod repository;
 pub mod selector;
+pub(crate) mod typed_view;
 
 use serde_json::Value;
 use thiserror::Error;

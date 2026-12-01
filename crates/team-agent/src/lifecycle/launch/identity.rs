@@ -309,10 +309,8 @@ pub(super) fn quick_start_depth_guard(
         .canonical_key()
         .map(str::to_string)
         .unwrap_or(parent);
-    let parent_state = crate::state::projection::project_top_level_view(&state, &parent_key);
-    let parent_depth = parent_state
-        .get("team_depth")
-        .and_then(serde_json::Value::as_u64)
+    let parent_depth = crate::state::typed_view::RuntimeStateView { root: &state }
+        .team_depth(&parent_key)
         .unwrap_or(1);
     let team_depth = parent_depth.saturating_add(1);
     Ok(QuickStartDepth {
