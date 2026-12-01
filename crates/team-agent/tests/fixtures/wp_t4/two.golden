@@ -1,0 +1,89 @@
+exit=0
+[stdout]
+{
+  "bound_pane_id": "%0",
+  "ok": true,
+  "reason": "vacant_acquired",
+  "requested_team": "a",
+  "resolved_team": "a",
+  "status": "claimed"
+}
+[stderr]
+[state]
+{
+  "team_key": "a",
+  "active_team_key": "a",
+  "session_name": "claim",
+  "team_depth": 0,
+  "agents": {},
+  "tasks": [],
+  "team_dir": null,
+  "teams": {
+    "a": {
+      "team_key": "a",
+      "active_team_key": "a",
+      "session_name": "claim",
+      "team_depth": 0,
+      "agents": {},
+      "tasks": [],
+      "team_dir": null,
+      "team_owner": {
+        "pane_id": "%0",
+        "provider": "fake",
+        "machine_fingerprint": "t4-machine",
+        "leader_session_uuid": "12345678123442348234123456789abc",
+        "owner_epoch": 1,
+        "claimed_at": "<TS>",
+        "claimed_via": "claim-leader",
+        "os_user": "oracle"
+      },
+      "leader_receiver": {
+        "mode": "direct_tmux",
+        "status": "attached",
+        "provider": "fake",
+        "pane_id": "%0",
+        "session_name": "claim",
+        "window_index": "0",
+        "window_name": "one",
+        "pane_index": "0",
+        "pane_tty": "<TTY>",
+        "pane_current_command": "sleep",
+        "tmux_socket": "<ROOT>/s",
+        "scope_authority": "explicit_claim",
+        "authorized_team_workspace": "<ROOT>/w",
+        "binding_nonce": "<NONCE>",
+        "fingerprint": "claim|0|0|<TTY>",
+        "leader_session_uuid": "12345678123442348234123456789abc",
+        "owner_epoch": 1,
+        "attached_at": "<TS>",
+        "discovery": "claim_leader",
+        "pane": "%0",
+        "pane_pid": <PID>,
+        "pane_birth_identity": "<BIRTH>"
+      },
+      "owner_epoch": 1
+    },
+    "b": {
+      "team_key": "b",
+      "active_team_key": "b",
+      "session_name": "other",
+      "team_dir": null,
+      "team_depth": 1,
+      "agents": {},
+      "tasks": [],
+      "extension": {
+        "only_b": "retain"
+      },
+      "leader_receiver": {
+        "provider": "fake",
+        "pane_id": "%88",
+        "owner_epoch": 7
+      }
+    }
+  }
+}
+[events]
+{"event": "leader_registry.registered", "path": "<ROOT>/home/.team-agent/leaders/<WHASH>__a.json", "source": "claim-leader", "team_key": "a", "ts": "<TS>", "workspace_hash": "<WHASH>"}
+{"event": "leader_receiver.rebind_applied", "new_pane_id": "%0", "old_pane_id": null, "owner_epoch": 1, "reason": "vacant_acquired", "team_id": "a", "ts": "<TS>", "uuid_prefix": "12345678"}
+{"event": "owner_epoch_advanced", "new_pane_id": "%0", "old_pane_id": null, "owner_epoch": 1, "reason": "vacant_acquired", "team_id": "a", "ts": "<TS>", "uuid_prefix": "12345678"}
+{"event": "leader_registry.registered", "path": "<ROOT>/home/.team-agent/leaders/<WHASH>__a.json", "source": "claim-leader", "team_key": "a", "ts": "<TS>", "workspace_hash": "<WHASH>"}
