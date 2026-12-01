@@ -1,6 +1,9 @@
 //! Shared CLI/MCP send semantics. Durable storage precedes optional physical delivery.
+use crate::cli::named_address::{resolve_name_for_cli_scoped, NamedAddressError};
 use crate::direct_delivery::{AddressError, Framing};
 use crate::messaging::presentation::{PresentationRequest, PresentationSink};
+use crate::messaging::receipt::{Delivery, Diagnostic, ReceiptWire, Refusal, RefusedTarget, ReportFields, SendReceipt, SubmissionPhase};
+use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -29,6 +32,43 @@ pub struct Request<'a> {
     pub presentation: &'a PresentationRequest,
     pub mailbox: bool,
     pub envelope: Option<&'a Value>,
+}
+
+impl ReportFields for Request<'_> {
+    fn write_report<M: serde::ser::SerializeMap>(&self, wire: &mut M) -> Result<(), M::Error> {
+        if let Some(envelope) = self.envelope {
+            wire.serialize_entry("task_id", &envelope["task_id"])?;
+            wire.serialize_entry("agent_id", &envelope["agent_id"])?;
+            wire.serialize_entry("presentation", self.presentation)?;
+        }
+        Ok(())
+    }
+}
+
+struct AddressRefusal<'a> {
+    target: &'a str,
+    error: AddressError,
+    requested_team: Option<String>,
+    available_team_keys: Vec<String>,
+    legacy: Option<NamedAddressError>,
+}
+impl RefusedTarget for AddressRefusal<'_> {
+    fn target(&self) -> &str { self.target }
+    fn reason(&self) -> &str { self.legacy.as_ref().map_or(self.error.code, |e| e.kind.as_str()) }
+    fn message(&self) -> &str { self.legacy.as_ref().map_or(&self.error.message, |e| &e.message) }
+}
+impl Serialize for AddressRefusal<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let detail = json!({"target":self.target,"requested_name":self.target,"reason":self.reason(),"error_code":self.reason(),
+            "message":self.message(),"candidates":self.error.candidates,"requested_team":self.requested_team,
+            "available_team_keys":self.available_team_keys});
+        let Some(legacy) = &self.legacy else { return detail.serialize(serializer) };
+        let mut fields = legacy.to_json();
+        for (key, value) in detail.as_object().unwrap() {
+            fields.as_object_mut().unwrap().entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        fields.serialize(serializer)
+    }
 }
 
 /// Escape terminal control bytes only in the live presentation. The inbox retains
@@ -160,8 +200,6 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
     let mut batch = addresses.len() > 1;
     let mut admitted = Vec::new();
     let mut invalid = Vec::new();
-    let mut invalid_reasons = Vec::new();
-    let mut invalid_details = Vec::new();
     let mut not_attempted = Vec::new();
     let mut seen = std::collections::HashSet::new();
     // Admission is read-only and completes for the entire request before cleanup,
@@ -231,7 +269,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 let workspace_key = directory.workspace.canonicalize().unwrap_or_else(|_| directory.workspace.clone());
                 recipients.retain(|recipient| seen.insert((workspace_key.clone(), directory.team.clone(), recipient.clone())));
                 not_attempted.extend(recipients.iter().map(|recipient| if broadcast { recipient.clone() } else { address.to_string() }));
-                admitted.push((directory, recipients));
+                admitted.push((workspace_key, directory, recipients));
             }
             Err(mut error) => {
                 if let Some(bound) = &authorized {
@@ -266,60 +304,49 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                         error.message.push_str(&format!("; did you mean {name:?}?"));
                     }
                 }
-                let mut detail = json!({"target":address,"requested_name":address,"reason":error.code,"error_code":error.code,
-                    "message":error.message,"candidates":error.candidates,"requested_team":requested_team,
-                    "available_team_keys":available});
+                let mut legacy_diagnostic = None;
                 if matches!(error.code, "name_not_resolvable" | "name_invalid" | "name_ambiguous" | "team_key_not_found") {
                     // Preserve the pre-batch refusal contract, never the resolver's route.
-                    if let Err(legacy) = crate::cli::named_address::resolve_name_for_cli_scoped(
+                    if let Err(legacy) = resolve_name_for_cli_scoped(
                         req.workspace, address, selected, authorized.as_ref().and_then(|bound| bound.team.as_deref()),
                     ) {
                         let code = legacy.kind.as_str();
                         if code == error.code || (error.code == "team_key_not_found" && code == "name_not_resolvable") {
-                            let mut value = legacy.to_json();
-                            for (key, field) in detail.as_object().unwrap() {
-                                value.as_object_mut().unwrap().entry(key.clone()).or_insert_with(|| field.clone());
-                            }
-                            value["error_code"] = json!(code);
-                            value["message"] = json!(legacy.message);
-                            detail = value;
+                            legacy_diagnostic = Some(legacy);
                         }
                     }
                 }
-                invalid.push(address.to_string());
-                invalid_reasons.push(detail["message"].as_str().unwrap_or_default().to_string());
-                invalid_details.push(detail);
+                invalid.push(AddressRefusal { target: address, error, requested_team,
+                    available_team_keys: available, legacy: legacy_diagnostic });
             }
         }
     }
-    if let Some(first) = invalid_details.first() {
-        let code = first["reason"].as_str().unwrap();
-        let exception: String = code.split('_').map(|word| {
-            let mut chars = word.chars();
-            chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
-        }).collect();
-        let message = &first["message"];
-        let hint = format!("No targets were attempted. {} Correct invalid_targets before retrying.", message.as_str().unwrap());
-        let mut value = json!({"ok":false,"status":"refused","reason":code,
-            "error_code":code,"exc_type":exception,"message":message,"error":message,"requested_name":invalid[0],
-            "invalid_targets":invalid,"invalid_reasons":invalid_reasons,"invalid_details":invalid_details,
-            "not_attempted":not_attempted,"stored":false,"accepted":null,"hint":hint,"action":hint});
-        // The first single-target envelope is unchanged; batch fields are additive.
-        for (key, field) in first.as_object().unwrap().iter().filter(|(key, _)| *key != "target") {
-            value[key] = field.clone();
-        }
-        return Ok(value);
-    }
-    if framing == Framing::Bare && admitted.iter().map(|(_, recipients)| recipients.len()).sum::<usize>() != 1 {
+    if let Some(refusal) = Refusal::from_invalid(&invalid, &not_attempted) { return Ok(json!(refusal)); }
+    if framing == Framing::Bare && admitted.iter().map(|(_, _, recipients)| recipients.len()).sum::<usize>() != 1 {
         return Err("--bare requires exactly one live worker".into());
+    }
+    // Retire each admitted workspace before any durable append. An error applies
+    // only to recipients in that workspace, even if several teams share it.
+    let mut retirements = std::collections::HashMap::new();
+    for (key, directory, recipients) in &admitted {
+        let Some(first) = recipients.first() else { continue };
+        retirements.entry(key).or_insert_with(|| {
+            if framing == Framing::Bare {
+                if first == "leader" { return Err("--bare requires a non-leader worker".into()); }
+                crate::direct_delivery::validate_bare_dialect(&directory.endpoint(first)?.dialect)?;
+            }
+            crate::coordinator::retire_legacy_coordinator(&directory.workspace)
+        });
     }
     // Execution faults belong to their recipient. Already-admitted siblings run
     // independently, with the existing durability and native submission receipts.
     let mut results = Vec::new();
-    for (directory, recipients) in admitted {
+    for (key, directory, recipients) in &admitted {
         for recipient in recipients {
-            match send_one(&req, authority, &directory, &recipient, framing) {
-                Ok(value) => results.push(value),
+            let outcome = retirements[key].as_ref().map_err(Clone::clone)
+                .and_then(|_| send_one(&req, authority, directory, recipient, framing));
+            match outcome {
+                Ok(receipt) => results.push(json!(ReceiptWire(&receipt, &req))),
                 Err(error) if batch => results.push(json!({"recipient":recipient,"ok":false,"error":error})),
                 Err(error) => return Err(error),
             }
@@ -348,15 +375,8 @@ fn send_one(
     directory: &crate::direct_delivery::Directory,
     recipient: &str,
     framing: Framing,
-) -> Result<Value, String> {
-    if framing == Framing::Bare {
-        if recipient == "leader" { return Err("--bare requires a non-leader worker".into()); }
-        crate::direct_delivery::validate_bare_dialect(&directory.endpoint(recipient)?.dialect)?;
-    }
-    if recipient != "leader" && !directory.agents().iter().any(|id| id == recipient) {
-        return Err(format!("unknown recipient: {recipient}"));
-    }
-    crate::coordinator::retire_legacy_coordinator(&directory.workspace)?;
+) -> Result<SendReceipt, String> {
+    // Address membership and bare dialect have already passed admission.
     let (mut source_sender, mut origin) = message_source(authority, req.workspace);
     // One terminal can lead several teams, including teams created after MCP
     // launch. Resolve that relationship for this recipient, not the launch team.
@@ -465,18 +485,7 @@ fn send_one(
     let id = stored.record["message_id"]
         .as_str()
         .ok_or("stored record has no message id")?;
-    let mut result = json!({"ok":true,"status":"stored","stored":true,"recipient":recipient,
-        "message_id":id,"accepted":null,"duplicate":stored.duplicate,"live":false,
-        "record_ref":stored.reference,"dedupe_key":stored.reference.token(),"anonymous_dedupe_window":crate::inbox_store::DEDUPE_WINDOW});
-    if framing == Framing::Bare {
-        result["framing"] = json!("bare");
-        result["ok"] = json!(false);
-    }
-    if let Some(envelope) = req.envelope {
-        result["task_id"] = envelope["task_id"].clone();
-        result["agent_id"] = envelope["agent_id"].clone();
-        result["presentation"] = record["presentation"].clone();
-    }
+    let mut result = SendReceipt::stored(recipient, id, &stored.reference, stored.duplicate, framing == Framing::Bare);
     let sink = if req.envelope.is_some() {
         crate::messaging::presentation::decide_presentation(req.presentation,
             crate::messaging::presentation::PresentationSource::ReportResult).effective_sink
@@ -487,8 +496,8 @@ fn send_one(
     let submission = match Submission::lock(&directory.workspace, recipient, directory.team.as_deref(), &stored) {
         Ok(submission) => submission,
         Err(error) => {
-            result["delivery_error"] = json!(error);
-            result["submission"] = json!("not_attempted");
+            result.lock_error = Some(error);
+            result.submission = Some(SubmissionPhase::NotAttempted);
             return Ok(result);
         }
     };
@@ -508,25 +517,25 @@ fn send_one(
     };
     if let Some((receiver, dir)) = pi_native_receiver(directory, recipient) {
         if let Err(error) = pi_leader_delivery(directory, receiver, &dir, &submission, &stored, &text, &mut result) {
-            result["delivery_error"] = json!(error);
-        } else if result["accepted"] == true {
-            if let Err(error) = observe_sender() { result["session_observation_warning"] = json!(error); }
+            result.note(Diagnostic::DeliveryError(error));
+        } else if result.accepted() {
+            if let Err(error) = observe_sender() { result.note(Diagnostic::ObservationWarning(error)); }
         }
         return Ok(result);
     }
-    result["submission"] = json!(submission.phase);
+    result.submission = Some(SubmissionPhase::Prior(submission.phase.clone()));
     if submission.phase != "not_attempted" {
         if framing == Framing::Bare {
-            result["ok"] = json!(submission.phase == "physical");
-            result["retry_allowed"] = json!(false);
-            if submission.phase == "physical" { result["session_binding"] = json!("not_reobserved"); }
+            result.ok = submission.phase == "physical";
+            result.note(Diagnostic::NoRetry);
+            if result.ok { result.note(Diagnostic::SessionNotReobserved); }
         }
         return Ok(result);
     }
     // Persist BEFORE invoking the actuator. A sender crash must never authorize
     // automatic replay of a possibly pasted/submitted prompt.
     if let Err(error) = submission.save("uncertain") {
-        result["delivery_error"] = json!(error);
+        result.note(Diagnostic::DeliveryError(error));
         return Ok(result);
     }
     match directory.send_with_framing(recipient, &text, framing, || {
@@ -538,49 +547,33 @@ fn send_one(
         Ok(())
     }) {
         Ok(delivery) => {
-            result["ok"] = json!(true);
-            result["status"] = json!(if req.envelope.is_some() {
-                "reported"
-            } else {
-                "sent"
-            });
-            result["live"] = json!(true);
-            result["delivery"] = json!("physical");
-            result["submission"] = json!("physical");
+            result.delivered(Delivery::Physical, req.envelope.is_some());
             if framing == Framing::Bare {
-                result["session_binding"] = json!("not_reobserved");
+                result.note(Diagnostic::SessionNotReobserved);
             } else if let Err(error) = observe_sender() {
-                result["session_observation_warning"] = json!(error);
+                result.note(Diagnostic::ObservationWarning(error));
             }
-            for key in ["pane_id", "dialect"] {
-                if let Some(value) = delivery.get(key) {
-                    result[key] = value.clone();
-                }
-            }
+            if let Some(pane) = delivery["pane_id"].as_str() { result.note(Diagnostic::Pane(pane.into())); }
+            if let Some(dialect) = delivery["dialect"].as_str() { result.note(Diagnostic::Dialect(dialect.into())); }
         }
         Err(error) => {
-            result["submission"] = json!(if error.starts_with("uncertain:") {
-                "uncertain"
-            } else {
-                "not_attempted"
-            });
-            if framing == Framing::Bare && error.starts_with("uncertain:") { result["retry_allowed"] = json!(false); }
+            let uncertain = error.starts_with("uncertain:");
+            result.submission = Some(if uncertain { SubmissionPhase::Uncertain } else { SubmissionPhase::NotAttempted });
+            if framing == Framing::Bare && uncertain { result.note(Diagnostic::NoRetry); }
             if let Some(action) = directory.recovery_action(recipient, &error) {
-                result["action"] = json!(action);
+                result.note(Diagnostic::RecoveryAction(action));
             }
-            result["delivery_error"] = json!(error);
+            result.note(Diagnostic::DeliveryError(error));
         }
     }
-    let phase = if result["live"] == true { "physical" } else {
-        result["submission"].as_str().unwrap_or("uncertain")
-    };
+    let phase = result.submission.as_ref().map_or("uncertain", SubmissionPhase::as_str);
     if let Err(error) = submission.save(phase) {
         if framing == Framing::Bare {
-            result["ok"] = json!(false);
-            result["submission"] = json!("uncertain");
-            result["retry_allowed"] = json!(false);
+            result.ok = false;
+            result.submission = Some(SubmissionPhase::Uncertain);
+            result.note(Diagnostic::NoRetry);
         }
-        result["submission_state_error"] = json!(error);
+        result.note(Diagnostic::SubmissionStateError(error));
     }
     Ok(result)
 }
@@ -646,10 +639,10 @@ fn pi_native_receiver<'a>(directory: &'a crate::direct_delivery::Directory, reci
 // The inbox is authoritative. This private spool is only the handoff to the Pi
 // instance which owns the addressed seat. A timeout is not permission to replay.
 fn pi_leader_delivery(directory: &crate::direct_delivery::Directory, receiver: &Value, dir: &Path, submission: &Submission,
-    stored: &crate::inbox_store::StoredRecord, text: &str, result: &mut Value) -> Result<(), String> {
+    stored: &crate::inbox_store::StoredRecord, text: &str, result: &mut SendReceipt) -> Result<(), String> {
     let key = format!("{:020}-{:x}", stored.reference.seq, Sha256::digest(stored.reference.token().as_bytes()));
     let id = &stored.record["message_id"];
-    result["submission"] = json!(submission.phase);
+    result.submission = Some(SubmissionPhase::Prior(submission.phase.clone()));
     if submission.phase != "not_attempted" && submission.phase != "native_pending" { return Ok(()); }
     if submission.phase == "not_attempted" {
         if stored.record["envelope"].is_null() {
@@ -662,22 +655,18 @@ fn pi_leader_delivery(directory: &crate::direct_delivery::Directory, receiver: &
             "id":id, "text":text, "epoch":receiver["owner_epoch"], "pane":receiver["pane_id"]
         }), 512 * 1024)?;
     }
-    result["submission"] = json!("native_pending");
+    result.submission = Some(SubmissionPhase::NativePending);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let ack = dir.join("accepted").join(&key);
     loop {
         if let Some(proof) = super::seat_store::read_json(&ack, 4096)? {
             if proof["id"] != *id || proof["entry"].as_str().is_none() { return Err("invalid pi receipt".into()); }
-            result["accepted"] = json!(true);
-            result["live"] = json!(true);
-            result["status"] = json!(if stored.record["kind"] == "result" { "reported" } else { "sent" });
-            result["submission"] = json!("accepted");
-            result["delivery"] = json!("native");
+            result.delivered(Delivery::Native, stored.record["kind"] == "result");
             return Ok(());
         }
         if dir.join(format!("{key}.uncertain")).try_exists().map_err(|e| e.to_string())? {
-            result["submission"] = json!("uncertain");
-            result["retry_allowed"] = json!(false);
+            result.submission = Some(SubmissionPhase::Uncertain);
+            result.note(Diagnostic::NoRetry);
             return Ok(());
         }
         if std::time::Instant::now() >= deadline { return Ok(()); }

@@ -24,6 +24,7 @@ pub mod helpers;
 pub mod leader_channel;
 pub mod leader_receiver;
 pub mod presentation;
+pub(crate) mod receipt;
 pub mod selftest;
 pub mod send;
 pub mod types;
