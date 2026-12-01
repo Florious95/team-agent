@@ -561,35 +561,36 @@ fn first_string(value: &Value, keys: &[&str]) -> Option<String> {
 }
 
 fn probe_registered_endpoints(nodes: &[RegisteredNode]) -> BTreeMap<String, Option<ProbeResult>> {
+    // Production never searches for or executes the legacy nodeprobe fixture.
     #[cfg(test)]
-    {
-        // Keep the legacy fixture seam for existing hermetic tests; production
-        // status never searches for or executes nodeprobe.
-        if TEST_NODEPROBE.with(|slot| slot.borrow().is_some()) {
-            return probe_registered_endpoints_with_test_nodeprobe(nodes);
-        }
+    if TEST_NODEPROBE.with(|slot| slot.borrow().is_some()) {
+        return probe_registered_endpoints_with_test_nodeprobe(nodes);
     }
-    let mut endpoints = BTreeMap::new();
-    for endpoint in nodes.iter().filter_map(|node| node.endpoint.as_deref()) {
-        if endpoints.contains_key(endpoint) {
-            continue;
-        }
-        endpoints.insert(
-            endpoint.to_string(),
-            sample_native_endpoint(endpoint, nodes),
-        );
-    }
-    endpoints
+    let sampling = EndpointSampling {
+        list_panes: &run_native_tmux_list_panes,
+        processes: &process_snapshots,
+    };
+    sample_registered_endpoints(nodes, &sampling)
 }
 
-fn sample_native_endpoint(endpoint: &str, registered: &[RegisteredNode]) -> Option<ProbeResult> {
-    let output = run_native_tmux_list_panes(endpoint)?;
-    Some(sample_native_panes(
-        &output,
-        endpoint,
-        registered,
-        process_snapshots,
-    ))
+struct EndpointSampling<'a> {
+    list_panes: &'a dyn Fn(&str) -> Option<String>,
+    processes: &'a dyn Fn(&BTreeSet<u32>) -> BTreeMap<u32, ProcessSnapshot>,
+}
+
+fn sample_registered_endpoints(
+    nodes: &[RegisteredNode],
+    sampling: &EndpointSampling<'_>,
+) -> BTreeMap<String, Option<ProbeResult>> {
+    let mut endpoints = BTreeMap::new();
+    for endpoint in nodes.iter().filter_map(|node| node.endpoint.as_deref()) {
+        if !endpoints.contains_key(endpoint) {
+            let sample = (sampling.list_panes)(endpoint)
+                .map(|panes| sample_native_panes(&panes, endpoint, nodes, sampling.processes));
+            endpoints.insert(endpoint.to_owned(), sample);
+        }
+    }
+    endpoints
 }
 
 fn sample_native_panes(
@@ -598,10 +599,7 @@ fn sample_native_panes(
     registered: &[RegisteredNode],
     snapshots: impl FnOnce(&BTreeSet<u32>) -> BTreeMap<u32, ProcessSnapshot>,
 ) -> ProbeResult {
-    let panes = output
-        .lines()
-        .filter_map(native_pane_fields)
-        .collect::<Vec<_>>();
+    let panes: Vec<_> = output.lines().filter_map(native_pane_fields).collect();
     let pids = panes
         .iter()
         .filter_map(|fields| native_pane_pid(fields[3]))
