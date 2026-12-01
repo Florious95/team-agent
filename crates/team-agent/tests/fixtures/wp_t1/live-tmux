@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+if [ "$1" = -S ] && [ "$2" = "$ROOT/s" ]; then
+    shift 2
+    case "$*" in
+        'list-panes -a -F '* ) printf '%%7\tsess\t0\tworker\t0\t\tcopilot\t1\t%s/w\t1\t0\t%s\n' "$ROOT" "$LIVE_PID"; exit 0 ;;
+        'show-options -qv -t sess @team_agent_owner_workspace') printf '%s/w\n' "$ROOT"; exit 0 ;;
+        'show-options -qv -t sess @team_agent_owner_team') echo fixture; exit 0 ;;
+        'show-options -qv -t sess @team_agent_owner_generation') echo owner-1; exit 0 ;;
+        'display-message -p -t %7 #{@team-agent-provider-exit-status}') echo running; exit 0 ;;
+    esac
+fi
+printf 'UNEXPECTED %s\n' "$*" >> "$ROOT/log"
+exit 93

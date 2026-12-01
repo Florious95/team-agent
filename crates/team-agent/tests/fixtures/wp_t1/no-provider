@@ -1,0 +1,3 @@
+#!/bin/sh
+printf 'UNEXPECTED provider %s\n' "${0##*/}" >> "$ROOT/log"
+exit 93

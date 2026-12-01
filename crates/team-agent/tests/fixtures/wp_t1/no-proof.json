@@ -1,0 +1,7 @@
+{
+  "action": "stop",
+  "error": "native recovery cannot prove old carrier death for worker",
+  "ok": false,
+  "phase": "planning_or_selection",
+  "scope": null
+}

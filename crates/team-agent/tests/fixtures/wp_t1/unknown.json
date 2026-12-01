@@ -1,0 +1,7 @@
+{
+  "action": "stop",
+  "error": "agent start requirement unmet: unknown provider",
+  "ok": false,
+  "phase": "planning_or_selection",
+  "scope": null
+}

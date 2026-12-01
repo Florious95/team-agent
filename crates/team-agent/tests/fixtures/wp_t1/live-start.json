@@ -1,0 +1,33 @@
+{
+  "action": "start",
+  "deferred": [
+    "original lock-held owner/cohort admission",
+    "native/session admission not performed by the readonly planner"
+  ],
+  "dry_run": true,
+  "ok": true,
+  "scope": {
+    "team": "fixture",
+    "workspace": "{WORKSPACE}"
+  },
+  "session_policy": "preserve",
+  "skipped": [
+    {
+      "agent": "worker",
+      "declaration": {
+        "bypass": false,
+        "effort": null,
+        "model": "gpt-5",
+        "provider": "copilot"
+      },
+      "defaulted": [
+        "bypass",
+        "effort"
+      ],
+      "reason": "already_running"
+    }
+  ],
+  "steps": [],
+  "summary": null,
+  "surface": "canonical"
+}

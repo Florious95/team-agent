@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+if [ "$#" -eq 5 ] && [ "$1" = -u ] && [ "$2" = -S ] && [ "$3" = "$ROOT/s" ] && [ "$4" = -N ] && [ "$5" = list-sessions ]; then
+    printf 'hit\n' >> "$ROOT/hits"
+    /bin/mkdir "$ROOT/claimed" || exit 91
+    /bin/mv "$ROOT/next" "$ROOT/w/.team/runtime/state.json"
+    printf 'no server running on %s\n' "$3" >&2
+    exit 1
+fi
+printf 'UNEXPECTED %s\n' "$*" >> "$ROOT/log"
+exit 93

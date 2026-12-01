@@ -1,0 +1,7 @@
+{
+  "action": "stop",
+  "error": "native stop requires the seat's exact saved scope",
+  "ok": false,
+  "phase": "planning_or_selection",
+  "scope": null
+}

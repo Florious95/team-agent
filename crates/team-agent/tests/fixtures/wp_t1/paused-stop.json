@@ -1,0 +1,7 @@
+{
+  "action": "stop",
+  "error": "paused agent: start/restart does not unpause",
+  "ok": false,
+  "phase": "planning_or_selection",
+  "scope": null
+}

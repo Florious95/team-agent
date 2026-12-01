@@ -1,0 +1,29 @@
+{
+  "action": "stop",
+  "current_state": "unknown",
+  "effects": [],
+  "last_confirmed_effect": null,
+  "ok": false,
+  "recovery": "team-agent doctor --workspace {WORKSPACE} --team fixture --json; inspect confirmed/unknown effects before retrying; no automatic rollback is claimed",
+  "scope": {
+    "team": "fixture",
+    "workspace": "{WORKSPACE}"
+  },
+  "session_policy": "preserve",
+  "skipped": [],
+  "status": "failed",
+  "steps": [
+    {
+      "action": "stop_agent",
+      "agent": "worker",
+      "mode": "unknown",
+      "ok": false,
+      "phase": "handler",
+      "receipt": {
+        "error": "native stop requires the seat's exact saved scope",
+        "ok": false
+      }
+    }
+  ],
+  "surface": "canonical"
+}

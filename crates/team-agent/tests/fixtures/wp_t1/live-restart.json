@@ -1,0 +1,27 @@
+{
+  "action": "restart",
+  "deferred": [
+    "original lock-held owner/cohort admission",
+    "native/session admission not performed by the readonly planner"
+  ],
+  "dry_run": true,
+  "ok": true,
+  "scope": {
+    "team": "fixture",
+    "workspace": "{WORKSPACE}"
+  },
+  "session_policy": "auto",
+  "skipped": [],
+  "steps": [
+    {
+      "action": "stop_agent",
+      "agent": "worker"
+    },
+    {
+      "action": "start_agent",
+      "agent": "worker"
+    }
+  ],
+  "summary": null,
+  "surface": "canonical"
+}

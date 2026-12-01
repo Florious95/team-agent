@@ -1,0 +1,23 @@
+{
+  "action": "stop",
+  "current_state": null,
+  "effects": [],
+  "last_confirmed_effect": null,
+  "ok": true,
+  "recovery": null,
+  "scope": {
+    "team": "fixture",
+    "workspace": "{WORKSPACE}"
+  },
+  "session_policy": "preserve",
+  "skipped": [
+    {
+      "agent": "worker",
+      "observation": "stopped_verified",
+      "reason": "already_stopped"
+    }
+  ],
+  "status": "already_stopped",
+  "steps": [],
+  "surface": "canonical"
+}
