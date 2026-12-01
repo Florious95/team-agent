@@ -20,3 +20,4 @@ mod workspace;
 mod tmuxdesk_leader_friction_red;
 #[cfg(all(test, unix))]
 mod phase1_recovery_red;
+pub(crate) mod seat_binding;

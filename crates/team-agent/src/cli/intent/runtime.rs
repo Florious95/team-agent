@@ -153,8 +153,8 @@ fn topology(state: &Value) -> Value {
     json!({"tmux_socket": state.get("tmux_socket"), "transport": state.get("transport"), "owner": owner, "owner_epoch": state.get("owner_epoch")})
 }
 fn has_native_incarnation(row: &Value) -> bool {
-    crate::contract_runtime::registry::descriptor(provider(row)).is_some()
-        && row.get("contract_instance").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+    use crate::contract_runtime::seat_binding::SeatBinding;
+    SeatBinding::decode(row) == SeatBinding::ContractRecorded
 }
 fn relevant(row: &Value) -> Value {
     let mut object = serde_json::Map::new();
