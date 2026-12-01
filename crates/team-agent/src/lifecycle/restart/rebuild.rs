@@ -1122,185 +1122,15 @@ fn restart_with_selected_team_and_transport(
     //      from successful to failed with phase `resume_postflight` and
     //      `session_backing_store_missing_after_restart`. The outer
     //      branches below will then return Failed/Partial instead of OK.
-    {
-        let mut postflight_failed: Vec<crate::lifecycle::types::RestartFailedAgent> = Vec::new();
-        let mut survivors: Vec<crate::lifecycle::types::RestartedAgent> =
-            Vec::with_capacity(successful_agents.len());
-        let convergence_deadline = session_convergence_deadline(session_converge_deadline_ms);
-        let convergence_poll = session_convergence_poll_interval();
-        for decision in successful_agents.drain(..) {
-            if !matches!(
-                decision.restart_mode,
-                crate::lifecycle::types::StartMode::Resumed
-            ) {
-                survivors.push(decision);
-                continue;
-            }
-            let Some(agent) = state
-                .get("agents")
-                .and_then(|v| v.get(decision.agent_id.as_str()))
-                .cloned()
-            else {
-                survivors.push(decision);
-                continue;
-            };
-            let provider = agent_provider(&agent);
-            let session_id = match decision.session_id.as_ref() {
-                Some(sid) => sid.clone(),
-                None => {
-                    // No session id on a Resumed decision shouldn't happen,
-                    // but if it does there is nothing to revalidate.
-                    survivors.push(decision);
-                    continue;
-                }
-            };
-            let probe = resume_backing_probe_for_agent(
-                &selected.run_workspace,
-                &decision.agent_id,
-                &agent,
-                provider,
-                &session_id,
-                agent_rollout_path(&agent).as_ref(),
-            );
-            let identity_probe = session_identity_probe_for_agent_with_fork_ancestry(
-                &selected.run_workspace,
-                &state,
-                &decision.agent_id,
-                &agent,
-                provider,
-                agent_rollout_path(&agent).as_ref(),
-            );
-            write_restart_resume_postflight_event(
-                &selected.run_workspace,
-                &decision.agent_id,
-                Some(&session_id),
-                probe.exists,
-                &probe.checked_paths,
-                /* recaptured = */ false,
-                identity_probe.identity_ok,
-                identity_probe.embedded_agent_id.as_deref(),
-            )?;
-            if probe.exists && identity_probe.identity_ok != Some(false) {
-                survivors.push(decision);
-                continue;
-            }
-            if identity_probe.identity_ok == Some(false) {
-                let phase = "resume_postflight";
-                let error = "session_identity_mismatch_after_restart".to_string();
-                mark_agent_restart_failed(&mut state, &decision, &error);
-                let _ = write_restart_agent_failed_event(
-                    &selected.run_workspace,
-                    &decision,
-                    phase,
-                    &error,
-                );
-                postflight_failed.push(restart_failed_agent(&decision, phase, error));
-                continue;
-            }
-            // 0.4.6 tuple-atomic contract: backing went missing between
-            // preflight and post-spawn. Clear the FULL authoritative tuple
-            // (including session_id) and persist the old provider id only
-            // in `_pending_session_id` as a capture hint. Pre-0.4.6 kept
-            // session_id alive while removing siblings — that left a
-            // partial tuple that persist-layer backfill could later
-            // resurrect into "looks captured" or that classify_restart
-            // would refuse with `session_backing_store_missing`.
-            if let Some(agents) = state
-                .pointer_mut("/agents")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                if let Some(agent_obj) = agents
-                    .get_mut(decision.agent_id.as_str())
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    for field in [
-                        "session_id",
-                        "rollout_path",
-                        "captured_at",
-                        "captured_via",
-                        "attribution_confidence",
-                    ] {
-                        agent_obj.remove(field);
-                    }
-                    agent_obj.insert(
-                        "_pending_session_id".to_string(),
-                        serde_json::json!(session_id.as_str()),
-                    );
-                }
-            }
-            // Persist state before convergence so the helper sees the
-            // cleared tuple.
-            save_restart_state(&selected.run_workspace, &mut state, &selected.team_key)?;
-            let _converge = with_declared_pauses(&mut state, &declared_paused, |state| {
-                converge_missing_provider_sessions(
-                    state, convergence_deadline, convergence_poll,
-                    &selected.run_workspace, allow_fresh,
-                )
-            })?;
-            save_restart_state(&selected.run_workspace, &mut state, &selected.team_key)?;
-            // Re-probe with the freshest agent state.
-            let agent_after = state
-                .get("agents")
-                .and_then(|v| v.get(decision.agent_id.as_str()))
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            let probe_after = resume_backing_probe_for_agent(
-                &selected.run_workspace,
-                &decision.agent_id,
-                &agent_after,
-                provider,
-                &session_id,
-                agent_rollout_path(&agent_after).as_ref(),
-            );
-            let identity_probe_after = session_identity_probe_for_agent_with_fork_ancestry(
-                &selected.run_workspace,
-                &state,
-                &decision.agent_id,
-                &agent_after,
-                provider,
-                agent_rollout_path(&agent_after).as_ref(),
-            );
-            write_restart_resume_postflight_event(
-                &selected.run_workspace,
-                &decision.agent_id,
-                Some(&session_id),
-                probe_after.exists,
-                &probe_after.checked_paths,
-                /* recaptured = */ true,
-                identity_probe_after.identity_ok,
-                identity_probe_after.embedded_agent_id.as_deref(),
-            )?;
-            if probe_after.exists && identity_probe_after.identity_ok != Some(false) {
-                survivors.push(decision);
-                continue;
-            }
-            // Still missing. Demote the agent.
-            let phase = "resume_postflight";
-            let error = if identity_probe_after.identity_ok == Some(false) {
-                "session_identity_mismatch_after_restart".to_string()
-            } else {
-                "session_backing_store_missing_after_restart".to_string()
-            };
-            mark_agent_restart_failed(&mut state, &decision, &error);
-            let _ =
-                write_restart_agent_failed_event(&selected.run_workspace, &decision, phase, &error);
-            postflight_failed.push(restart_failed_agent(&decision, phase, error));
-        }
-        successful_agents = survivors;
-        failed_agents.extend(postflight_failed);
-        if !failed_agents.is_empty() {
-            let topology_authority_agent_ids = failed_agents
-                .iter()
-                .map(|agent| agent.agent_id.as_str().to_string())
-                .collect::<Vec<_>>();
-            save_restart_state_with_lifecycle_topology_authority(
-                &selected.run_workspace,
-                &mut state,
-                &selected.team_key,
-                &topology_authority_agent_ids,
-            )?;
-        }
-    }
+    postflight_resumed_workers(
+        &selected,
+        &mut state,
+        &declared_paused,
+        session_converge_deadline_ms,
+        allow_fresh,
+        &mut successful_agents,
+        &mut failed_agents,
+    )?;
     // Only legacy survivors enter legacy readiness; contract results are
     // aggregated afterwards and must never enter backing scans/Codex fallback.
     let legacy_successful_agents = successful_agents.clone();
@@ -1420,6 +1250,195 @@ fn restart_with_selected_team_and_transport(
         leader_bind_ok,
         leader_bind_reason,
     })
+}
+
+fn postflight_resumed_workers(
+    selected: &crate::state::selector::SelectedTeam,
+    state: &mut serde_json::Value,
+    declared_paused: &std::collections::BTreeSet<String>,
+    session_converge_deadline_ms: Option<u64>,
+    allow_fresh: bool,
+    successful_agents: &mut Vec<RestartedAgent>,
+    failed_agents: &mut Vec<RestartFailedAgent>,
+) -> Result<(), LifecycleError> {
+    let mut postflight_failed: Vec<crate::lifecycle::types::RestartFailedAgent> = Vec::new();
+    let mut survivors: Vec<crate::lifecycle::types::RestartedAgent> =
+        Vec::with_capacity(successful_agents.len());
+    let convergence_deadline = session_convergence_deadline(session_converge_deadline_ms);
+    let convergence_poll = session_convergence_poll_interval();
+    for decision in successful_agents.drain(..) {
+        if !matches!(
+            decision.restart_mode,
+            crate::lifecycle::types::StartMode::Resumed
+        ) {
+            survivors.push(decision);
+            continue;
+        }
+        let Some(agent) = state
+            .get("agents")
+            .and_then(|v| v.get(decision.agent_id.as_str()))
+            .cloned()
+        else {
+            survivors.push(decision);
+            continue;
+        };
+        let provider = agent_provider(&agent);
+        let session_id = match decision.session_id.as_ref() {
+            Some(sid) => sid.clone(),
+            None => {
+                // No session id on a Resumed decision shouldn't happen,
+                // but if it does there is nothing to revalidate.
+                survivors.push(decision);
+                continue;
+            }
+        };
+        let probe = resume_backing_probe_for_agent(
+            &selected.run_workspace,
+            &decision.agent_id,
+            &agent,
+            provider,
+            &session_id,
+            agent_rollout_path(&agent).as_ref(),
+        );
+        let identity_probe = session_identity_probe_for_agent_with_fork_ancestry(
+            &selected.run_workspace,
+            state,
+            &decision.agent_id,
+            &agent,
+            provider,
+            agent_rollout_path(&agent).as_ref(),
+        );
+        write_restart_resume_postflight_event(
+            &selected.run_workspace,
+            &decision.agent_id,
+            Some(&session_id),
+            probe.exists,
+            &probe.checked_paths,
+            /* recaptured = */ false,
+            identity_probe.identity_ok,
+            identity_probe.embedded_agent_id.as_deref(),
+        )?;
+        if probe.exists && identity_probe.identity_ok != Some(false) {
+            survivors.push(decision);
+            continue;
+        }
+        if identity_probe.identity_ok == Some(false) {
+            let phase = "resume_postflight";
+            let error = "session_identity_mismatch_after_restart".to_string();
+            mark_agent_restart_failed(state, &decision, &error);
+            let _ = write_restart_agent_failed_event(
+                &selected.run_workspace,
+                &decision,
+                phase,
+                &error,
+            );
+            postflight_failed.push(restart_failed_agent(&decision, phase, error));
+            continue;
+        }
+        // 0.4.6 tuple-atomic contract: backing went missing between
+        // preflight and post-spawn. Clear the FULL authoritative tuple
+        // (including session_id) and persist the old provider id only
+        // in `_pending_session_id` as a capture hint. Pre-0.4.6 kept
+        // session_id alive while removing siblings — that left a
+        // partial tuple that persist-layer backfill could later
+        // resurrect into "looks captured" or that classify_restart
+        // would refuse with `session_backing_store_missing`.
+        if let Some(agents) = state
+            .pointer_mut("/agents")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            if let Some(agent_obj) = agents
+                .get_mut(decision.agent_id.as_str())
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                for field in [
+                    "session_id",
+                    "rollout_path",
+                    "captured_at",
+                    "captured_via",
+                    "attribution_confidence",
+                ] {
+                    agent_obj.remove(field);
+                }
+                agent_obj.insert(
+                    "_pending_session_id".to_string(),
+                    serde_json::json!(session_id.as_str()),
+                );
+            }
+        }
+        // Persist state before convergence so the helper sees the
+        // cleared tuple.
+        save_restart_state(&selected.run_workspace, state, &selected.team_key)?;
+        let _converge = with_declared_pauses(state, declared_paused, |state| {
+            converge_missing_provider_sessions(
+                state, convergence_deadline, convergence_poll,
+                &selected.run_workspace, allow_fresh,
+            )
+        })?;
+        save_restart_state(&selected.run_workspace, state, &selected.team_key)?;
+        // Re-probe with the freshest agent state.
+        let agent_after = state
+            .get("agents")
+            .and_then(|v| v.get(decision.agent_id.as_str()))
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let probe_after = resume_backing_probe_for_agent(
+            &selected.run_workspace,
+            &decision.agent_id,
+            &agent_after,
+            provider,
+            &session_id,
+            agent_rollout_path(&agent_after).as_ref(),
+        );
+        let identity_probe_after = session_identity_probe_for_agent_with_fork_ancestry(
+            &selected.run_workspace,
+            state,
+            &decision.agent_id,
+            &agent_after,
+            provider,
+            agent_rollout_path(&agent_after).as_ref(),
+        );
+        write_restart_resume_postflight_event(
+            &selected.run_workspace,
+            &decision.agent_id,
+            Some(&session_id),
+            probe_after.exists,
+            &probe_after.checked_paths,
+            /* recaptured = */ true,
+            identity_probe_after.identity_ok,
+            identity_probe_after.embedded_agent_id.as_deref(),
+        )?;
+        if probe_after.exists && identity_probe_after.identity_ok != Some(false) {
+            survivors.push(decision);
+            continue;
+        }
+        // Still missing. Demote the agent.
+        let phase = "resume_postflight";
+        let error = if identity_probe_after.identity_ok == Some(false) {
+            "session_identity_mismatch_after_restart".to_string()
+        } else {
+            "session_backing_store_missing_after_restart".to_string()
+        };
+        mark_agent_restart_failed(state, &decision, &error);
+        let _ =
+            write_restart_agent_failed_event(&selected.run_workspace, &decision, phase, &error);
+        postflight_failed.push(restart_failed_agent(&decision, phase, error));
+    }
+    *successful_agents = survivors;
+    failed_agents.extend(postflight_failed);
+    if !failed_agents.is_empty() {
+        let topology_authority_agent_ids = failed_agents
+            .iter()
+            .map(|agent| agent.agent_id.as_str().to_string())
+            .collect::<Vec<_>>();
+        save_restart_state_with_lifecycle_topology_authority(
+            &selected.run_workspace,
+            state,
+            &selected.team_key,
+            &topology_authority_agent_ids,
+        )?;
+    }
+    Ok(())
 }
 
 /// Apply declaration policy only to in-memory capture/selection. Never persist
