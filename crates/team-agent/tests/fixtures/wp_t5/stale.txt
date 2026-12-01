@@ -1,0 +1,9 @@
+doctor: needs attention; issues=1; repairs=0
+issue: fail_failed
+details: {"status":"fail","issues":["fail_failed"],"suggested_repairs":[]}
+
+[Advisory: do not poll]
+Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live
+messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific
+inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,
+then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.

@@ -1,0 +1,56 @@
+{
+  "boundary": "This checks terminal connection consistency only; it does not send a message or prove that a worker replied.",
+  "checks": {
+    "contract_suite": {
+      "checks": [
+        {
+          "name": "c3_scope_and_idempotency",
+          "reason": null,
+          "status": "pass"
+        },
+        {
+          "name": "result_notification_render",
+          "reason": null,
+          "status": "pass"
+        }
+      ],
+      "failed": [],
+      "status": "pass",
+      "verifies": "contract_suite"
+    },
+    "provider_sdk_calls": {
+      "calls": {
+        "anthropic": 0,
+        "httpx": 0,
+        "openai": 0
+      },
+      "status": "pass",
+      "verifies": "no_provider_sdk_calls"
+    },
+    "receiver_binding": {
+      "caller_pane_id": "%0",
+      "configured": true,
+      "mismatches": [
+        "receiver_pane_stale"
+      ],
+      "owner_pane_id": "%0",
+      "pane_id": "%0",
+      "proof": "state_read",
+      "state_read_observed": true,
+      "status": "fail",
+      "team_key": "route",
+      "tmux_socket": "<RECEIVER>",
+      "verifies": "receiver_binding",
+      "workspace": "<WORK>"
+    }
+  },
+  "issues": [
+    "fail_failed"
+  ],
+  "ok": false,
+  "polling_advisory": "Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.",
+  "run_id": "doctor",
+  "scope": "binding_consistency",
+  "status": "fail",
+  "suggested_repairs": []
+}
