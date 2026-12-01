@@ -1,0 +1,304 @@
+{
+  "one": [
+    0,
+    "name: amber provider: pi model: fixture-model effort: high runtime_status: running activity: working health: normal session_name: crew tmux_command: tmux -L 'a' attach -t 'crew:work.%1'\n\n[Advisory: do not poll]\nDo not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live\nmessages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific\ninspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,\nthen stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\n",
+    ""
+  ],
+  "json": [
+    0,
+    "{\n  \"nodes\": [\n    {\n      \"activity\": \"working\",\n      \"effort\": \"high\",\n      \"health\": \"normal\",\n      \"model\": \"fixture-model\",\n      \"name\": \"amber\",\n      \"provider\": \"pi\",\n      \"runtime_status\": \"running\",\n      \"session_name\": \"crew\",\n      \"tmux_command\": \"tmux -L 'a' attach -t 'crew:work.%1'\"\n    }\n  ],\n  \"polling_advisory\": \"Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\"\n}\n",
+    ""
+  ],
+  "unknown": [
+    1,
+    "",
+    "error: unknown agent id: missing\n\n[Advisory: do not poll]\nDo not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live\nmessages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific\ninspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,\nthen stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\n"
+  ],
+  "unknown_json": [
+    1,
+    "{\"ok\": false, \"error\": \"unknown agent id: missing\", \"action\": \"Run team-agent doctor --workspace . for the selected team, or inspect the error log shown here.\", \"log\": \"\", \"polling_advisory\": \"Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\"}\n",
+    ""
+  ],
+  "bad_flag": [
+    2,
+    "",
+    "error: usage error: unknown option for status: --no-such-flag\nUse team-agent status --help.\n\n[Advisory: do not poll]\nDo not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live\nmessages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific\ninspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,\nthen stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\n"
+  ],
+  "conflict": [
+    1,
+    "{\"ok\": false, \"error\": \"--summary and --json are mutually exclusive\", \"action\": \"Run team-agent doctor --workspace . for the selected team, or inspect the error log shown here.\", \"log\": \"\", \"polling_advisory\": \"Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\"}\n",
+    ""
+  ],
+  "agent_conflict": [
+    1,
+    "",
+    "error: status --summary does not accept an agent argument\n\n[Advisory: do not poll]\nDo not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live\nmessages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific\ninspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,\nthen stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\n"
+  ],
+  "many": [
+    0,
+    "TMUX[1] tmux -L 'a' attach -t 'crew:<target>'\nTMUX templates: replace <target> with the window.pane part of the matching ATTACH value.\nNAME\tPROVIDER\tMODEL\tEFFORT\tRUNTIME_STATUS\tACTIVITY\tHEALTH\tSESSION_NAME\tATTACH\namber\tpi\tfixture-model\thigh\trunning\tworking\tnormal\tcrew\t1:work.%1\nblue\tfake\tfixture-model\thigh\trunning\tidle\tnormal\tcrew\t1:work.%2\n\n[Advisory: do not poll]\nDo not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live\nmessages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific\ninspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,\nthen stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\n",
+    ""
+  ],
+  "many_json": [
+    0,
+    "{\n  \"nodes\": [\n    {\n      \"activity\": \"working\",\n      \"effort\": \"high\",\n      \"health\": \"normal\",\n      \"model\": \"fixture-model\",\n      \"name\": \"amber\",\n      \"provider\": \"pi\",\n      \"runtime_status\": \"running\",\n      \"session_name\": \"crew\",\n      \"tmux_command\": \"tmux -L 'a' attach -t 'crew:work.%1'\"\n    },\n    {\n      \"activity\": \"idle\",\n      \"effort\": \"high\",\n      \"health\": \"normal\",\n      \"model\": \"fixture-model\",\n      \"name\": \"blue\",\n      \"provider\": \"fake\",\n      \"runtime_status\": \"running\",\n      \"session_name\": \"crew\",\n      \"tmux_command\": \"tmux -L 'a' attach -t 'crew:work.%2'\"\n    }\n  ],\n  \"polling_advisory\": \"Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\"\n}\n",
+    ""
+  ],
+  "agent": [
+    0,
+    "name: blue provider: fake model: fixture-model effort: high runtime_status: running activity: idle health: normal session_name: crew tmux_command: tmux -L 'a' attach -t 'crew:work.%2'\n\n[Advisory: do not poll]\nDo not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live\nmessages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific\ninspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,\nthen stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\n",
+    ""
+  ],
+  "rpc_single": [
+    0,
+    "{\"jsonrpc\":\"2.0\",\"id\":17,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"team\\\": \\\"leader\\\", \\\"session_name\\\": \\\"crew\\\", \\\"leader_attach_command\\\": \\\"tmux -L a attach -t crew:leader\\\", \\\"ready\\\": false, \\\"not_ready\\\": {\\\"reasons\\\": [\\\"coordinator_not_running\\\", \\\"leader_receiver_unbound\\\"], \\\"agents\\\": []}, \\\"grok_slot\\\": {\\\"readable\\\": true, \\\"consistent\\\": true, \\\"disk_team_agent_id\\\": null, \\\"disk_owner_team_id\\\": null, \\\"disk_auth_mode\\\": null, \\\"expected_owner_team_id\\\": \\\"alpha\\\", \\\"expected_auth_mode\\\": null, \\\"live_seats\\\": [], \\\"pre_first_turn\\\": [], \\\"reason\\\": \\\"toml carries no per-seat identity keys; identity inherits from pane env\\\"}, \\\"grok_identity_slot_ok\\\": true, \\\"agents\\\": {\\\"amber\\\": {\\\"status\\\": \\\"running\\\", \\\"provider\\\": \\\"pi\\\"}}, \\\"teams\\\": {\\\"alpha\\\": {\\\"team_key\\\": \\\"alpha\\\", \\\"status\\\": \\\"running\\\", \\\"legacy_alias\\\": \\\"first-name\\\", \\\"tmux_socket\\\": \\\"a\\\", \\\"session_name\\\": \\\"crew\\\", \\\"leader_receiver\\\": {\\\"status\\\": \\\"attached\\\", \\\"pane_id\\\": \\\"%9\\\"}, \\\"agents\\\": {\\\"amber\\\": {\\\"status\\\": \\\"running\\\", \\\"provider\\\": \\\"pi\\\", \\\"model\\\": \\\"fixture-model\\\", \\\"effort\\\": \\\"high\\\", \\\"mcp_ready\\\": true, \\\"process_started\\\": true, \\\"window_name\\\": \\\"work\\\", \\\"pane_id\\\": \\\"%1\\\", \\\"tmux_socket\\\": \\\"a\\\"}}}}}\"}],\"isError\":false}}\n",
+    ""
+  ],
+  "rpc_wrong": [
+    0,
+    "{\"jsonrpc\":\"2.0\",\"id\":17,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": false, \\\"reason\\\": \\\"mcp.scope_refused\\\", \\\"error_code\\\": \\\"mcp.scope_refused\\\", \\\"exc_type\\\": \\\"McpScopeRefused\\\", \\\"message\\\": \\\"mcp.scope_refused\\\", \\\"error\\\": \\\"mcp.scope_refused\\\", \\\"status\\\": \\\"refused\\\", \\\"hint\\\": \\\"owner team could not be resolved\\\"}\"}],\"isError\":true}}\n",
+    ""
+  ],
+  "audit_wrong": {
+    "canonical_owner_team_id": null,
+    "event": "mcp.scope_refused",
+    "message": "owner team could not be resolved",
+    "owner_team_id": null,
+    "reason": "scope_refused",
+    "requested_owner_team_id": "absent",
+    "ts": "<RFC3339>"
+  },
+  "rpc_missing": [
+    0,
+    "{\"jsonrpc\":\"2.0\",\"id\":17,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": false, \\\"reason\\\": \\\"mcp.scope_refused\\\", \\\"error_code\\\": \\\"mcp.scope_refused\\\", \\\"exc_type\\\": \\\"McpScopeRefused\\\", \\\"message\\\": \\\"mcp.scope_refused\\\", \\\"error\\\": \\\"mcp.scope_refused\\\", \\\"status\\\": \\\"refused\\\", \\\"hint\\\": \\\"TEAM_AGENT_OWNER_TEAM_ID is required for multi-team MCP\\\"}\"}],\"isError\":true}}\n",
+    ""
+  ],
+  "audit_missing": {
+    "canonical_owner_team_id": null,
+    "event": "mcp.scope_refused",
+    "message": "TEAM_AGENT_OWNER_TEAM_ID is required for multi-team MCP",
+    "owner_team_id": null,
+    "reason": "scope_refused",
+    "requested_owner_team_id": null,
+    "ts": "<RFC3339>"
+  },
+  "doctor_shell": [
+    1,
+    {
+      "schema": "team-agent.doctor.v1",
+      "ok": false,
+      "team": "alpha",
+      "workspace": "<WS>",
+      "links": [
+        {
+          "id": "L1",
+          "link": "scope",
+          "status": "PASS",
+          "proof": "probed",
+          "message": "alpha resolved; cross-workspace inspection permitted"
+        },
+        {
+          "id": "L2",
+          "link": "host",
+          "status": "WARN",
+          "proof": "probed",
+          "message": "a: amber: helper loaded image unverified"
+        },
+        {
+          "id": "L3",
+          "link": "seats",
+          "status": "WARN",
+          "proof": "probed",
+          "message": "amber: executable/argv provider unverified"
+        },
+        {
+          "id": "L4",
+          "link": "storage",
+          "status": "PASS",
+          "proof": "exercised",
+          "message": "write/read/rename/delete exercised; 0 tail records decoded; C3 checksums checked"
+        },
+        {
+          "id": "L5",
+          "link": "dispatch",
+          "status": "PASS",
+          "proof": "probed",
+          "message": "1 routes: pi dialect; identity/composer guards; no input submitted"
+        },
+        {
+          "id": "L6",
+          "link": "return",
+          "status": "FAIL",
+          "proof": "probed",
+          "message": "registered %9@a; caller @; leader unreachable: leader_identity_unavailable: registered pane is not live"
+        }
+      ],
+      "binary_reference": "<BIN>",
+      "next_action": {
+        "context": "from the current leader terminal",
+        "argv": [
+          "team-agent",
+          "claim-leader",
+          "--workspace",
+          "<WS>",
+          "--team",
+          "alpha",
+          "--confirm",
+          "--json"
+        ]
+      },
+      "avoid": "do not restart healthy workers or replay inboxes",
+      "polling_advisory": "Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again."
+    },
+    ""
+  ],
+  "doctor_t": [
+    1,
+    {
+      "schema": "team-agent.doctor.v1",
+      "ok": false,
+      "team": "alpha",
+      "workspace": "<WS>",
+      "links": [
+        {
+          "id": "L1",
+          "link": "scope",
+          "status": "PASS",
+          "proof": "probed",
+          "message": "alpha resolved; cross-workspace inspection permitted"
+        },
+        {
+          "id": "L2",
+          "link": "host",
+          "status": "WARN",
+          "proof": "probed",
+          "message": "a: amber: helper loaded image unverified"
+        },
+        {
+          "id": "L3",
+          "link": "seats",
+          "status": "FAIL",
+          "proof": "probed",
+          "message": "amber: process stopped/zombie"
+        },
+        {
+          "id": "L4",
+          "link": "storage",
+          "status": "PASS",
+          "proof": "exercised",
+          "message": "write/read/rename/delete exercised; 0 tail records decoded; C3 checksums checked"
+        },
+        {
+          "id": "L5",
+          "link": "dispatch",
+          "status": "BLOCKED",
+          "proof": "probed",
+          "message": "requires live worker endpoints and verified storage"
+        },
+        {
+          "id": "L6",
+          "link": "return",
+          "status": "FAIL",
+          "proof": "probed",
+          "message": "registered %9@a; caller @; leader unreachable: leader_identity_unavailable: registered pane is not live"
+        }
+      ],
+      "binary_reference": "<BIN>",
+      "next_action": {
+        "argv": [
+          "team-agent",
+          "restart",
+          "amber",
+          "--workspace",
+          "<WS>",
+          "--team",
+          "alpha",
+          "--json"
+        ]
+      },
+      "avoid": "no forced takeover, inbox replay, or broad process kill",
+      "polling_advisory": "Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again."
+    },
+    ""
+  ],
+  "doctor_unknown": [
+    1,
+    {
+      "schema": "team-agent.doctor.v1",
+      "ok": false,
+      "team": "not-a-team",
+      "workspace": "<WS>",
+      "links": [
+        {
+          "id": "L1",
+          "link": "scope",
+          "status": "FAIL",
+          "proof": "probed",
+          "message": "team 'not-a-team' not found. No team state was found.; create it with `team-agent start AGENT --team not-a-team --workspace <WS> ...`"
+        },
+        {
+          "id": "L2",
+          "link": "host",
+          "status": "BLOCKED",
+          "proof": "probed",
+          "message": "requires L1"
+        },
+        {
+          "id": "L3",
+          "link": "seats",
+          "status": "BLOCKED",
+          "proof": "probed",
+          "message": "requires L1"
+        },
+        {
+          "id": "L4",
+          "link": "storage",
+          "status": "BLOCKED",
+          "proof": "exercised",
+          "message": "requires L1"
+        },
+        {
+          "id": "L5",
+          "link": "dispatch",
+          "status": "BLOCKED",
+          "proof": "probed",
+          "message": "requires L1"
+        },
+        {
+          "id": "L6",
+          "link": "return",
+          "status": "BLOCKED",
+          "proof": "probed",
+          "message": "requires L1"
+        }
+      ],
+      "binary_reference": "<BIN>",
+      "next_action": {
+        "context": "team-agent start AGENT --team not-a-team --workspace <WS> ...",
+        "argv": []
+      },
+      "avoid": "do not restart or claim a different team",
+      "polling_advisory": "Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again."
+    },
+    ""
+  ],
+  "orphans": [
+    0,
+    {
+      "action_required": false,
+      "dry_run": true,
+      "fix": false,
+      "gate": "orphans",
+      "issues": [],
+      "ok": true,
+      "orphans": [],
+      "polling_advisory": "Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.",
+      "scanned": 0,
+      "scanned_at": "<RFC3339>",
+      "status": "passed",
+      "suggested_repairs": []
+    },
+    ""
+  ],
+  "processes": "{\n  \"nodes\": [\n    {\n      \"activity\": \"working\",\n      \"effort\": \"high\",\n      \"health\": \"normal\",\n      \"model\": \"fixture-model\",\n      \"name\": \"t\",\n      \"provider\": \"pi\",\n      \"runtime_status\": \"running\",\n      \"session_name\": \"crew\",\n      \"tmux_command\": \"tmux -L 'a' attach -t 'crew:work.%1'\"\n    },\n    {\n      \"activity\": \"unknown\",\n      \"effort\": \"high\",\n      \"health\": \"unknown\",\n      \"model\": \"fixture-model\",\n      \"name\": \"z\",\n      \"next_action\": \"team-agent doctor --workspace '<WS>' --team 'alpha' --json; pane process exit confirmed; inspect saved session and Leader binding before explicit start\",\n      \"observation_reason\": \"pane_process_exited\",\n      \"provider\": \"pi\",\n      \"runtime_status\": \"unknown\",\n      \"session_name\": null,\n      \"tmux_command\": null\n    },\n    {\n      \"activity\": \"unknown\",\n      \"effort\": \"high\",\n      \"health\": \"unknown\",\n      \"model\": \"fixture-model\",\n      \"name\": \"stopped\",\n      \"next_action\": \"team-agent doctor --workspace '<WS>' --team 'alpha' --json; inspect this scope's observation and identity; do not infer process exit or retry lifecycle from unknown alone\",\n      \"observation_reason\": \"stopped_registration_has_live_pane\",\n      \"provider\": \"pi\",\n      \"runtime_status\": \"unknown\",\n      \"session_name\": null,\n      \"tmux_command\": null\n    },\n    {\n      \"activity\": \"idle\",\n      \"effort\": \"high\",\n      \"health\": \"normal\",\n      \"model\": \"fixture-model\",\n      \"name\": \"shell\",\n      \"provider\": \"claude\",\n      \"runtime_status\": \"running\",\n      \"session_name\": \"crew\",\n      \"tmux_command\": \"tmux -L 'b' attach -t 'crew:work.%1'\"\n    },\n    {\n      \"activity\": \"idle\",\n      \"effort\": \"high\",\n      \"health\": \"normal\",\n      \"model\": \"fixture-model\",\n      \"name\": \"no_pid\",\n      \"provider\": \"pi\",\n      \"runtime_status\": \"running\",\n      \"session_name\": \"crew\",\n      \"tmux_command\": \"tmux -L 'c' attach -t 'crew:work.%1'\"\n    }\n  ],\n  \"polling_advisory\": \"Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\"\n}\n"
+}
