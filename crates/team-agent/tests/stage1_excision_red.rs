@@ -88,13 +88,6 @@ const P1_DELETED_FILES: &[&str] = &[
 /// mixed overrides (all phases), 15 explicit roots missed by the upstream
 /// classifier, the 14 P2 B-review cases and the 9 ignored-label keepers.
 #[rustfmt::skip]
-/// T7 Slice 2 (GM14): survivor files relocated by the CLI physical split, as
-/// `(new location, pre-split location)`. A survivor listed at its new location is
-/// also accepted at the pre-split one, so the guard holds on both trees. Drop the
-/// entry once T7s2 merges.
-const RELOCATED_SURVIVOR_FILES: &[(&str, &str)] =
-    &[("src/cli/lifecycle_port/tests/kill_audit.rs", "src/cli/mod.rs")];
-
 const SURVIVORS: &[(&str, &str, &str)] = &[
     ("src/messaging/presentation.rs", "critical_classes_force_leader_while_prose_is_ignored", "mixed-override P2"),
     ("src/messaging/tests/runtime.rs", "casefile_leader_send_is_durable_without_entering_leader_funnel", "mixed-override P2"),
@@ -612,13 +605,9 @@ fn guard_current_and_mixed_cases_are_not_deleted_wholesale() {
                 .any(|(f, t, _)| f == file && t == test)
         })
         .filter(|(file, test, _)| {
-            std::iter::once(*file)
-                .chain(RELOCATED_SURVIVOR_FILES.iter().filter(|(to, _)| to == file).map(|(_, from)| *from))
-                .all(|candidate| {
-                    std::fs::read_to_string(crate_root().join(candidate))
-                        .map(|source| word_offsets(&mask_rust(&source), test).is_empty())
-                        .unwrap_or(true)
-                })
+            std::fs::read_to_string(crate_root().join(file))
+                .map(|source| word_offsets(&mask_rust(&source), test).is_empty())
+                .unwrap_or(true)
         })
         .map(|(file, test, origin)| format!("{file}::{test} [{origin}]"))
         .collect();

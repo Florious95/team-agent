@@ -363,13 +363,6 @@ const PUBLIC_TMUX_SEAMS: &[&str] = &[
 /// REPOINT, one KEEP), handoff-protected names, the Stage 1 #14 awaiting-human-confirm
 /// pair, and current cases outside the inventory that reach retired items.
 #[rustfmt::skip]
-/// T7 Slice 2 (GM14): survivor files relocated by the CLI physical split, as
-/// `(new location, pre-split location)`. A survivor listed at its new location is
-/// also accepted at the pre-split one, so the guard holds on both trees. Drop the
-/// entry once T7s2 merges.
-const RELOCATED_SURVIVOR_FILES: &[(&str, &str)] =
-    &[("src/cli/lifecycle_port/tests/kill_audit.rs", "src/cli/mod.rs")];
-
 const SURVIVORS: &[(&str, &str, &str)] = &[
     ("src/transport_factory.rs", "legacy_tmux_endpoint_resolves_to_tmux_endpoint_backend", "mixed P3"),
     ("src/transport_factory.rs", "explicit_conpty_without_team_key_refuses_no_silent_fallback", "mixed P3"),
@@ -951,13 +944,9 @@ fn guard_protected_and_current_cases_are_not_deleted_wholesale() {
                 .any(|(f, t, _)| f == file && t == test)
         })
         .filter(|(file, test, _)| {
-            std::iter::once(*file)
-                .chain(RELOCATED_SURVIVOR_FILES.iter().filter(|(to, _)| to == file).map(|(_, from)| *from))
-                .all(|candidate| {
-                    std::fs::read_to_string(crate_root().join(candidate))
-                        .map(|source| !declares_fn(&mask_rust(&source), test))
-                        .unwrap_or(true)
-                })
+            std::fs::read_to_string(crate_root().join(file))
+                .map(|source| !declares_fn(&mask_rust(&source), test))
+                .unwrap_or(true)
         })
         .map(|(file, test, origin)| format!("{file}::{test} [{origin}]"))
         .collect();
