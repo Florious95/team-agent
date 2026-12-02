@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::cli::CliError;
 use crate::coordinator::{coordinator_metadata_ok, pid_is_running, read_coordinator_metadata};
-use crate::coordinator::health::read_pid_file;
+use crate::coordinator::health::{read_pid_file, proven_absent};
 use crate::coordinator::types::{
     CoordinatorMetadata, OrphanReason, Pid, WorkspacePath, PROTOCOL_VERSION,
 };
@@ -232,10 +232,6 @@ fn cleanup_report(report: ScanReport, scope: &OrphanScanScope) -> CleanupReport 
             }
             let workspace = scope.workspace();
             let root = pid.get();
-            if matches!(crate::platform::process::pid_liveness(root), Ok(crate::platform::process::ProcessLiveness::Dead)) {
-                killed.push(orphan_value(orphan, "killed"));
-                continue;
-            }
             let owns_root = || match orphan.kind {
                 "coordinator_metadata" => crate::platform::argv::names_workspace_coordinator(root, workspace),
                 "coordinator_process" | "provider_process" | "mcp_process" => crate::platform::argv::argv_tokens(root)
@@ -243,8 +239,9 @@ fn cleanup_report(report: ScanReport, scope: &OrphanScanScope) -> CleanupReport 
                 _ => false,
             };
             match crate::platform::reaper::verified_tree(root, workspace, "doctor.orphans.pid",
-                "workspace argv + pinned descendants", owns_root, |child| !protected.contains(&child)) {
+                "workspace argv + pinned descendants", owns_root, |child| !protected.contains(&child), proven_absent) {
                 Some(report) if report.audit_failed => failed.push(orphan_value(orphan, "failed")),
+                None if proven_absent(root) => killed.push(orphan_value(orphan, "killed")),
                 None => failed.push(orphan_value(orphan, "skipped")),
                 Some(report) if !report.skipped.is_empty() => failed.push(orphan_value(orphan, "skipped")),
                 Some(report) if report.survivors.is_empty() => killed.push(orphan_value(orphan, "killed")),

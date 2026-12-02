@@ -51,6 +51,7 @@ pub(crate) fn verified_tree(
     owner_evidence: &str,
     owns_root: impl Fn() -> bool,
     owns_child: impl Fn(u32) -> bool,
+    proven_absent: fn(u32) -> bool,
 ) -> Option<ReapReport> {
     #[cfg(not(unix))]
     {
@@ -62,6 +63,7 @@ pub(crate) fn verified_tree(
             owner_evidence,
             owns_root,
             owns_child,
+            proven_absent,
         );
         None
     }
@@ -109,6 +111,7 @@ pub(crate) fn verified_tree(
             workspace,
             caller,
             owner_evidence,
+            proven_absent,
             owns: |pid| {
                 if pid == root {
                     return owns_root();
@@ -117,7 +120,8 @@ pub(crate) fn verified_tree(
                     && match sample_spawn_birth(root, Some(&root_birth)) {
                         ProcessState::Alive => owns_root(),
                         ProcessState::Exited => true, // An already proven child can outlive its root.
-                        ProcessState::Replaced | ProcessState::Unknown(_) => false,
+                        ProcessState::Replaced => false,
+                        ProcessState::Unknown(_) => proven_absent(root),
                     }
             },
         };
@@ -138,6 +142,7 @@ struct VerifiedHooks<'a, F> {
     caller: &'a str,
     owner_evidence: &'a str,
     owns: F,
+    proven_absent: fn(u32) -> bool,
 }
 
 #[cfg(unix)]
@@ -166,10 +171,11 @@ impl<F: Fn(u32) -> bool> ReapHooks for VerifiedHooks<'_, F> {
             .collect()
     }
     fn gone(&self, target: &PinnedTarget) -> bool {
-        matches!(
-            sample_spawn_birth(target.pid, Some(&target.birth)),
-            ProcessState::Exited | ProcessState::Replaced
-        )
+        match sample_spawn_birth(target.pid, Some(&target.birth)) {
+            ProcessState::Exited | ProcessState::Replaced => true,
+            ProcessState::Alive => false,
+            ProcessState::Unknown(_) => (self.proven_absent)(target.pid),
+        }
     }
     fn alive(&self, pid: u32) -> bool {
         super::process::pid_is_alive(pid)

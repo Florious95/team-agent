@@ -231,6 +231,7 @@ fn retire_owned(pid: Pid, workspace: &Path) -> StopReport {
         "coordinator argv + workspace",
         || owned(pid.get()),
         owned,
+        proven_absent,
     )
     .is_some_and(|r| !r.audit_failed && r.survivors.is_empty() && r.skipped.is_empty());
     StopReport {
@@ -243,34 +244,8 @@ fn retire_owned(pid: Pid, workspace: &Path) -> StopReport {
         pid: Some(pid),
     }
 }
-// ===========================================================================
-// metadata 身份原语(metadata.py)—— 自由函数面
-// ===========================================================================
 
-/// `pid_is_running`(`metadata.py:16-25`):`os.kill(pid, 0)` + `ps -o stat=` 查 zombie(Z* → 不算活)。
-/// §10 fallible:进程探测 I/O 可失败 → Result。
-///
-/// 0.5.x Windows portability Batch 4: this function has UNIQUE
-/// coordinator-metadata semantics — it treats `EPERM` as "not
-/// running" (different from `platform::process::pid_liveness` which
-/// treats `EPERM` as Live) because the coordinator only owns
-/// processes it can signal, and uses `ps -o stat=` for zombie
-/// detection. The `ps` shellout is Unix-only.
-///
-/// On Windows the coordinator-metadata identity check runs through
-/// `platform::process::pid_liveness` instead (Windows has no zombie
-/// state — a process is either Live or Dead — so the additional
-/// `ps stat=` step has no analogue). This preserves the coordinator's
-/// "am I the owner" check without silently reporting stale pids as
-/// alive.
-/// ---
-/// purpose: 判断某 pid 是不是本 coordinator 还能拥有的活进程（Unix 实现）
-/// params:
-///   pid: 待判定进程号
-/// returns: 存活且非僵尸为 true。语义与通用存活探针不同：signal 返回 EPERM 一律判 false，因为 coordinator 只认自己能发信号的进程；另用 ps 的 stat 排掉僵尸
-/// errors: 除 EPERM/ESRCH 外的 signal 错误、以及 ps 探测失败时返回 io::Error
-/// cfg: unix
-/// ---
+/// Legacy reporting treats permission denial and zombies as not running.
 #[cfg(unix)]
 pub fn pid_is_running(pid: Pid) -> Result<bool, std::io::Error> {
     let Ok(pid_t) = libc::pid_t::try_from(pid.get()) else {
@@ -284,16 +259,41 @@ pub fn pid_is_running(pid: Pid) -> Result<bool, std::io::Error> {
             _ => Err(err),
         };
     }
+    let stat = pid_stat(pid)?;
+    Ok(!stat.is_empty() && !stat.starts_with('Z'))
+}
+
+#[cfg(unix)]
+fn pid_stat(pid: Pid) -> std::io::Result<String> {
     let out = crate::os_probe::bounded_command_output_with_probe(
         Command::new("ps").args(["-p", &pid.to_string(), "-o", "stat="]),
         "ps_table",
         Some(pid.get()),
     )?;
-    if !out.status.success() {
-        return Ok(false);
+    Ok(if out.status.success() {
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    } else {
+        String::new()
+    })
+}
+
+/// An unreaped macOS zombie can yield ESRCH from libproc while kill(pid, 0)
+/// succeeds. Do not confuse an arbitrary unavailable birth with a confirmed exit.
+pub(crate) fn proven_absent(pid: u32) -> bool {
+    if matches!(
+        crate::platform::process::pid_liveness(pid),
+        Ok(crate::platform::process::ProcessLiveness::Dead)
+    ) {
+        return true;
     }
-    let stat = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Ok(!stat.is_empty() && !stat.starts_with('Z'))
+    #[cfg(unix)]
+    {
+        pid_stat(Pid::new(pid)).is_ok_and(|stat| stat.starts_with('Z'))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 /// Windows shim: no `ps stat=` zombie detection needed (Windows has
