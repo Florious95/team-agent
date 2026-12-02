@@ -1,4 +1,4 @@
-use super::shutdown::{anchor_sessions_from_state, legacy_worker_tmux_endpoint};
+use super::{anchor_sessions_from_state, legacy_worker_tmux_endpoint};
 use super::shutdown_anchor::path_is_under;
 use super::errors::tmux_absent_error;
 use std::path::{Path, PathBuf};

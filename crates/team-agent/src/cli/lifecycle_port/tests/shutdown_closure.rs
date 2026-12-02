@@ -1,4 +1,4 @@
-use super::super::shutdown::{ShutdownClosureInput, retain_native_shutdown_receipts, shutdown_closure};
+use super::super::{ShutdownClosureInput, retain_native_shutdown_receipts, shutdown_closure};
 use super::super::shutdown_residuals::{extend_protection_with_native_failures, native_failure_panes};
 use std::path::Path;
 use crate::cli::types::CliError;

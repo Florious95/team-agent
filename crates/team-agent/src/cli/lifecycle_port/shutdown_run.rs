@@ -1,5 +1,5 @@
 use super::{CoordinatorStopObservation, ShutdownOutcomeInput, classify_shutdown_outcome};
-use super::shutdown::{
+use super::{
     ShutdownClosureInput, ShutdownDeadline, coordinator_post_stop_observation,
     legacy_worker_tmux_endpoint, retain_native_shutdown_receipts, shutdown_closure,
     shutdown_state_for_team, stop_coordinator_bounded,

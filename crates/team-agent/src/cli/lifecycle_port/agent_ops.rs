@@ -1,5 +1,6 @@
 use super::errors::error_value;
-use super::restart_receipt::{append_restart_binding_guidance, restart_value};
+use super::restart_receipt::append_restart_binding_guidance;
+use super::restart_value;
 use std::path::Path;
 use crate::cli::types::CliError;
 use serde_json::{Value, json};

@@ -1,8 +1,5 @@
-use super::shutdown_run::shutdown_with_transport_and_state;
-use super::shutdown_anchor::observed_leader_anchor_pane_ids;
-use std::path::Path;
-use crate::cli::types::CliError;
-use serde_json::{Value, json};
+use self::shutdown_run::shutdown_with_transport_and_state;
+use self::shutdown_anchor::observed_leader_anchor_pane_ids;
 
 ///
 /// `runtime.shutdown`(`cmd_shutdown`)。
@@ -37,7 +34,7 @@ pub fn shutdown(
             } else { raw.clone() };
             crate::lifecycle::launch::ensure_stop_owner_allowed_for_state(&current, None)
                 .map_err(|error| CliError::Runtime(error.to_string()))?;
-            super::shutdown_descendants(&raw, &root).map_err(CliError::Runtime)
+            shutdown_descendants(&raw, &root).map_err(CliError::Runtime)
         },
     )??;
     members.push(root.clone());
@@ -123,7 +120,7 @@ fn shutdown_selected(
 
 /// E12 ①:从 state 锚 pane_id(leader_receiver/team_owner,top+teams)映射到其所在 session
 /// (经同一帧 list_targets pane→session)。state 无任何锚 → 退命名判据 + spare_fallback event。
-pub(super) fn anchor_sessions_from_state(
+fn anchor_sessions_from_state(
     state: &Value,
     endpoint: Option<&str>,
     pane_targets: &[crate::transport::PaneInfo],
@@ -154,7 +151,7 @@ pub fn shutdown_with_transport(
     shutdown_with_transport_and_state(workspace, keep_logs, team, transport, None)
 }
 
-pub(super) fn retain_native_shutdown_receipts(result: Result<Value, CliError>, receipts: &[Value]) -> Result<Value, CliError> {
+fn retain_native_shutdown_receipts(result: Result<Value, CliError>, receipts: &[Value]) -> Result<Value, CliError> {
     match result {
         Err(error) if !receipts.is_empty() => Ok(json!({
             "ok":false,"status":"failed","phase":"shutdown","error":error.to_string(),
@@ -165,23 +162,23 @@ pub(super) fn retain_native_shutdown_receipts(result: Result<Value, CliError>, r
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct ShutdownClosureInput {
-    pub(super) killed: bool,
-    pub(super) target_named: bool,
-    pub(super) listing_known: bool,
-    pub(super) listed_gone: bool,
-    pub(super) endpoint_matches: bool,
-    pub(super) absence_verified: bool,
-    pub(super) carriers_gone: bool,
-    pub(super) kill_error: bool,
-    pub(super) session_residuals: bool,
-    pub(super) process_residuals: bool,
-    pub(super) file_residuals: bool,
-    pub(super) spared: bool,
-    pub(super) degraded: bool,
+struct ShutdownClosureInput {
+    killed: bool,
+    target_named: bool,
+    listing_known: bool,
+    listed_gone: bool,
+    endpoint_matches: bool,
+    absence_verified: bool,
+    carriers_gone: bool,
+    kill_error: bool,
+    session_residuals: bool,
+    process_residuals: bool,
+    file_residuals: bool,
+    spared: bool,
+    degraded: bool,
 }
 
-pub(super) fn shutdown_closure(input: ShutdownClosureInput) -> (bool, bool) {
+fn shutdown_closure(input: ShutdownClosureInput) -> (bool, bool) {
     let verified_absence = input.target_named && input.listing_known && input.listed_gone
         && input.endpoint_matches && input.absence_verified && input.carriers_gone && !input.spared;
     let closed = (input.killed || verified_absence) && !input.kill_error
@@ -275,7 +272,7 @@ pub(crate) fn classify_shutdown_outcome(input: ShutdownOutcomeInput) -> Shutdown
     ShutdownOutcome { ok, status, phase }
 }
 
-pub(super) fn coordinator_post_stop_observation(
+fn coordinator_post_stop_observation(
     workspace: &crate::coordinator::WorkspacePath,
     pid: Option<crate::coordinator::Pid>,
 ) -> CoordinatorStopObservation {
@@ -299,7 +296,7 @@ pub(super) fn coordinator_post_stop_observation(
     }
 }
 
-pub(super) fn stop_coordinator_bounded(
+fn stop_coordinator_bounded(
     workspace: crate::coordinator::WorkspacePath,
     timeout: std::time::Duration,
 ) -> Option<Result<crate::coordinator::types::StopReport, String>> {
@@ -348,20 +345,20 @@ where
     }
 }
 
-pub(super) struct ShutdownDeadline {
-    pub(super) start: std::time::Instant,
-    pub(super) timeout: std::time::Duration,
+struct ShutdownDeadline {
+    start: std::time::Instant,
+    timeout: std::time::Duration,
 }
 
 impl ShutdownDeadline {
-    pub(super) fn new(timeout: std::time::Duration) -> Self {
+    fn new(timeout: std::time::Duration) -> Self {
         Self {
             start: std::time::Instant::now(),
             timeout,
         }
     }
 
-    pub(super) fn check(&self, phase: &'static str) -> Result<(), CliError> {
+    fn check(&self, phase: &'static str) -> Result<(), CliError> {
         if self.start.elapsed() >= self.timeout {
             return Err(CliError::Runtime(
                 json!({
@@ -375,12 +372,12 @@ impl ShutdownDeadline {
         Ok(())
     }
 
-    pub(super) fn remaining(&self) -> std::time::Duration {
+    fn remaining(&self) -> std::time::Duration {
         self.timeout.saturating_sub(self.start.elapsed())
     }
 }
 
-pub(super) fn shutdown_state_for_team(workspace: &Path, team: Option<&str>) -> Result<Value, CliError> {
+fn shutdown_state_for_team(workspace: &Path, team: Option<&str>) -> Result<Value, CliError> {
     if let Some(team) = team {
         crate::state::projection::select_runtime_state(workspace, Some(team))
             .map_err(CliError::from)
@@ -389,7 +386,7 @@ pub(super) fn shutdown_state_for_team(workspace: &Path, team: Option<&str>) -> R
     }
 }
 
-pub(super) fn shutdown_workspace_transport(workspace: &Path) -> crate::tmux_backend::TmuxBackend {
+fn shutdown_workspace_transport(workspace: &Path) -> crate::tmux_backend::TmuxBackend {
     crate::tmux_backend::TmuxBackend::for_workspace(workspace)
 }
 
@@ -401,7 +398,7 @@ fn shutdown_transport_for_endpoint(endpoint: &str) -> crate::tmux_backend::TmuxB
     }
 }
 
-pub(super) fn legacy_worker_tmux_endpoint(state: &Value) -> Option<&str> {
+fn legacy_worker_tmux_endpoint(state: &Value) -> Option<&str> {
     state
         .get("tmux_endpoint")
         .and_then(Value::as_str)
