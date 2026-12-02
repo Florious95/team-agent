@@ -25,6 +25,8 @@
 
 #[path = "support/composite_source.rs"]
 mod composite_source;
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
 use std::path::PathBuf;
 
 fn src_root() -> PathBuf {
@@ -33,6 +35,12 @@ fn src_root() -> PathBuf {
 
 fn read(rel: &str) -> String {
     composite_source::composite_source(&format!("src/{rel}"))
+}
+
+/// T7 Slice 2 (GM5): the shutdown port moves from inline `cli/mod.rs` to
+/// `cli/lifecycle_port{.rs,/}`; batch5 guards read the split-tolerant surface.
+fn lifecycle_surface() -> String {
+    cli_surface::port_surface("lifecycle_port")
 }
 
 fn non_comment(src: &str) -> String {
@@ -52,7 +60,7 @@ fn non_comment(src: &str) -> String {
 
 #[test]
 fn batch5_shutdown_workspace_branch_routes_through_factory() {
-    let body = read("cli/mod.rs");
+    let body = lifecycle_surface();
     let code = non_comment(&body);
     // The top-level `pub fn shutdown` must call
     // `resolve_read_only_transport` with `TransportPurpose::Shutdown`
@@ -72,7 +80,7 @@ fn batch5_endpoint_helper_stays_tmux_channel_helper() {
     // it targets a caller-supplied tmux endpoint literal from state.
     // The fn signature should still return `TmuxBackend` (i.e. NOT
     // `Box<dyn Transport>`).
-    let body = read("cli/mod.rs");
+    let body = lifecycle_surface();
     let idx = body
         .find("fn shutdown_transport_for_endpoint")
         .expect("shutdown_transport_for_endpoint must exist as a tmux channel helper");
@@ -93,15 +101,11 @@ fn batch5_endpoint_helper_stays_tmux_channel_helper() {
 fn batch5_kill_decision_stays_local_and_endpoint_cleanup_is_fail_closed() {
     // Kill policy stays local. Dead socket unlink needs independent ownership
     // and listener-death fences; shared/live/unknown endpoints must be preserved.
-    let body = read("cli/mod.rs");
+    let body = lifecycle_surface();
     let code = non_comment(&body);
-    let cleanup = code
-        .split("fn cleanup_owned_empty_endpoint(")
-        .nth(1)
-        .expect("owned endpoint cleanup helper")
-        .split("pub fn shutdown_with_transport(")
-        .next()
-        .unwrap();
+    // GM5: the fn body itself (brace-matched; must exist) instead of the
+    // pre-split text span up to `pub fn shutdown_with_transport(`.
+    let cleanup = cli_surface::fn_body(&code, "cleanup_owned_empty_endpoint");
     assert!(
         cleanup.contains("remove_dead_socket(path)")
             && cleanup.contains("SocketCleanup::Removed")
@@ -119,19 +123,14 @@ fn batch5_kill_decision_stays_local_and_endpoint_cleanup_is_fail_closed() {
 #[test]
 fn batch5_residual_check_short_circuits_tmux_probes_for_conpty_transport() {
     // Design §Batch 5 point 4: conpty 不拿 tmux socket 当 conpty 残留证据.
-    let body = read("cli/mod.rs");
+    let body = lifecycle_surface();
     let code = non_comment(&body);
     // Anchor markers: BackendKind::ConPty check inside
     // session_residuals_after_reap, and a guarded branch (`if
     // !primary_is_conpty`) around the workspace+default tmux probes.
-    let idx = code
-        .find("fn session_residuals_after_reap")
-        .expect("session_residuals_after_reap must exist");
-    let slice = &code[idx..];
-    let end = slice
-        .find("\n    fn session_residuals_after_reap_many")
-        .unwrap_or_else(|| slice.len().min(4000));
-    let fn_body = &slice[..end];
+    // GM5: the fn body itself (brace-matched; must exist) instead of a
+    // 4-space-indent text span.
+    let fn_body = cli_surface::fn_body(&code, "session_residuals_after_reap");
     assert!(
         fn_body.contains("BackendKind::ConPty"),
         "Batch 5: `session_residuals_after_reap` must check for \

@@ -87,7 +87,6 @@ pub(super) fn adapt_positional_bare_error(
 mod a13_red_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-    use crate::cli::named_address::{NamedTargetKind, ResolvedNamedAddress};
     use crate::cli::SendArgs;
     use crate::messaging::TrustedSender;
     use crate::model::ids::AgentId;
@@ -153,29 +152,6 @@ mod a13_red_tests {
             to_leader: None,
         }
     }
-
-    fn leader_address(sender_workspace: &Path, target_workspace: &Path) -> ResolvedNamedAddress {
-        ResolvedNamedAddress {
-            raw_name: format!("{}::other-team/leader", target_workspace.display()),
-            target_kind: NamedTargetKind::Leader,
-            sender_workspace: sender_workspace.to_path_buf(),
-            target_workspace: target_workspace.to_path_buf(),
-            team_key: Some("other-team".to_string()),
-            agent_id: None,
-            pane_id: String::new(),
-            session_name: Some("team-other-team".to_string()),
-            window_name: None,
-            tmux_endpoint: None,
-            transport_kind: Some("direct_tmux".to_string()),
-            app_server: None,
-            state_pane_id: None,
-            state_pane_stale: false,
-            agent_status: None,
-            warning: None,
-        }
-    }
-
-
 
     /// Leader inbox records for `team` in `workspace` (M1: the inbox is the durable store).
     fn leader_records(workspace: &Path, team: &str) -> Vec<Value> {

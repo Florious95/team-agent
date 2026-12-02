@@ -32,11 +32,10 @@ fn batch3_all_five_migration_sites_route_through_factory() {
             "resolve_read_only_transport",
             "status has_session + approvals",
         ),
-        (
-            "cli/adapters.rs",
-            "resolve_read_only_transport",
-            "diagnose-runtime + peek",
-        ),
+        // T7 Slice 2 (GM16, P1 adjudication): the `cli/adapters.rs`
+        // "diagnose-runtime + peek" row pinned `resolve_read_only_transport` inside
+        // `unified_default_doctor_report`. That is the legacy default-doctor branch
+        // `cmd_doctor` can never reach (DEV-PLAN §3.1), so it is excised.
     ];
     for (rel, needle, purpose) in sites {
         let body = composite_source::composite_source(&format!("src/{rel}"));

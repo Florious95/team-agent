@@ -5,7 +5,6 @@ use super::*;
 // consume_leader_inbox_summary 游标+预算截断、send_target fanout 解析。
 // Python golden 来源:cli/{parser,commands,helpers}.py @ v0.2.11(439bef8)。
 // 所有期望值用 `PYTHONPATH=.../src python3` 实跑 Python 实现抓取的字节级 golden。
-use super::*;
 use serde_json::json;
 
 // =========================================================================
@@ -446,41 +445,6 @@ fn cmd_leader_passthrough_maps_grok_and_rejects_retired_cursor_names() {
     assert_eq!(leader_passthrough_provider("agent"), None);
     assert_eq!(leader_passthrough_provider("cursor_agent"), None);
     assert_eq!(leader_passthrough_provider("not-a-passthrough"), None);
-}
-
-#[cfg(unix)]
-#[test]
-#[serial_test::serial(env)]
-fn kiro_doctor_inventory_is_read_only_and_does_not_claim_native_readiness() {
-    use std::os::unix::fs::PermissionsExt;
-    let env = crate::cli::hermetic_test_support::HermeticTestEnv::enter("kiro-inventory");
-    let bin = env.workspace("bin");
-    let _path = env.with_env("PATH", &bin.to_string_lossy());
-    let inventory = provider_doctor_checks();
-    assert_eq!(inventory["kiro"]["installed"], false);
-    assert_eq!(inventory["codex"]["command"], "codex");
-    let launcher = bin.join("kiro-cli");
-    std::fs::write(
-        &launcher,
-        "#!/bin/sh\nprintf called > \"$0.called\"\nexit 0\n",
-    )
-    .unwrap();
-    for (mode, installed) in [(0o600, false), (0o700, true)] {
-        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(mode)).unwrap();
-        assert_eq!(
-            provider_doctor_checks()["kiro"],
-            json!({
-                "auth": "unknown",
-                "command": "kiro-cli",
-                "installed": installed,
-                "version": "unknown",
-                "probe_status": "not_run",
-                "provider_probe_status": "not_run",
-            })
-        );
-    }
-    assert!(!bin.join("kiro-cli.called").exists());
-    assert!(env.registry_entries().is_empty());
 }
 
 #[cfg(unix)]

@@ -1,9 +1,5 @@
 use super::*;
 
-fn cli_argv(items: &[&str]) -> Vec<String> {
-    items.iter().map(|s| (*s).to_string()).collect()
-}
-
 const FAKE_SPEC_YAML: &str = r#"version: 1
 team:
   name: "fake-e2e"
@@ -118,47 +114,6 @@ fn seed_team_spec(ws: &std::path::Path) {
 // EXCLUDES messages for other agents. Membership+exclusion form (not strict index order) so the
 // test is deterministic regardless of created_at sub-second ties; golden order is chronological asc. ─
 
-#[test]
-fn ux_doctor_secret_scan_is_present_and_non_triggering_for_normal_paths() {
-    let ws = tmp_workspace();
-    std::fs::write(
-        ws.join("normal-role.md"),
-        "---\nname: worker\nprovider: codex\n---\nUse /tmp/team-agent.\n",
-    )
-    .unwrap();
-    // Static preflight retains secret scanning; the default doctor is now a six-link runtime probe.
-    let value = diagnose_port::doctor(&ws, None).expect("static preflight");
-    assert_eq!(value.pointer("/secret_scan/ok"), Some(&json!(true)));
-    assert_eq!(value.pointer("/secret_scan/findings"), Some(&json!([])));
-    let _ = std::fs::remove_dir_all(&ws);
-}
-#[test]
-fn ux_doctor_secret_scan_findings_name_the_exact_trigger() {
-    let ws = tmp_workspace();
-    std::fs::write(
-        ws.join("leaky-role.md"),
-        "OPENAI_API_KEY=sk-test-red-contract\n",
-    )
-    .unwrap();
-    // Static preflight retains secret scanning; the default doctor is now a six-link runtime probe.
-    let value = diagnose_port::doctor(&ws, None).expect("static preflight");
-    let finding = value
-        .pointer("/secret_scan/findings/0")
-        .and_then(serde_json::Value::as_object)
-        .expect("secret-scan must report the concrete trigger");
-    for key in ["path", "line", "rule"] {
-        assert!(
-            finding.contains_key(key),
-            "secret-scan finding missing `{key}`: {finding:?}"
-        );
-    }
-    assert_eq!(finding["path"], "leaky-role.md");
-    assert_eq!(finding["line"], 1);
-    assert_eq!(finding["rule"], "api_key_assignment");
-    assert!(!finding.contains_key("match_excerpt"));
-    assert!(!value.to_string().contains("sk-test-red-contract"));
-    let _ = std::fs::remove_dir_all(&ws);
-}
 #[test]
 fn runtime_readiness_rejects_starting_workers() {
     let value = crate::cli::diagnose::wait_readiness(&json!({

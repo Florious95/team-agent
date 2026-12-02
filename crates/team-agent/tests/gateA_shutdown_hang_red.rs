@@ -2,6 +2,8 @@
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -50,25 +52,34 @@ fn shutdown_returns_bounded_json_when_lsof_residual_probe_hangs() {
 
 #[test]
 fn shutdown_cleanup_transport_does_not_read_leader_receiver_socket() {
-    let source = include_str!("../src/cli/mod.rs");
-    let shutdown_body = slice_between(
-        source,
-        "/// `runtime.shutdown`(`cmd_shutdown`)",
-        "pub fn shutdown_with_transport",
-    );
-    let shutdown_with_state_body = slice_between(
-        source,
-        "fn shutdown_with_transport_and_state(",
-        "fn shutdown_state_for_team",
+    // T7 Slice 2 (GM1): the shutdown port moves from inline `cli/mod.rs` to
+    // `cli/lifecycle_port{.rs,/}`. Read the split-tolerant surface. The two
+    // pre-split slices are replaced by the bodies of the fns they covered (each
+    // must exist, see cli_surface::fn_body), and the negatives also run over the
+    // whole port surface, which is strictly stronger than the old slices.
+    let source = cli_surface::port_surface("lifecycle_port");
+    let shutdown_body = cli_surface::fn_bodies(&source, cli_surface::SHUTDOWN_ENTRY_FNS);
+    let shutdown_with_state_body = cli_surface::fn_bodies(
+        &source,
+        &[
+            "shutdown_with_transport_and_state",
+            "cleanup_owned_team_windows",
+            "shutdown_closure",
+            "classify_shutdown_outcome",
+            "coordinator_post_stop_observation",
+            "stop_coordinator_bounded",
+            "stop_coordinator_bounded_with",
+        ],
     );
     let combined = format!("{shutdown_body}\n{shutdown_with_state_body}");
 
-    assert!(
-        !combined.contains("stored_tmux_endpoint")
-            && !combined.contains("leader_receiver_tmux_socket"),
-        "C2/C4: shutdown lifecycle cleanup must derive worker-session transport from TmuxBackend::for_workspace(run_workspace); \
-         leader_receiver.tmux_socket is leader-delivery-only and must not select kill/list/verify transport. body:\n{combined}"
-    );
+    for text in [combined.as_str(), source.as_str()] {
+        assert!(
+            !text.contains("stored_tmux_endpoint") && !text.contains("leader_receiver_tmux_socket"),
+            "C2/C4: shutdown lifecycle cleanup must derive worker-session transport from TmuxBackend::for_workspace(run_workspace); \
+             leader_receiver.tmux_socket is leader-delivery-only and must not select kill/list/verify transport. body:\n{combined}"
+        );
+    }
     assert!(
         !source.contains("\"worker_tmux_socket\""),
         "C3: do not add persisted worker_tmux_socket shadow state; derive the worker endpoint from workspace"
@@ -592,17 +603,6 @@ fn event_name(event: &Value) -> Option<&str> {
         .get("event")
         .or_else(|| event.get("name"))
         .and_then(Value::as_str)
-}
-
-fn slice_between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
-    let start_idx = source
-        .find(start)
-        .unwrap_or_else(|| panic!("missing start marker {start:?}"));
-    let after_start = &source[start_idx..];
-    let end_idx = after_start
-        .find(end)
-        .unwrap_or_else(|| panic!("missing end marker {end:?} after {start:?}"));
-    &after_start[..end_idx]
 }
 
 #[derive(Debug)]

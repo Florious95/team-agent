@@ -3,10 +3,6 @@ use super::*;
 #[path = "../../../tests/support/hermetic.rs"]
 mod hermetic_guard;
 
-struct TeamSocketGuard {
-    ws: std::path::PathBuf,
-}
-
 struct EnvGuard {
     previous: Vec<(&'static str, Option<String>)>,
 }
@@ -38,32 +34,6 @@ impl Drop for EnvGuard {
             }
         }
     }
-}
-
-impl Drop for TeamSocketGuard {
-    fn drop(&mut self) {
-        crate::tmux_backend::TmuxBackend::for_workspace(&self.ws).kill_server();
-        if let Some(uid) = current_uid() {
-            let socket = crate::tmux_backend::socket_name_for_workspace(&self.ws);
-            for root in ["/private/tmp", "/tmp"] {
-                let path = std::path::Path::new(root)
-                    .join(format!("tmux-{uid}"))
-                    .join(&socket);
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-}
-
-fn current_uid() -> Option<String> {
-    let output = std::process::Command::new("id").arg("-u").output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
 }
 
 // =========================================================================

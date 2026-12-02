@@ -1,3 +1,4 @@
+use crate::cli::named_address::{resolve_name_with_transport, NamedAddressError, NamedAddressErrorKind, NamedTargetKind, ResolvedNamedAddress};
 use super::*;
 use crate::transport::test_support::OfflineTransport;
 use crate::transport::{PaneId, PaneInfo, SessionName, WindowName};

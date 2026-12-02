@@ -129,6 +129,33 @@ check_t6_process_probe_reaper() {
   done
 }
 
+check_c5_cli_ports() {
+  local ports=(
+    crates/team-agent/src/cli/lifecycle_port.rs
+    crates/team-agent/src/cli/diagnose_port.rs
+    crates/team-agent/src/cli/leader_port.rs
+    crates/team-agent/src/cli/guidance.rs
+  )
+  local file
+  while IFS= read -r file; do
+    ports+=("$file")
+  done < <(find crates/team-agent/src/cli/lifecycle_port -maxdepth 1 -type f -name '*.rs' | sort)
+  expect_none '^use super::\*' "${ports[@]}" &&
+    expect_none '(^|[^A-Za-z0-9_])(adapters|emit)::' "${ports[@]}"
+}
+
+check_t7_cli_split() {
+  local test
+  for test in \
+    r1_cli_mod_is_a_pure_module_root \
+    r3_cli_production_suppresses_no_dead_code_and_ports_deny_it \
+    r4_ports_import_explicitly_and_never_reach_presentation \
+    r5_unreachable_legacy_default_doctor_chain_is_excised \
+    r7_prepared_dispatch_is_typed_and_exhaustive; do
+    cargo_test --test t7s2_split_excision_red "$test" -- --exact || return 1
+  done
+}
+
 check_raw_read_surface() {
   cargo_test --test s1a_governance_hardening \
     hard3_runtime_state_surface_files_are_enumerated -- --exact &&
@@ -198,10 +225,12 @@ run_gate reverse-edge-c1-send check_c1_send
 run_gate reverse-edge-c2-status check_c2_status
 run_gate reverse-edge-c3-launch check_c3_launch
 run_gate reverse-edge-c4-station check_c4_station_coordinator
+run_gate reverse-edge-c5-cli-ports check_c5_cli_ports
 run_gate state-write-ratchet check_state_ratchet
 run_gate raw-read-scanner check_raw_read_surface
 run_gate composite-source-guards check_source_guards
 run_gate t6-process-probe-reaper check_t6_process_probe_reaper
+run_gate t7-cli-split check_t7_cli_split
 run_gate line-count-ledger check_line_count_ledger
 run_gate r6-hermetic-static-guard check_r6_static_guard
 

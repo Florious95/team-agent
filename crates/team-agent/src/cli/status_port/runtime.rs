@@ -21,7 +21,7 @@ impl RuntimeFreshness {
 pub(crate) fn compute_runtime_freshness(
     workspace: &Path,
     state: &Value,
-    health: &crate::coordinator::HealthReport,
+    _health: &crate::coordinator::HealthReport,
 ) -> RuntimeFreshness {
     let workspace_path = crate::coordinator::WorkspacePath::new(workspace.to_path_buf());
     let heartbeat = crate::coordinator::read_coordinator_heartbeat(&workspace_path);

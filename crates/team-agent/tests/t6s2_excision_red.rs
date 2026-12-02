@@ -473,7 +473,9 @@ fn r3_terminate_pid_is_called_only_by_the_reaper_executor() {
             continue;
         }
         let mut excluded = Vec::new();
-        if s.rel == "src/cli/mod.rs" {
+        // T7 Slice 2 (GM15): the #[cfg(windows)] shim stop moves with the shutdown
+        // port from inline cli/mod.rs to cli/lifecycle_port/.
+        if s.rel == "src/cli/mod.rs" || s.rel.starts_with("src/cli/lifecycle_port") {
             for at in declaration_offsets(&s.production_masked, "shutdown_conpty_shim") {
                 excluded.push((at, item_end(&s.production_masked, at)));
             }

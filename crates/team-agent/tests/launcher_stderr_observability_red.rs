@@ -37,6 +37,8 @@ use std::process::{Command, Output};
 use team_agent::tmux_backend::TmuxBackend;
 use team_agent::transport::{SessionName, Transport};
 
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
 use hermetic_guard::HermeticTestEnv;
@@ -300,17 +302,22 @@ fn pid_alive(pid: u32) -> bool {
 #[test]
 fn c2_load_bearing_kill_calls_have_pre_call_audit() {
     // The load-bearing kill call sites, not the low-level TmuxBackend impl.
+    // T7 Slice 2 (GM8): the shutdown port moves from inline `cli/mod.rs` to
+    // `cli/lifecycle_port{.rs,/}`. That port surface is checked as one unit, which
+    // keeps the per-surface semantics of the old single file. It is never empty
+    // (src/cli/mod.rs must exist), and every load-bearing file must exist, so the
+    // check cannot be skipped.
+    let read = |rel: &str| {
+        std::fs::read_to_string(format!("{}/{rel}", env!("CARGO_MANIFEST_DIR")))
+            .unwrap_or_else(|e| panic!("load-bearing kill call site {rel} must exist: {e}"))
+    };
     let load_bearing = [
-        "src/cli/mod.rs",
-        "src/lifecycle/restart/rebuild.rs",
-        "src/diagnose/orphans.rs",
+        ("src/cli/lifecycle_port (surface)", cli_surface::port_surface("lifecycle_port")),
+        ("src/lifecycle/restart/rebuild.rs", read("src/lifecycle/restart/rebuild.rs")),
+        ("src/diagnose/orphans.rs", read("src/diagnose/orphans.rs")),
     ];
     let mut offenders = Vec::new();
-    for rel in load_bearing {
-        let path = format!("{}/{rel}", env!("CARGO_MANIFEST_DIR"));
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
+    for (rel, text) in &load_bearing {
         // Does this file invoke a server/session kill (directly or via backend)?
         let kills = text.contains("kill_server")
             || text.contains("kill_session")

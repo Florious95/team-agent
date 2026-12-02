@@ -363,6 +363,13 @@ const PUBLIC_TMUX_SEAMS: &[&str] = &[
 /// REPOINT, one KEEP), handoff-protected names, the Stage 1 #14 awaiting-human-confirm
 /// pair, and current cases outside the inventory that reach retired items.
 #[rustfmt::skip]
+/// T7 Slice 2 (GM14): survivor files relocated by the CLI physical split, as
+/// `(new location, pre-split location)`. A survivor listed at its new location is
+/// also accepted at the pre-split one, so the guard holds on both trees. Drop the
+/// entry once T7s2 merges.
+const RELOCATED_SURVIVOR_FILES: &[(&str, &str)] =
+    &[("src/cli/lifecycle_port/tests/kill_audit.rs", "src/cli/mod.rs")];
+
 const SURVIVORS: &[(&str, &str, &str)] = &[
     ("src/transport_factory.rs", "legacy_tmux_endpoint_resolves_to_tmux_endpoint_backend", "mixed P3"),
     ("src/transport_factory.rs", "explicit_conpty_without_team_key_refuses_no_silent_fallback", "mixed P3"),
@@ -408,7 +415,7 @@ const SURVIVORS: &[(&str, &str, &str)] = &[
     ("src/leader/tests/lease_claim.rs", "claim_lease_no_incident_vacant_acquire_advances_epoch_and_writes_canonical_only", "handoff-protected"),
     ("src/leader/tests/terminal_and_replay_vs_rerender_invariants_red.rs", "restart_never_marks_delivered_as_accepted", "handoff-protected"),
     ("src/lifecycle/tests/pi_lifecycle_doctor_red.rs", "pi_stop_retains_backing_and_never_scans_by_process_name", "handoff-protected"),
-    ("src/cli/mod.rs", "audit_write_failure_skips_destructive_kill", "handoff-protected"),
+    ("src/cli/lifecycle_port/tests/kill_audit.rs", "audit_write_failure_skips_destructive_kill", "handoff-protected"),
     ("src/event_log.rs", "rotation_at_threshold_shifts_archives_and_drops_oldest", "handoff-protected"),
     ("src/event_log.rs", "concurrent_appends_do_not_interleave", "handoff-protected"),
     ("src/contract_runtime/mcp.rs", "diagnostic_sink_failures_do_not_change_execution_results", "handoff-protected"),
@@ -944,9 +951,13 @@ fn guard_protected_and_current_cases_are_not_deleted_wholesale() {
                 .any(|(f, t, _)| f == file && t == test)
         })
         .filter(|(file, test, _)| {
-            std::fs::read_to_string(crate_root().join(file))
-                .map(|source| !declares_fn(&mask_rust(&source), test))
-                .unwrap_or(true)
+            std::iter::once(*file)
+                .chain(RELOCATED_SURVIVOR_FILES.iter().filter(|(to, _)| to == file).map(|(_, from)| *from))
+                .all(|candidate| {
+                    std::fs::read_to_string(crate_root().join(candidate))
+                        .map(|source| !declares_fn(&mask_rust(&source), test))
+                        .unwrap_or(true)
+                })
         })
         .map(|(file, test, origin)| format!("{file}::{test} [{origin}]"))
         .collect();

@@ -198,84 +198,6 @@ fn quickstart_human(value: &Value) -> String {
     append_reminder(out, crate::cli::QUICK_START_REMINDER)
 }
 
-pub(crate) fn append_send_guidance(value: &mut Value, workspace: &Path, team: Option<&str>) {
-    let existing = value.get("summary").and_then(Value::as_str) == Some("existing runtime");
-    if value.get("ok").and_then(Value::as_bool) != Some(true) && !existing {
-        return;
-    }
-    let team = value
-        .get("team")
-        .and_then(Value::as_str)
-        .filter(|team| !team.is_empty())
-        .map(str::to_string)
-        .or_else(|| team.map(str::to_string));
-    let team = team.as_deref();
-    let agents = value
-        .get("agent_ids")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let commands: Vec<Value> = agents
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|agent| send_command(agent, workspace, team).map(Value::String))
-        .collect();
-    if !commands.is_empty() {
-        if let Some(object) = value.as_object_mut() {
-            object.insert("send_commands".to_string(), Value::Array(commands));
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn split_shell_argv(command: &str) -> Vec<String> {
-    let mut argv = Vec::new();
-    let mut current = String::new();
-    let mut chars = command.chars().peekable();
-    let mut quote: Option<char> = None;
-    while let Some(ch) = chars.next() {
-        match (quote, ch) {
-            (None, '\'') | (None, '"') => quote = Some(ch),
-            (Some(q), c) if c == q => quote = None,
-            (None, c) if c.is_whitespace() => {
-                if !current.is_empty() {
-                    argv.push(std::mem::take(&mut current));
-                }
-            }
-            (_, c) => current.push(c),
-        }
-    }
-    if !current.is_empty() {
-        argv.push(current);
-    }
-    argv
-}
-
-pub(crate) fn send_command(agent: &str, workspace: &Path, team: Option<&str>) -> Option<String> {
-    let workspace = workspace.to_str()?;
-    let mut command = format!(
-        "team-agent send {} {} --workspace {}",
-        shell_quote(agent),
-        shell_quote("Complete the task and reply to the leader."),
-        shell_quote(workspace)
-    );
-    if let Some(team) = team {
-        command.push_str(" --team ");
-        command.push_str(&shell_quote(team));
-    }
-    Some(command)
-}
-
-pub(crate) fn shell_quote(value: &str) -> String {
-    if value.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b':')
-    }) {
-        value.to_string()
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
-}
-
 fn append_reminder(text: String, reminder: &str) -> String {
     if text.is_empty() {
         reminder.to_string()
@@ -615,8 +537,6 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<CmdResult, CliError> {
     }
 
     let explicit_comms = args.comms || matches!(args.gate, Some(DoctorGate::Comms));
-    let default_report =
-        !explicit_comms && args.gate.is_none() && !args.cleanup_orphans && !args.fix_schema;
     let mut value = if explicit_comms {
         crate::diagnose::comms::doctor_comms_json(
             &args.workspace,
@@ -627,11 +547,8 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<CmdResult, CliError> {
         crate::diagnose::orphans::orphan_gate_json(&args.workspace, args.fix, args.confirm)?
     } else if args.cleanup_orphans {
         crate::diagnose::orphans::cleanup_orphans_json(&args.workspace, args.confirm)?
-    } else if args.fix_schema {
-        diagnose_port::fix_schema(&args.workspace)?
     } else {
-        let value = diagnose_port::doctor(&args.workspace, args.spec.as_deref())?;
-        unified_default_doctor_report(args, value)
+        diagnose_port::fix_schema(&args.workspace)?
     };
 
     if explicit_comms {
@@ -641,151 +558,9 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<CmdResult, CliError> {
             object.insert("run_id".to_string(), Value::String("doctor".to_string()));
         }
     }
-    if !default_report {
-        finalize_doctor_report(&mut value, false);
-    }
+    finalize_doctor_report(&mut value);
     let result = crate::cli::triage::report(value, args.json, "doctor");
     Ok(result)
-}
-
-fn unified_default_doctor_report(args: &DoctorArgs, mut value: Value) -> Value {
-    let team_key = args
-        .team
-        .as_deref()
-        .filter(|team| !team.is_empty())
-        .unwrap_or("current");
-    let requested_workspace = args.workspace.to_string_lossy().to_string();
-    let mut runtime = json!({
-        "status": "not_present",
-        "workspace": requested_workspace,
-        "run_workspace": Value::Null,
-        "team_key": team_key,
-        "session_name": Value::Null,
-        "leader_receiver": Value::Null,
-        "agent_count": 0,
-        "message_count": 0,
-        "result_count": 0,
-    });
-    // Resolve explicit selectors and nested team directories before deciding
-    // that runtime inspection is inapplicable.
-    let selected = crate::state::selector::resolve_active_team_readonly(
-        &args.workspace,
-        args.team.as_deref(),
-        crate::state::selector::SelectorMode::RuntimeOnly,
-    );
-    let run_workspace = selected
-        .as_ref()
-        .map(|selected| selected.run_workspace.clone())
-        .unwrap_or_else(|_| {
-            crate::model::paths::canonical_run_workspace(&args.workspace)
-                .unwrap_or_else(|_| args.workspace.clone())
-        });
-    let runtime_present = selected.as_ref().is_ok_and(|selected| {
-        crate::cli::diagnose::workspace_has_existing_team_runtime(
-            &selected.run_workspace,
-            &selected.team_key,
-        )
-    });
-    match selected {
-        Ok(selected) => {
-            if runtime_present {
-                let state = selected.state;
-                let backend: Box<dyn crate::transport::Transport> =
-                    match crate::transport_factory::resolve_read_only_transport(
-                        &selected.run_workspace,
-                        Some(&state),
-                        crate::transport_factory::TransportPurpose::Diagnose,
-                    ) {
-                        Ok(resolved) => resolved.backend,
-                        Err(_) => Box::new(crate::tmux_backend::TmuxBackend::for_workspace(
-                            &selected.run_workspace,
-                        )),
-                    };
-                let (issues, repairs) = crate::cli::diagnose::diagnose_runtime_for_workspace(
-                    &selected.run_workspace,
-                    &state,
-                    backend.as_ref(),
-                    Some(selected.team_key.as_str()),
-                );
-                merge_report_array(&mut value, "issues", &issues);
-                merge_report_array(&mut value, "suggested_repairs", &repairs);
-                let brief = crate::cli::status_port::status_brief_scoped(
-                    &selected.run_workspace, &state, None,
-                );
-                let observations = brief["nodes"].as_array().into_iter().flatten()
-                    .filter(|node| node.get("observation_reason").is_some()).cloned().collect::<Vec<_>>();
-                let run_workspace = selected.run_workspace.to_string_lossy().to_string();
-                runtime = json!({
-                    "status": "present",
-                    "workspace": args.workspace.to_string_lossy().to_string(),
-                    "run_workspace": run_workspace,
-                    "team_key": selected.team_key,
-                    "session_name": state.get("session_name").cloned().unwrap_or(Value::Null),
-                    "leader_receiver": state.get("leader_receiver").cloned().unwrap_or(Value::Null),
-                    "agent_count": state.get("agents").and_then(Value::as_object).map_or(0, serde_json::Map::len),
-                    "observations": observations,
-                    "message_count": count_dir_entries(&selected.run_workspace.join(".team").join("messages")),
-                    "result_count": count_dir_entries(&selected.run_workspace.join(".team").join("results")),
-                });
-            }
-        }
-        Err(error) => {
-            runtime["status"] = Value::String("unresolved".to_string());
-            runtime["observation_reason"] = json!("runtime_selection_failed");
-            runtime["next_action"] = json!(format!(
-                "team-agent status --workspace {} --team {} --json; verify the intended workspace/team selector before lifecycle changes",
-                shell_quote(&requested_workspace), shell_quote(team_key),
-            ));
-            append_issue_repair(
-                &mut value,
-                "runtime_selection_failed",
-                format!("unable to select runtime team: {error}"),
-            );
-        }
-    }
-    if let Some(object) = value.as_object_mut() {
-        object.insert("runtime".to_string(), runtime);
-        object.insert(
-            "event_log".to_string(),
-            Value::String(
-                run_workspace
-                    .join(".team")
-                    .join("logs")
-                    .join("events.jsonl")
-                    .to_string_lossy()
-                    .to_string(),
-            ),
-        );
-    }
-    finalize_doctor_report(&mut value, true);
-    value
-}
-
-fn merge_report_array(report: &mut Value, key: &str, incoming: &Value) {
-    let Some(items) = incoming.as_array() else {
-        return;
-    };
-    let Some(object) = report.as_object_mut() else {
-        return;
-    };
-    let target = object
-        .entry(key.to_string())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    if !target.is_array() {
-        *target = Value::Array(Vec::new());
-    }
-    let target = target
-        .as_array_mut()
-        .expect("report array normalized before merge");
-    for item in items {
-        let identity = report_item_identity(item);
-        if !target
-            .iter()
-            .any(|existing| report_item_identity(existing) == identity)
-        {
-            target.push(item.clone());
-        }
-    }
 }
 
 fn report_item_identity(item: &Value) -> String {
@@ -814,16 +589,7 @@ fn report_item_identity(item: &Value) -> String {
     item.to_string()
 }
 
-fn append_issue_repair(report: &mut Value, issue: &str, repair: String) {
-    merge_report_array(report, "issues", &json!([issue]));
-    merge_report_array(
-        report,
-        "suggested_repairs",
-        &json!([{"issue": issue, "action": repair}]),
-    );
-}
-
-fn finalize_doctor_report(report: &mut Value, default_report: bool) {
+fn finalize_doctor_report(report: &mut Value) {
     let Some(object) = report.as_object_mut() else {
         *report = json!({
             "ok": false,
@@ -863,7 +629,7 @@ fn finalize_doctor_report(report: &mut Value, default_report: bool) {
         }
     };
 
-    if !default_report && object.get("ok").and_then(Value::as_bool) == Some(false) {
+    if object.get("ok").and_then(Value::as_bool) == Some(false) {
         let status = object
             .get("status")
             .and_then(Value::as_str)

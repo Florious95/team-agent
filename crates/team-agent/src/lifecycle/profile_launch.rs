@@ -251,6 +251,7 @@ fn prepare_profile_launch(
 /// returns: 命中的文件路径与解析出的键值
 /// errors: 所有目录都没命中返回 RequirementUnmet，读文件失败返回 StatePersist
 /// ---
+#[cfg(test)]
 pub(crate) fn load_profile(
     workspace: &Path,
     name: &str,

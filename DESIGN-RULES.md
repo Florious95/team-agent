@@ -21,6 +21,8 @@ worktree-specific so compiled contracts cannot retain another worktree's
 | `cli/status_port` | [C2: status read-model direction](#c2-status-read-model-direction) |
 | `lifecycle/launch` | [C3: launch dependency direction](#c3-launch-dependency-direction) |
 | `station` | [C4: station to coordinator ratchet](#c4-station-to-coordinator-ratchet) |
+| `cli/lifecycle_port`, `cli/diagnose_port`, `cli/leader_port` | [C5: CLI application-port direction](#c5-cli-application-port-direction) |
+| `cli/mod.rs`, `cli/emit.rs` dispatch | [T7: pure CLI root and typed dispatch](#t7-pure-cli-root-and-typed-dispatch) |
 | `state` | [State-write authority](#state-write-authority) |
 | Runtime `state.json` reads | [Raw-read surface](#raw-read-surface) |
 | Split source surfaces | [Composite source guards](#composite-source-guards) |
@@ -78,6 +80,35 @@ worktree-specific so compiled contracts cannot retain another worktree's
 - **Negative example:** a new `crate::coordinator::` call or import anywhere
   under `station/`.
 - **Probe:** `scripts/gate.sh` item `reverse-edge-c4-station`.
+
+## C5: CLI application-port direction
+
+- **Why:** the lifecycle, diagnose and leader ports execute state-changing work;
+  when they import the handler/presentation layer (`adapters`, `emit`) or hide
+  their imports behind `use super::*`, receipt rendering and execution re-tangle
+  and a second render can trigger a second effect.
+- **Boundary:** `emit.rs (run) -> adapters.rs (cmd_*) -> {lifecycle_port, diagnose_port,
+  leader_port} -> lifecycle/ leader/ diagnose/ contract_runtime/ state/`; shared CLI
+  text helpers live in the leaf `cli/guidance.rs`. Port files import explicitly.
+- **Positive example:** `cli/lifecycle_port.rs` imports `crate::cli::guidance::leader_claim_action`
+  explicitly for its binding guidance and returns receipt `Value`s to `adapters::cmd_*`.
+- **Negative example:** `use super::*;` in a port file, or a port calling
+  `adapters::append_send_guidance`.
+- **Probe:** `scripts/gate.sh` item `reverse-edge-c5-cli-ports`.
+
+## T7: pure CLI root and typed dispatch
+
+- **Why:** a 6,000-line `cli/mod.rs` with a crate-wide `allow(dead_code)` hid an
+  unreachable legacy default doctor (about 1,500 lines) and string-matched dispatch
+  arms that no verb could reach.
+- **Boundary:** `cli/mod.rs` declares modules, re-exports and constants only (no fn,
+  no inline `mod … {}`); no `allow(dead_code|unused_imports|unused_variables)` in
+  production `src/cli/`; `dispatch_prepared` / `dispatch_machine` match
+  `PreparedCommand` exhaustively, derived from the catalog `DispatchKind`, with no `_` arm.
+- **Positive example:** adding a catalog verb without a prepared handler fails to compile.
+- **Negative example:** a new `fn` in `cli/mod.rs`, or `_ => emit_unknown_subcommand_usage`
+  in `dispatch_prepared`.
+- **Probe:** `scripts/gate.sh` item `t7-cli-split`.
 
 ## State-write authority
 

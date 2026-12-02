@@ -1,6 +1,9 @@
 # file	name	count  (binary-rooted dead_code set of 2801280b, deduplicated by span)
 src/cli/mod.rs	Unknown	1
 src/cli/mod.rs	shutdown_with_transport	1
+# T7 Slice 2 (GM13): shutdown_with_transport (a test seam, binary-unreachable) moves to the lifecycle_port file
+# module. The pre-split row above stays until T7s2 merges, so the guard holds on both trees; drop it after the merge.
+src/cli/lifecycle_port/shutdown.rs	shutdown_with_transport	1
 src/cli/named_address.rs	resolve_name_with_transport	1
 src/compiler.rs	preflight_pi_models_in_team	1
 src/compiler.rs	preflight_pi_role_model	1
@@ -237,3 +240,25 @@ src/station/seat_store.rs	scope	1
 src/tmux_backend.rs	kill_server	1
 src/tmux_backend.rs	with_runner	1
 src/tmux_backend.rs	with_runner_for_workspace	1
+# T7 Slice 2 P1 transitive orphans, deferred (2026-12-02). Their only binary root was the legacy default doctor
+# (cli/diagnose.rs X5 and the cmd_doctor legacy branch), which cmd_doctor could never reach. T7s2 excises that chain
+# inside src/cli/ only. These 18 non-CLI items stay in place until a dedicated non-CLI cleanup slice deletes them and
+# retires or repoints their tests. Remove each row when its item is deleted.
+src/contract_runtime/discovery.rs	executable	1
+src/contract_runtime/registry.rs	descriptors	1
+src/layout/worker_window_helpers.rs	provider_window_name	1
+src/leader/lease.rs	B0	1
+src/leader/lease.rs	BF	1
+src/leader/lease.rs	BJ	1
+src/leader/lease.rs	BP	1
+src/leader/lease.rs	agent_binding_summary	1
+src/leader/lease.rs	detect_dual_state_divergence	1
+src/leader/lease.rs	readable_team_snapshot_path	1
+src/lifecycle/helpers.rs	safe_snapshot_name	1
+src/lifecycle/helpers.rs	team_snapshot_path	1
+src/provider/types.rs	AuthHintStatus	1
+src/topology.rs	WORKER_PANE_BINDING_STALE	1
+src/topology.rs	append_worker_pane_binding_issues	1
+src/topology.rs	diagnose_topology_issues	1
+src/topology.rs	issue_id	1
+src/transport_factory.rs	Diagnose	1

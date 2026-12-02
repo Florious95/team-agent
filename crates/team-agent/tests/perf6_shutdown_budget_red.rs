@@ -26,6 +26,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(unix)]
 #[path = "support/proc_guard.rs"]
 mod proc_guard;
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
 #[cfg(unix)]
 use proc_guard::FixtureGroup;
 
@@ -443,8 +445,11 @@ fn wait_until(timeout_ms: u64, mut check: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// T7 Slice 2 (GM10): the shutdown port moves from inline `cli/mod.rs` to
+/// `cli/lifecycle_port{.rs,/}`; this is the split-tolerant surface (always
+/// including cli/mod.rs).
 fn cli_mod_source() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cli/mod.rs")).unwrap()
+    cli_surface::port_surface("lifecycle_port")
 }
 
 /// Crude single-function extractor: from the `fn name` line to the next top-level

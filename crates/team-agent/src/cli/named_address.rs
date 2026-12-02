@@ -159,7 +159,7 @@ impl NamedAddressError {
                         .any(char::is_control)
                 {
                     if let Some(command) =
-                        super::adapters::send_command(agent, workspace, Some(team))
+                        super::send_command(agent, workspace, Some(team))
                     {
                         action = format!("Did you mean agent {agent:?} in team {team:?}? After confirmation, replace the example message below. Nothing was sent:\n{command}");
                     }
@@ -171,7 +171,7 @@ impl NamedAddressError {
         {
             action.push_str(&format!(
                 "\nList available agents with:\nteam-agent status --workspace {}",
-                super::adapters::shell_quote(&workspace.to_string_lossy())
+                super::shell_quote(&workspace.to_string_lossy())
             ));
         }
         (message, action)
@@ -396,6 +396,7 @@ pub(crate) struct ResolvedNamedAddress {
 }
 
 
+#[cfg(test)]
 pub(crate) fn resolve_name_with_transport(
     sender_workspace: &Path,
     raw_name: &str,
@@ -1477,14 +1478,13 @@ fn leader_not_attached_third_party(
     socket: Option<String>,
     provider: Option<&str>,
 ) -> NamedAddressError {
-    let workspace = target_workspace.display();
     let mut err = NamedAddressError::new(
         NamedAddressErrorKind::LeaderNotAttached,
         "target team leader is not attached on its recorded tmux endpoint",
     );
     let _ = provider;
-    let workspace_arg = super::adapters::shell_quote(&target_workspace.to_string_lossy());
-    let team_arg = super::adapters::shell_quote(team);
+    let workspace_arg = super::shell_quote(&target_workspace.to_string_lossy());
+    let team_arg = super::shell_quote(team);
     err.action = format!(
         "Ask the target team owner to diagnose the leader in its own terminal with `team-agent doctor --workspace {workspace_arg} --team {team_arg}`; the sender must not change the target team binding"
     );

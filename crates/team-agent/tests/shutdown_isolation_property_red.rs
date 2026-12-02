@@ -12,6 +12,9 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -173,18 +176,28 @@ fn p4_destructive_actions_require_exact_positive_identity_and_no_pgid_broadcast(
     // T6 Slice 2 moves the reaper into lifecycle/reaper/ and the signal executor into
     // platform/reaper.rs; they are scanned whenever present (t6s2_excision_red::r5
     // requires them), so the contract never passes vacuously.
-    let required = ["/src/cli/mod.rs", "/src/platform/process_table.rs"];
+    // T7 Slice 2 (GM9): the shutdown port moves from inline `cli/mod.rs` to
+    // `cli/lifecycle_port{.rs,/}`. Its split-tolerant surface (always including
+    // cli/mod.rs) replaces the single file, so the moved code stays covered.
+    let required = ["/src/platform/process_table.rs"];
     let split = [
         "/src/platform/reaper.rs",
         "/src/lifecycle/reaper/mod.rs",
         "/src/lifecycle/reaper/protection.rs",
         "/src/lifecycle/reaper/sample.rs",
     ];
+    let mut surfaces = vec![(
+        "/src/cli/lifecycle_port (surface)".to_string(),
+        cli_surface::port_surface("lifecycle_port"),
+    )];
     for rel in required.into_iter().chain(split.into_iter().filter(|rel| {
         std::path::Path::new(&format!("{}{rel}", env!("CARGO_MANIFEST_DIR"))).exists()
     })) {
         let source = std::fs::read_to_string(format!("{}{rel}", env!("CARGO_MANIFEST_DIR")))
             .expect("read shutdown implementation for the public no-broadcast contract");
+        surfaces.push((rel.to_string(), source));
+    }
+    for (rel, source) in &surfaces {
         assert!(
             !source.contains("reap_process_groups(")
                 && !source.contains("terminate_group("),
