@@ -90,8 +90,7 @@ worktree-specific so compiled contracts cannot retain another worktree's
 - **Boundary:** `emit.rs (run) -> adapters.rs (cmd_*) -> {lifecycle_port, diagnose_port,
   leader_port} -> lifecycle/ leader/ diagnose/ contract_runtime/ state/`; shared CLI
   text helpers live in the leaf `cli/guidance.rs`. Port files import explicitly.
-- **Positive example:** `cli/lifecycle_port.rs` imports `crate::cli::guidance::leader_claim_action`
-  explicitly for its binding guidance and returns receipt `Value`s to `adapters::cmd_*`.
+- **Positive example:** `cli/lifecycle_port/errors.rs` imports `crate::cli::guidance::shell_quote` explicitly and returns receipt `Value`s to `adapters::cmd_*`.
 - **Negative example:** `use super::*;` in a port file, or a port calling
   `adapters::append_send_guidance`.
 - **Probe:** `scripts/gate.sh` item `reverse-edge-c5-cli-ports`.
