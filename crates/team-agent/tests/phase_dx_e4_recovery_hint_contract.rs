@@ -20,36 +20,15 @@ fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 mod composite_source;
 use std::path::Path;
 
-#[test]
-fn e4_all_gone_status_diagnose_outputs_structured_advisory_hint() {
-    let diagnose = source("src/cli/diagnose.rs");
-    let status = source("src/cli/status_port.rs");
-    let coordinator = source("src/coordinator/types.rs");
-    let readiness = source("src/lifecycle/launch/readiness.rs");
-    let cli_mod = source("src/cli/mod.rs");
-    let combined = format!("{diagnose}\n{status}\n{coordinator}\n{readiness}\n{cli_mod}");
-    let mut missing = Vec::new();
-    for required in [
-        "\"action_required\"",
-        "\"advisory\"",
-        "\"broken_class\"",
-        "\"hint_action\"",
-        "team-agent restart",
-        // 1d2d4d5a: the whole-team creation hint is the canonical `start`.
-        "team-agent start",
-        "do not claim-leader",
-        "TEAM_SPEC_OR_RUNTIME_MISSING",
-    ] {
-        if !combined.contains(required) {
-            missing.push(required);
-        }
-    }
-
-    assert!(
-        missing.is_empty(),
-        "E4 RED: whole-team-gone/unbound diagnose/status must short-circuit into structured advisory action_required with broken_class, hint_action, and an existing team-agent command. Missing markers: {missing:?}"
-    );
-}
+// T7 Slice 2 (GM17, P1 adjudication), retired:
+// - `e4_all_gone_status_diagnose_outputs_structured_advisory_hint`
+// - `e4_broken_state_hint_events_are_deduped_by_team_and_class`
+// Their markers (`broken_class`, `hint_action`, `dedupe_key`, `action_required`,
+// `TEAM_SPEC_OR_RUNTIME_MISSING`) existed only in the cli/diagnose.rs legacy
+// runtime-diagnosis chain. That chain was reachable solely from the
+// default-doctor branch `cmd_doctor` can never take, so the binary could not emit
+// them. The doctor default is `doctor_probe` (team-agent.doctor.v1). The census
+// rows are set to must_survive 0 in tests/fixtures/stage3_test_census.tsv.
 
 #[test]
 fn e4_diagnose_status_do_not_spawn_provider_binaries() {
@@ -61,21 +40,6 @@ fn e4_diagnose_status_do_not_spawn_provider_binaries() {
             "E4 RED guard: {rel} may print copy-paste hints but must not spawn provider binaries for health checks. Offenders: {offenders:?}"
         );
     }
-}
-
-#[test]
-fn e4_broken_state_hint_events_are_deduped_by_team_and_class() {
-    let combined = format!(
-        "{}\n{}",
-        source("src/cli/diagnose.rs"),
-        source("src/coordinator/types.rs")
-    );
-    let has_dedupe_contract = combined.contains("broken_class")
-        && (combined.contains("dedupe") || combined.contains("dedupe_key"));
-    assert!(
-        has_dedupe_contract,
-        "E4 RED: repeated all-gone broken-state hints must be deduped by team+broken_class so status/diagnose/tick do not nag the leader"
-    );
 }
 
 fn provider_spawn_lines(text: &str) -> Vec<String> {

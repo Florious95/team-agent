@@ -18,6 +18,9 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,11 +32,11 @@ const LEGACY_LOGIN_SHELL_TAIL: &str = "exec \"${SHELL:-/bin/zsh}\" -l";
 
 #[test]
 fn scoped_cleanup_uses_transport_not_raw_tmux_helper() {
-    let source = read_repo_file("crates/team-agent/src/cli/mod.rs");
-    let cleanup = source
-        .split_once("fn cleanup_owned_team_windows")
-        .map(|(_, rest)| rest.split_once("    /// 0.5.x").map_or(rest, |(body, _)| body))
-        .unwrap_or("");
+    // T7 Slice 2 (GM6): the scoped-cleanup fn moves from inline `cli/mod.rs` to
+    // `cli/lifecycle_port{.rs,/}`. The old split fell back to "" when the fn was
+    // missing (vacuous). Now the body is brace-matched and must exist.
+    let source = cli_surface::port_surface("lifecycle_port");
+    let cleanup = cli_surface::fn_body(&source, "cleanup_owned_team_windows");
     let mut offenders = Vec::new();
 
     for needle in [
@@ -135,11 +138,12 @@ fn tmux_server_death_is_classified_as_tmux_server_crashed() {
     let backend = read_repo_file("crates/team-agent/src/tmux_backend.rs");
     let combined = format!("{diagnose}\n{restart}\n{transport}\n{backend}");
 
+    // T7 Slice 2 (GM7, P1 adjudication): the clause "diagnose emits issue id
+    // tmux_server_crashed" pinned `cli/diagnose.rs::classify_tmux_server_error`.
+    // That fn was reachable only from the legacy default doctor, which the binary
+    // cannot reach (DEV-PLAN §3.1), so it is excised. The live classifier is
+    // `lifecycle/restart/rebuild.rs::is_tmux_server_crashed`, still pinned below.
     let missing = missing_requirements(&[
-        (
-            "diagnose emits issue id tmux_server_crashed",
-            diagnose.contains("tmux_server_crashed"),
-        ),
         (
             "shared classifier recognizes real tmux stderr: server exited unexpectedly",
             combined.contains("server exited unexpectedly")

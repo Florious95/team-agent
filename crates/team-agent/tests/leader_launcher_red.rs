@@ -5,6 +5,8 @@
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -534,7 +536,9 @@ fn managed_leader_launcher_writes_client_diagnostics_outside_owner_gate() {
 
 #[test]
 fn managed_topology_source_guard_keeps_external_leader_protections_path_aware() {
-    let cli_source = include_str!("../src/cli/mod.rs");
+    // T7 Slice 2 (GM4): the shutdown port moves from inline `cli/mod.rs` to
+    // `cli/lifecycle_port{.rs,/}`; read the split-tolerant surface.
+    let cli_source = cli_surface::port_surface("lifecycle_port");
 
     assert!(
         cli_source.contains("if ownership != SessionOwnership::Owned")
