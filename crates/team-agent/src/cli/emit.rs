@@ -3,9 +3,9 @@
 //! 人读标量/集合渲染(`human_value` / `json_dumps_like`)。
 
 use super::models::cmd_models;
-use super::spec::{command_spec, CommandKind, COMMAND_SPECS};
+use super::spec::{command_spec, CommandKind, DispatchKind, MachineCommand, PreparedCommand, COMMAND_SPECS};
 #[cfg(test)]
-use super::spec::{CommandTier, DispatchKind};
+use super::spec::CommandTier;
 use super::*;
 use std::io::{ErrorKind, Write as _};
 
@@ -102,15 +102,41 @@ pub fn run(argv: &[String], cwd: &Path) -> ExitCode {
     }
     // Classify syntax/scope errors before dispatch; contextual status refusals
     // retain their existing stderr-only contract. Resolve the scope only once.
-    if is_machine_command(command)
-        || matches!(command_spec(command).map(|spec| spec.kind), Some(CommandKind::Dispatch(_)))
-    {
+    let prepared = match command_spec(command).map(|spec| spec.kind) {
+        Some(CommandKind::Dispatch(kind)) => match kind {
+            DispatchKind::Send => Some(PreparedCommand::Send),
+            DispatchKind::Locate => Some(PreparedCommand::Locate),
+            DispatchKind::Migrate => Some(PreparedCommand::Migrate),
+            DispatchKind::Schedule => Some(PreparedCommand::Schedule),
+            DispatchKind::Status => Some(PreparedCommand::Status),
+            DispatchKind::Shutdown => Some(PreparedCommand::Shutdown),
+            DispatchKind::Restart => Some(PreparedCommand::Restart),
+            DispatchKind::StopAgent => Some(PreparedCommand::StopAgent),
+            DispatchKind::ResetAgent => Some(PreparedCommand::ResetAgent),
+            DispatchKind::CloneAgent => Some(PreparedCommand::CloneAgent),
+            DispatchKind::ForkAgent => Some(PreparedCommand::ForkAgent),
+            DispatchKind::RemoveAgent => Some(PreparedCommand::RemoveAgent),
+            DispatchKind::ClaimLeader => Some(PreparedCommand::ClaimLeader),
+            DispatchKind::Approvals => Some(PreparedCommand::Approvals),
+            DispatchKind::Inbox => Some(PreparedCommand::Inbox),
+            DispatchKind::Doctor => Some(PreparedCommand::Doctor),
+            DispatchKind::Leaders => Some(PreparedCommand::Leaders),
+            DispatchKind::Models => Some(PreparedCommand::Models),
+            DispatchKind::KiroLeader => Some(PreparedCommand::Kiro),
+            DispatchKind::InstallSkill => Some(PreparedCommand::InstallSkill),
+            DispatchKind::Profile => Some(PreparedCommand::Profile),
+            DispatchKind::Start | DispatchKind::Stop | DispatchKind::Team | DispatchKind::Agent
+            | DispatchKind::AddAgent | DispatchKind::StartAgent | DispatchKind::Route | DispatchKind::LeaderPrompt => None,
+        },
+        Some(CommandKind::LeaderPassthrough { .. }) | None => MachineCommand::parse(command).map(PreparedCommand::Machine),
+    };
+    if let Some(kind) = prepared {
         let checked = match prepare_control_args(command, &argv[1..], cwd) {
             Ok(checked) => checked,
             Err(error) => return emit_parser_usage(command, &argv[1..], &error),
         };
         let error_args = checked.tokens.clone();
-        return match dispatch_prepared(command, checked, cwd) {
+        return match dispatch_prepared(kind, command, checked, cwd) {
             Ok(exit) => exit,
             Err(error) => emit_cli_error_for_command(command, &error_args, cwd, &error),
         };
@@ -322,10 +348,10 @@ fn prepare_control_args(command: &str, args: &[String], cwd: &Path) -> Result<su
     Ok(checked)
 }
 
-fn dispatch_prepared(command: &str, checked: super::arguments::CheckedArgs, cwd: &Path) -> Result<ExitCode, CliError> {
-    let machine = is_machine_command(command);
+fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::arguments::CheckedArgs, cwd: &Path) -> Result<ExitCode, CliError> {
+    use PreparedCommand::*;
     if checked.help {
-        if machine {
+        if matches!(kind, Machine(_)) {
             eprintln!("{HUMAN_NAVIGATION}");
             return Ok(ExitCode::Usage);
         }
@@ -333,28 +359,15 @@ fn dispatch_prepared(command: &str, checked: super::arguments::CheckedArgs, cwd:
         return Ok(ExitCode::Ok);
     }
     let args = checked.tokens.as_slice();
-    if machine { return dispatch_machine(command, args, cwd); }
     if args.iter().all(|arg| arg == "--json")
-        && matches!(
-            command,
-            "send"
-                | "inbox"
-                | "add-agent"
-                | "start-agent"
-                | "stop-agent"
-                | "reset-agent"
-                | "clone-agent"
-                | "fork-agent"
-                | "remove-agent"
-                | "profile"
-        )
+        && matches!(kind, Send | Inbox | StopAgent | ResetAgent | CloneAgent | ForkAgent | RemoveAgent | Profile)
     {
         return Err(CliError::Usage(
             "Provide the agent name, task message or required command settings; see Usage and Examples below".to_string(),
         ));
     }
-    match command {
-        "send" => {
+    match kind {
+        Send => {
             let parsed = parse_args(args);
             if parsed.socket.is_some() || parsed.dialect.is_some() {
                 let socket = parsed.socket.as_deref().ok_or_else(|| CliError::Usage("raw send requires --socket".into()))?;
@@ -372,12 +385,12 @@ fn dispatch_prepared(command: &str, checked: super::arguments::CheckedArgs, cwd:
                 } else { cmd_send(&parsed).map(emit_result) }
             }
         },
-        "locate" => {
+        Locate => {
             let parsed = parse_args(args);
             let value = crate::direct_delivery::locate(&workspace(&parsed, cwd), parsed.team.as_deref()).map_err(CliError::Usage)?;
             Ok(emit_result(CmdResult::from_json(value, parsed.json)))
         },
-        "migrate" => {
+        Migrate => {
             #[cfg(unix)] {
                 let parsed = parse_args(args);
                 let team = parsed.team.as_deref().ok_or_else(|| CliError::Usage("migrate requires --team TEAM".into()))?;
@@ -389,54 +402,39 @@ fn dispatch_prepared(command: &str, checked: super::arguments::CheckedArgs, cwd:
                 Err(CliError::Usage("native contract migration requires Unix".into()))
             }
         },
-        "schedule" => super::schedule::run(args, cwd).map(emit_result),
-        "status" => cmd_status_for_team(&status_args(args, cwd), parse_args(args).team.as_deref())
+        Schedule => super::schedule::run(args, cwd).map(emit_result),
+        Status => cmd_status_for_team(&status_args(args, cwd), parse_args(args).team.as_deref())
             .map(emit_diagnostic),
-        "shutdown" => cmd_shutdown(&shutdown_args(args, cwd)?).map(emit_result),
-        "restart" => cmd_restart(&restart_args(args, cwd)?).map(emit_result),
-        "stop-agent" => cmd_stop_agent(&stop_agent_args(args, cwd)?).map(emit_result),
-        "reset-agent" => cmd_reset_agent(&reset_agent_args(args, cwd)?).map(emit_result),
-        "clone-agent" => cmd_clone_agent(&clone_agent_args(args, cwd)?).map(emit_result),
-        "fork-agent" => cmd_fork_agent(&fork_agent_args(args, cwd)?).map(emit_result),
-        "remove-agent" => cmd_remove_agent(&remove_agent_args(args, cwd)?).map(emit_result),
-        "claim-leader" => cmd_claim_leader(&claim_leader_args(args, cwd)).map(emit_result),
-        // Real dispatch: `cmd_attach_leader` writes the `leader_receiver` binding.
+        Shutdown => cmd_shutdown(&shutdown_args(args, cwd)?).map(emit_result),
+        Restart => cmd_restart(&restart_args(args, cwd)?).map(emit_result),
+        StopAgent => cmd_stop_agent(&stop_agent_args(args, cwd)?).map(emit_result),
+        ResetAgent => cmd_reset_agent(&reset_agent_args(args, cwd)?).map(emit_result),
+        CloneAgent => cmd_clone_agent(&clone_agent_args(args, cwd)?).map(emit_result),
+        ForkAgent => cmd_fork_agent(&fork_agent_args(args, cwd)?).map(emit_result),
+        RemoveAgent => cmd_remove_agent(&remove_agent_args(args, cwd)?).map(emit_result),
+        ClaimLeader => cmd_claim_leader(&claim_leader_args(args, cwd)).map(emit_result),
+        Approvals => cmd_approvals(&approvals_args(args, cwd)).map(emit_result),
+        Inbox => cmd_inbox(&inbox_args(args, cwd)?).map(emit_diagnostic),
+        Doctor => cmd_doctor(&doctor_args(args, cwd)).map(emit_diagnostic),
 
-        "approvals" => cmd_approvals(&approvals_args(args, cwd)).map(emit_result),
-        "inbox" => cmd_inbox(&inbox_args(args, cwd)?).map(emit_diagnostic),
-        "doctor" => cmd_doctor(&doctor_args(args, cwd)).map(emit_diagnostic),
+        Leaders => cmd_leaders(&leaders_args(args, cwd)?).map(emit_result),
+        Models => cmd_models(&models_args(args)?).map(emit_result),
+        Kiro => Ok(emit_result(cmd_kiro_leader(args))),
 
-        // 0.5.9 E7 host-leader-registry: `leaders` is the host-level derived
-        // discovery command. It reads ~/.team-agent/leaders, validates each
-        // entry against canonical state, and reports LIVE/STALE/AMBIGUOUS
-        // status. `--to-leader NAME` on `send` uses the same registry to
-        // resolve short/qualified/hash-qualified names to a canonical
-        // (workspace, team_key) tuple and delegates to the E6 named-leader
-        // delivery path — no separate route authority.
-        "leaders" => cmd_leaders(&leaders_args(args, cwd)?).map(emit_result),
-        "models" => cmd_models(&models_args(args)?).map(emit_result),
-        "kiro" => Ok(emit_result(cmd_kiro_leader(args))),
+        InstallSkill => cmd_install_skill(&install_skill_args(args)?).map(emit_result),
+        Profile => cmd_profile(&profile_args(args, cwd)?).map(emit_result),
 
-        "install-skill" => cmd_install_skill(&install_skill_args(args)?).map(emit_result),
-        "profile" => cmd_profile(&profile_args(args, cwd)?).map(emit_result),
-
-        _ => Ok(emit_unknown_subcommand_usage(command)),
+        Machine(machine) => dispatch_machine(machine, args, cwd),
     }
 }
 
-// Script compatibility is deliberately outside the human catalog and suggestions.
-fn is_machine_command(command: &str) -> bool {
-    matches!(command, "wait" | "attach-app-server-leader")
-}
-
-fn dispatch_machine(command: &str, args: &[String], cwd: &Path) -> Result<ExitCode, CliError> {
+fn dispatch_machine(command: MachineCommand, args: &[String], cwd: &Path) -> Result<ExitCode, CliError> {
     match command {
-        "wait" => cmd_wait(&wait_args(args, cwd)?).map(emit_result),
-        "attach-app-server-leader" => {
+        MachineCommand::Wait => cmd_wait(&wait_args(args, cwd)?).map(emit_result),
+        MachineCommand::AttachAppServerLeader => {
             cmd_attach_app_server_leader(&attach_app_server_leader_args(args, cwd)?)
                 .map(emit_result)
         }
-        _ => Ok(emit_unknown_subcommand_usage(command)),
     }
 }
 
@@ -2108,7 +2106,7 @@ mod tests {
     #[test]
     fn coordinator_is_retired_before_help_arguments_or_workspace_access() {
         let dir = tmp_workspace();
-        assert!(!super::is_machine_command("coordinator"));
+        assert!(MachineCommand::parse("coordinator").is_none());
         for args in [
             vec![],
             vec!["--json"],
@@ -2394,7 +2392,7 @@ mod tests {
                 "retired catalog entry: {command}"
             );
             assert!(
-                !is_machine_command(command),
+                MachineCommand::parse(command).is_none(),
                 "retired Machine route: {command}"
             );
             assert!(
