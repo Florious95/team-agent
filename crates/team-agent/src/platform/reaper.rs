@@ -38,6 +38,99 @@ pub(crate) fn pin(pids: impl IntoIterator<Item = u32>) -> Vec<PinnedTarget> {
         .collect()
 }
 
+/// Legacy cleanup uses one parent snapshot. Pin and prove the root *before*
+/// collecting descendants, then check it again before authorizing any signal.
+pub(crate) fn verified_tree(
+    root: u32,
+    workspace: &std::path::Path,
+    caller: &str,
+    owner_evidence: &str,
+    owns_root: impl Fn() -> bool,
+    owns_child: impl Fn(u32) -> bool,
+) -> Option<ReapReport> {
+    let root_target = pin([root]).pop()?;
+    if !owns_root() {
+        return None;
+    }
+    let table =
+        super::process_table::ProcessTable::sample_query(super::process_table::TableQuery::Parents);
+    let mut targets = pin(table
+        .descendants_sorted(root)
+        .into_iter()
+        .filter(|&pid| pid != root && owns_child(pid)));
+    if !root_target.matches() || !owns_root() {
+        return None;
+    }
+    let root_birth = root_target.birth.clone();
+    targets.insert(0, root_target);
+    let mut hooks = VerifiedHooks {
+        workspace,
+        caller,
+        owner_evidence,
+        owns: |pid| {
+            if pid == root {
+                return owns_root();
+            }
+            owns_child(pid)
+                && match current_birth(root) {
+                    Some(current) => current == root_birth && owns_root(),
+                    // Escalation can outlive the root. The child still has its own birth pin.
+                    None => matches!(
+                        super::process::pid_liveness(root),
+                        Ok(super::process::ProcessLiveness::Dead)
+                    ),
+                }
+        },
+    };
+    Some(terminate_pinned(
+        targets,
+        StopPolicy {
+            grace: Duration::from_secs(5),
+            final_wait: Duration::from_secs(5),
+        },
+        &mut hooks,
+    ))
+}
+
+struct VerifiedHooks<'a, F> {
+    workspace: &'a std::path::Path,
+    caller: &'a str,
+    owner_evidence: &'a str,
+    owns: F,
+}
+
+impl<F: Fn(u32) -> bool> ReapHooks for VerifiedHooks<'_, F> {
+    fn audit(&mut self, pids: &[u32]) -> bool {
+        crate::kill_audit::pre_signal_audit(
+            &crate::event_log::EventLog::new(self.workspace),
+            self.caller,
+            &pids.iter().map(u32::to_string).collect::<Vec<_>>(),
+            self.workspace,
+            None,
+            None,
+            self.owner_evidence,
+            "verified workspace process cleanup",
+        )
+        .is_ok()
+    }
+    fn still_owned(&mut self, pid: u32) -> bool {
+        (self.owns)(pid)
+    }
+    fn force_eligible(&mut self, survivors: &[u32]) -> BTreeSet<u32> {
+        survivors
+            .iter()
+            .copied()
+            .filter(|&pid| (self.owns)(pid))
+            .collect()
+    }
+    fn gone(&self, target: &PinnedTarget) -> bool {
+        !target.matches()
+    }
+    fn alive(&self, pid: u32) -> bool {
+        super::process::pid_is_alive(pid)
+    }
+}
+
 pub(crate) struct StopPolicy {
     pub(crate) grace: Duration,
     pub(crate) final_wait: Duration,

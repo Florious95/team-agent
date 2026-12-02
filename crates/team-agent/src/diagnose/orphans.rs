@@ -7,9 +7,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::cli::CliError;
-use crate::coordinator::health::{
-    coordinator_metadata_ok, pid_is_running, read_coordinator_metadata, terminate_pid_tree,
-};
+use crate::coordinator::{coordinator_metadata_ok, pid_is_running, read_coordinator_metadata};
+use crate::coordinator::health::terminate_pid_tree;
 use crate::coordinator::types::{
     CoordinatorMetadata, OrphanReason, Pid, WorkspacePath, PROTOCOL_VERSION,
 };

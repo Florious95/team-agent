@@ -1,58 +1,20 @@
-//! ---
-//! purpose: coordinator daemon 的健康判定、幂等启停与只读观测面——pid/metadata/schema 三合一健康、spawn 与终止与 runtime 路径
-//! contract:
-//!   provides:
-//!     - name: coordinator_health
-//!       what: 由 pid 文件、coordinator.json 与 message store schema 合成 HealthReport，ok 与 service_available 分开表达
-//!     - name: start_coordinator
-//!       what: 幂等启动：已健康则 no-op，metadata 不兼容先停再起，schema 不兼容拒启并给修复 hint
-//!     - name: start_coordinator_with_team
-//!       what: 同上，并把 team_key 以 --team 传给子进程，免得 daemon 自己从 state 推
-//!     - name: stop_coordinator
-//!       what: 终止 daemon 并清 pid/meta；pid 文件缺失时用 ps 扫描发现流浪 coordinator
-//!     - name: coordinator_pid_path
-//!       what: coordinator.pid 的位置
-//!     - name: coordinator_meta_path
-//!       what: coordinator.json 的位置
-//!     - name: coordinator_log_path
-//!       what: coordinator.log 的位置
-//!   depends:
-//!     - super::types
-//!     - crate::message_store
-//!     - crate::db::schema
-//!     - crate::event_log
-//!     - crate::model::paths
-//!     - crate::packaging
-//!     - crate::platform::process
-//!     - crate::os_probe
-//! boundary:
-//!   - 不做 tick 编排，也不投递任何消息
-//!   - 不读 provider 凭据、不碰 .env；身份只取自当前可执行文件与已落盘 metadata
-//!   - 终止进程限定本 workspace：优先按本次判定拿到的精确 pid；pid 文件缺失时的流浪回收会按 ps 命令行匹配「coordinator --workspace <本 ws>」发现目标，仍不做跨 workspace 的 pkill/killall 泛清
-//! maturity: wired
-//! ---
-//!
-//! coordinator 健康/身份 & 只读可观测面:metadata 身份原语 + coordinator 路径。
-
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
+//! Passive compatibility reporting and verified retirement of legacy coordinators.
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::process::Command;
 use std::time::Duration;
 
-
-use super::types::{
-    CoordinatorBinaryIdentity, CoordinatorBinaryIdentityRelation, CoordinatorHealthStatus,
-    CoordinatorMetadata, CoordinatorMetadataMismatchReason, HealthReport, MetadataSource, Pid,
-    SchemaError, SchemaHealth, StopError, StopOutcome,
-    StopReport, WorkspacePath, PROTOCOL_VERSION,
+use super::metadata::{
+    coordinator_binary_identity_mismatch_reason, coordinator_binary_identity_relation,
+    coordinator_wire_metadata_mismatch_reason, current_coordinator_binary_identity,
+    read_coordinator_metadata,
 };
-
-// ===========================================================================
-// coordinator daemon lifecycle (lifecycle.py:38-247).
-// start_coordinator spawns the `team-agent coordinator --workspace <ws>` daemon subprocess;
-// the actual spawn is the #[ignore] real-machine boundary, the idempotent decision is testable.
-// ===========================================================================
+use super::types::{
+    CoordinatorHealthStatus, CoordinatorMetadata, CoordinatorMetadataMismatchReason, HealthReport,
+    MetadataSource, Pid, SchemaHealth, StopError, StopOutcome, StopReport, WorkspacePath,
+    PROTOCOL_VERSION,
+};
+use crate::platform::argv::names_workspace_coordinator;
 
 /// Bounded upgrade cleanup, never a daemon startup. Normal station workspaces
 /// take only the two path checks; existing shutdown retains its ownership fence.
@@ -65,18 +27,31 @@ pub fn retire_legacy_coordinator_for_status(workspace: &Path) -> Result<bool, St
     retire_legacy_coordinator_with_cleanup(workspace, false)
 }
 
-fn retire_legacy_coordinator_with_cleanup(workspace: &Path, cleanup_stale: bool) -> Result<bool, String> {
-    let workspace = WorkspacePath::new(crate::model::paths::canonical_run_workspace(workspace)
-        .unwrap_or_else(|_| workspace.to_path_buf()));
+fn retire_legacy_coordinator_with_cleanup(
+    workspace: &Path,
+    cleanup_stale: bool,
+) -> Result<bool, String> {
+    let workspace = WorkspacePath::new(
+        crate::model::paths::canonical_run_workspace(workspace)
+            .unwrap_or_else(|_| workspace.to_path_buf()),
+    );
     if !coordinator_pid_path(&workspace).exists() && !coordinator_meta_path(&workspace).exists() {
         return Ok(false);
     }
-    if !cleanup_stale && !legacy_coordinator_value(workspace.as_path())
-        .is_some_and(|value| value["metadata_ok"] == true) {
+    if !cleanup_stale
+        && !legacy_coordinator_value(workspace.as_path())
+            .is_some_and(|value| value["metadata_ok"] == true)
+    {
         return Ok(false);
     }
-    let stale_files = [coordinator_pid_path(&workspace), coordinator_meta_path(&workspace)]
-        .map(|path| { let bytes = std::fs::read(&path).ok(); (path, bytes) });
+    let stale_files = [
+        coordinator_pid_path(&workspace),
+        coordinator_meta_path(&workspace),
+    ]
+    .map(|path| {
+        let bytes = std::fs::read(&path).ok();
+        (path, bytes)
+    });
     let report = stop_coordinator(&workspace).map_err(|error| error.to_string())?;
     if matches!(report.status, StopOutcome::NotOwned) {
         // PID reuse is stale bookkeeping, not a reason to block current operations.
@@ -91,20 +66,28 @@ fn retire_legacy_coordinator_with_cleanup(workspace: &Path, cleanup_stale: bool)
         return Ok(false);
     }
     if !report.ok {
-        return Err(format!("legacy coordinator retirement refused: {:?} (pid {:?})", report.status, report.pid));
+        return Err(format!(
+            "legacy coordinator retirement refused: {:?} (pid {:?})",
+            report.status, report.pid
+        ));
     }
     Ok(matches!(report.status, StopOutcome::Stopped))
 }
 
 /// Presence/ownership observation only: no SQL open, cleanup, or process signal.
 pub fn legacy_coordinator_value(workspace: &Path) -> Option<serde_json::Value> {
-    let workspace = WorkspacePath::new(crate::model::paths::canonical_run_workspace(workspace)
-        .unwrap_or_else(|_| workspace.to_path_buf()));
+    let workspace = WorkspacePath::new(
+        crate::model::paths::canonical_run_workspace(workspace)
+            .unwrap_or_else(|_| workspace.to_path_buf()),
+    );
     let metadata = read_coordinator_metadata(&workspace);
-    let pid = read_pid_file(&coordinator_pid_path(&workspace)).or_else(|| metadata.as_ref().map(|m| m.pid))?;
-    if pid_is_running(pid).ok() != Some(true) { return None; }
+    let pid = read_pid_file(&coordinator_pid_path(&workspace))
+        .or_else(|| metadata.as_ref().map(|m| m.pid))?;
+    if pid_is_running(pid).ok() != Some(true) {
+        return None;
+    }
     let owned = metadata.as_ref().is_some_and(|m| m.pid == pid)
-        && coordinator_pid_owned_by_workspace(&workspace, pid);
+        && names_workspace_coordinator(pid.get(), workspace.as_path());
     Some(serde_json::json!({
         "ok": false,
         "status": if owned { "legacy_running" } else { "legacy_pid_unverified" },
@@ -124,14 +107,12 @@ pub fn legacy_coordinator_value(workspace: &Path) -> Option<serde_json::Value> {
 /// Legacy full health inspection; station presence checks use the read-only
 /// `legacy_coordinator_value` above and do not open the message database.
 pub fn coordinator_health(workspace: &WorkspacePath) -> HealthReport {
-    coordinator_health_with_schema(workspace, message_store_schema_health(workspace))
-}
-
-
-fn coordinator_health_with_schema(
-    workspace: &WorkspacePath,
-    schema: SchemaHealth,
-) -> HealthReport {
+    let schema = SchemaHealth {
+        ok: true,
+        schema_version: crate::db::schema::SCHEMA_VERSION,
+        error: None,
+        action: None,
+    };
     let current_binary_identity = current_coordinator_binary_identity();
     let pid_path = coordinator_pid_path(workspace);
     let pid = read_pid_file(&pid_path);
@@ -174,25 +155,28 @@ fn coordinator_health_with_schema(
     }
 }
 
-/// `stop_coordinator`(`lifecycle.py:228-247`):SIGTERM pid + 清 pid/meta → typed report。
-/// ---
-/// purpose: 停掉本 workspace 的 coordinator daemon 并清掉 pid/meta 文件
-/// params:
-///   workspace: workspace 根
-/// returns: StopReport。pid 文件不存在时先尝试按 ps 发现流浪 coordinator，仍没有则 Missing；pid 文件内容非法 → 清文件并报 InvalidPidRemoved；终止成功 → Stopped；信号发不出去 → KillFailed
-/// errors: 删 pid/meta 文件失败时返回 StopError；本函数不写事件（EventLog 变体在此路径无产生点）
-/// ---
+/// Retire a proven legacy coordinator, failing closed if the signal audit cannot be written.
 pub fn stop_coordinator(workspace: &WorkspacePath) -> Result<StopReport, StopError> {
     let pid_path = coordinator_pid_path(workspace);
     if !pid_path.exists() {
-        if let Some(report) = stop_discovered_coordinators(workspace)? {
-            return Ok(report);
+        let owned = read_coordinator_metadata(workspace)
+            .map(|m| m.pid)
+            .filter(|p| {
+                p.get() != std::process::id()
+                    && names_workspace_coordinator(p.get(), workspace.as_path())
+            });
+        let Some(pid) = owned else {
+            return Ok(StopReport {
+                ok: true,
+                status: StopOutcome::Missing,
+                pid: None,
+            });
+        };
+        let report = retire_owned(pid, workspace.as_path());
+        if report.ok {
+            remove_file_if_exists(&coordinator_meta_path(workspace))?;
         }
-        return Ok(StopReport {
-            ok: true,
-            status: StopOutcome::Missing,
-            pid: None,
-        });
+        return Ok(report);
     }
     let Some(pid) = read_pid_file(&pid_path) else {
         remove_file_if_exists(&pid_path)?;
@@ -215,7 +199,7 @@ pub fn stop_coordinator(workspace: &WorkspacePath) -> Result<StopReport, StopErr
     let metadata_owned = read_coordinator_metadata(workspace)
         .as_ref()
         .is_some_and(|metadata| metadata.pid == pid);
-    if !metadata_owned || !coordinator_pid_owned_by_workspace(workspace, pid) {
+    if !metadata_owned || !names_workspace_coordinator(pid.get(), workspace.as_path()) {
         return Ok(StopReport {
             ok: false,
             status: StopOutcome::NotOwned,
@@ -231,137 +215,35 @@ pub fn stop_coordinator(workspace: &WorkspacePath) -> Result<StopReport, StopErr
             pid: Some(pid),
         });
     }
-    if !terminate_pid_for_workspace(pid, workspace.as_path()) {
-        return Ok(StopReport {
-            ok: false,
-            status: StopOutcome::KillFailed,
-            pid: Some(pid),
-        });
+    let report = retire_owned(pid, workspace.as_path());
+    if report.ok {
+        remove_file_if_exists(&pid_path)?;
+        remove_file_if_exists(&coordinator_meta_path(workspace))?;
     }
-    remove_file_if_exists(&pid_path)?;
-    remove_file_if_exists(&coordinator_meta_path(workspace))?;
-    Ok(StopReport {
-        ok: true,
-        status: StopOutcome::Stopped,
-        pid: Some(pid),
-    })
+    Ok(report)
 }
 
-fn stop_discovered_coordinators(
-    workspace: &WorkspacePath,
-) -> Result<Option<StopReport>, StopError> {
-    let pids = discover_coordinator_pids(workspace);
-    if pids.is_empty() {
-        return Ok(None);
-    }
-
-    let mut stopped = None;
-    let mut failed = None;
-    for pid in pids {
-        if terminate_pid_for_workspace(pid, workspace.as_path()) {
-            stopped.get_or_insert(pid);
+fn retire_owned(pid: Pid, workspace: &Path) -> StopReport {
+    let owned = |p| names_workspace_coordinator(p, workspace);
+    let completed = crate::platform::reaper::verified_tree(
+        pid.get(),
+        workspace,
+        "coordinator.retire",
+        "coordinator argv + workspace",
+        || owned(pid.get()),
+        owned,
+    )
+    .is_some_and(|r| !r.audit_failed && r.survivors.is_empty() && r.skipped.is_empty());
+    StopReport {
+        ok: completed,
+        status: if completed {
+            StopOutcome::Stopped
         } else {
-            failed.get_or_insert(pid);
-        }
-    }
-    remove_file_if_exists(&coordinator_meta_path(workspace))?;
-
-    if let Some(pid) = stopped {
-        Ok(Some(StopReport {
-            ok: true,
-            status: StopOutcome::Stopped,
-            pid: Some(pid),
-        }))
-    } else {
-        Ok(Some(StopReport {
-            ok: false,
-            status: StopOutcome::KillFailed,
-            pid: failed,
-        }))
+            StopOutcome::KillFailed
+        },
+        pid: Some(pid),
     }
 }
-
-fn discover_coordinator_pids(workspace: &WorkspacePath) -> Vec<Pid> {
-    read_coordinator_metadata(workspace).into_iter()
-        .map(|metadata| metadata.pid)
-        .filter(|pid| pid.get() != std::process::id() && coordinator_pid_owned_by_workspace(workspace, *pid))
-        .collect()
-}
-
-fn coordinator_pid_owned_by_workspace(workspace: &WorkspacePath, pid: Pid) -> bool {
-    let workspace = workspace
-        .as_path()
-        .canonicalize()
-        .unwrap_or_else(|_| workspace.as_path().to_path_buf());
-    let Some(tokens) = crate::platform::argv::argv_tokens(pid.get()) else {
-        return false;
-    };
-    let is_team_agent = tokens.first().is_some_and(|token| is_team_agent_binary(token));
-    let is_coordinator = tokens.iter().any(|token| token == "coordinator");
-    let has_workspace = tokens.windows(2).any(|pair| {
-        pair[0] == "--workspace"
-            && Path::new(&pair[1])
-                .canonicalize()
-                .map(|path| path == workspace)
-                .unwrap_or(false)
-    });
-    is_team_agent && is_coordinator && has_workspace
-}
-
-fn terminate_pid_for_workspace(pid: Pid, workspace: &Path) -> bool {
-    if !coordinator_pid_owned_by_path(workspace, pid) {
-        return false;
-    }
-    let pids = crate::platform::process_table::ProcessTable::parent_tree(pid.get())
-        .unwrap_or_else(|_| vec![pid.get()]).into_iter().map(Pid::new)
-        .filter(|candidate| coordinator_pid_owned_by_path(workspace, *candidate))
-        .collect::<Vec<_>>();
-    if pids.is_empty() {
-        return false;
-    }
-    for child in pids.iter().rev() {
-        let _ = crate::platform::process::terminate_pid(
-            child.get(),
-            crate::platform::process::SignalKind::TerminateGraceful,
-        );
-    }
-    if !wait_until_all_not_running(&pids, Duration::from_secs(5)) {
-        for child in pids.iter().rev() {
-            let _ = crate::platform::process::terminate_pid(
-                child.get(),
-                crate::platform::process::SignalKind::TerminateForce,
-            );
-        }
-    }
-    wait_until_all_not_running(&pids, Duration::from_secs(5))
-}
-
-fn coordinator_pid_owned_by_path(workspace: &Path, pid: Pid) -> bool {
-    let workspace = workspace
-        .canonicalize()
-        .unwrap_or_else(|_| workspace.to_path_buf());
-    let Some(tokens) = crate::platform::argv::argv_tokens(pid.get()) else {
-        return false;
-    };
-    let is_team_agent = tokens.first().is_some_and(|token| is_team_agent_binary(token));
-    let is_coordinator = tokens.iter().any(|token| token == "coordinator");
-    let has_workspace = tokens.windows(2).any(|pair| {
-        pair[0] == "--workspace"
-            && Path::new(&pair[1])
-                .canonicalize()
-                .map(|path| path == workspace)
-                .unwrap_or(false)
-    });
-    is_team_agent && is_coordinator && has_workspace
-}
-
-fn is_team_agent_binary(token: &str) -> bool {
-    let Some(name) = Path::new(token).file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    name == "team-agent" || name == "team_agent" || name.starts_with("team-agent-")
-}
-
 fn terminate_pid(pid: Pid) -> bool {
     // 0.5.x Windows portability Batch 3: routes signal delivery through
     // `platform::process::terminate_pid`. Unix keeps
@@ -377,7 +259,10 @@ fn terminate_pid(pid: Pid) -> bool {
         return true;
     }
     let pids: Vec<_> = crate::platform::process_table::ProcessTable::parent_tree(pid.get())
-        .unwrap_or_else(|_| vec![pid.get()]).into_iter().map(Pid::new).collect();
+        .unwrap_or_else(|_| vec![pid.get()])
+        .into_iter()
+        .map(Pid::new)
+        .collect();
     for child in pids.iter().rev() {
         let _ = crate::platform::process::terminate_pid(
             child.get(),
@@ -407,7 +292,6 @@ pub fn terminate_pid_tree(pid: Pid) -> bool {
     terminate_pid(pid)
 }
 
-
 fn wait_until_all_not_running(pids: &[Pid], timeout: Duration) -> bool {
     let start = std::time::Instant::now();
     loop {
@@ -432,7 +316,6 @@ fn reap_child_if_possible(pid: Pid) {
     // (WNOHANG)`; Windows no-op (no zombie model).
     crate::platform::process::reap_child_if_possible(pid.get());
 }
-
 
 // ===========================================================================
 // metadata 身份原语(metadata.py)—— 自由函数面
@@ -512,212 +395,6 @@ pub fn pid_is_running(pid: Pid) -> Result<bool, std::io::Error> {
     }
 }
 
-/// `read_coordinator_metadata`(`metadata.py:28-34`)。读 `coordinator.json`;损坏/缺失/非 dict → `None`。
-/// ---
-/// purpose: 读出已落盘的 coordinator.json
-/// params:
-///   workspace: workspace 根
-/// returns: 解析成功才有值；文件缺失、读不动或 JSON 形状不符一律为 None，绝不返回半份 metadata
-/// ---
-pub fn read_coordinator_metadata(workspace: &WorkspacePath) -> Option<CoordinatorMetadata> {
-    let text = std::fs::read_to_string(coordinator_meta_path(workspace)).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-/// ---
-/// purpose: 给出「当前这个 CLI 二进制」的身份，用于和 daemon 已记录的身份比对
-/// returns: 路径取自当前可执行文件（尽量 canonicalize）而非 PATH 查找，版本取自编译进来的包版本；路径取不到时退化成 <unknown>。测试可用 TEAM_AGENT_TEST_CALLER_BINARY_IDENTITY 覆盖，且只有两字段都非空才采信
-/// ---
-pub fn current_coordinator_binary_identity() -> CoordinatorBinaryIdentity {
-    if let Ok(raw) = std::env::var("TEAM_AGENT_TEST_CALLER_BINARY_IDENTITY") {
-        if let Ok(identity) = serde_json::from_str::<CoordinatorBinaryIdentity>(&raw) {
-            if !identity.binary_path.is_empty() && !identity.binary_version.is_empty() {
-                return identity;
-            }
-        }
-    }
-    let binary_path = std::env::current_exe()
-        .map(|path| path.canonicalize().unwrap_or(path))
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "<unknown>".to_string());
-    CoordinatorBinaryIdentity {
-        binary_path,
-        binary_version: crate::packaging::Version::current().as_str().to_string(),
-    }
-}
-
-/// `coordinator_metadata_ok` now includes daemon binary identity in addition
-/// to the original pid/protocol/schema tuple.
-/// ---
-/// purpose: 判断已落盘 metadata 是否与当前事实完全一致
-/// params:
-///   metadata: 已读出的 coordinator.json；None 视为不一致
-///   pid: 实际观测到的 daemon pid
-/// returns: pid、协议版本、message store schema 版本、以及 daemon 二进制身份四者全对才为 true
-/// ---
-pub fn coordinator_metadata_ok(metadata: Option<&CoordinatorMetadata>, pid: Pid) -> bool {
-    coordinator_metadata_mismatch_reason(metadata, pid).is_none()
-}
-
-/// ---
-/// purpose: 给出 metadata 不一致的机器可读原因，而不是只给一个布尔
-/// params:
-///   metadata: 已读出的 coordinator.json；None 时原因为 MetadataMissing
-///   pid: 实际观测到的 daemon pid
-/// returns: 第一个不匹配项对应的原因；全部一致时为 None。先判 pid/协议/schema 这组线协议字段，再判二进制身份
-/// ---
-pub fn coordinator_metadata_mismatch_reason(
-    metadata: Option<&CoordinatorMetadata>,
-    pid: Pid,
-) -> Option<CoordinatorMetadataMismatchReason> {
-    let identity = current_coordinator_binary_identity();
-    coordinator_metadata_mismatch_reason_with_identity(metadata, pid, &identity)
-}
-
-fn coordinator_metadata_mismatch_reason_with_identity(
-    metadata: Option<&CoordinatorMetadata>,
-    pid: Pid,
-    identity: &CoordinatorBinaryIdentity,
-) -> Option<CoordinatorMetadataMismatchReason> {
-    coordinator_wire_metadata_mismatch_reason(metadata, pid)
-        .or_else(|| coordinator_binary_identity_mismatch_reason(metadata, identity))
-}
-
-fn coordinator_wire_metadata_mismatch_reason(
-    metadata: Option<&CoordinatorMetadata>,
-    pid: Pid,
-) -> Option<CoordinatorMetadataMismatchReason> {
-    let Some(metadata) = metadata else {
-        return Some(CoordinatorMetadataMismatchReason::MetadataMissing);
-    };
-    if metadata.pid != pid {
-        return Some(CoordinatorMetadataMismatchReason::PidMismatch);
-    }
-    if metadata.protocol_version != PROTOCOL_VERSION {
-        return Some(CoordinatorMetadataMismatchReason::ProtocolVersionMismatch);
-    }
-    if metadata.message_store_schema_version != crate::db::schema::SCHEMA_VERSION {
-        return Some(CoordinatorMetadataMismatchReason::MessageStoreSchemaVersionMismatch);
-    }
-    None
-}
-
-fn coordinator_binary_identity_mismatch_reason(
-    metadata: Option<&CoordinatorMetadata>,
-    identity: &CoordinatorBinaryIdentity,
-) -> Option<CoordinatorMetadataMismatchReason> {
-    let Some(metadata) = metadata else {
-        return Some(CoordinatorMetadataMismatchReason::MetadataMissing);
-    };
-    let Some(binary_version) = metadata
-        .binary_version
-        .as_deref()
-        .filter(|value| !value.is_empty())
-    else {
-        return Some(CoordinatorMetadataMismatchReason::BinaryIdentityMissing);
-    };
-    let Some(binary_path) = metadata
-        .binary_path
-        .as_deref()
-        .filter(|value| !value.is_empty())
-    else {
-        return Some(CoordinatorMetadataMismatchReason::BinaryIdentityMissing);
-    };
-    if binary_version != identity.binary_version {
-        return Some(CoordinatorMetadataMismatchReason::BinaryVersionMismatch);
-    }
-    if !binary_path_matches_current_identity(binary_path, &identity.binary_path) {
-        return Some(CoordinatorMetadataMismatchReason::BinaryPathMismatch);
-    }
-    None
-}
-
-fn coordinator_binary_identity_relation(
-    metadata: Option<&CoordinatorMetadata>,
-    identity: &CoordinatorBinaryIdentity,
-) -> CoordinatorBinaryIdentityRelation {
-    let Some(metadata) = metadata else {
-        return CoordinatorBinaryIdentityRelation::Unknown;
-    };
-    let Some(daemon_version) = metadata
-        .binary_version
-        .as_deref()
-        .filter(|value| !value.is_empty())
-    else {
-        return CoordinatorBinaryIdentityRelation::Unknown;
-    };
-    match compare_version_strings(daemon_version, &identity.binary_version) {
-        Some(std::cmp::Ordering::Greater) => {
-            return CoordinatorBinaryIdentityRelation::DaemonNewerThanCaller;
-        }
-        Some(std::cmp::Ordering::Less) => {
-            return CoordinatorBinaryIdentityRelation::CallerNewerThanDaemon;
-        }
-        Some(std::cmp::Ordering::Equal) => {}
-        None => return CoordinatorBinaryIdentityRelation::Unknown,
-    }
-    let Some(daemon_path) = metadata
-        .binary_path
-        .as_deref()
-        .filter(|value| !value.is_empty())
-    else {
-        return CoordinatorBinaryIdentityRelation::Unknown;
-    };
-    if binary_path_matches_current_identity(daemon_path, &identity.binary_path) {
-        CoordinatorBinaryIdentityRelation::Same
-    } else {
-        CoordinatorBinaryIdentityRelation::SameVersionPathMismatch
-    }
-}
-
-fn compare_version_strings(left: &str, right: &str) -> Option<std::cmp::Ordering> {
-    let left = parse_numeric_version(left)?;
-    let right = parse_numeric_version(right)?;
-    Some(left.cmp(&right))
-}
-
-fn parse_numeric_version(value: &str) -> Option<Vec<u64>> {
-    if value.is_empty() {
-        return None;
-    }
-    value
-        .split('.')
-        .map(|part| part.parse::<u64>().ok())
-        .collect()
-}
-
-fn binary_path_matches_current_identity(metadata_path: &str, identity_path: &str) -> bool {
-    if metadata_path == identity_path {
-        return true;
-    }
-    test_harness_binary_path_matches(metadata_path)
-}
-
-/// Test harness escape hatch for integration tests whose process identity is the
-/// test binary while fixture metadata intentionally points at the built CLI.
-/// Production must not infer this from path shape; callers must set the
-/// `TEAM_AGENT_TEST_HARNESS_BINARY_PATH_MATCH` env explicitly to either the
-/// expected binary path or the target directory containing `team-agent`.
-fn test_harness_binary_path_matches(metadata_path: &str) -> bool {
-    let Ok(path) = std::env::var("TEAM_AGENT_TEST_HARNESS_BINARY_PATH_MATCH") else {
-        return false;
-    };
-    let path = PathBuf::from(path);
-    path_matches(metadata_path, &path)
-        || path_matches(metadata_path, &path.join("team-agent"))
-        || path
-            .parent()
-            .is_some_and(|parent| path_matches(metadata_path, &parent.join("team-agent")))
-}
-
-fn path_matches(metadata_path: &str, path: &Path) -> bool {
-    path.to_string_lossy() == metadata_path
-        || path
-            .canonicalize()
-            .ok()
-            .is_some_and(|path| path.to_string_lossy() == metadata_path)
-}
-
 /// `write_coordinator_metadata`(`metadata.py:46-61`)。写 `coordinator.json`(pretty indent=2),
 /// `updated_at = now(utc).isoformat()`。
 /// ---
@@ -747,27 +424,13 @@ pub fn write_coordinator_metadata(
         source,
         updated_at: chrono::Utc::now().to_rfc3339(),
     };
-    let text = serde_json::to_string_pretty(&metadata)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-    std::fs::write(path, text)
+    let text = serde_json::to_string_pretty(&metadata).map_err(std::io::Error::other)?;
+    std::fs::write(coordinator_meta_path(workspace), text)
 }
 
-/// ---
-/// purpose: 用「能不能真的打开本队 message store」来判 schema 兼容门
-/// params:
-///   workspace: workspace 根
-/// returns: 打开成功则 ok=true 且 error/action 为空；失败则 ok=false，带 InitFailed 原文与修复 hint。schema_version 恒为当前构建的版本号
-/// ---
-pub(crate) fn message_store_schema_health(workspace: &WorkspacePath) -> SchemaHealth {
-    // Compatibility: the retired SQL schema has no runtime health dependency.
-    SchemaHealth { ok: true, schema_version: 0, error: None, action: None }
-}
-
-
-fn read_pid_file(path: &Path) -> Option<Pid> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let raw = text.trim().parse::<u32>().ok()?;
-    Some(Pid::new(raw))
+pub(crate) fn read_pid_file(path: &Path) -> Option<Pid> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    raw.trim().parse::<u32>().ok().map(Pid::new)
 }
 
 fn remove_file_if_exists(path: &Path) -> Result<(), std::io::Error> {

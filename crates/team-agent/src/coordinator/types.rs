@@ -1,39 +1,9 @@
-//! ---
-//! purpose: coordinator 的共享数据面——协议常量、Pid/WorkspacePath newtype、健康与启停的穷尽状态 enum、metadata/schema/report 结构、以及跨子系统注入用的 trait 占位
-//! contract:
-//!   provides:
-//!     - name: as_str
-//!       what: 把 binary-identity relation 与 metadata mismatch reason 映射成稳定 wire 字符串
-//!     - name: as_path
-//!       what: 从 WorkspacePath newtype 取回底层路径
-//!   depends:
-//!     - crate::model::enums
-//!     - crate::model::ids
-//!     - crate::provider
-//!     - crate::message_store
-//!     - crate::event_log
-//! boundary:
-//!   - 只定义形状，不含任何判定、I/O 或事件写入
-//!   - as_str 的返回值是对外稳定契约：已发布的字符串只可新增不可改写
-//!   - ProviderRegistry / MarkerStore 只是注入点，实现体不在本模块
-//! maturity: wired
-//! ---
-//!
-//! coordinator 共享数据面:常量 / newtype / 穷尽 enum / metadata / schema health /
-//! report 结构 / abnormal-track 数据型 / cross-dep 占位。
+//! Legacy coordinator compatibility types and wire constants.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use thiserror::Error;
-
-
-// ── REUSE — committed model types(不重定义)──────────────────────────────────
-use crate::model::enums::Provider;
-
-// ── REUSE — step 8 provider(经 trait,MUST-NOT-13:绝不依赖 provider client crate)──
-use crate::provider::{ProviderAdapter, RolloutPath};
 
 // ===========================================================================
 // CONSTANTS(metadata.py:13 / __main__.py:101)
@@ -261,8 +231,7 @@ impl CoordinatorMetadataMismatchReason {
 // SchemaHealth(lifecycle.py:197-226)
 // ===========================================================================
 
-/// message-store schema 兼容门结果(`message_store_schema_health`,`lifecycle.py:197`)。
-/// 用穷尽 enum 表 mismatch(card 表:`SchemaHealth { ok, error: Option<SchemaError> }`)。
+/// Legacy message-store compatibility fields retained on health reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaHealth {
     /// `schema_ok`(`lifecycle.py:222/201`)。
@@ -270,15 +239,9 @@ pub struct SchemaHealth {
     /// 当前 `MessageStore::SCHEMA_VERSION`(`lifecycle.py:198`)。
     pub schema_version: i64,
     /// `None` ⇔ `ok == true`。
-    pub error: Option<SchemaError>,
+    pub error: Option<String>,
     /// 修复 hint(`_SCHEMA_ACTION_HINT`,`lifecycle.py:131-135`);仅 error 时填。
     pub action: Option<String>,
-}
-
-/// schema mismatch 的穷尽分类(`_diagnose_schema_mismatch`,`lifecycle.py:164-194`)。
-/// 区分「pre-init 必需列缺失」(拒启)vs「migratable 列缺失」(可迁移)——card §89 铁律。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SchemaError {
 }
 
 // ===========================================================================
@@ -291,8 +254,6 @@ pub enum SchemaError {
 pub enum StopError {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
-    #[error("event log: {0}")]
-    EventLog(#[from] crate::event_log::EventLogError),
 }
 
 /// `coordinator_health` 结果(`lifecycle.py:39-46` typed 版)。
@@ -327,20 +288,3 @@ pub struct StopReport {
 }
 
 // ===========================================================================
-// 异常轨 abnormal_track(abnormal_track.py)—— provider-neutral 数据型
-// ===========================================================================
-
-
-
-
-// ===========================================================================
-// CROSS-DEP placeholders(其他并行 lane 拥有真名;leader 集成时 reconcile)
-// ===========================================================================
-// 下列类型/trait 是 tick 编排与异常轨命名到的、由 OTHER 10-15 子系统(step 8 provider、
-// step 11 messaging、step 5 state projection)拥有的面。本 lane 给最小本地占位让 coordinator
-// 的签名编得过;leader 集成时把它们换成真名(见 cross_deps_or_placeholders 清单)。
-
-/// agent id(step 2/5 拥有 newtype;tick stuck 列表 / idle node 用)。
-/// **PLACEHOLDER**:与 `crate::model::ids::AgentId` 同名同义,但 ids.rs 已定义 —— 集成时直接
-/// `use crate::model::ids::AgentId` 替换本地别名。此处用本地 type alias 避免重定义冲突。
-pub use crate::model::ids::AgentId;
