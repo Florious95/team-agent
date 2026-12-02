@@ -1612,21 +1612,6 @@ pub mod lifecycle_port {
             .filter_map(|receipt| receipt["pane_id"].as_str().map(str::to_owned)).collect()
     }
 
-    fn extend_protection_with_process_root(protected: &mut ShutdownProtection, root: u32, table: &[ProcessInfo]) {
-        protected.pids.extend(process_tree_from_table(root, table));
-        // Protect containing panes/servers without protecting healthy siblings.
-        let mut current = root;
-        let mut ancestors = std::collections::BTreeSet::new();
-        while current > 1 && ancestors.insert(current) {
-            protected.pids.insert(current);
-            let Some(process) = table.iter().find(|process| process.pid == current) else { break };
-            current = process.ppid;
-        }
-        for process in table.iter().filter(|process| protected.pids.contains(&process.pid)) {
-            if let Some(pgid) = process.pgid { protected.pgids.insert(pgid); }
-        }
-    }
-
     fn extend_protection_with_native_failures(
         protected: &mut ShutdownProtection,
         receipts: &[Value],
@@ -1753,7 +1738,6 @@ pub mod lifecycle_port {
         reap_process_tree(
             &run_workspace,
             &state,
-            reap_scope,
             &root_pids,
             &process_protection,
             &entry_table,
@@ -1983,10 +1967,8 @@ pub mod lifecycle_port {
             shutdown_table_snapshot(&run_workspace, &mut probe_degraded, "post_verify");
         let process_residuals = process_residuals(
             &run_workspace,
-            &state,
             &root_pids,
             &process_protection,
-            reap_scope,
             &verify_table,
         );
         deadline.check("stop_coordinator")?;
@@ -2503,7 +2485,6 @@ pub mod lifecycle_port {
         NotNeeded,
         Gone,
         Running,
-        Unknown,
     }
 
     pub(crate) struct ShutdownOutcome {
@@ -2536,7 +2517,7 @@ pub mod lifecycle_port {
     pub(crate) fn classify_shutdown_outcome(input: ShutdownOutcomeInput) -> ShutdownOutcome {
         let coordinator_clean = match input.coordinator_post_stop {
             CoordinatorStopObservation::Gone => true,
-            CoordinatorStopObservation::Running | CoordinatorStopObservation::Unknown => false,
+            CoordinatorStopObservation::Running => false,
             CoordinatorStopObservation::NotNeeded => {
                 !input.coordinator_timeout && input.coordinator_stop_ok.unwrap_or(true)
             }
@@ -2813,162 +2794,15 @@ pub mod lifecycle_port {
         (residuals, error)
     }
 
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum ShutdownReapScope {
-        Workspace,
-        ScopedTeam,
-    }
-
-    fn state_process_roots(state: &Value, scope: ShutdownReapScope) -> Vec<u32> {
-        let mut out = Vec::new();
-        collect_agent_process_roots(state, &mut out);
-        if scope == ShutdownReapScope::Workspace {
-            if let Some(teams) = state.get("teams").and_then(Value::as_object) {
-                for team in teams.values() {
-                    collect_agent_process_roots(team, &mut out);
-                }
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-        out
-    }
-
-    fn collect_agent_process_roots(state: &Value, out: &mut Vec<u32>) {
-        let Some(agents) = state.get("agents").and_then(Value::as_object) else {
-            return;
-        };
-        for agent in agents.values() {
-            for key in ["provider_pid", "process_id", "pid", "child_pid", "pane_pid"] {
-                if let Some(pid) = agent.get(key).and_then(value_u32) {
-                    if crate::lifecycle::carrier::observe(agent, pid).state
-                        == crate::lifecycle::carrier::CarrierState::Possible {
-                        out.push(pid);
-                    }
-                }
-            }
-        }
-    }
-
-    fn value_u32(value: &Value) -> Option<u32> {
-        value
-            .as_u64()
-            .and_then(|pid| u32::try_from(pid).ok())
-            .or_else(|| value.as_str().and_then(|pid| pid.parse::<u32>().ok()))
-            .filter(|pid| *pid > 0)
-    }
-
-    /// PERF-6 C-② batched signals: the UNION of all root trees gets SIGTERM, shares ONE
-    /// >=150ms grace window (no single pid's grace is shortened — the serial per-root
-    /// chain is what's removed), then the union gets SIGKILL (noop for already-dead
-    /// pids; Gap 37 escalation order TERM -> grace -> KILL preserved), then a single
-    /// bounded wait for the whole union. kill/wait sets derive from the SAME snapshot
-    /// as the protected set (N39).
-    fn reap_process_tree(
-        workspace: &Path,
-        state: &Value,
-        scope: ShutdownReapScope,
-        root_pids: &[u32],
-        protected: &ShutdownProtection,
-        table: &[ProcessInfo],
-        event_log: &crate::event_log::EventLog,
-    ) {
-        let mut protected = protected.clone();
-        extend_protection_with_unowned_carriers(&mut protected, state, table);
-        let mut pids = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        let spawn_cwds = state_spawn_cwds(state, scope);
-        for root in root_pids {
-            for pid in process_tree_from_table(*root, table) {
-                let owned =
-                    table
-                        .iter()
-                        .find(|process| process.pid == pid)
-                        .is_some_and(|process| {
-                            process_matches_workspace(process, workspace, &spawn_cwds)
-                        });
-                if owned && !protected.contains_pid(pid) && seen.insert(pid) {
-                    pids.push(pid);
-                }
-            }
-        }
-        let births = pids.iter().filter_map(|pid|
-            crate::lifecycle::carrier::birth_identity(*pid).map(|birth| (*pid, birth)))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        pids.retain(|pid| births.contains_key(pid));
-        if pids.is_empty() {
-            return;
-        }
-        let audit_targets = pids.iter().map(u32::to_string).collect::<Vec<_>>();
-        if event_log
-            .write(
-                "transport.pre_kill_audit",
-                json!({
-                    "phase": "pre_call",
-                    "caller": "shutdown.process_tree",
-                    "caller_pid": std::process::id(),
-                    "action": "signal-pid",
-                    "endpoint": Value::Null,
-                    "targets": audit_targets,
-                    "workspace": workspace.to_string_lossy(),
-                    "team": state.get("team_key").and_then(Value::as_str),
-                    "generation": state_generation(state),
-                    "owner_evidence": "argv+cwd+state_pid_tree",
-                    "reason": "positive per-pid process ownership",
-                }),
-            )
-            .is_err()
-        {
-            return;
-        }
-        extend_protection_with_unowned_carriers(&mut protected, state, table);
-        for pid in pids.iter().rev() {
-            if protected.contains_pid(*pid)
-                || crate::lifecycle::carrier::birth_identity(*pid).as_ref() != births.get(pid) {
-                continue;
-            }
-            let _ = crate::platform::process::terminate_pid(
-                *pid,
-                crate::platform::process::SignalKind::TerminateGraceful,
-            );
-        }
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        // R-P6E: only explicit Dead evidence skips the post-grace identity snapshot.
-        pids.retain(|pid| {
-            crate::platform::process::reap_child_if_possible(*pid);
-            !matches!(crate::platform::process::pid_liveness(*pid),
-                Ok(crate::platform::process::ProcessLiveness::Dead))
-        });
-        if pids.is_empty() {
-            return;
-        }
-        // Re-probe identity before escalation.  If the probe fails, refuse the
-        // force signal rather than risking a recycled PID.
-        if let Ok(live_table) = probed_process_table() {
-            extend_protection_with_unowned_carriers(&mut protected, state, &live_table);
-            let spawn_cwds = state_spawn_cwds(state, scope);
-            for pid in pids.iter().rev() {
-                let Some(before) = table.iter().find(|process| process.pid == *pid) else {
-                    continue;
-                };
-                let Some(after) = live_table.iter().find(|process| process.pid == *pid) else {
-                    continue;
-                };
-                if !protected.contains_pid(*pid)
-                    && crate::lifecycle::carrier::birth_identity(*pid).as_ref() == births.get(pid)
-                    && before.ppid == after.ppid
-                    && before.command == after.command
-                    && process_matches_workspace(after, workspace, &spawn_cwds)
-                {
-                    let _ = crate::platform::process::terminate_pid(
-                        *pid,
-                        crate::platform::process::SignalKind::TerminateForce,
-                    );
-                }
-            }
-        }
-        wait_for_processes_gone(&pids, std::time::Duration::from_secs(1));
-    }
+    use crate::lifecycle::reaper::{
+        extend_protection_with_process_root, extend_protection_with_unowned_carriers,
+        matched_processes, process_residuals, protect_sibling_carriers, protect_unverified_panes,
+        reap_process_tree, shutdown_protection_set, shutdown_table_snapshot, state_process_roots,
+        value_u32, wait_for_processes_gone, ShutdownProtection, ShutdownReapScope,
+    };
+    #[cfg(test)]
+    pub(crate) use crate::lifecycle::reaper::{with_process_table_test_probe, with_pid_liveness_test_probe};
+    use crate::platform::process_table::{process_tree_from_table, ProcessRow as ProcessInfo};
 
     /// PERF-6 C-①-2 + C-②-5: every residual round fetches ONE fresh snapshot (reap
     /// changed the world) and re-derives the protected set from THAT snapshot; all
@@ -2997,7 +2831,7 @@ pub mod lifecycle_port {
             extend_protection_with_leader_panes(&mut protected, transport, state, &round_table);
             extend_protection_with_native_failures(&mut protected, native_receipts, transport, &round_table);
             let residuals =
-                matched_processes(workspace, state, root_pids, &protected, scope, &round_table);
+                matched_processes(workspace, root_pids, &protected, &round_table);
             if residuals.is_empty() {
                 return;
             }
@@ -3008,7 +2842,6 @@ pub mod lifecycle_port {
             reap_process_tree(
                 workspace,
                 state,
-                scope,
                 &residual_pids,
                 &protected,
                 &round_table,
@@ -3016,114 +2849,6 @@ pub mod lifecycle_port {
             );
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-    }
-
-    #[cfg(test)]
-    #[derive(Clone, Copy)]
-    struct ShutdownTestProbes {
-        process_table: Option<fn() -> Result<Vec<String>, String>>,
-        pid_is_alive: Option<fn(u32) -> bool>,
-    }
-
-    #[cfg(test)]
-    std::thread_local! {
-        static SHUTDOWN_TEST_PROBES: std::cell::Cell<ShutdownTestProbes> = const {
-            std::cell::Cell::new(ShutdownTestProbes { process_table: None, pid_is_alive: None })
-        };
-    }
-
-    #[cfg(test)]
-    struct ShutdownTestProbeRestore(ShutdownTestProbes);
-
-    #[cfg(test)]
-    impl Drop for ShutdownTestProbeRestore {
-        fn drop(&mut self) {
-            SHUTDOWN_TEST_PROBES.with(|probes| probes.set(self.0));
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_process_table_test_probe<T>(
-        probe: fn() -> Result<Vec<String>, String>,
-        run: impl FnOnce() -> T,
-    ) -> T {
-        let previous = SHUTDOWN_TEST_PROBES.with(|probes| {
-            let previous = probes.get();
-            probes.set(ShutdownTestProbes {
-                process_table: Some(probe),
-                ..previous
-            });
-            previous
-        });
-        let _restore = ShutdownTestProbeRestore(previous);
-        run()
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_pid_liveness_test_probe<T>(
-        probe: fn(u32) -> bool,
-        run: impl FnOnce() -> T,
-    ) -> T {
-        let previous = SHUTDOWN_TEST_PROBES.with(|probes| {
-            let previous = probes.get();
-            probes.set(ShutdownTestProbes {
-                pid_is_alive: Some(probe),
-                ..previous
-            });
-            previous
-        });
-        let _restore = ShutdownTestProbeRestore(previous);
-        run()
-    }
-
-    use crate::platform::process_table::{
-        process_tree_from_table, ProcessRow as ProcessInfo, ProcessTable, SampleCoverage,
-    };
-
-    fn sample_shutdown_processes() -> ProcessTable {
-        #[cfg(test)]
-        if let Some(probe) = SHUTDOWN_TEST_PROBES.with(|probes| probes.get().process_table) {
-            return ProcessTable::sample_with(|| probe().map(ProcessTable::parse));
-        }
-        ProcessTable::sample()
-    }
-
-    fn probed_process_table() -> Result<ProcessTable, String> {
-        let table = sample_shutdown_processes();
-        match table.coverage {
-            SampleCoverage::Failed(error) => Err(error),
-            _ => Ok(table),
-        }
-    }
-
-    fn shutdown_table_snapshot(
-        workspace: &Path,
-        probe_degraded: &mut bool,
-        phase: &str,
-    ) -> ProcessTable {
-        let table = sample_shutdown_processes();
-        // Successful ps output with malformed rows historically kept its usable rows.
-        if let SampleCoverage::Failed(error) = &table.coverage {
-            *probe_degraded = true;
-            let _ = crate::event_log::EventLog::new(workspace).write(
-                "shutdown.process_probe_failed",
-                json!({ "phase": phase, "probe": "ps_table", "error": error }),
-            );
-        }
-        table
-    }
-
-    #[derive(Clone, Debug, Default)]
-    struct ShutdownProtection {
-        pids: std::collections::BTreeSet<u32>,
-        pgids: std::collections::BTreeSet<u32>,
-    }
-
-    impl ShutdownProtection {
-        fn contains_pid(&self, pid: u32) -> bool {
-            self.pids.contains(&pid)
-        }
-
     }
 
     ///
@@ -3368,74 +3093,6 @@ pub mod lifecycle_port {
         }
     }
 
-    // A workspace cwd is not a team boundary. Protect every observed pane
-    // tree without both the native session marker and a matching seat carrier.
-    fn protect_sibling_carriers(protected: &mut ShutdownProtection, state: &Value, table: &[ProcessInfo]) {
-        let team = crate::state::projection::team_state_key(state);
-        for (_, peer) in state["teams"].as_object().into_iter().flatten().filter(|(key,_)| *key != &team) {
-            for row in peer["agents"].as_object().into_iter().flat_map(|rows| rows.values()) {
-                if let Some(pid) = crate::lifecycle::carrier::pane_pid(row) {
-                    extend_protection_with_process_root(protected, pid, table);
-                }
-            }
-        }
-    }
-
-    fn protect_unverified_panes(
-        protected: &mut ShutdownProtection, state: &Value, table: &[ProcessInfo],
-        panes: &[crate::transport::PaneInfo], session_owned: bool,
-    ) {
-        for pane in panes {
-            let Some(pid) = pane.pane_pid else { continue };
-            let own = session_owned && state["session_name"] == pane.session.as_str()
-                && state["agents"].as_object().is_some_and(|rows| rows.values().any(|row|
-                    row["pane_id"] == pane.pane_id.as_str() && crate::lifecycle::carrier::pane_pid(row) == Some(pid)
-                    && crate::lifecycle::carrier::observe(row, pid).state == crate::lifecycle::carrier::CarrierState::Possible));
-            if !own { extend_protection_with_process_root(protected, pid, table); }
-        }
-    }
-
-    // Also applied in every residual round, before orphan and PGID sweeps.
-    fn extend_protection_with_unowned_carriers(
-        protected: &mut ShutdownProtection,
-        state: &Value,
-        table: &[ProcessInfo],
-    ) {
-        for root in crate::lifecycle::carrier::protected_roots(state, true).keys() {
-            extend_protection_with_process_root(protected, *root, table);
-        }
-    }
-
-    /// PERF-6 C-①-1/C-②-4 (N39): the protected set derives from the CALLER's snapshot —
-    /// the same table the kill/wait sets derive from.
-    fn shutdown_protection_set(table: &[ProcessInfo]) -> ShutdownProtection {
-        let mut protected = ShutdownProtection::default();
-        let current = std::process::id();
-        protected.pids.insert(current);
-        // 0.5.x Windows portability Batch 3: use platform primitive.
-        // Windows returns None (no pgid concept) and the branch is
-        // skipped honestly.
-        if let Some(pgid) = crate::platform::process::current_process_group() {
-            protected.pgids.insert(pgid);
-        }
-        let mut cursor = current;
-        let mut seen = std::collections::BTreeSet::new();
-        while seen.insert(cursor) {
-            let Some(process) = table.iter().find(|process| process.pid == cursor) else {
-                break;
-            };
-            protected.pids.insert(process.pid);
-            if let Some(pgid) = process.pgid {
-                protected.pgids.insert(pgid);
-            }
-            if process.ppid == 0 || process.ppid == process.pid {
-                break;
-            }
-            cursor = process.ppid;
-        }
-        protected
-    }
-
     ///
     /// B5/F2 + E4 真机 grounded(任何 team 的 shutdown 都不杀任何 team 的 leader 锚 pane):
     /// the leader terminal's pane process tree joins the protected set (same set, same
@@ -3564,138 +3221,6 @@ pub mod lifecycle_port {
     // semantics; Unix behavior is byte-preserving (SignalKind maps
     // 1:1 to SIGTERM/SIGKILL, ProcessLiveness::Live == the previous
     // `kill(pid, 0) == 0 || EPERM` branch).
-
-    fn shutdown_pid_is_alive(pid: u32) -> bool {
-        #[cfg(test)]
-        if let Some(probe) = SHUTDOWN_TEST_PROBES.with(|probes| probes.get().pid_is_alive) {
-            return probe(pid);
-        }
-        crate::platform::process::pid_is_alive(pid)
-    }
-
-    fn wait_for_processes_gone(pids: &[u32], timeout: std::time::Duration) {
-        let start = std::time::Instant::now();
-        loop {
-            for pid in pids {
-                crate::platform::process::reap_child_if_possible(*pid);
-            }
-            let elapsed = start.elapsed();
-            if !pids.iter().any(|pid| shutdown_pid_is_alive(*pid)) || elapsed >= timeout {
-                return;
-            }
-            std::thread::sleep(
-                std::time::Duration::from_millis(25).min(timeout.saturating_sub(elapsed)),
-            );
-        }
-    }
-
-    fn process_residuals(
-        workspace: &Path,
-        state: &Value,
-        root_pids: &[u32],
-        protected: &ShutdownProtection,
-        scope: ShutdownReapScope,
-        table: &ProcessTable,
-    ) -> Vec<Value> {
-        let mut residuals = matched_processes(workspace, state, root_pids, protected, scope, table);
-        let mut seen = residuals
-            .iter()
-            .map(|process| process.pid)
-            .collect::<std::collections::BTreeSet<_>>();
-        for pid in root_pids {
-            if !protected.contains_pid(*pid) && shutdown_pid_is_alive(*pid) && seen.insert(*pid) {
-                residuals.push(ProcessInfo {
-                    pid: *pid,
-                    ppid: 0,
-                    pgid: None,
-                    session: None,
-                    command: String::new(),
-                });
-            }
-        }
-        residuals
-            .into_iter()
-            .map(|process| {
-                json!({
-                    "pid": process.pid,
-                    "ppid": process.ppid,
-                    "pgid": process.pgid,
-                    "session": process.session,
-                    "command": process.command,
-                })
-            })
-            .collect()
-    }
-
-    fn matched_processes(
-        workspace: &Path,
-        state: &Value,
-        root_pids: &[u32],
-        protected: &ShutdownProtection,
-        scope: ShutdownReapScope,
-        table: &ProcessTable,
-    ) -> Vec<ProcessInfo> {
-        let root_tree = root_pids
-            .iter()
-            .flat_map(|pid| process_tree_from_table(*pid, table))
-            .filter(|pid| !protected.contains_pid(*pid))
-            .collect::<std::collections::BTreeSet<_>>();
-        let spawn_cwds = state_spawn_cwds(state, scope);
-        table
-            .iter()
-            .filter(|process| !protected.contains_pid(process.pid))
-            .filter(|process| root_tree.contains(&process.pid))
-            .filter(|process| process_matches_workspace(process, workspace, &spawn_cwds))
-            .cloned()
-            .collect()
-    }
-
-    fn state_spawn_cwds(state: &Value, scope: ShutdownReapScope) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        collect_spawn_cwds(state, &mut out);
-        if scope == ShutdownReapScope::Workspace {
-            if let Some(teams) = state.get("teams").and_then(Value::as_object) {
-                for team in teams.values() {
-                    collect_spawn_cwds(team, &mut out);
-                }
-            }
-        }
-        out
-    }
-
-    fn collect_spawn_cwds(state: &Value, out: &mut Vec<PathBuf>) {
-        let Some(agents) = state.get("agents").and_then(Value::as_object) else {
-            return;
-        };
-        for agent in agents.values() {
-            if let Some(spawn_cwd) = agent
-                .get("spawn_cwd")
-                .and_then(Value::as_str)
-                .filter(|cwd| !cwd.is_empty())
-            {
-                out.push(PathBuf::from(spawn_cwd));
-            }
-        }
-    }
-
-    fn process_matches_workspace(
-        process: &ProcessInfo,
-        workspace: &Path,
-        _spawn_cwds: &[PathBuf],
-    ) -> bool {
-        let workspace = workspace
-            .canonicalize()
-            .unwrap_or_else(|_| workspace.to_path_buf());
-        crate::platform::argv::argv_tokens(process.pid).is_some_and(|tokens| {
-            tokens.windows(2).any(|pair| {
-                pair[0] == "--workspace"
-                    && Path::new(&pair[1])
-                        .canonicalize()
-                        .map(|path| path == workspace)
-                        .unwrap_or(false)
-            })
-        })
-    }
 
     fn path_is_under(path: &Path, root: &Path) -> bool {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
