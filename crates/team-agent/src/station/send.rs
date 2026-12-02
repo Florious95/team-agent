@@ -632,7 +632,7 @@ fn pi_native_receiver<'a>(directory: &'a crate::direct_delivery::Directory, reci
     let pane = carrier::pane_pid(receiver)?;
     if carrier::process_started_at(pid)? > stamped
         || carrier::birth_identity(pane)? != receiver["pane_birth_identity"].as_str()?
-        || (pid != pane && !crate::platform::process::process_tree(pane).ok()?.contains(&pid)) { return None; }
+        || (pid != pane && !crate::platform::process_table::ProcessTable::parent_tree(pane).ok()?.contains(&pid)) { return None; }
     Some((receiver, dir))
 }
 

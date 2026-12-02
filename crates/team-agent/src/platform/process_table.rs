@@ -31,6 +31,9 @@ fn parse_process_info(line: &str) -> Option<ProcessRow> {
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TableQuery { Shutdown, Parents, Commands }
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SampleCoverage {
     Complete,
@@ -67,17 +70,26 @@ impl fmt::Debug for ProcessTable {
 
 impl ProcessTable {
     pub(crate) fn sample() -> Self {
+        Self::sample_query(TableQuery::Shutdown)
+    }
+
+    pub(crate) fn sample_query(query: TableQuery) -> Self {
+        let (args, label): (&[&str], _) = match query {
+            TableQuery::Shutdown => (&["-axo", "pid=,ppid=,pgid=,sess=,command="], "ps_table"),
+            TableQuery::Parents => (&["-axo", "pid=,ppid="], "ps_parent"),
+            TableQuery::Commands => (&["-axww", "-o", "pid=,command="], "ps_table"),
+        };
         Self::sample_with(|| {
             let output = bounded_command_output_with_probe(
-                Command::new("ps").args(["-axo", "pid=,ppid=,pgid=,sess=,command="]),
-                "ps_table",
+                Command::new("ps").args(args),
+                label,
                 None,
             )
             .map_err(|error| error.to_string())?;
             if !output.status.success() {
                 return Err(format!("ps exited with status {:?}", output.status.code()));
             }
-            Ok(Self::parse(String::from_utf8_lossy(&output.stdout).lines()))
+            Ok(Self::parse_query(query, String::from_utf8_lossy(&output.stdout).lines()))
         })
     }
 
@@ -103,16 +115,48 @@ impl ProcessTable {
     pub(crate) fn parse(
         lines: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> (Vec<ProcessRow>, usize) {
+        Self::parse_query(TableQuery::Shutdown, lines)
+    }
+
+    fn parse_query(query: TableQuery, lines: impl IntoIterator<Item = impl AsRef<str>>) -> (Vec<ProcessRow>, usize) {
         let mut rows = Vec::new();
         let mut skipped = 0;
         for line in lines {
-            match parse_process_info(line.as_ref()) {
+            let line = line.as_ref().trim();
+            let row = match query {
+                TableQuery::Shutdown => parse_process_info(line),
+                TableQuery::Parents | TableQuery::Commands => (|| {
+                    let (pid, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+                    let (ppid, command) = match query {
+                        TableQuery::Parents => (rest.trim().parse().ok()?, String::new()),
+                        _ => (0, rest.trim().to_owned()),
+                    };
+                    Some(ProcessRow { pid: pid.parse().ok()?, ppid, pgid: None, session: None, command })
+                })(),
+            };
+            match row {
                 Some(row) => rows.push(row),
                 None => skipped += 1,
             }
         }
         (rows, skipped)
     }
+
+    pub(crate) fn descendants_sorted(&self, root: u32) -> Vec<u32> {
+        let mut descendants = process_tree_from_table(root, self);
+        descendants.sort_unstable();
+        descendants
+    }
+
+    pub(crate) fn parent_tree(root: u32) -> std::io::Result<Vec<u32>> {
+        let table = Self::sample_query(TableQuery::Parents);
+        if let SampleCoverage::Failed(error) = &table.coverage {
+            return Err(std::io::Error::other(error.clone()));
+        }
+        Ok(table.descendants_sorted(root))
+    }
+
+    pub(crate) fn into_rows(self) -> Vec<ProcessRow> { self.rows }
 }
 
 // Protection and signal consumers borrow the same rows without sampling again.

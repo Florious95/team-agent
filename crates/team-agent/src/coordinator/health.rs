@@ -282,24 +282,9 @@ fn stop_discovered_coordinators(
 }
 
 fn discover_coordinator_pids(workspace: &WorkspacePath) -> Vec<Pid> {
-    let output = match crate::os_probe::bounded_command_output_with_probe(
-        Command::new("ps").args(["-axo", "pid=,command="]),
-        "ps_table",
-        None,
-    ) {
-        Ok(output) if output.status.success() => output,
-        _ => return Vec::new(),
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let metadata_pid = read_coordinator_metadata(workspace).map(|metadata| metadata.pid.get());
-    text.lines()
-        .filter_map(|line| parse_ps_command_line(line))
-        .filter(|(pid, _command)| {
-            metadata_pid == Some(*pid)
-                && *pid != std::process::id()
-                && coordinator_pid_owned_by_workspace(workspace, Pid::new(*pid))
-        })
-        .map(|(pid, _)| Pid::new(pid))
+    read_coordinator_metadata(workspace).into_iter()
+        .map(|metadata| metadata.pid)
+        .filter(|pid| pid.get() != std::process::id() && coordinator_pid_owned_by_workspace(workspace, *pid))
         .collect()
 }
 
@@ -327,8 +312,8 @@ fn terminate_pid_for_workspace(pid: Pid, workspace: &Path) -> bool {
     if !coordinator_pid_owned_by_path(workspace, pid) {
         return false;
     }
-    let pids = process_tree_pids(pid)
-        .into_iter()
+    let pids = crate::platform::process_table::ProcessTable::parent_tree(pid.get())
+        .unwrap_or_else(|_| vec![pid.get()]).into_iter().map(Pid::new)
         .filter(|candidate| coordinator_pid_owned_by_path(workspace, *candidate))
         .collect::<Vec<_>>();
     if pids.is_empty() {
@@ -377,14 +362,6 @@ fn is_team_agent_binary(token: &str) -> bool {
     name == "team-agent" || name == "team_agent" || name.starts_with("team-agent-")
 }
 
-fn parse_ps_command_line(line: &str) -> Option<(u32, &str)> {
-    let line = line.trim_start();
-    let split = line.find(char::is_whitespace).unwrap_or(line.len());
-    let pid = line.get(..split)?.trim().parse::<u32>().ok()?;
-    let command = line.get(split..)?.trim();
-    Some((pid, command))
-}
-
 fn terminate_pid(pid: Pid) -> bool {
     // 0.5.x Windows portability Batch 3: routes signal delivery through
     // `platform::process::terminate_pid`. Unix keeps
@@ -399,7 +376,8 @@ fn terminate_pid(pid: Pid) -> bool {
     if pid_is_running(pid).ok() == Some(false) {
         return true;
     }
-    let pids = process_tree_pids(pid);
+    let pids: Vec<_> = crate::platform::process_table::ProcessTable::parent_tree(pid.get())
+        .unwrap_or_else(|_| vec![pid.get()]).into_iter().map(Pid::new).collect();
     for child in pids.iter().rev() {
         let _ = crate::platform::process::terminate_pid(
             child.get(),
@@ -429,40 +407,6 @@ pub fn terminate_pid_tree(pid: Pid) -> bool {
     terminate_pid(pid)
 }
 
-fn process_tree_pids(root: Pid) -> Vec<Pid> {
-    let root_pid = root.get();
-    let pairs = crate::os_probe::bounded_command_output_with_probe(
-        Command::new("ps").args(["-axo", "pid=,ppid="]),
-        "ps_parent",
-        None,
-    )
-    .ok()
-    .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
-    .unwrap_or_default()
-    .lines()
-    .filter_map(|line| {
-        let mut parts = line.split_whitespace();
-        let pid = parts.next()?.parse::<u32>().ok()?;
-        let ppid = parts.next()?.parse::<u32>().ok()?;
-        Some((pid, ppid))
-    })
-    .collect::<Vec<_>>();
-    let mut out = Vec::new();
-    collect_child_pids(root_pid, &pairs, &mut out);
-    out.push(root_pid);
-    out.sort_unstable();
-    out.dedup();
-    out.into_iter().map(Pid::new).collect()
-}
-
-fn collect_child_pids(parent: u32, pairs: &[(u32, u32)], out: &mut Vec<u32>) {
-    for (pid, ppid) in pairs {
-        if *ppid == parent && !out.contains(pid) {
-            out.push(*pid);
-            collect_child_pids(*pid, pairs, out);
-        }
-    }
-}
 
 fn wait_until_all_not_running(pids: &[Pid], timeout: Duration) -> bool {
     let start = std::time::Instant::now();

@@ -76,7 +76,7 @@ pub(crate) fn launched_as_provider(pid: u32, native: crate::provider::Provider) 
             .is_some_and(|argv0| argv0_names(&argv0, native))
     };
     named(pid)
-        || crate::platform::process::process_tree(pid)
+        || crate::platform::process_table::ProcessTable::parent_tree(pid)
             .unwrap_or_default()
             .into_iter()
             .any(|child| {
@@ -314,7 +314,7 @@ fn observe_row(selected: &SelectedTeam, id: &str, row: &Value) -> Result<SeatObs
         // A shell alone (including its inert post-exit tail) is never Live.
         let mut live_child = false;
         if frame.is_some() && shell_carrier(command) {
-            for child in checked(crate::platform::process::process_tree(pid))? {
+            for child in checked(crate::platform::process_table::ProcessTable::parent_tree(pid))? {
                 if child != pid
                     && matches!(
                         checked(crate::platform::process::pid_liveness(child))?,

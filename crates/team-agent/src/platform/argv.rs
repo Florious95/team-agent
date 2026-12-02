@@ -211,10 +211,10 @@ fn argv_tokens_macos(pid: u32) -> Option<Vec<String>> {
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn argv_tokens_ps_fallback(pid: u32) -> Option<Vec<String>> {
-    let output = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
-        .output()
-        .ok()?;
+    let output = crate::os_probe::bounded_command_output_with_probe(
+        std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]),
+        "ps_argv", Some(pid),
+    ).ok()?;
     if !output.status.success() {
         return None;
     }

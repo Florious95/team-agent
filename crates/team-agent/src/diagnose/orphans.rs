@@ -1,7 +1,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use crate::platform::process_table::{ProcessRow, ProcessTable, TableQuery};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -81,7 +81,7 @@ fn assert_current_workspace_orphan(orphan: &OrphanRecord, scope: &OrphanScanScop
 fn foreign_workspace_record(process: ProcessRow, workspace: PathBuf) -> OrphanRecord {
     OrphanRecord {
         kind: "coordinator_process",
-        pid: Some(process.pid),
+        pid: Some(Pid::new(process.pid)),
         session: None,
         tmux_socket: None,
         workspace: Some(workspace),
@@ -256,8 +256,9 @@ fn scan_orphans(scope: &OrphanScanScope, include_unparsed: bool) -> ScanReport {
     let mut scanned = 0;
     let mut orphans = Vec::new();
     let mut ignored_foreign = Vec::new();
-    for process in coordinator_processes() {
-        if protected.contains(&process.pid.get()) {
+    let commands = ProcessTable::sample_query(TableQuery::Commands);
+    for process in commands.iter().filter(|row| is_team_agent_coordinator_command(&row.command)).cloned() {
+        if protected.contains(&process.pid) {
             continue;
         }
         scanned += 1;
@@ -265,7 +266,7 @@ fn scan_orphans(scope: &OrphanScanScope, include_unparsed: bool) -> ScanReport {
             if include_unparsed {
                 orphans.push(OrphanRecord {
                     kind: "coordinator_process",
-                    pid: Some(process.pid),
+                    pid: Some(Pid::new(process.pid)),
                     session: None,
                     tmux_socket: None,
                     workspace: None,
@@ -280,10 +281,10 @@ fn scan_orphans(scope: &OrphanScanScope, include_unparsed: bool) -> ScanReport {
             ignored_foreign.push(foreign_workspace_record(process, workspace));
             continue;
         }
-        if let Some(reason) = classify_workspace_orphan(&workspace, process.pid) {
+        if let Some(reason) = classify_workspace_orphan(&workspace, Pid::new(process.pid)) {
             orphans.push(OrphanRecord {
                 kind: "coordinator_process",
-                pid: Some(process.pid),
+                pid: Some(Pid::new(process.pid)),
                 session: None,
                 tmux_socket: None,
                 workspace: Some(workspace),
@@ -301,7 +302,7 @@ fn scan_orphans(scope: &OrphanScanScope, include_unparsed: bool) -> ScanReport {
         scanned += 1;
         orphans.push(orphan);
     }
-    for orphan in provider_mcp_process_orphans(scope) {
+    for orphan in provider_mcp_process_orphans(scope, commands) {
         scanned += 1;
         orphans.push(orphan);
     }
@@ -447,8 +448,8 @@ fn tmux_list_panes(socket: &str) -> Vec<TmuxPaneRow> {
         .collect()
 }
 
-fn provider_mcp_process_orphans(scope: &OrphanScanScope) -> Vec<OrphanRecord> {
-    ps_command_rows()
+fn provider_mcp_process_orphans(scope: &OrphanScanScope, commands: ProcessTable) -> Vec<OrphanRecord> {
+    commands.into_rows()
         .into_iter()
         .filter(|row| is_provider_or_mcp_workspace_command(&row.command))
         .filter_map(|process| {
@@ -466,7 +467,7 @@ fn provider_mcp_process_orphans(scope: &OrphanScanScope) -> Vec<OrphanRecord> {
                 } else {
                     "provider_process"
                 },
-                pid: Some(process.pid),
+                pid: Some(Pid::new(process.pid)),
                 session: None,
                 tmux_socket: None,
                 workspace: Some(workspace),
@@ -532,45 +533,6 @@ fn orphan_key(orphan: &OrphanRecord) -> String {
         );
     }
     orphan.kind.to_string()
-}
-
-#[derive(Debug, Clone)]
-struct ProcessRow {
-    pid: Pid,
-    command: String,
-}
-
-fn coordinator_processes() -> Vec<ProcessRow> {
-    ps_command_rows()
-        .into_iter()
-        .filter(|row| is_team_agent_coordinator_command(&row.command))
-        .collect()
-}
-
-fn ps_command_rows() -> Vec<ProcessRow> {
-    let output = match crate::os_probe::bounded_command_output_with_probe(
-        Command::new("ps").args(["-axww", "-o", "pid=,command="]),
-        "ps_table",
-        None,
-    ) {
-        Ok(output) if output.status.success() => output,
-        _ => return Vec::new(),
-    };
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(parse_ps_command_line)
-        .collect()
-}
-
-fn parse_ps_command_line(line: &str) -> Option<ProcessRow> {
-    let line = line.trim_start();
-    let split = line.find(char::is_whitespace).unwrap_or(line.len());
-    let pid = line.get(..split)?.trim().parse::<u32>().ok()?;
-    let command = line.get(split..)?.trim().to_string();
-    Some(ProcessRow {
-        pid: Pid::new(pid),
-        command,
-    })
 }
 
 fn is_team_agent_coordinator_command(command: &str) -> bool {
@@ -688,7 +650,8 @@ fn protected_pids() -> BTreeSet<u32> {
     let mut protected = BTreeSet::new();
     let current = std::process::id();
     protected.insert(current);
-    let parents = ps_parent_map();
+    let parents: BTreeMap<_, _> = ProcessTable::sample_query(TableQuery::Parents)
+        .iter().map(|row| (row.pid, row.ppid)).collect();
     let mut cursor = current;
     while let Some(parent) = parents.get(&cursor).copied() {
         if parent == 0 || !protected.insert(parent) {
@@ -697,26 +660,6 @@ fn protected_pids() -> BTreeSet<u32> {
         cursor = parent;
     }
     protected
-}
-
-fn ps_parent_map() -> BTreeMap<u32, u32> {
-    let output = match crate::os_probe::bounded_command_output_with_probe(
-        Command::new("ps").args(["-axo", "pid=,ppid="]),
-        "ps_parent",
-        None,
-    ) {
-        Ok(output) if output.status.success() => output,
-        _ => return BTreeMap::new(),
-    };
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let pid = parts.next()?.parse::<u32>().ok()?;
-            let ppid = parts.next()?.parse::<u32>().ok()?;
-            Some((pid, ppid))
-        })
-        .collect()
 }
 
 fn orphan_values(orphans: &[OrphanRecord]) -> Vec<Value> {

@@ -76,7 +76,7 @@ fn provider_from_process_tree_argv(
     root_pid: u32,
     provider_from_argv_pid: &impl Fn(u32) -> Option<Provider>,
 ) -> Option<Provider> {
-    crate::platform::process::process_tree(root_pid)
+    crate::platform::process_table::ProcessTable::parent_tree(root_pid)
         .ok()?
         .into_iter()
         .filter(|pid| *pid != root_pid)
