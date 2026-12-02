@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::cli::CliError;
 use crate::coordinator::{coordinator_metadata_ok, pid_is_running, read_coordinator_metadata};
-use crate::coordinator::health::terminate_pid_tree;
+use crate::coordinator::health::read_pid_file;
 use crate::coordinator::types::{
     CoordinatorMetadata, OrphanReason, Pid, WorkspacePath, PROTOCOL_VERSION,
 };
@@ -101,7 +101,7 @@ pub fn orphan_gate_json(workspace: &Path, fix: bool, confirm: bool) -> Result<Va
         }));
     }
     let scope = OrphanScanScope::current_workspace(workspace);
-    let report = scan_orphans_bounded(&scope, false);
+    let report = scan_orphans_bounded(&scope);
     if report.orphans.is_empty() {
         return Ok(with_ignored_foreign(
             json!({
@@ -139,7 +139,7 @@ pub fn orphan_gate_json(workspace: &Path, fix: bool, confirm: bool) -> Result<Va
 
 pub fn cleanup_orphans_json(workspace: &Path, confirm: bool) -> Result<Value, CliError> {
     let scope = OrphanScanScope::current_workspace(workspace);
-    let report = scan_orphans_bounded(&scope, false);
+    let report = scan_orphans_bounded(&scope);
     if confirm {
         if report.orphans.is_empty() {
             return Ok(with_ignored_foreign(
@@ -174,7 +174,7 @@ pub fn cleanup_orphans_json(workspace: &Path, confirm: bool) -> Result<Value, Cl
 
 fn fix_orphans(scope: &OrphanScanScope, report: ScanReport) -> Result<Value, CliError> {
     let cleanup = cleanup_report(report, scope);
-    let residual = scan_orphans(scope, false);
+    let residual = scan_orphans(scope);
     Ok(with_ignored_foreign(
         json!({
             "ok": residual.orphans.is_empty() && cleanup.failed.is_empty(),
@@ -195,7 +195,7 @@ fn fix_orphans(scope: &OrphanScanScope, report: ScanReport) -> Result<Value, Cli
 
 fn cleanup_confirmed(scope: &OrphanScanScope, report: ScanReport) -> Result<Value, CliError> {
     let cleanup = cleanup_report(report, scope);
-    let residual = scan_orphans(scope, false);
+    let residual = scan_orphans(scope);
     Ok(with_ignored_foreign(
         json!({
             "ok": residual.orphans.is_empty() && cleanup.failed.is_empty(),
@@ -230,10 +230,25 @@ fn cleanup_report(report: ScanReport, scope: &OrphanScanScope) -> CleanupReport 
                 failed.push(orphan_value(orphan, "skipped"));
                 continue;
             }
-            if terminate_pid_tree(pid) {
+            let workspace = scope.workspace();
+            let root = pid.get();
+            if matches!(crate::platform::process::pid_liveness(root), Ok(crate::platform::process::ProcessLiveness::Dead)) {
                 killed.push(orphan_value(orphan, "killed"));
-            } else {
-                failed.push(orphan_value(orphan, "failed"));
+                continue;
+            }
+            let owns_root = || match orphan.kind {
+                "coordinator_metadata" => crate::platform::argv::names_workspace_coordinator(root, workspace),
+                "coordinator_process" | "provider_process" | "mcp_process" => crate::platform::argv::argv_tokens(root)
+                    .is_some_and(|tokens| crate::platform::argv::argv_names_workspace(&tokens, workspace)),
+                _ => false,
+            };
+            match crate::platform::reaper::verified_tree(root, workspace, "doctor.orphans.pid",
+                "workspace argv + pinned descendants", owns_root, |child| !protected.contains(&child)) {
+                Some(report) if report.audit_failed => failed.push(orphan_value(orphan, "failed")),
+                None => failed.push(orphan_value(orphan, "skipped")),
+                Some(report) if !report.skipped.is_empty() => failed.push(orphan_value(orphan, "skipped")),
+                Some(report) if report.survivors.is_empty() => killed.push(orphan_value(orphan, "killed")),
+                Some(_) => failed.push(orphan_value(orphan, "failed")),
             }
             continue;
         }
@@ -250,7 +265,7 @@ fn cleanup_report(report: ScanReport, scope: &OrphanScanScope) -> CleanupReport 
     }
 }
 
-fn scan_orphans(scope: &OrphanScanScope, include_unparsed: bool) -> ScanReport {
+fn scan_orphans(scope: &OrphanScanScope) -> ScanReport {
     let protected = protected_pids();
     let mut scanned = 0;
     let mut orphans = Vec::new();
@@ -262,18 +277,6 @@ fn scan_orphans(scope: &OrphanScanScope, include_unparsed: bool) -> ScanReport {
         }
         scanned += 1;
         let Some(workspace) = parse_workspace_arg(&process.command) else {
-            if include_unparsed {
-                orphans.push(OrphanRecord {
-                    kind: "coordinator_process",
-                    pid: Some(Pid::new(process.pid)),
-                    session: None,
-                    tmux_socket: None,
-                    workspace: None,
-                    reason: OrphanReason::CmdlineUnparsed,
-                    command: Some(process.command),
-                    action: "would_kill",
-                });
-            }
             continue;
         };
         if !workspace_matches_scope(scope, &workspace) {
@@ -489,19 +492,13 @@ fn temp_scan_roots() -> Vec<PathBuf> {
     roots
 }
 
-fn read_pid_file(path: &Path) -> Option<Pid> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let pid = text.trim().parse::<u32>().ok()?;
-    Some(Pid::new(pid))
-}
-
-fn scan_orphans_bounded(scope: &OrphanScanScope, include_unparsed: bool) -> ScanReport {
+fn scan_orphans_bounded(scope: &OrphanScanScope) -> ScanReport {
     let deadline = Instant::now() + Duration::from_millis(800);
     let mut scanned = 0;
     let mut by_key = BTreeMap::new();
     let mut foreign_by_key = BTreeMap::new();
     loop {
-        let report = scan_orphans(scope, include_unparsed);
+        let report = scan_orphans(scope);
         scanned = scanned.max(report.scanned);
         for orphan in report.orphans {
             by_key.insert(orphan_key(&orphan), orphan);
@@ -738,7 +735,6 @@ fn reason_key(reason: &OrphanReason) -> &'static str {
         OrphanReason::WorkspacePathMissing => "workspace_path_missing",
         OrphanReason::EphemeralTempdirPattern { .. } => "ephemeral_tempdir_pattern",
         OrphanReason::WorkspaceAlive => "workspace_alive",
-        OrphanReason::CmdlineUnparsed => "cmdline_unparsed",
         OrphanReason::MetadataMismatch => "metadata_mismatch",
         OrphanReason::PidNotRunning => "pid_not_running",
     }

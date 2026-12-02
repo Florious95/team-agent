@@ -2,7 +2,6 @@
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Command;
-use std::time::Duration;
 
 use super::metadata::{
     coordinator_binary_identity_mismatch_reason, coordinator_binary_identity_relation,
@@ -244,79 +243,6 @@ fn retire_owned(pid: Pid, workspace: &Path) -> StopReport {
         pid: Some(pid),
     }
 }
-fn terminate_pid(pid: Pid) -> bool {
-    // 0.5.x Windows portability Batch 3: routes signal delivery through
-    // `platform::process::terminate_pid`. Unix keeps
-    // SIGTERM → 5s grace → SIGKILL semantics byte-for-byte
-    // (`SignalKind::TerminateGraceful` → SIGTERM,
-    // `SignalKind::TerminateForce` → SIGKILL). Windows performs
-    // `TerminateProcess` for both kinds; the `TerminationOutcome::ForceOnly`
-    // return on the graceful call is what a future audit-event
-    // emitter (CR C-6) will trigger `platform.terminate_force_only`
-    // on. For this batch the return value is discarded, matching the
-    // current inline `let _ = send_signal(...)` pattern.
-    if pid_is_running(pid).ok() == Some(false) {
-        return true;
-    }
-    let pids: Vec<_> = crate::platform::process_table::ProcessTable::parent_tree(pid.get())
-        .unwrap_or_else(|_| vec![pid.get()])
-        .into_iter()
-        .map(Pid::new)
-        .collect();
-    for child in pids.iter().rev() {
-        let _ = crate::platform::process::terminate_pid(
-            child.get(),
-            crate::platform::process::SignalKind::TerminateGraceful,
-        );
-    }
-    if !wait_until_all_not_running(&pids, Duration::from_secs(5)) {
-        for child in pids.iter().rev() {
-            let _ = crate::platform::process::terminate_pid(
-                child.get(),
-                crate::platform::process::SignalKind::TerminateForce,
-            );
-        }
-    }
-    wait_until_all_not_running(&pids, Duration::from_secs(5))
-}
-
-/// Public wrapper for diagnostic cleanup paths that must reuse coordinator
-/// shutdown's SIGTERM-then-SIGKILL semantics.
-/// ---
-/// purpose: 把 coordinator 停机用的「先温和后强制」终止语义暴露给诊断清理路径复用
-/// params:
-///   pid: 要终止的进程；只终止这棵进程树，不做名字匹配的批量清理
-/// returns: 超时窗口内整棵树都不再存活为 true
-/// ---
-pub fn terminate_pid_tree(pid: Pid) -> bool {
-    terminate_pid(pid)
-}
-
-fn wait_until_all_not_running(pids: &[Pid], timeout: Duration) -> bool {
-    let start = std::time::Instant::now();
-    loop {
-        for pid in pids {
-            reap_child_if_possible(*pid);
-        }
-        if pids
-            .iter()
-            .all(|pid| pid_is_running(*pid).ok() != Some(true))
-        {
-            return true;
-        }
-        if start.elapsed() >= timeout {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-}
-
-fn reap_child_if_possible(pid: Pid) {
-    // Batch 3: routed through `platform::process`. Unix `waitpid
-    // (WNOHANG)`; Windows no-op (no zombie model).
-    crate::platform::process::reap_child_if_possible(pid.get());
-}
-
 // ===========================================================================
 // metadata 身份原语(metadata.py)—— 自由函数面
 // ===========================================================================

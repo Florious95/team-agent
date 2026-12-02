@@ -132,8 +132,6 @@ pub enum OrphanReason {
     EphemeralTempdirPattern { hint: String },
     /// workspace 仍在 → 不是孤儿。
     WorkspaceAlive,
-    /// 无法解析 cmdline → 无法判定 workspace。
-    CmdlineUnparsed,
     /// workspace 仍存在,但 coordinator metadata 不指向该 pid/schema。
     MetadataMismatch,
     /// ps 列表仍有命令残留,但 pid 已不再存活。
