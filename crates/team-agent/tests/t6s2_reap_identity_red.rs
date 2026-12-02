@@ -111,12 +111,13 @@ impl Case {
         )
     }
 
-    /// Live `cat` whose argv reads `<root>/bin/team-agent - coordinator --workspace <ws>`.
+    /// Live `cat` whose argv reads `<root>/bin/team-agent -- - coordinator --workspace <ws>`.
+    /// `--` stops GNU getopt from permuting `--workspace` into an option on Linux.
     fn impostor(&self, ws: &Path) -> FixtureGroup {
         FixtureGroup::spawn(
             Command::new("cat")
                 .arg0(self.root.join("bin/team-agent"))
-                .arg("-")
+                .args(["--", "-"])
                 .arg("coordinator")
                 .arg("--workspace")
                 .arg(ws)
@@ -340,11 +341,12 @@ fn r8a_retirement_audits_and_signals_only_the_verified_coordinator() {
     let case = Case::new("r8a");
     let ws = case.plain_workspace("r8a");
     // bash: argv `<root>/bin/team-agent -c <script> coordinator --workspace <ws>`;
-    // its forked `sleep` child carries no coordinator identity.
+    // its forked `sleep` child carries no coordinator identity. The child reports its
+    // own PID before exec; bash waits on it inside the fixture's process group.
     let mut impostor = FixtureGroup::spawn(
         Command::new("/bin/bash")
             .arg0(case.root.join("bin/team-agent"))
-            .args(["-c", "sleep 100 & echo $!; wait", "coordinator", "--workspace"])
+            .args(["-c", "sh -c 'echo $$; exec sleep 100' & wait $!", "coordinator", "--workspace"])
             .arg(&ws)
             .stdout(Stdio::piped()),
         &case.root,

@@ -265,11 +265,12 @@ fn scratch_root(label: &str) -> PathBuf {
 }
 
 /// Live `cat` whose argv proves `<marker>/bin/team-agent coordinator --workspace <ws>`.
+/// `--` stops GNU getopt from permuting `--workspace` into an option on Linux.
 fn impostor_cat(marker: &Path, ws: &Path) -> FixtureGroup {
     FixtureGroup::spawn(
         Command::new("cat")
             .arg0(marker.join("bin/team-agent"))
-            .args(["-", "coordinator", "--workspace"])
+            .args(["--", "-", "coordinator", "--workspace"])
             .arg(ws)
             .stdout(Stdio::null()),
         marker,
@@ -277,12 +278,16 @@ fn impostor_cat(marker: &Path, ws: &Path) -> FixtureGroup {
     )
 }
 
+/// The child reports its own PID, then execs `sleep` under that PID. bash waits on
+/// it, and it stays in the fixture's process group, which `FixtureGroup` reaps.
+const CHILD_SCRIPT: &str = "sh -c 'echo $$; exec sleep 100' & wait $!";
+
 /// Legacy coordinator impostor with a forked non-coordinator `sleep` child.
 fn impostor_with_child(marker: &Path, ws: &Path) -> (FixtureGroup, u32) {
     let mut group = FixtureGroup::spawn(
         Command::new("/bin/bash")
             .arg0(marker.join("bin/team-agent"))
-            .args(["-c", "sleep 100 & echo $!; wait", "coordinator", "--workspace"])
+            .args(["-c", CHILD_SCRIPT, "coordinator", "--workspace"])
             .arg(ws)
             .stdout(Stdio::piped()),
         marker,
@@ -518,7 +523,7 @@ impl Team {
     /// Not a carrier descendant, yet its argv names this workspace.
     fn foreign_workspace_process(&self, tag: &str) -> FixtureGroup {
         FixtureGroup::spawn(
-            Command::new("cat").arg0(self.root.join(format!("bin/foreign-{tag}"))).arg("-").arg("--workspace").arg(&self.root).stdout(Stdio::null()),
+            Command::new("cat").arg0(self.root.join(format!("bin/foreign-{tag}"))).args(["--", "-", "--workspace"]).arg(&self.root).stdout(Stdio::null()),
             &self.root,
             TTL,
         )
