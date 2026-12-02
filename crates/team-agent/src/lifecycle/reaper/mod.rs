@@ -1,0 +1,235 @@
+#![deny(dead_code, unused_imports)]
+mod protection;
+mod sample;
+use crate::event_log::EventLog;
+use crate::platform::process_table::{
+    process_tree_from_table, ProcessRow as ProcessInfo, ProcessTable,
+};
+use crate::platform::reaper::{self, PinnedTarget, ReapHooks, StopPolicy};
+pub(crate) use protection::{
+    extend_protection_with_process_root, extend_protection_with_unowned_carriers,
+    protect_sibling_carriers, protect_unverified_panes, shutdown_protection_set,
+    ShutdownProtection,
+};
+pub(crate) use sample::shutdown_table_snapshot;
+use sample::{probed_process_table, shutdown_pid_is_alive};
+#[cfg(test)]
+pub(crate) use sample::{with_pid_liveness_test_probe, with_process_table_test_probe};
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, path::Path, time::Duration};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ShutdownReapScope {
+    Workspace,
+    ScopedTeam,
+}
+
+pub(crate) fn state_process_roots(state: &Value, scope: ShutdownReapScope) -> Vec<u32> {
+    let mut out = Vec::new();
+    collect_agent_process_roots(state, &mut out);
+    if scope == ShutdownReapScope::Workspace {
+        if let Some(teams) = state.get("teams").and_then(Value::as_object) {
+            for team in teams.values() {
+                collect_agent_process_roots(team, &mut out);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn collect_agent_process_roots(state: &Value, out: &mut Vec<u32>) {
+    let Some(agents) = state.get("agents").and_then(Value::as_object) else {
+        return;
+    };
+    for agent in agents.values() {
+        for key in ["provider_pid", "process_id", "pid", "child_pid", "pane_pid"] {
+            if let Some(pid) = agent.get(key).and_then(value_u32) {
+                if crate::lifecycle::carrier::observe(agent, pid).state
+                    == crate::lifecycle::carrier::CarrierState::Possible
+                {
+                    out.push(pid);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn value_u32(value: &Value) -> Option<u32> {
+    value
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .or_else(|| value.as_str().and_then(|pid| pid.parse::<u32>().ok()))
+        .filter(|pid| *pid > 0)
+}
+
+pub(crate) fn wait_for_processes_gone(pids: &[u32], timeout: std::time::Duration) {
+    let start = std::time::Instant::now();
+    loop {
+        for pid in pids {
+            crate::platform::process::reap_child_if_possible(*pid);
+        }
+        let elapsed = start.elapsed();
+        if !pids.iter().any(|pid| shutdown_pid_is_alive(*pid)) || elapsed >= timeout {
+            return;
+        }
+        std::thread::sleep(
+            std::time::Duration::from_millis(25).min(timeout.saturating_sub(elapsed)),
+        );
+    }
+}
+
+pub(crate) fn process_residuals(
+    workspace: &Path,
+    root_pids: &[u32],
+    protected: &ShutdownProtection,
+    table: &ProcessTable,
+) -> Vec<Value> {
+    let mut residuals = matched_processes(workspace, root_pids, protected, table);
+    let mut seen = residuals
+        .iter()
+        .map(|process| process.pid)
+        .collect::<std::collections::BTreeSet<_>>();
+    for pid in root_pids {
+        if !protected.contains_pid(*pid) && shutdown_pid_is_alive(*pid) && seen.insert(*pid) {
+            residuals.push(ProcessInfo {
+                pid: *pid,
+                ppid: 0,
+                pgid: None,
+                session: None,
+                command: String::new(),
+            });
+        }
+    }
+    residuals
+        .into_iter()
+        .map(|process| {
+            json!({
+                "pid": process.pid,
+                "ppid": process.ppid,
+                "pgid": process.pgid,
+                "session": process.session,
+                "command": process.command,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn matched_processes(
+    workspace: &Path,
+    root_pids: &[u32],
+    protected: &ShutdownProtection,
+    table: &ProcessTable,
+) -> Vec<ProcessInfo> {
+    let root_tree = root_pids
+        .iter()
+        .flat_map(|pid| process_tree_from_table(*pid, table))
+        .filter(|pid| !protected.contains_pid(*pid))
+        .collect::<std::collections::BTreeSet<_>>();
+    table
+        .iter()
+        .filter(|process| !protected.contains_pid(process.pid))
+        .filter(|process| root_tree.contains(&process.pid))
+        .filter(|process| names_workspace(process.pid, workspace))
+        .cloned()
+        .collect()
+}
+
+fn names_workspace(pid: u32, workspace: &Path) -> bool {
+    crate::platform::argv::argv_tokens(pid)
+        .is_some_and(|tokens| crate::platform::argv::argv_names_workspace(&tokens, workspace))
+}
+
+struct ShutdownHooks<'a> {
+    workspace: &'a Path,
+    state: &'a Value,
+    table: &'a [ProcessInfo],
+    event_log: &'a EventLog,
+    protected: ShutdownProtection,
+}
+
+impl ReapHooks for ShutdownHooks<'_> {
+    fn audit(&mut self, pids: &[u32]) -> bool {
+        let targets = pids.iter().map(u32::to_string).collect::<Vec<_>>();
+        let ok = crate::kill_audit::pre_signal_audit(
+            self.event_log,
+            "shutdown.process_tree",
+            &targets,
+            self.workspace,
+            self.state.get("team_key").and_then(Value::as_str),
+            crate::state::projection::session_generation(self.state),
+            "argv+cwd+state_pid_tree",
+            "positive per-pid process ownership",
+        )
+        .is_ok();
+        extend_protection_with_unowned_carriers(&mut self.protected, self.state, self.table);
+        ok
+    }
+    fn still_owned(&mut self, pid: u32) -> bool {
+        !self.protected.contains_pid(pid) && names_workspace(pid, self.workspace)
+    }
+    fn gone(&self, target: &PinnedTarget) -> bool {
+        matches!(
+            crate::platform::process::pid_liveness(target.pid),
+            Ok(crate::platform::process::ProcessLiveness::Dead)
+        )
+    }
+    fn force_eligible(&mut self, survivors: &[u32]) -> BTreeSet<u32> {
+        let Ok(live) = probed_process_table() else {
+            return BTreeSet::new();
+        };
+        extend_protection_with_unowned_carriers(&mut self.protected, self.state, &live);
+        survivors
+            .iter()
+            .copied()
+            .filter(|pid| {
+                self.table
+                    .iter()
+                    .find(|p| p.pid == *pid)
+                    .zip(live.iter().find(|p| p.pid == *pid))
+                    .is_some_and(|(before, after)| {
+                        before.ppid == after.ppid && before.command == after.command
+                    })
+            })
+            .collect()
+    }
+    fn alive(&self, pid: u32) -> bool {
+        shutdown_pid_is_alive(pid)
+    }
+}
+
+pub(crate) fn reap_process_tree(
+    workspace: &Path,
+    state: &Value,
+    root_pids: &[u32],
+    protected: &ShutdownProtection,
+    table: &[ProcessInfo],
+    event_log: &EventLog,
+) {
+    let mut hooks = ShutdownHooks {
+        workspace,
+        state,
+        table,
+        event_log,
+        protected: protected.clone(),
+    };
+    extend_protection_with_unowned_carriers(&mut hooks.protected, state, table);
+    let mut seen = BTreeSet::new();
+    let targets = reaper::pin(
+        root_pids
+            .iter()
+            .flat_map(|root| process_tree_from_table(*root, table))
+            .filter(|pid| {
+                seen.insert(*pid) && table.iter().any(|p| p.pid == *pid) && hooks.still_owned(*pid)
+            }),
+    );
+    reaper::terminate_pinned(
+        targets,
+        StopPolicy {
+            grace: Duration::from_millis(150),
+            final_wait: Duration::from_secs(1),
+        },
+        &mut hooks,
+    );
+}

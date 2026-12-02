@@ -1,36 +1,6 @@
-//!
-//! Process lifecycle + snapshot + termination platform primitives.
-//!
-//! Batch 0 provides:
-//! - `Pid`, `SignalKind`, `ProcessLiveness`, `ProcessInfo`,
-//!   `TerminationOutcome`
-//! - Unix impl: byte-equivalent to the current inline
-//!   `libc::kill(pid, 0)` / `waitpid(WNOHANG)` / `ps -axo` logic (no
-//!   caller migration in Batch 0)
-//! - Windows impl: `unimplemented!()` stubs annotated with the
-//!   Windows API Batch 3 will use (`OpenProcess`,
-//!   `GetExitCodeProcess`, `TerminateProcess`, Toolhelp snapshot,
-//!   Job Objects for shim-owned worker teardown)
-//!
-//! CR C-6: `terminate_pid` returns `TerminationOutcome` so a caller
-//! that requested `TerminateGraceful`
-//! can see that Windows downgraded to `TerminateForce` and emit a
-//! `platform.terminate_force_only` event (N38 交底).
-//!
-//! CR C-4: this module is NOT importable from `messaging/`. Grep guard
-//! `platform_process_caller_whitelist_batch0.rs` enforces the boundary.
+//! Native process liveness, signalling and wait primitives.
 
 use std::io;
-
-/// A native process id. Portable u32 for both Unix and Windows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Pid(pub u32);
-
-impl From<u32> for Pid {
-    fn from(v: u32) -> Self {
-        Self(v)
-    }
-}
 
 /// Termination request kind. On Unix `TerminateGraceful` maps to
 /// `SIGTERM`, `TerminateForce` maps to `SIGKILL`. On Windows there is
@@ -60,9 +30,7 @@ pub enum TerminationOutcome {
     AlreadyGone,
 }
 
-/// Live/Dead/Unknown liveness classification. `Unknown { reason }`
-/// covers the "we don't have OS permission to check" case + Windows
-/// paths that Batch 3 will fill in.
+/// Some kernels forbid a definitive liveness observation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessLiveness {
     Live,
@@ -70,37 +38,9 @@ pub enum ProcessLiveness {
     Unknown { reason: String },
 }
 
-/// One row from a process snapshot. Fields that the OS does not
-/// expose (Windows has no `pgid`/`session` concept in the Unix sense)
-/// are `None`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessInfo {
-    pub pid: u32,
-    pub ppid: Option<u32>,
-    pub group_id: Option<u32>,
-    pub session_id: Option<u32>,
-    pub command: Option<String>,
-}
-
-// ─────────────────────────────────────────────────────────────────────
-// Unix implementation.
-//
-// Batch 0 populates these from the current inline logic in
-// `mcp_server/wire.rs`, `coordinator/backoff.rs`,
-// `lifecycle/restart/agent.rs`, `coordinator/health.rs`. No caller
-// migration yet — Batch 2/3 replaces the inline calls with these
-// wrappers. This ensures Unix behavior is byte-equivalent when the
-// migration lands.
-// ─────────────────────────────────────────────────────────────────────
-
 #[cfg(unix)]
 mod unix_impl {
-    //! Byte-preserving Unix implementation. Every fn body is the
-    //! current inline code from the callers (`coordinator/health.rs`,
-    //! `cli/mod.rs`, `coordinator/backoff.rs`, `mcp_server/wire.rs`,
-    //! `lifecycle/restart/agent.rs`) with zero behavioral drift.
     use super::*;
-    use std::process::Command;
 
     pub fn current_parent_pid() -> Option<u32> {
         // Byte-equivalent to `mcp_server/wire.rs:319` and
@@ -142,60 +82,7 @@ mod unix_impl {
         matches!(pid_liveness(pid), Ok(ProcessLiveness::Live))
     }
 
-    pub fn process_snapshot() -> Result<Vec<ProcessInfo>, io::Error> {
-        // Reserved for Batch 3 follow-up that migrates the `ps -axo
-        // pid=,ppid=` shellouts in `coordinator/health.rs` and
-        // `cli/mod.rs` here. Left as `Ok(Vec::new())` so downstream
-        // callers can migrate incrementally in a future batch; keeping
-        // the ps shellout at the callsites for now preserves the
-        // exact current output-parsing byte-shape.
-        Ok(Vec::new())
-    }
-
-    pub fn process_tree(root: u32) -> Result<Vec<u32>, io::Error> {
-        let output = Command::new("ps").args(["-axo", "pid=,ppid="]).output()?;
-        if !output.status.success() {
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
-                "ps_parent exited unsuccessfully",
-            ));
-        }
-        let pairs = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.split_whitespace();
-                let pid = parts.next()?.parse::<u32>().ok()?;
-                let ppid = parts.next()?.parse::<u32>().ok()?;
-                Some((pid, ppid))
-            })
-            .collect::<Vec<_>>();
-        let mut out = Vec::new();
-        collect_child_pids(root, &pairs, &mut out);
-        out.push(root);
-        out.sort_unstable();
-        out.dedup();
-        Ok(out)
-    }
-
-    fn collect_child_pids(parent: u32, pairs: &[(u32, u32)], out: &mut Vec<u32>) {
-        for (pid, ppid) in pairs {
-            if *ppid == parent && !out.contains(pid) {
-                out.push(*pid);
-                collect_child_pids(*pid, pairs, out);
-            }
-        }
-    }
-
-    /// Send a SIGTERM (`TerminateGraceful`) or SIGKILL
-    /// (`TerminateForce`) to `pid`. Byte-equivalent to the
-    /// `libc::kill(pid, SIGTERM|SIGKILL)` shell-out inline at
-    /// `coordinator/health.rs:280,284,731` + `cli/mod.rs:1848`.
-    ///
-    /// Unix always returns `TerminationOutcome::Requested` because
-    /// `SIGTERM` is a real grace signal (Windows sees the C-6
-    /// downgrade path); the `AlreadyGone` case is preserved when
-    /// `kill()` returns ESRCH (the target was reaped between check
-    /// and send).
+    /// Signal one Unix PID. ESRCH means the process is already gone.
     pub fn terminate_pid(pid: u32, kind: SignalKind) -> Result<TerminationOutcome, io::Error> {
         let signal = match kind {
             SignalKind::TerminateGraceful => libc::SIGTERM,
@@ -233,29 +120,9 @@ mod unix_impl {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────
-// Windows implementation.
-//
-// Batch 0 provides `unimplemented!()` stubs so `cargo check --target
-// x86_64-pc-windows-msvc` sees the module compile past the signature
-// boundary. The RED CI baseline comes from every failing file OUTSIDE
-// this module (tmux_backend, coordinator/health, cli/mod, state/persist,
-// lifecycle/restart/agent, mcp_server/wire, etc.) — Batches 1-4 will
-// remove those, and Batches 3/4 will implement the stubs below.
-// ─────────────────────────────────────────────────────────────────────
-
 #[cfg(not(unix))]
 mod windows_impl {
-    //! Batch 3 real Windows implementation. Uses `OpenProcess` +
-    //! `GetExitCodeProcess` for liveness (CR MUST-11 positive
-    //! authority: kernel handle + typed status),
-    //! `TerminateProcess(hProcess, 1)` for hard kill, Toolhelp
-    //! snapshot for parent-pid discovery. **CR C-6 anchor**:
-    //! `SignalKind::TerminateGraceful` maps to `TerminationOutcome::ForceOnly`
-    //! because `TerminateProcess` has no grace period equivalent —
-    //! callers use this signal to emit the `platform.terminate_force_only`
-    //! N38 audit event so the semantic difference from
-    //! Unix `SIGTERM` is visible in the event log rather than silent.
+    //! Kernel handles provide liveness. Termination is always forceful.
     use super::*;
 
     pub fn current_parent_pid() -> Option<u32> {
@@ -347,20 +214,6 @@ mod windows_impl {
     /// "not Live" so drain/reap don't loop forever).
     pub fn pid_is_alive(pid: u32) -> bool {
         matches!(pid_liveness(pid), Ok(ProcessLiveness::Live))
-    }
-
-    pub fn process_snapshot() -> Result<Vec<ProcessInfo>, io::Error> {
-        // Reserved for Batch 3 follow-up. `CreateToolhelp32Snapshot`
-        // + `Process32First`/`Process32Next` would populate this,
-        // but the coordinator/health.rs + cli/mod.rs `ps -axo`
-        // callers on Unix still parse a string table so we defer
-        // that migration to a later batch to preserve the exact
-        // wire shape today.
-        Ok(Vec::new())
-    }
-
-    pub fn process_tree(_root: u32) -> Result<Vec<u32>, io::Error> {
-        Ok(Vec::new())
     }
 
     pub fn terminate_pid(pid: u32, kind: SignalKind) -> Result<TerminationOutcome, io::Error> {

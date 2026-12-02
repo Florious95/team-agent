@@ -24,6 +24,7 @@ worktree-specific so compiled contracts cannot retain another worktree's
 | `state` | [State-write authority](#state-write-authority) |
 | Runtime `state.json` reads | [Raw-read surface](#raw-read-surface) |
 | Split source surfaces | [Composite source guards](#composite-source-guards) |
+| platform/process_table, platform/reaper | [T6: single process table and signal executor](#t6-single-process-table-and-signal-executor) |
 | Production Rust files | [Line-count ledger](#line-count-ledger) |
 | Contract tests | [R6 hermetic static guard](#r6-hermetic-static-guard) |
 
@@ -119,6 +120,24 @@ worktree-specific so compiled contracts cannot retain another worktree's
 - **Probe:** `scripts/gate.sh` item `composite-source-guards`, which runs the
   existing E7, compact-status, and runtime-approval contracts without copying
   their assertions into the script.
+
+## T6: single process table and signal executor
+
+- **Why:** five whole-table `ps` samplers, four tree walkers and three TERM/KILL
+  loops diverged in coverage, budgets and identity checks; a bare-PID kill entry
+  could signal whatever process reused a recorded PID.
+- **Boundary:** whole-table `ps` queries only in `platform/process_table.rs`
+  (doctor_probe deferred to T8); `platform::process::terminate_pid` called only by
+  `platform::reaper::terminate_pinned` (plus the `#[cfg(windows)]` shim stop);
+  `reap_child_if_possible` only in `platform/reaper.rs` and `lifecycle/reaper/`;
+  no `terminate_pid_tree`; `lifecycle/reaper` and `platform/{reaper,process_table,argv}`
+  never name `crate::cli` or `crate::coordinator`; no unbounded `ps` under `platform/`.
+- **Positive example:** doctor orphan cleanup pins `(pid, birth)` from one
+  `TableQuery::Parents` snapshot, re-proves the root argv, audits via
+  `kill_audit::pre_signal_audit`, then calls `terminate_pinned`.
+- **Negative example:** a new `Command::new("ps").args(["-axo", …])` in a feature
+  module, or a direct `terminate_pid(pid, TerminateForce)` on a PID read from disk.
+- **Probe:** `scripts/gate.sh` item `t6-process-probe-reaper`.
 
 ## Line-count ledger
 

@@ -209,12 +209,34 @@ fn argv_tokens_macos(pid: u32) -> Option<Vec<String>> {
 // Generic Unix fallback (`ps -p <pid> -o ...`).
 // ─────────────────────────────────────────────────────────────────────
 
+pub(crate) fn argv_names_workspace(tokens: &[String], workspace: &std::path::Path) -> bool {
+    let Ok(expected) = workspace.canonicalize() else { return false };
+    tokens.iter().enumerate().any(|(i, token)| {
+        let value = if token == "--workspace" { tokens.get(i + 1).map(String::as_str) }
+            else { token.strip_prefix("--workspace=") };
+        value.filter(|s| !s.is_empty()).and_then(|s| std::path::Path::new(s).canonicalize().ok())
+            .is_some_and(|actual| actual == expected)
+    })
+}
+
+pub(crate) fn names_workspace_coordinator(pid: u32, workspace: &std::path::Path) -> bool {
+    argv_tokens(pid).is_some_and(|tokens| {
+        tokens.first().is_some_and(|t| is_team_agent_argv0(t))
+            && tokens.iter().any(|t| t == "coordinator") && argv_names_workspace(&tokens, workspace)
+    })
+}
+
+pub(crate) fn is_team_agent_argv0(token: &str) -> bool {
+    std::path::Path::new(token).file_name().and_then(|n| n.to_str())
+        .is_some_and(|name| name == "team-agent" || name == "team_agent" || name.starts_with("team-agent-"))
+}
+
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn argv_tokens_ps_fallback(pid: u32) -> Option<Vec<String>> {
-    let output = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
-        .output()
-        .ok()?;
+    let output = crate::os_probe::bounded_command_output_with_probe(
+        std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]),
+        "ps_argv", Some(pid),
+    ).ok()?;
     if !output.status.success() {
         return None;
     }

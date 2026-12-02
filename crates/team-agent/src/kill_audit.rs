@@ -72,6 +72,19 @@ pub(crate) fn pre_kill_audit_scoped(
     Ok(())
 }
 
+pub(crate) fn pre_signal_audit(
+    event_log: &EventLog, caller: &str, targets: &[String], workspace: &Path,
+    team: Option<&str>, generation: Option<&str>, owner_evidence: &str, reason: &str,
+) -> Result<(), EventLogError> {
+    event_log.write("transport.pre_kill_audit", json!({
+        "phase": "pre_call", "caller": caller, "caller_pid": std::process::id(),
+        "action": "signal-pid", "endpoint": Value::Null, "targets": targets,
+        "workspace": workspace.to_string_lossy(), "team": team, "generation": generation,
+        "owner_evidence": owner_evidence, "reason": reason,
+    }))?;
+    Ok(())
+}
+
 fn destructive_argv(
     kind: BackendKind,
     endpoint: Option<&str>,

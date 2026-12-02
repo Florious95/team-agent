@@ -30,18 +30,10 @@ pub(crate) fn pane_pid(row: &Value) -> Option<u32> {
 }
 
 pub(crate) fn birth_identity(pid: u32) -> Option<String> {
-    #[cfg(unix)]
-    {
-        team_agent_contract::host::process::process_birth_identity(pid).ok()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        None
-    }
+    crate::platform::reaper::current_birth(pid)
 }
 
-/// Update the pair in the same row before the existing atomic state save.
+/// Update the pair before the existing atomic state save.
 /// Null birth means capture failed, not permission to use the legacy fallback.
 pub(crate) fn record(row: &mut Map<String, Value>, pid: Option<u32>) {
     if let Some(pid) = pid {
