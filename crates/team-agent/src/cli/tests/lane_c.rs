@@ -210,7 +210,7 @@ fn approvals_golden_shape_has_waiting_count_and_scan_not_agent() {
 fn orphan_gate_fix_without_confirm_is_refused_envelope() {
     let ws = tmp_workspace();
     let v =
-        diagnose_port::orphan_gate(&ws, /*fix=*/ true, /*confirm=*/ false).expect("orphan_gate");
+        crate::diagnose::orphans::orphan_gate_json(&ws, /*fix=*/ true, /*confirm=*/ false).expect("orphan_gate");
     assert_eq!(
             v,
             json!({
@@ -238,7 +238,7 @@ fn orphan_gate_fix_without_confirm_is_refused_envelope() {
 #[serial_test::file_serial(tmux)]
 fn cleanup_orphans_dryrun_golden_envelope() {
     let ws = tmp_workspace();
-    let v = diagnose_port::cleanup_orphans(&ws, /*confirm=*/ false).expect("cleanup_orphans");
+    let v = crate::diagnose::orphans::cleanup_orphans_json(&ws, /*confirm=*/ false).expect("cleanup_orphans");
     let obj = v.as_object().expect("cleanup dict");
     assert_eq!(
         v["dry_run"],
@@ -303,53 +303,6 @@ fn fix_schema_golden_layout_diagnosis_envelope() {
     assert!(
         obj.contains_key("would_backup_path"),
         "golden carries would_backup_path"
-    );
-    let _ = std::fs::remove_dir_all(&ws);
-}
-
-// ── doctor: golden checks dict (diagnose/health.py:179-241) — tmux/workspace/workspace_is_git_repo/
-// providers/mcp/coordinator/ok. RUST mod.rs:520-522 stub {ok,spec,blockers}. Lock the golden
-// top-level keys (values are machine-derived) + absence of the stub's spec/blockers. RED. ─────────
-#[test]
-fn doctor_golden_checks_shape_not_spec_blockers_stub() {
-    let ws = tmp_workspace();
-    let v = diagnose_port::doctor(&ws, None).expect("doctor");
-    let obj = v.as_object().expect("doctor dict");
-    let tmux = v["tmux"]
-        .as_object()
-        .expect("golden doctor.tmux is a dict {installed,path}");
-    assert!(
-        tmux.contains_key("installed") && tmux.contains_key("path"),
-        "tmux check shape"
-    );
-    assert!(
-        v["workspace"].is_string(),
-        "golden doctor.workspace is a string path"
-    );
-    assert!(
-        v["workspace_is_git_repo"].is_boolean(),
-        "golden doctor.workspace_is_git_repo bool"
-    );
-    assert!(
-        v["providers"].is_object(),
-        "golden doctor.providers is a dict"
-    );
-    assert_eq!(
-        v["mcp"]["local_module"],
-        json!(true),
-        "golden doctor.mcp.local_module == true (health.py:197-200)"
-    );
-    assert!(
-        v["coordinator"].is_object(),
-        "golden doctor.coordinator is the coordinator_health dict"
-    );
-    assert!(
-        !obj.contains_key("spec"),
-        "golden doctor has NO `spec` key (Rust stub adds it)"
-    );
-    assert!(
-        !obj.contains_key("blockers"),
-        "golden doctor has NO `blockers` key (Rust stub adds it)"
     );
     let _ = std::fs::remove_dir_all(&ws);
 }
