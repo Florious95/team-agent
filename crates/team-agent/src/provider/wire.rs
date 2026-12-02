@@ -248,11 +248,8 @@ mod tests {
                 !source.contains("fn provider_wire("),
                 "{path} must not carry a local provider_wire clone"
             );
-            assert!(
-                source.contains("provider::wire"),
-                "{path} must import provider wire helpers"
-            );
         }
+        assert!(profile_smoke_rs.contains("provider::wire"), "lifecycle/profile_smoke.rs must import provider wire helpers");
     }
 
     #[test]

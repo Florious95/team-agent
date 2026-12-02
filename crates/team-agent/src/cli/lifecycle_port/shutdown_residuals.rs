@@ -1,6 +1,7 @@
-use super::shutdown::shutdown_workspace_transport;
+use super::shutdown_workspace_transport;
 use super::shutdown_ownership::{SessionOwnership, session_ownership, state_generation};
-use super::shutdown_anchor::{collect_state_leader_anchor_pane_ids, extend_protection_with_leader_panes};
+use super::collect_state_leader_anchor_pane_ids;
+use super::shutdown_anchor::extend_protection_with_leader_panes;
 use super::errors::tmux_absent_error;
 use std::path::Path;
 #[cfg(windows)]

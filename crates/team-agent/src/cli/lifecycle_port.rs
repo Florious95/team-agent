@@ -1,7 +1,8 @@
 #![deny(dead_code, unused_imports, unused_variables)]
 
 mod pane_authority;
-mod shutdown;
+// Declare shutdown entry points directly in the port, including the library-only transport seam.
+include!("lifecycle_port/shutdown.rs");
 mod shutdown_ownership;
 mod shutdown_run;
 mod shutdown_residuals;
@@ -15,8 +16,6 @@ mod restart_receipt;
 mod tests;
 
 pub use agent_ops::{clone_agent, fork_agent, remove_agent, reset_agent, restart, stop_agent};
-pub use self::shutdown::{shutdown, shutdown_with_transport};
-pub(crate) use self::shutdown::{CoordinatorStopObservation, ShutdownOutcomeInput, classify_shutdown_outcome, shutdown_descendants};
 pub use shutdown_anchor::collect_state_leader_anchor_pane_ids;
 pub(crate) use quick_start_receipt::compact_quick_start_value;
 pub use restart_receipt::restart_value;

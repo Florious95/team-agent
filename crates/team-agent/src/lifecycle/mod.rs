@@ -55,6 +55,7 @@ pub mod launch;
 pub(crate) mod lock;
 pub(crate) mod pane_input_lock;
 pub(crate) mod profile_launch;
+#[cfg(test)]
 pub(crate) mod profile_smoke;
 pub mod restart;
 pub mod role_config;
