@@ -1,0 +1,167 @@
+use std::path::Path;
+use crate::cli::types::CliError;
+use serde_json::{Value, json};
+
+pub(super) fn stop_status_wire(status: crate::coordinator::StopOutcome) -> &'static str {
+    match status {
+        crate::coordinator::StopOutcome::Missing => "missing",
+        crate::coordinator::StopOutcome::InvalidPidRemoved => "invalid_pid_removed",
+        crate::coordinator::StopOutcome::NotOwned => "not_owned",
+        crate::coordinator::StopOutcome::KillFailed => "kill_failed",
+        crate::coordinator::StopOutcome::Stopped => "stopped",
+    }
+}
+
+pub(super) fn mark_agents_stopped(state: &mut Value) {
+    let Some(agents) = state.get_mut("agents").and_then(Value::as_object_mut) else {
+        return;
+    };
+    // ShutdownTeam is status-only: retain the incarnation tuple in both
+    // projections. Observation proves it gone; the next authorized start
+    // replaces PID and birth together without widening shutdown authority.
+    for agent in agents.values_mut() {
+        if let Some(obj) = agent.as_object_mut() {
+            obj.insert("status".to_string(), json!("stopped"));
+        }
+    }
+}
+
+pub(super) fn coordinator_stop_reason_for_shutdown(
+    workspace: &Path,
+    team: Option<&str>,
+    selected_state: &Value,
+) -> Result<&'static str, CliError> {
+    let Some(requested_team) = team.filter(|team| !team.is_empty()) else {
+        return Ok("bare_shutdown");
+    };
+    let stopped_key = selected_state
+        .get("active_team_key")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty())
+        .unwrap_or(requested_team);
+    let raw = crate::state::persist::load_runtime_state(workspace)?;
+    let live_sibling = raw
+        .get("teams")
+        .and_then(Value::as_object)
+        .is_some_and(|teams| {
+            teams
+                .iter()
+                .any(|(key, team)| key.as_str() != stopped_key && team_has_running_agent(team))
+        });
+    if live_sibling {
+        Ok("scoped_live_sibling_present")
+    } else {
+        Ok("scoped_last_live_team")
+    }
+}
+
+pub(super) fn mark_matching_session_teams_stopped(
+    state: &mut Value,
+    session_name: Option<&crate::transport::SessionName>,
+    stamp_team_shutdown: bool,
+    team_shutdown_status: &str,
+) -> Vec<String> {
+    let Some(session_name) = session_name.map(crate::transport::SessionName::as_str) else {
+        return Vec::new();
+    };
+    let Some(teams) = state.get_mut("teams").and_then(Value::as_object_mut) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, team) in teams.iter_mut() {
+        let matches = team
+            .get("session_name")
+            .and_then(Value::as_str)
+            .is_some_and(|session| session == session_name);
+        if matches {
+            mark_agents_stopped(team);
+            // 0.5.26 (§7.2): 只在 session_killed && !verification_degraded
+            // 时把 team 自身标成 shutdown,degraded 保留 null 让 diagnose
+            // 走 dirty state。
+            if stamp_team_shutdown {
+                if let Some(team_obj) = team.as_object_mut() {
+                    team_obj.insert("status".to_string(), json!(team_shutdown_status));
+                }
+            }
+            out.push(key.clone());
+        }
+    }
+    out
+}
+
+/// 0.5.26 (`.team/artifacts/stale-team-saveconflict-locate.md` §7.2) /
+/// 0.5.27 (`.team/artifacts/0526-supermarket-shutdown-status-real-fail-locate.md` §5.1):
+/// scoped shutdown 只有一队,`state.active_team_key` 指向被关的那队;
+/// 只在 session_killed && !verification_degraded 时被调用。
+///
+/// 同时 stamp 顶层 `state["status"]` 与 `teams[active_key]["status"]`:
+/// scoped 关队走 `save_team_scoped_state`,反写盘的源是 `compact(top-level)`
+/// (见 `state/persist.rs::save_team_scoped_state` +
+/// `projection::compact_team_state`),只标 nested 会被顶层视图 clobber 丢盘。
+/// 保留 nested 写入以维持同 tick 内的 in-memory 一致(其他 read-back 立即看到)。
+pub(super) fn mark_active_team_shutdown(state: &mut Value, status: &str) {
+    let Some(active_key) = state
+        .get("active_team_key")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return;
+    };
+    if let Some(obj) = state.as_object_mut() {
+        obj.insert("status".to_string(), json!(status));
+    }
+    let Some(teams) = state.get_mut("teams").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if let Some(team_obj) = teams.get_mut(&active_key).and_then(Value::as_object_mut) {
+        team_obj.insert("status".to_string(), json!(status));
+    }
+}
+
+pub(super) fn promote_live_sibling_after_scoped_shutdown(
+    workspace: &Path,
+    stopped_state: &Value,
+) -> Result<(), CliError> {
+    let stopped_key = stopped_state
+        .get("active_team_key")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty());
+    let Some(stopped_key) = stopped_key else {
+        return Ok(());
+    };
+    let raw = crate::state::persist::load_runtime_state(workspace)?;
+    let active = raw
+        .get("active_team_key")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if active != stopped_key {
+        return Ok(());
+    }
+    let Some((next_key, _)) = raw
+        .get("teams")
+        .and_then(Value::as_object)
+        .and_then(|teams| {
+            teams
+                .iter()
+                .find(|(key, team)| key.as_str() != stopped_key && team_has_running_agent(team))
+        })
+    else {
+        return Ok(());
+    };
+    let promoted = crate::state::projection::project_top_level_view(&raw, next_key);
+    crate::state::repository::StateRepository::new(workspace).save(
+        crate::state::repository::StateWriteIntent::PromoteLiveSiblingAfterShutdown,
+        &promoted,
+    )?;
+    Ok(())
+}
+
+fn team_has_running_agent(team: &Value) -> bool {
+    team.get("agents")
+        .and_then(Value::as_object)
+        .is_some_and(|agents| {
+            agents
+                .values()
+                .any(|agent| agent.get("status").and_then(Value::as_str) == Some("running"))
+        })
+}

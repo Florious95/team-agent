@@ -645,7 +645,7 @@ mod tests {
 
     #[test]
     fn remove_and_reset_route_contract_seats_before_the_legacy_refusal() {
-        let cli = include_str!("../cli/mod.rs");
+        let cli = include_str!("../cli/lifecycle_port/agent_ops.rs");
         for (entry, native, gate) in [
             ("pub fn remove_agent(", "contract_runtime::commands::remove_agent(", "\"remove-agent\","),
             ("pub fn reset_agent(", "contract_runtime::commands::reset_agent(", "\"reset-agent\","),

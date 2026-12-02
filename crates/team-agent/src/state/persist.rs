@@ -74,10 +74,12 @@ const ROSTER_STUB_ALLOWLIST: [&str; 17] = [
 static RECENT_DOCUMENTS: Mutex<VecDeque<(PathBuf, [u8; 32])>> = Mutex::new(VecDeque::new());
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) const RUNTIME_STATE_FILENAME: &str = "state.json";
+
 ///
 /// `state.py:41`。
 pub fn runtime_state_path(workspace: &Path) -> PathBuf {
-    runtime_dir(workspace).join("state.json")
+    runtime_dir(workspace).join(RUNTIME_STATE_FILENAME)
 }
 
 fn fingerprint(state: &Value) -> [u8; 32] {
