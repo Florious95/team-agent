@@ -170,7 +170,19 @@ fn p3_nested_tmux_host_endpoint_is_never_a_shutdown_authority() {
 fn p4_destructive_actions_require_exact_positive_identity_and_no_pgid_broadcast() {
     // The shutdown process-table read side lives in platform/process_table.rs (Train-1 t6);
     // the no-broadcast contract covers it together with the cli/mod.rs signal sites.
-    for rel in ["/src/cli/mod.rs", "/src/platform/process_table.rs"] {
+    // T6 Slice 2 moves the reaper into lifecycle/reaper/ and the signal executor into
+    // platform/reaper.rs; they are scanned whenever present (t6s2_excision_red::r5
+    // requires them), so the contract never passes vacuously.
+    let required = ["/src/cli/mod.rs", "/src/platform/process_table.rs"];
+    let split = [
+        "/src/platform/reaper.rs",
+        "/src/lifecycle/reaper/mod.rs",
+        "/src/lifecycle/reaper/protection.rs",
+        "/src/lifecycle/reaper/sample.rs",
+    ];
+    for rel in required.into_iter().chain(split.into_iter().filter(|rel| {
+        std::path::Path::new(&format!("{}{rel}", env!("CARGO_MANIFEST_DIR"))).exists()
+    })) {
         let source = std::fs::read_to_string(format!("{}{rel}", env!("CARGO_MANIFEST_DIR")))
             .expect("read shutdown implementation for the public no-broadcast contract");
         assert!(

@@ -96,11 +96,11 @@ fn platform_process_module_exports_expected_public_api() {
     let module_path = src_root().join("platform").join("process.rs");
     let body = std::fs::read_to_string(&module_path)
         .expect("platform/process.rs must exist (Batch 0 landing)");
+    // T6 Slice 2 (DEV-PLAN X14): the unused `Pid` / `ProcessInfo` placeholders are
+    // excised; whole-table rows live in `platform::process_table`.
     for expected in [
-        "pub struct Pid",
         "pub enum SignalKind",
         "pub enum ProcessLiveness",
-        "pub struct ProcessInfo",
         "pub enum TerminationOutcome",
         "pub fn current_parent_pid",
         "pub fn pid_liveness",

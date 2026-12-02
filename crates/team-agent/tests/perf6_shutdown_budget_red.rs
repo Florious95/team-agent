@@ -93,7 +93,14 @@ batched TERM->grace->KILL rework must remove the serial per-root sleep chain \
 /// re-fetches `process_table()`.
 #[test]
 fn perf6_grep_snapshot_consumers_take_table_param() {
-    let src = cli_mod_source();
+    // T6 Slice 2: the shutdown reaper cluster moves to lifecycle/reaper/; scan both.
+    let mut src = cli_mod_source();
+    for rel in ["mod.rs", "protection.rs", "sample.rs"] {
+        if let Ok(text) = std::fs::read_to_string(format!("{}/src/lifecycle/reaper/{rel}", env!("CARGO_MANIFEST_DIR"))) {
+            src.push('\n');
+            src.push_str(&text);
+        }
+    }
     let mut failures = Vec::new();
     let pgids = fn_body(&src, "fn process_pgids");
     if pgids.contains("process_table()") {
@@ -128,8 +135,17 @@ pairs must derive from the single entry snapshot (the function is a subset of pr
 /// a Batch 3 escalation-order break.
 #[test]
 fn perf6_grep_term_before_kill_sequence() {
-    let src = cli_mod_source();
-    let reap = fn_body(&src, "fn reap_process_tree");
+    // T6 Slice 2 (DEV-PLAN §2.5): the escalation moves into the single executor
+    // `platform::reaper::terminate_pinned`; before the split it lives in
+    // cli/mod.rs `reap_process_tree`. Either location must keep TERM before KILL.
+    let executor = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/platform/reaper.rs"))
+        .map(|src| fn_body(&src, "fn terminate_pinned"))
+        .unwrap_or_default();
+    let reap = if executor.is_empty() {
+        fn_body(&cli_mod_source(), "fn reap_process_tree")
+    } else {
+        executor
+    };
     // Prefer the new SignalKind markers (Batch 3+), fall back to
     // legacy libc::SIGTERM/SIGKILL for pre-Batch-3 code.
     let term_pos = reap

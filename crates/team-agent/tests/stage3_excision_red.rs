@@ -168,8 +168,9 @@ const PROTECTED_UNREACHABLE: &[(&str, &str)] = &[
     ("src/leader/lease.rs", "claim_lease_no_incident"),
     ("src/leader/start.rs", "leader_start_plan_after_ambient_authority_check"),
     ("src/provider/session/capture.rs", "pending_session_capture"),
-    ("src/platform/process.rs", "ProcessInfo"),
-    ("src/platform/process.rs", "process_snapshot"),
+    // T6 Slice 2 adjudication (.team/artifacts/t6-slice2/DEV-PLAN.md X14): the
+    // Windows-held `ProcessInfo` / `process_snapshot` placeholders returned
+    // success-with-empty and had no caller; they are excised, not protected.
     ("src/platform/process.rs", "TerminationOutcome"),
 ];
 
