@@ -116,6 +116,19 @@ check_state_ratchet() {
       hard2_direct_save_family_cannot_be_aliased_or_imported_outside_authority -- --exact
 }
 
+check_t6_process_probe_reaper() {
+  local test
+  for test in \
+    r1_whole_table_ps_lives_only_in_process_table \
+    r2_platform_never_runs_an_unbounded_ps \
+    r3_terminate_pid_is_called_only_by_the_reaper_executor \
+    r3_reap_child_is_called_only_by_reaper_modules \
+    r3_bare_pid_kill_backdoor_is_gone \
+    r5_new_t6_modules_do_not_depend_on_cli_or_coordinator; do
+    cargo_test --test t6s2_excision_red "$test" -- --exact || return 1
+  done
+}
+
 check_raw_read_surface() {
   cargo_test --test s1a_governance_hardening \
     hard3_runtime_state_surface_files_are_enumerated -- --exact &&
@@ -188,6 +201,7 @@ run_gate reverse-edge-c4-station check_c4_station_coordinator
 run_gate state-write-ratchet check_state_ratchet
 run_gate raw-read-scanner check_raw_read_surface
 run_gate composite-source-guards check_source_guards
+run_gate t6-process-probe-reaper check_t6_process_probe_reaper
 run_gate line-count-ledger check_line_count_ledger
 run_gate r6-hermetic-static-guard check_r6_static_guard
 
