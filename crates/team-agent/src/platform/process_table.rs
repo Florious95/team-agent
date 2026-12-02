@@ -32,7 +32,11 @@ fn parse_process_info(line: &str) -> Option<ProcessRow> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum TableQuery { Shutdown, Parents, Commands }
+pub(crate) enum TableQuery {
+    Shutdown,
+    Parents,
+    Commands,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SampleCoverage {
@@ -80,16 +84,16 @@ impl ProcessTable {
             TableQuery::Commands => (&["-axww", "-o", "pid=,command="], "ps_table"),
         };
         Self::sample_with(|| {
-            let output = bounded_command_output_with_probe(
-                Command::new("ps").args(args),
-                label,
-                None,
-            )
-            .map_err(|error| error.to_string())?;
+            let output =
+                bounded_command_output_with_probe(Command::new("ps").args(args), label, None)
+                    .map_err(|error| error.to_string())?;
             if !output.status.success() {
                 return Err(format!("ps exited with status {:?}", output.status.code()));
             }
-            Ok(Self::parse_query(query, String::from_utf8_lossy(&output.stdout).lines()))
+            Ok(Self::parse_query(
+                query,
+                String::from_utf8_lossy(&output.stdout).lines(),
+            ))
         })
     }
 
@@ -118,7 +122,10 @@ impl ProcessTable {
         Self::parse_query(TableQuery::Shutdown, lines)
     }
 
-    fn parse_query(query: TableQuery, lines: impl IntoIterator<Item = impl AsRef<str>>) -> (Vec<ProcessRow>, usize) {
+    fn parse_query(
+        query: TableQuery,
+        lines: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> (Vec<ProcessRow>, usize) {
         let mut rows = Vec::new();
         let mut skipped = 0;
         for line in lines {
@@ -131,7 +138,13 @@ impl ProcessTable {
                         TableQuery::Parents => (rest.trim().parse().ok()?, String::new()),
                         _ => (0, rest.trim().to_owned()),
                     };
-                    Some(ProcessRow { pid: pid.parse().ok()?, ppid, pgid: None, session: None, command })
+                    Some(ProcessRow {
+                        pid: pid.parse().ok()?,
+                        ppid,
+                        pgid: None,
+                        session: None,
+                        command,
+                    })
                 })(),
             };
             match row {
@@ -156,7 +169,9 @@ impl ProcessTable {
         Ok(table.descendants_sorted(root))
     }
 
-    pub(crate) fn into_rows(self) -> Vec<ProcessRow> { self.rows }
+    pub(crate) fn into_rows(self) -> Vec<ProcessRow> {
+        self.rows
+    }
 }
 
 // Protection and signal consumers borrow the same rows without sampling again.
