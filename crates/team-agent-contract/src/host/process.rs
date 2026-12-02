@@ -165,14 +165,19 @@ pub fn process_executable_path(pid: u32) -> Result<PathBuf, HostError> {
 /// Observe the kernel birth of one live PID without authorizing its executable.
 /// Callers must separately bind ownership/image; this is only a PID-reuse fence.
 pub fn process_birth_identity(pid: u32) -> Result<String, HostError> {
+    process_parent_birth(pid).map(|(_, birth)| birth)
+}
+
+/// The parent PID and birth come from the same live kernel process record.
+pub fn process_parent_birth(pid: u32) -> Result<(u32, String), HostError> {
     if pid <= 1 {
         return Err(HostError::new("process pid", HostErrorKind::Invalid));
     }
-    let (_, birth, _, _, exited) = identity_parts(pid)?;
+    let (parent, birth, _, _, exited) = identity_parts(pid)?;
     if exited {
         return Err(HostError::new("process birth", HostErrorKind::Unknown));
     }
-    Ok(birth)
+    Ok((parent, birth))
 }
 
 /// Hash an already selected regular file with a finite byte/application-time budget.

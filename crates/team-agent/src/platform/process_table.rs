@@ -116,6 +116,7 @@ impl ProcessTable {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn parse(
         lines: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> (Vec<ProcessRow>, usize) {

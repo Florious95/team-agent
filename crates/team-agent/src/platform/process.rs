@@ -30,9 +30,7 @@ pub enum TerminationOutcome {
     AlreadyGone,
 }
 
-/// Live/Dead/Unknown liveness classification. `Unknown { reason }`
-/// covers the "we don't have OS permission to check" case + Windows
-/// paths that Batch 3 will fill in.
+/// Some kernels forbid a definitive liveness observation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessLiveness {
     Live,
@@ -42,10 +40,6 @@ pub enum ProcessLiveness {
 
 #[cfg(unix)]
 mod unix_impl {
-    //! Byte-preserving Unix implementation. Every fn body is the
-    //! current inline code from the callers (`coordinator/health.rs`,
-    //! `cli/mod.rs`, `coordinator/backoff.rs`, `mcp_server/wire.rs`,
-    //! `lifecycle/restart/agent.rs`) with zero behavioral drift.
     use super::*;
 
     pub fn current_parent_pid() -> Option<u32> {
@@ -88,16 +82,7 @@ mod unix_impl {
         matches!(pid_liveness(pid), Ok(ProcessLiveness::Live))
     }
 
-    /// Send a SIGTERM (`TerminateGraceful`) or SIGKILL
-    /// (`TerminateForce`) to `pid`. Byte-equivalent to the
-    /// `libc::kill(pid, SIGTERM|SIGKILL)` shell-out inline at
-    /// `coordinator/health.rs:280,284,731` + `cli/mod.rs:1848`.
-    ///
-    /// Unix always returns `TerminationOutcome::Requested` because
-    /// `SIGTERM` is a real grace signal (Windows sees the C-6
-    /// downgrade path); the `AlreadyGone` case is preserved when
-    /// `kill()` returns ESRCH (the target was reaped between check
-    /// and send).
+    /// Signal one Unix PID. ESRCH means the process is already gone.
     pub fn terminate_pid(pid: u32, kind: SignalKind) -> Result<TerminationOutcome, io::Error> {
         let signal = match kind {
             SignalKind::TerminateGraceful => libc::SIGTERM,
@@ -135,29 +120,9 @@ mod unix_impl {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────
-// Windows implementation.
-//
-// Batch 0 provides `unimplemented!()` stubs so `cargo check --target
-// x86_64-pc-windows-msvc` sees the module compile past the signature
-// boundary. The RED CI baseline comes from every failing file OUTSIDE
-// this module (tmux_backend, coordinator/health, cli/mod, state/persist,
-// lifecycle/restart/agent, mcp_server/wire, etc.) — Batches 1-4 will
-// remove those, and Batches 3/4 will implement the stubs below.
-// ─────────────────────────────────────────────────────────────────────
-
 #[cfg(not(unix))]
 mod windows_impl {
-    //! Batch 3 real Windows implementation. Uses `OpenProcess` +
-    //! `GetExitCodeProcess` for liveness (CR MUST-11 positive
-    //! authority: kernel handle + typed status),
-    //! `TerminateProcess(hProcess, 1)` for hard kill, Toolhelp
-    //! snapshot for parent-pid discovery. **CR C-6 anchor**:
-    //! `SignalKind::TerminateGraceful` maps to `TerminationOutcome::ForceOnly`
-    //! because `TerminateProcess` has no grace period equivalent —
-    //! callers use this signal to emit the `platform.terminate_force_only`
-    //! N38 audit event so the semantic difference from
-    //! Unix `SIGTERM` is visible in the event log rather than silent.
+    //! Kernel handles provide liveness. Termination is always forceful.
     use super::*;
 
     pub fn current_parent_pid() -> Option<u32> {

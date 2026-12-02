@@ -1,7 +1,11 @@
 //! The only PID signal sequence. A caller supplies ownership proofs, never naked authority.
 use super::process::{reap_child_if_possible, terminate_pid, SignalKind};
+#[cfg(unix)]
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
+#[cfg(unix)]
+use team_agent_contract::host::process::{process_parent_birth, sample_spawn_birth, ProcessState};
 
 pub(crate) struct PinnedTarget {
     pub(crate) pid: u32,
@@ -48,50 +52,87 @@ pub(crate) fn verified_tree(
     owns_root: impl Fn() -> bool,
     owns_child: impl Fn(u32) -> bool,
 ) -> Option<ReapReport> {
-    let root_target = pin([root]).pop()?;
-    if !owns_root() {
-        return None;
+    #[cfg(not(unix))]
+    {
+        // There is no handle-bound ownership proof on this platform.
+        let _ = (
+            root,
+            workspace,
+            caller,
+            owner_evidence,
+            owns_root,
+            owns_child,
+        );
+        None
     }
-    let table =
-        super::process_table::ProcessTable::sample_query(super::process_table::TableQuery::Parents);
-    let mut targets = pin(table
-        .descendants_sorted(root)
-        .into_iter()
-        .filter(|&pid| pid != root && owns_child(pid)));
-    if !root_target.matches() || !owns_root() {
-        return None;
-    }
-    let root_birth = root_target.birth.clone();
-    targets.insert(0, root_target);
-    let mut hooks = VerifiedHooks {
-        workspace,
-        caller,
-        owner_evidence,
-        owns: |pid| {
-            if pid == root {
-                return owns_root();
+    #[cfg(unix)]
+    {
+        let root_target = pin([root]).pop()?;
+        if !owns_root() {
+            return None;
+        }
+        let table = super::process_table::ProcessTable::sample_query(
+            super::process_table::TableQuery::Parents,
+        );
+        // A PID may have been recycled between ps and the first birth read. Walk
+        // parent-first and bind each live edge to its already pinned parent.
+        let mut lineage = BTreeMap::from([(root, root_target.birth.clone())]);
+        for pid in super::process_table::process_tree_from_table(root, &table)
+            .into_iter()
+            .skip(1)
+        {
+            if pid == std::process::id() || pid <= 1 {
+                continue;
             }
-            owns_child(pid)
-                && match current_birth(root) {
-                    Some(current) => current == root_birth && owns_root(),
-                    // Escalation can outlive the root. The child still has its own birth pin.
-                    None => matches!(
-                        super::process::pid_liveness(root),
-                        Ok(super::process::ProcessLiveness::Dead)
-                    ),
+            let Ok((ppid, birth)) = process_parent_birth(pid) else {
+                continue;
+            };
+            if table.iter().any(|row| row.pid == pid && row.ppid == ppid)
+                && lineage
+                    .get(&ppid)
+                    .is_some_and(|prior| current_birth(ppid).as_ref() == Some(prior))
+            {
+                lineage.insert(pid, birth);
+            }
+        }
+        let mut targets: Vec<_> = lineage
+            .into_iter()
+            .filter(|(pid, _)| *pid != root && owns_child(*pid))
+            .map(|(pid, birth)| PinnedTarget { pid, birth })
+            .collect();
+        if !root_target.matches() || !owns_root() {
+            return None;
+        }
+        let root_birth = root_target.birth.clone();
+        targets.insert(0, root_target);
+        let mut hooks = VerifiedHooks {
+            workspace,
+            caller,
+            owner_evidence,
+            owns: |pid| {
+                if pid == root {
+                    return owns_root();
                 }
-        },
-    };
-    Some(terminate_pinned(
-        targets,
-        StopPolicy {
-            grace: Duration::from_secs(5),
-            final_wait: Duration::from_secs(5),
-        },
-        &mut hooks,
-    ))
+                owns_child(pid)
+                    && match sample_spawn_birth(root, Some(&root_birth)) {
+                        ProcessState::Alive => owns_root(),
+                        ProcessState::Exited => true, // An already proven child can outlive its root.
+                        ProcessState::Replaced | ProcessState::Unknown(_) => false,
+                    }
+            },
+        };
+        Some(terminate_pinned(
+            targets,
+            StopPolicy {
+                grace: Duration::from_secs(5),
+                final_wait: Duration::from_secs(5),
+            },
+            &mut hooks,
+        ))
+    }
 }
 
+#[cfg(unix)]
 struct VerifiedHooks<'a, F> {
     workspace: &'a std::path::Path,
     caller: &'a str,
@@ -99,6 +140,7 @@ struct VerifiedHooks<'a, F> {
     owns: F,
 }
 
+#[cfg(unix)]
 impl<F: Fn(u32) -> bool> ReapHooks for VerifiedHooks<'_, F> {
     fn audit(&mut self, pids: &[u32]) -> bool {
         crate::kill_audit::pre_signal_audit(
@@ -124,7 +166,10 @@ impl<F: Fn(u32) -> bool> ReapHooks for VerifiedHooks<'_, F> {
             .collect()
     }
     fn gone(&self, target: &PinnedTarget) -> bool {
-        !target.matches()
+        matches!(
+            sample_spawn_birth(target.pid, Some(&target.birth)),
+            ProcessState::Exited | ProcessState::Replaced
+        )
     }
     fn alive(&self, pid: u32) -> bool {
         super::process::pid_is_alive(pid)

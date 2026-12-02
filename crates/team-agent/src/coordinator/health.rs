@@ -108,7 +108,7 @@ pub fn legacy_coordinator_value(workspace: &Path) -> Option<serde_json::Value> {
 pub fn coordinator_health(workspace: &WorkspacePath) -> HealthReport {
     let schema = SchemaHealth {
         ok: true,
-        schema_version: crate::db::schema::SCHEMA_VERSION,
+        schema_version: 0,
         error: None,
         action: None,
     };
@@ -350,8 +350,9 @@ pub fn write_coordinator_metadata(
         source,
         updated_at: chrono::Utc::now().to_rfc3339(),
     };
-    let text = serde_json::to_string_pretty(&metadata).map_err(std::io::Error::other)?;
-    std::fs::write(coordinator_meta_path(workspace), text)
+    let text = serde_json::to_string_pretty(&metadata)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    std::fs::write(path, text)
 }
 
 pub(crate) fn read_pid_file(path: &Path) -> Option<Pid> {

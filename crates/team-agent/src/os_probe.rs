@@ -4,8 +4,6 @@
 //!   provides:
 //!     - name: bounded_command_output_with_probe
 //!       what: 在固定超时内执行命令并读取 stdout，超时后终止子进程
-//!     - name: pane_foreground_and_root_pgrp
-//!       what: 读取 pane PID 的前台与根进程组 ID，无法判定时返回 None
 //!   depends:
 //!     - std
 //! boundary:
