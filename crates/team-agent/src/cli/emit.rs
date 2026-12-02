@@ -851,10 +851,10 @@ fn emit_cli_error(command: &str, args: &[String], cwd: &Path, error: &CliError) 
     {
         let mut doctor = format!(
             "team-agent doctor --workspace {}",
-            super::adapters::shell_quote(&workspace.to_string_lossy())
+            super::shell_quote(&workspace.to_string_lossy())
         );
         if let Some(team) = parsed.team.as_deref() {
-            doctor.push_str(&format!(" --team {}", super::adapters::shell_quote(team)));
+            doctor.push_str(&format!(" --team {}", super::shell_quote(team)));
         }
         payload.action = format!("Run {doctor} for the selected team, or inspect the error log shown here.");
     }

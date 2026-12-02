@@ -5,7 +5,6 @@ use super::*;
 // consume_leader_inbox_summary 游标+预算截断、send_target fanout 解析。
 // Python golden 来源:cli/{parser,commands,helpers}.py @ v0.2.11(439bef8)。
 // 所有期望值用 `PYTHONPATH=.../src python3` 实跑 Python 实现抓取的字节级 golden。
-use super::*;
 use serde_json::json;
 
 // =========================================================================

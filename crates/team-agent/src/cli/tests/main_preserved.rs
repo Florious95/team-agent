@@ -1,9 +1,5 @@
 use super::*;
 
-fn cli_argv(items: &[&str]) -> Vec<String> {
-    items.iter().map(|s| (*s).to_string()).collect()
-}
-
 const FAKE_SPEC_YAML: &str = r#"version: 1
 team:
   name: "fake-e2e"

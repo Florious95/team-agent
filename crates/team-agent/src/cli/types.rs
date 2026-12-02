@@ -3,8 +3,6 @@
 //! 每子命令的 clap-style arg 结构 / 五行 summary 计数桶。
 
 use super::*;
-use crate::provider::Provider;
-use crate::transport::PaneId;
 
 // =============================================================================
 // ERRORS / EXIT(helpers.py `_emit_cli_error` / `_cli_error_payload`)

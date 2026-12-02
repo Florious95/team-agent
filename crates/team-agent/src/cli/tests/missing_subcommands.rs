@@ -29,14 +29,6 @@ impl Drop for EnvUnsetGuard {
     }
 }
 
-struct WorkspaceCleanup(std::path::PathBuf);
-
-impl Drop for WorkspaceCleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 pub(crate) struct IsolatedHome {
     prev: Option<std::ffi::OsString>,
     dir: std::path::PathBuf,
@@ -125,22 +117,6 @@ fn seed_canonical_healthy_leader(ws: &std::path::Path, endpoint: &str) {
         .as_ref()
         .map(|outcome| outcome.status),
         Some("registered")
-    );
-}
-
-fn seed_leader_registry_entry(ws: &std::path::Path) {
-    let entry = crate::leader::registry::build_entry(
-        ws,
-        "current",
-        "direct_tmux",
-        json!({"status": "attached", "pane_id": "%1"}),
-        1,
-        "diagnose-healthy-fixture",
-        "2026-08-18T00:00:00Z".to_string(),
-    );
-    assert!(
-        crate::leader::registry::write_entry_best_effort(&entry).is_some(),
-        "hermetic HOME must accept a leaders/ registry write"
     );
 }
 

@@ -1,41 +1,7 @@
-//!
-//! step 14b · cli — `team-agent <subcommand>` clap 命令面(真相源 `cli/`)。
-//!
-//! Card: `docs/phase0/subsystems/14-mcp_cli.md`(CLI 半边)。
-//! Python 真相源(team-agent-public @ v0.2.11, 439bef8):
-//!   - `cli/parser.py`     — argparse 顶层:`main(argv)`、`codex`/`claude` passthrough 早返回、
-//!                            约 40 子命令注册、`func(args)` + 统一异常→`_emit_cli_error`+`SystemExit(1)`、
-//!                            `consume_leader_inbox_summary` 命令后吐 leader fallback inbox 摘要、
-//!                            `TeamAgentArgumentParser.error` 给 send 加顺序提示。
-//!   - `cli/commands.py`   — 每子命令一个 `cmd_*`(薄壳),含逻辑的:`cmd_status`(--summary/--json/--detail
-//!                            三态互斥 + 五行 summary 渲染)、`cmd_doctor`(gate/comms/fix-schema/cleanup-orphans 分派)。
-//!   - `cli/helpers.py`    — `emit`(--json vs 人读)、`_emit_cli_error`/`_cli_error_payload`(错误落
-//!                            `.team/logs/cli-error-<ts>.log` + tmux session 冲突富化)、`_provider_args`/
-//!                            `_leader_launcher_args`(`--`/`--attach`/`--attach-session` 解析)、
-//!                            `consume_leader_inbox_summary`(游标 + 字节预算截断的 fallback inbox 摘要)。
-//!
-//! 本子系统是"最薄的壳":几乎不拥有耐久数据,subcommand 全部委派给 step 5/6/7/11/12/13。
-//! 自身只拥有:CLI 参数形状、`--json` 稳定输出形状、错误信封 + 退出码、五行 triage 渲染规则、
-//! leader inbox 摘要游标 + 字节预算截断。
-//!
-//! §10/§12:本层是 bin 边界,**非** daemon/coordinator/lifecycle,故顶层**不**强加
-//! `#![deny(unwrap/expect/panic)]`(leader 集成时不会给本文件加 deny)。CLI 顶层错误最终
-//! 用 `anyhow`(bin main),但本 lib-side surface 用 `thiserror` 的 [`CliError`] 返回。
-//!
-//! 所有 fn body = `unimplemented!("step14b port: ...")`。RED 契约据此 NAME 类型 + CALL 真 fn。
+//! CLI modules and shared command guidance.
 
-// ROUND-0 skeleton:fn body 全 unimplemented!() → import/field/param/大 Err 暂未落地;P2 porter 实现时移除。
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::result_large_err,
-    clippy::doc_overindented_list_items,
-    clippy::doc_lazy_continuation,
-    clippy::io_other_error
-)]
-// §10:CLI 命令实现层禁 unwrap/expect/panic(unimplemented!() stub 不被拦);tests 子模块各自 allow。
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::result_large_err, clippy::doc_overindented_list_items, clippy::doc_lazy_continuation, clippy::io_other_error)]
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -45,8 +11,8 @@ use serde_json::{json, Map, Value};
 use thiserror::Error;
 
 // REUSE in-tree(只 import,不 redefine):
-use crate::messaging::{self, MessageTarget, TrustedSender};
-use crate::model::ids::{TaskId, TeamKey};
+use crate::messaging::{self, TrustedSender};
+use crate::model::ids::TeamKey;
 
 pub(crate) const COMMS_BOUNDARY_TEXT: &str =
     "This checks terminal connection consistency only; it does not send a message or prove that a worker replied.";
@@ -55,14 +21,11 @@ pub(crate) const STATUS_REMINDER: &str =
     "Next: wait for a pushed reply. Use team-agent inbox leader -n 3 only for deliberate history review, not polling. Status is not proof of task completion; do not inspect worker terminal content.";
 
 pub mod adapters;
-pub(crate) use adapters::shell_quote;
 
-pub(crate) fn leader_claim_action(workspace: &std::path::Path, team: Option<&str>) -> String {
-    let workspace = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
-    format!("team-agent claim-leader --workspace {}{}",
-        shell_quote(&workspace.to_string_lossy()),
-        team.map(|team| format!(" --team {}", shell_quote(team))).unwrap_or_default())
-}
+mod guidance;
+pub(crate) use guidance::{append_send_guidance, leader_claim_action, send_command, shell_quote};
+#[cfg(test)]
+pub(crate) use guidance::split_shell_argv;
 mod arguments;
 #[cfg(test)]
 pub(crate) mod guidance_oracle;
@@ -89,11 +52,10 @@ pub mod types;
 
 pub use adapters::*;
 pub use attach_app_server_leader::*;
-pub use diagnose::*;
+use diagnose::*;
 pub use emit::*;
 pub use leader::*;
 pub use leaders::*;
-pub use named_address::*;
 pub use profile::*;
 pub use send::*;
 pub use types::*;
@@ -109,15 +71,6 @@ pub(crate) use tests::IsolatedHome;
 #[cfg(test)]
 #[path = "../../tests/support/hermetic.rs"]
 mod hermetic_test_support;
-
-// =============================================================================
-// CROSS-LANE PLACEHOLDERS(sibling 14a-mcp / status / diagnose / step13-lifecycle
-// 尚未落地;leader 集成时收口到真模块。本层只声明 CLI 调用面所需的最小占位,
-// **不猜** sibling 内部命名 —— 见 cross_deps_or_placeholders)。
-// =============================================================================
-
-/// PLACEHOLDER → status lane(`status/queries.py`/`compact.py`)。`cmd_status`/`cmd_approvals`/
-/// `cmd_inbox` 委派的只读投影面。返回 serde `Value`(稳定 JSON 形状由 status lane 拥有)。
 pub mod status_port;
 
 /// Shared team-creation, stop, restart, and explicit maintenance ports.
@@ -4296,6 +4249,7 @@ pub mod lifecycle_port {
             );
         }
 
+        #[test]
         fn restart_default_receipt_is_compact_but_detail_preserves_coordinator() {
             let detail = json!({
                 "ok": false,
@@ -4361,14 +4315,14 @@ pub mod lifecycle_port {
                 panic!("first producer must return Ready; got {first:?}");
             };
             assert_eq!(ready_team, "from-name");
-            let ready_command = crate::cli::adapters::send_command(
+            let ready_command = crate::cli::send_command(
                 "implementer",
                 &team_dir,
                 Some(ready_team.as_str()),
             )
             .expect("Ready send_command");
             assert_eq!(
-                crate::cli::adapters::split_shell_argv(&ready_command),
+                crate::cli::split_shell_argv(&ready_command),
                 vec![
                     "team-agent".to_string(),
                     "send".to_string(),
@@ -4399,13 +4353,13 @@ pub mod lifecycle_port {
             assert_eq!(canonical.as_deref(), Some("from-name"));
             assert!(agent_ids.iter().any(|id| id == "implementer"));
             let mut value = quick_start_value(report);
-            crate::cli::adapters::append_send_guidance(&mut value, &team_dir, None);
+            crate::cli::append_send_guidance(&mut value, &team_dir, None);
             let command = value
                 .pointer("/send_commands/0")
                 .and_then(Value::as_str)
                 .expect("producer send_commands");
             assert_eq!(
-                crate::cli::adapters::split_shell_argv(command),
+                crate::cli::split_shell_argv(command),
                 vec![
                     "team-agent".to_string(),
                     "send".to_string(),
@@ -4474,7 +4428,7 @@ pub mod lifecycle_port {
                     attach_commands: Vec::new(),
                     agent_ids: vec!["bob".to_string()],
                 });
-            crate::cli::adapters::append_send_guidance(
+            crate::cli::append_send_guidance(
                 &mut value,
                 Path::new("/tmp/ws"),
                 Some("bob"),
@@ -4483,7 +4437,7 @@ pub mod lifecycle_port {
                 .pointer("/send_commands/0")
                 .and_then(Value::as_str)
                 .expect("bob send command");
-            let argv = crate::cli::adapters::split_shell_argv(command);
+            let argv = crate::cli::split_shell_argv(command);
             assert_eq!(argv.get(2).map(String::as_str), Some("bob"));
             assert_eq!(
                 argv.iter()
@@ -5314,10 +5268,6 @@ pub mod lifecycle_port {
     }
 }
 
-/// PLACEHOLDER → diagnose lane(`diagnose/health.py` `doctor`、`diagnose/comms.py`
-/// `run_comms_selftest`、`diagnose/orphan_cleanup.py` `orphan_gate`/`cleanup_orphan_coordinators`、
-/// `message_store/schema_migration.py` `schema_diagnosis`/`fix_schema_layout`)。
-/// `cmd_doctor` 的所有分支委派点。返回 `Value`(稳定 JSON 形状由 diagnose lane 拥有)。
 pub mod grok_slot;
 pub(crate) use grok_slot::grok_slot_report;
 
@@ -5760,8 +5710,6 @@ pub mod diagnose_port {
 
 }
 
-/// PLACEHOLDER → leader lane(`runtime.{takeover,claim_leader}` 的 CLI 视图)。
-/// leader.rs 已有 `claim_leader`(返 `LeaseResult`);CLI 需 `takeover` +
 /// 把 `LeaseResult` 投影成稳定 `--json` 形状。这两步由 leader 集成收口,本层仅声明 CLI 委派面。
 pub mod leader_port {
     use super::*;

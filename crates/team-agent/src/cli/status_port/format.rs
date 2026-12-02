@@ -1,6 +1,5 @@
 //!
-use crate::cli::CliError;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// `status.approvals(workspace, agent_id)`(JSON)/`format_approvals`(人读)。
 pub fn format_approvals(value: &Value) -> String {

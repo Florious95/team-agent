@@ -2,14 +2,10 @@
 use super::{CliError, CmdOutput, CmdResult, ExitCode, ModelsArgs};
 use serde_json::{json, Value};
 #[cfg(test)]
-use std::collections::BTreeMap;
-#[cfg(test)]
 use std::path::Path;
 #[cfg(test)]
 use std::time::Duration;
 
-#[cfg(test)]
-const CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const MAX_CATALOG_BYTES: u64 = 1024 * 1024;
 type ModelRecord = crate::provider::model_catalog::ModelRecord;
@@ -122,11 +118,6 @@ fn cmd_models_with(
 }
 
 #[cfg(test)]
-fn model_matches(model: &ModelRecord, search: &str) -> bool {
-    crate::provider::model_catalog::model_matches(model, search)
-}
-
-#[cfg(test)]
 fn failure(args: &ModelsArgs, message: &str) -> CmdResult {
     let action = if message.starts_with("unsupported model provider") {
         "choose a supported provider: pi, codex, claude, or claude_code".to_string()
@@ -184,8 +175,6 @@ fn run_catalog(program: &Path, timeout: Duration, max_bytes: u64) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use std::io::Write;
     #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Instant;
@@ -640,50 +629,6 @@ esac"#));
     }
 
     #[cfg(unix)]
-    fn native_timeout_stage_receipt(receipt: &Path) -> std::path::PathBuf {
-        receipt.with_extension("stage")
-    }
-
-    #[cfg(unix)]
-    fn parse_native_timeout_receipt(path: &Path) -> Option<BTreeMap<String, String>> {
-        let mut fields = BTreeMap::new();
-        for line in std::fs::read_to_string(path).ok()?.lines() {
-            let (key, value) = line.split_once('=')?;
-            if fields.insert(key.to_string(), value.to_string()).is_some() {
-                return None;
-            }
-        }
-        let keys = fields.keys().map(String::as_str).collect::<Vec<_>>();
-        (keys
-            == vec![
-                "child_argv_exact",
-                "child_pid",
-                "child_spawn_attempts",
-                "descendant_pid",
-                "descendant_started",
-                "descendant_stdout_inherited",
-                "parent_argv_exact",
-                "parent_pid",
-                "parent_started_once",
-            ])
-        .then_some(fields)
-    }
-
-    #[cfg(unix)]
-    fn wait_native_timeout_receipt(path: &Path) -> BTreeMap<String, String> {
-        let deadline = Instant::now() + Duration::from_millis(500);
-        loop {
-            if let Some(fields) = parse_native_timeout_receipt(path) {
-                return fields;
-            }
-            if Instant::now() >= deadline {
-                panic!("native timeout receipt did not become complete after runner return");
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    #[cfg(unix)]
     fn with_native_mode<T>(
         mode: &str,
         action: impl FnOnce() -> T,
@@ -815,105 +760,6 @@ esac"#));
         );
         cleanup_fixture(&path);
     }
-
-    #[cfg(unix)]
-    const NATIVE_STAGE_KEYS: [&str; 5] = [
-        "parent_entry_ms",
-        "parent_before_child_spawn_ms",
-        "parent_after_child_spawn_ms",
-        "parent_before_exit_ms",
-        "test_spawn_return_ms",
-    ];
-
-    #[cfg(unix)]
-    // Match the native helper's UNIX epoch millisecond clock exactly.
-    fn append_native_stage(path: &Path, key: &str) {
-        if !NATIVE_STAGE_KEYS.contains(&key) {
-            return;
-        }
-        let Some(milliseconds) = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .map(|duration| duration.as_millis())
-        else {
-            return;
-        };
-        let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        else {
-            return;
-        };
-        let _ = writeln!(file, "{key}={milliseconds}");
-    }
-
-    #[cfg(unix)]
-    fn safe_native_stage(path: &Path) -> String {
-        let (read_state, text) = match std::fs::read_to_string(path) {
-            Ok(text) => ("ok", Some(text)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => ("missing", None),
-            Err(_) => ("unavailable", None),
-        };
-        let mut fields = BTreeMap::new();
-        if let Some(ref text) = text {
-            for line in text.lines() {
-                let Some((key, value)) = line.split_once('=') else {
-                    continue;
-                };
-                if NATIVE_STAGE_KEYS.contains(&key)
-                    && value.len() <= 20
-                    && value.bytes().all(|byte| byte.is_ascii_digit())
-                {
-                    fields.entry(key).or_insert(value);
-                }
-            }
-        }
-        let field = |key: &str| fields.get(key).copied().unwrap_or("unknown");
-        format!(
-            "stage_read={read_state} parent_entry_ms={} parent_before_child_spawn_ms={} parent_after_child_spawn_ms={} parent_before_exit_ms={} test_spawn_return_ms={}",
-            field("parent_entry_ms"),
-            field("parent_before_child_spawn_ms"),
-            field("parent_after_child_spawn_ms"),
-            field("parent_before_exit_ms"),
-            field("test_spawn_return_ms"),
-        )
-    }
-
-    #[cfg(unix)]
-    fn wait_for_native_parent_exit(
-        child: &mut std::process::Child,
-        stage: &Path,
-    ) -> std::process::ExitStatus {
-        let deadline = Instant::now() + Duration::from_millis(500);
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return status,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Ok(None) => {
-                    let before_kill = safe_native_stage(stage);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let after_wait = safe_native_stage(stage);
-                    panic!(
-                        "native parent did not exit before test setup deadline; stage_before_kill={before_kill}; stage_after_wait={after_wait}"
-                    );
-                }
-                Err(_) => {
-                    let before_kill = safe_native_stage(stage);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let after_wait = safe_native_stage(stage);
-                    panic!(
-                        "native parent status could not be observed; stage_before_kill={before_kill}; stage_after_wait={after_wait}"
-                    );
-                }
-            }
-        }
-    }
-
 
     #[cfg(unix)]
     #[test]

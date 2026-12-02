@@ -10,10 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-fn names(raw: &[&str]) -> Vec<SessionName> {
-    raw.iter().map(|name| SessionName::new(*name)).collect()
-}
-
 fn anchors(raw: &[&str]) -> BTreeSet<String> {
     raw.iter().map(|s| s.to_string()).collect()
 }
@@ -594,7 +590,7 @@ fn repeated_owned_endpoint_shutdowns_leave_no_socket_file_growth() {
                 }
                 out
             }
-            Ok(out) => {
+            Ok(_) => {
                 let diagnostic =
                     shutdown_invocation_diagnostic(&ws, before_len, iteration, socket, &result);
                 panic!("unexpected degraded shutdown: {diagnostic}");
@@ -931,11 +927,6 @@ impl CleanShutdownTransport {
     /// E49 (0.3.24 P0): observed per-pane kill targets, in call order.
     fn killed_panes(&self) -> Vec<String> {
         self.killed_panes.lock().unwrap().clone()
-    }
-
-    /// E49 (0.3.24 P0): observed per-window kill targets (target stringified).
-    fn killed_window_targets(&self) -> Vec<String> {
-        self.killed_window_targets.lock().unwrap().clone()
     }
 
     /// E49 (0.3.24 P0): observed per-session kill targets, in call order.
