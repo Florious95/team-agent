@@ -388,6 +388,33 @@ fn endpoint_batches_and_classification() {
 
 const RPC:&str="{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"get_team_status\",\"arguments\":{}}}\n";
 // At B0 L5 holds the input lock for exactly this exercised identity.
+/// T6s2 D2: signalling a verified legacy writer may be preceded by exactly one
+/// pre-call audit and nothing else. Presence is pinned by t6s2 R8a/E4.
+fn accept_retire_audit(expected: &mut Tree, observed: &Tree, ws: &Path, pid: u32) {
+    let logs = Path::new("ws/.team/logs");
+    let events = logs.join("events.jsonl");
+    let Some(('f', bytes)) = observed.get(&events) else {
+        return;
+    };
+    let text = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let audit: Value = lines.first().and_then(|l| serde_json::from_str(l).ok()).unwrap_or(Value::Null);
+    let ws = fs::canonicalize(ws).unwrap();
+    assert!(
+        lines.len() == 1
+            && audit["event"] == "transport.pre_kill_audit"
+            && audit["caller"] == "coordinator.retire"
+            && audit["phase"] == "pre_call"
+            && audit["action"] == "signal-pid"
+            && audit["workspace"] == &*ws.to_string_lossy()
+            && audit["targets"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|t| t == &json!(pid.to_string()))),
+        "status retirement may only append one coordinator.retire pre-call audit naming pid {pid}: {text}"
+    );
+    expected.insert(logs.to_owned(), ('d', vec![]));
+    expected.insert(events, ('f', bytes.clone()));
+}
 fn input_lock(t: &mut Tree) {
     use sha2::{Digest, Sha256};
     let pid = std::process::id();
@@ -624,6 +651,9 @@ fn only_validated_status_retires_legacy() {
             assert!(owned.try_wait().unwrap().is_none());
         }
         let observed = f.inputs();
+        if args == ["status", "--json"] {
+            accept_retire_audit(&mut expected, &observed, &f.ws, pid);
+        }
         if args[0] == "doctor" && observed != expected {
             // L5 can reach the input exercise if L3 lacked a process table.
             input_lock(&mut expected);
