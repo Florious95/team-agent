@@ -17,6 +17,9 @@
 //! cut must close over the whole dead graph and may not orphan any live item.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -995,7 +998,6 @@ fn guard_stage3_excision_orphans_no_live_item() {
 fn guard_unified_start_is_the_cli_seat_activation_route() {
     let adapters = masked(&crate_root().join("src/cli/adapters.rs"));
     let intent = masked(&crate_root().join("src/cli/intent.rs"));
-    let cli = masked(&crate_root().join("src/cli/mod.rs"));
     let body = |text: &str, name: &str| -> String {
         let at = declaration_offsets(text, name)
             .into_iter()
@@ -1028,7 +1030,11 @@ fn guard_unified_start_is_the_cli_seat_activation_route() {
     ] {
         assert!(intent_flat.contains(arm), "cli intent dispatch lost `{arm}`");
     }
-    let port = compact(body(&cli, "lifecycle_port"));
+    // T7 Slice 2 (GM12): `lifecycle_port` moves from an inline module of
+    // `cli/mod.rs` to `cli/lifecycle_port{.rs,/}`. On the split tree,
+    // `body(&cli, "lifecycle_port")` would only see `pub mod lifecycle_port;`, so
+    // read the split-tolerant masked surface (always including cli/mod.rs).
+    let port = compact(cli_surface::masked(&cli_surface::port_surface("lifecycle_port")));
     for call in [
         "quick_start_in_workspace_with_backend(",
         "restart_with_session_convergence_deadline(",

@@ -5,6 +5,9 @@
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+// T7 Slice 2 (GM18): spec.rs drops its file-level `#![allow(dead_code)]` (X8).
+// This test compiles it standalone and reads only part of the catalog.
+#[allow(dead_code)]
 #[path = "../src/cli/spec.rs"]
 mod catalog;
 #[path = "support/hermetic.rs"]

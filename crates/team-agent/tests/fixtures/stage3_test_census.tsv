@@ -469,7 +469,8 @@ cmd_status_uses_canonical_roster_and_filters_same_team_retired_tombstones	1	1	P
 cmd_status_zero_match_and_stopped_conflict_stay_unknown	1	1	P	
 codex_accepts_all_six_values_at_shared_resolver_surface	1	1	P	
 codex_and_copilot_bypass_flags	1	1	P	
-codex_contract_window_may_carry_its_public_or_node_launcher_name	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+codex_contract_window_may_carry_its_public_or_node_launcher_name	0	0	P	
 codex_embedded_identity_assigns_each_same_cwd_worker_to_own_rollout	1	1	P	
 codex_identity_in_incomplete_final_head_record_is_positive	1	1	P	
 codex_looking_pi_model_does_not_change_provider_semantics	1	1	P	
@@ -681,7 +682,8 @@ detect_dual_state_divergence_reads_legacy_raw_snapshot_when_safe_absent	1	1	P
 detect_dual_state_divergence_reports_diverging_panes	1	1	P	
 diagnose_live_fake_team_uses_active_team_projection	1	1	P	
 diagnose_missing_profile_is_rc1_ok_false_and_zero_token	1	1	P	
-diagnose_runtime_does_not_emit_not_committed_parallel	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+diagnose_runtime_does_not_emit_not_committed_parallel	0	0	P	
 diagnose_selected_team_with_mismatched_registry_is_unbound	1	1	P	
 diagnose_selected_team_without_registry_is_unbound	1	1	P	
 diagnosis_missing_db	1	1	P	
@@ -711,25 +713,31 @@ dispatch_routes_install_skill_dry_run_all	1	1	P
 dispatch_send_message_worker_returns_physical_receipt_verbatim	1	1	P	
 dispatch_unknown_tool_returns_unknown_tool_error	1	1	P	
 dispatch_unknown_tool_with_quote_uses_python_repr_double_quotes	1	1	P	
-doctor_accepts_live_native_pane_when_window_title_is_not_agent_id	1	1	P	
-doctor_accepts_public_window_name_when_no_pane_id_is_recorded	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+doctor_accepts_live_native_pane_when_window_title_is_not_agent_id	0	0	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+doctor_accepts_public_window_name_when_no_pane_id_is_recorded	0	0	P	
 doctor_bogus_workspace_exits_nonzero_json_ok_false	1	1	P	
 doctor_comms_gate_fails_stale_receiver_and_runs_contract_suite_not_deferred	1	1	P	
 doctor_compatible_api_profile_smoke_401_fails_honestly_with_diagnostics	1	1	P	
 doctor_compatible_api_profile_smoke_passes_only_after_real_http_probe	1	1	P	
 doctor_does_not_fail_solely_because_legacy_home_dot_team_current_is_invalid	1	1	P	
-doctor_does_not_treat_another_public_window_as_a_missing_pane	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+doctor_does_not_treat_another_public_window_as_a_missing_pane	0	0	P	
 doctor_empty_workspace_without_spec_or_runtime_passes_static_checks	1	1	P	
 doctor_fake_team_without_profiles_passes_profile_not_required	1	1	P	
-doctor_golden_checks_shape_not_spec_blockers_stub	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+doctor_golden_checks_shape_not_spec_blockers_stub	0	0	P	
 doctor_help_points_to_public_doctor_command	1	1	P	
 doctor_json_spawn_sync_self_check_does_not_hang_on_clean_cwd_with_fifo	1	1	P	
 doctor_missing_workspace_and_invalid_configuration_still_fail_readonly	1	1	P	
 doctor_orphans_gate_reports_real_orphan_coordinator_instead_of_empty_pass	1	0	P	
 doctor_probe_accepts_empty_native_success	1	1	P	
 doctor_probe_rejects_native_nonzero	1	1	P	
-doctor_still_accepts_legacy_agent_id_window_name	1	1	P	
-doctor_unbound_binding_has_scoped_claim_without_forced_takeover	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+doctor_still_accepts_legacy_agent_id_window_name	0	0	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+doctor_unbound_binding_has_scoped_claim_without_forced_takeover	0	0	P	
 documented_creation_forms_are_readonly_plans_not_native_spawns	1	1	P	
 domain_scan_uses_only_complete_agenda_labels	1	1	P	
 drains_stdout_and_stderr_beyond_pipe_capacity	1	1	P	
@@ -774,8 +782,10 @@ e49_external_leader_non_clean_diagnostic_is_bounded_and_still_kills	1	1	P
 e49_external_leader_shutdown_still_kills_team_session_unconditionally	1	1	P	
 e49_managed_leader_shutdown_spares_leader_session_and_kills_workers_per_pane	1	1	P	
 e49_managed_leader_without_anchor_in_session_still_kills_session	1	1	P	
-e4_all_gone_status_diagnose_outputs_structured_advisory_hint	1	1	P	
-e4_broken_state_hint_events_are_deduped_by_team_and_class	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+e4_all_gone_status_diagnose_outputs_structured_advisory_hint	0	0	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+e4_broken_state_hint_events_are_deduped_by_team_and_class	0	0	P	
 e4_dedup_top_level_and_team_entry_pointing_at_same_pane	1	1	P	
 e4_diagnose_status_do_not_spawn_provider_binaries	1	1	P	
 e4_exec_provider_state_top_level_team_owner_pane_id_protected	1	1	P	
@@ -1143,7 +1153,8 @@ hermetic_drop_cleans_exact_owned_resources_and_preserves_foreign_server	1	1	P
 hermetic_drop_during_unwind_cleans_exact_owned_resources_only	1	1	P	
 hidden_commands_not_in_default_help	1	1	P	
 higher_epoch_coordinator_save_still_wins_over_disk	1	1	P	
-hint_action_does_not_emit_attach_leader	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+hint_action_does_not_emit_attach_leader	0	0	P	
 historical_quick_start_owner_is_not_cleanup_authority	1	1	P	
 human_lifecycle_failure_starts_with_the_actual_error	1	1	P	
 human_status_detail_renders_session_missing_restart_hint	1	1	P	
@@ -1231,7 +1242,8 @@ json_escape_matches_python_for_control_and_specials	1	1	P
 kill_session_and_kill_window_argv	1	1	P	
 kill_window_then_target_dead_real_machine	1	0	P	
 kind_is_conpty	1	1	P	
-kiro_doctor_inventory_is_read_only_and_does_not_claim_native_readiness	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+kiro_doctor_inventory_is_read_only_and_does_not_claim_native_readiness	0	0	P	
 kiro_leader_entry_has_help_and_typed_refusal_without_native_or_fallback_effects	1	1	P	
 kiro_selection_preserves_role_bytes_and_has_no_runtime_effects	1	1	P	
 known_command_gate_uses_specs	1	1	P	
@@ -1540,7 +1552,8 @@ missing_native_authority_has_typed_receipts_and_recovery_actions	1	1	P
 missing_plist_never_discards_live_or_unreadable_work	1	1	P	
 missing_rows_and_zombies_omit_only_their_panes	1	1	P	
 missing_socket_uses_the_existing_workspace_namespace_not_the_default_server	1	1	P	
-missing_workspace_does_not_classify_as_unbound_claim	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+missing_workspace_does_not_classify_as_unbound_claim	0	0	P	
 mixed_broadcast_and_aliases_deduplicate_canonical_destinations	1	1	P	
 mixed_contract_providers_route_every_cursor_name_without_migrating_state	1	1	P	
 mixed_external_value_is_idempotent	1	1	P	
@@ -2089,7 +2102,8 @@ receiver_mode_and_status_serialize_to_python_strings	1	1	P
 recording_restart_failure_does_not_kill_live_session_before_replacement_is_viable	1	1	P	
 recovered_stop_intent_never_masks_native_seats_or_creation_receipts	1	1	P	
 recovered_stopped_projection_does_not_invent_native_authority	1	1	P	
-recovery_hint_does_not_bundle_unrelated_bind_commands	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+recovery_hint_does_not_bundle_unrelated_bind_commands	0	0	P	
 recovery_hint_picker_string_no_name_no_cwd	1	1	P	
 recovery_hint_picker_string_with_all_fields	1	1	P	
 recursive_values_mask_env_families_without_erasing_wire_truth	1	1	P	
@@ -2986,8 +3000,10 @@ upgrade_rust_mcp_config_uses_current_binary_and_runtime_key	1	1	P
 upgrade_status_collect_scope_by_selected_team_key	1	1	P	
 user_version_is_five	1	1	P	
 utf8_inbox_and_seat_projection_preserve_verbatim_scope	1	1	P	
-ux_doctor_secret_scan_findings_name_the_exact_trigger	1	1	P	
-ux_doctor_secret_scan_is_present_and_non_triggering_for_normal_paths	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+ux_doctor_secret_scan_findings_name_the_exact_trigger	0	0	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
+ux_doctor_secret_scan_is_present_and_non_triggering_for_normal_paths	0	0	P	
 vacant_non_live_roster_preserve_is_allow_list_only	1	1	P	
 vacant_roster_preserve_cannot_resurrect_live_topology	1	1	P	
 valid_team_spec_passes	1	1	P	

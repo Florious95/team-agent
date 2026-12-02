@@ -15,6 +15,9 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
+
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -100,7 +103,10 @@ fn orphan_gate_fix_confirm_never_kills_foreign() {
 #[test]
 fn packaging_doctor_gate_uses_workspace_scope() {
     let adapters = repo_file("crates/team-agent/src/cli/adapters.rs");
-    let cli = repo_file("crates/team-agent/src/cli/mod.rs");
+    // T7 Slice 2 (GM11): diagnose_port moves from inline `cli/mod.rs` to
+    // `cli/diagnose_port.rs`; read the split-tolerant surface so the negative
+    // wrapper-signature checks keep covering the moved code.
+    let cli = cli_surface::port_surface("diagnose_port");
     let orphans = repo_file("crates/team-agent/src/diagnose/orphans.rs");
     let missing = missing_requirements(&[
         (

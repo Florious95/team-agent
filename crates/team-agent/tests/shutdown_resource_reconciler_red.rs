@@ -16,6 +16,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
+
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -101,12 +104,11 @@ fn shutdown_reaps_pane_pid_process_tree_before_reporting_session_killed() {
 
 #[test]
 fn shutdown_entrypoint_uses_stored_tmux_endpoint_for_legacy_live_runtime() {
-    let source = include_str!("../src/cli/mod.rs");
-    let shutdown_body = slice_between(
-        source,
-        "/// `runtime.shutdown`(`cmd_shutdown`)",
-        "pub fn shutdown_with_transport",
-    );
+    // T7 Slice 2 (GM2): the shutdown entry fns move from inline `cli/mod.rs` to
+    // `cli/lifecycle_port{.rs,/}`. The old doc-comment slice is replaced by the
+    // bodies of exactly the fns it covered (each must exist).
+    let source = cli_surface::port_surface("lifecycle_port");
+    let shutdown_body = cli_surface::fn_bodies(&source, cli_surface::SHUTDOWN_ENTRY_FNS);
 
     assert!(
         shutdown_body.contains("for_tmux_endpoint")
@@ -556,13 +558,3 @@ fn reap_process_tree(pid: u32) {
     let _ = Command::new("kill").args(["-KILL", &pid_arg]).status();
 }
 
-fn slice_between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
-    let start_index = text
-        .find(start)
-        .unwrap_or_else(|| panic!("missing start marker {start:?}"));
-    let tail = &text[start_index..];
-    let end_index = tail
-        .find(end)
-        .unwrap_or_else(|| panic!("missing end marker {end:?}"));
-    &tail[..end_index]
-}

@@ -1,6 +1,9 @@
 # file	name	count  (binary-rooted dead_code set of 2801280b, deduplicated by span)
 src/cli/mod.rs	Unknown	1
 src/cli/mod.rs	shutdown_with_transport	1
+# T7 Slice 2 (GM13): shutdown_with_transport (a test seam, binary-unreachable) moves to the lifecycle_port file
+# module. The pre-split row above stays until T7s2 merges, so the guard holds on both trees; drop it after the merge.
+src/cli/lifecycle_port/shutdown.rs	shutdown_with_transport	1
 src/cli/named_address.rs	resolve_name_with_transport	1
 src/compiler.rs	preflight_pi_models_in_team	1
 src/compiler.rs	preflight_pi_role_model	1

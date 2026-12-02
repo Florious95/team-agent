@@ -10,6 +10,8 @@
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
+#[path = "support/cli_surface.rs"]
+mod cli_surface;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -240,10 +242,14 @@ fn global_shutdown_without_team_kills_registered_owned_sessions() {
 
 #[test]
 fn scoped_shutdown_source_guard_does_not_unconditionally_kill_shared_server() {
-    let source = std::fs::read_to_string("src/cli/mod.rs").expect("read cli/mod.rs");
-    let shutdown = function_body(&source, "shutdown");
+    // T7 Slice 2 (GM3): the shutdown entry fns move from inline `cli/mod.rs` to
+    // `cli/lifecycle_port{.rs,/}`. The old region (`fn shutdown` up to the next
+    // 4-space `pub fn`) is replaced by the bodies of exactly the fns it covered.
+    // The negative is whitespace-compacted so the de-indent cannot make it vacuous.
+    let source = cli_surface::port_surface("lifecycle_port");
+    let shutdown = cli_surface::compact(&cli_surface::fn_bodies(&source, cli_surface::SHUTDOWN_ENTRY_FNS));
     assert!(
-        !shutdown.contains("\n        transport.kill_server();\n        result"),
+        !shutdown.contains("transport.kill_server();result"),
         "shutdown --team must not unconditionally call kill_server after shutdown_with_transport; kill_server is reserved for the no-team/global shutdown path"
     );
 }
@@ -345,17 +351,6 @@ fn collected_result_ids(value: &Value) -> Vec<String> {
                 .map(str::to_string)
         })
         .collect()
-}
-
-fn function_body<'a>(source: &'a str, name: &str) -> &'a str {
-    let signature = format!("fn {name}");
-    let start = source.find(&signature).expect("function signature exists");
-    let rest = &source[start..];
-    let end = rest
-        .find("\n    pub fn ")
-        .filter(|idx| *idx > 0)
-        .unwrap_or(rest.len());
-    &rest[..end]
 }
 
 struct MultiTeamFixture {
