@@ -623,7 +623,9 @@ fn write_runtime_env_file(
         lines.push(format!("unset {key}"));
     }
     for (key, value) in exports {
-        lines.push(format!("export {key}={}", shell_quote(value)));
+        if !unsets.contains(key) {
+            lines.push(format!("export {key}={}", shell_quote(value)));
+        }
     }
     std::fs::write(&path, format!("{}\n", lines.join("\n")))
         .map_err(|e| LifecycleError::StatePersist(format!("{}: {e}", path.display())))?;
