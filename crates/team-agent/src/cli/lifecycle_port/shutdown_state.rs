@@ -12,6 +12,33 @@ pub(super) fn stop_status_wire(status: crate::coordinator::StopOutcome) -> &'sta
     }
 }
 
+/// Protecting an anchor of any team is mandatory; only the selected team's
+/// own managed leader qualifies its spared session for a clean stop.
+pub(super) fn only_own_leader_spared(
+    state: &Value,
+    transport: &dyn crate::transport::Transport,
+    session: &crate::transport::SessionName,
+    protected: &std::collections::BTreeSet<String>,
+    before: &[crate::transport::PaneInfo],
+    closed_panes: &std::collections::BTreeSet<String>,
+) -> bool {
+    let selected = crate::state::projection::compact_team_state(state);
+    let own = super::shutdown_anchor::observed_leader_anchor_pane_ids(
+        &selected, transport.tmux_endpoint().as_deref(), before,
+    );
+    if before.iter().any(|p| p.session == *session && protected.contains(p.pane_id.as_str())
+        && !own.contains(p.pane_id.as_str())) {
+        return false;
+    }
+    let Ok(after) = transport.list_targets() else { return false };
+    after.iter().any(|p| p.session == *session && own.contains(p.pane_id.as_str()))
+        // A listing can still include a worker whose kill-pane already succeeded.
+        // Protected manager seats never receive that acknowledgement.
+        && super::shutdown_anchor::collect_session_worker_panes(
+            &selected, session.as_str(), closed_panes, &after,
+        ).is_empty()
+}
+
 pub(super) fn mark_agents_stopped(state: &mut Value) {
     let Some(agents) = state.get_mut("agents").and_then(Value::as_object_mut) else {
         return;

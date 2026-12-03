@@ -156,6 +156,7 @@ pub(super) fn shutdown_with_transport_and_state(
     let mut killed_sessions = Vec::new();
     let mut killed_worker_panes = std::collections::BTreeSet::new();
     let mut spared_sessions = Vec::new();
+    let mut leader_only_spare = false;
     let mut target_listing_known = false;
     let mut listed_target_gone = false;
     let worker_endpoint_matches = transport.tmux_endpoint().as_deref()
@@ -163,19 +164,8 @@ pub(super) fn shutdown_with_transport_and_state(
         .is_some_and(|(observed, recorded)| observed == recorded);
     deadline.check("kill_session")?;
     if let Some(session) = session_name.as_ref() {
-        // E49 (0.3.24 P0, shutdown kills leader CLI): managed-leader topology
-        // means the leader pane lives INSIDE state.session_name. The pre-fix
-        // `transport.kill_session(state.session_name)` ended the leader pane —
-        // i.e. terminated the user's own CLI. User truth: shutdown must never
-        // close the leader CLI that launched it. Detect via state.is_external_leader
-        // (state_is_managed_leader = !external) AND the presence of a leader
-        // anchor pane id (leader_receiver / team_owner) that lives in this
-        // session per `list_targets`. When managed-leader, switch to per-pane
-        // cleanup: kill the workers individually and SPARE the leader's pane.
-        //
-        // External and managed leaders both pass the same positive ownership
-        // gate; topology only decides whether a verified session is reduced
-        // to worker panes or removed as a whole.
+        // E49: protect every leader's anchor, including a child leader in a
+        // parent worker pane. Topology never bypasses the ownership gate.
         let (live_targets_now, live_targets_known) = match transport.list_targets() {
             Ok(targets) => (targets, true),
             Err(error) => {
@@ -221,8 +211,9 @@ pub(super) fn shutdown_with_transport_and_state(
                 target.session == *session && protected_carrier_panes.contains(target.pane_id.as_str()));
             let protected_panes = leader_anchor_ids.union(&native_failed_panes)
                 .chain(protected_carrier_panes.iter()).cloned().collect();
-            if (crate::state::projection::state_is_managed_leader(&state)
-                && session_has_leader_anchor) || session_has_native_failure || session_has_protected_carrier
+            let managed_anchor = crate::state::projection::state_is_managed_leader(&state)
+                && session_has_leader_anchor;
+            if managed_anchor || session_has_native_failure || session_has_protected_carrier
             {
                 let _ =
                     event_log_write_session_spared(&run_workspace, session, &leader_anchor_ids);
@@ -236,6 +227,7 @@ pub(super) fn shutdown_with_transport_and_state(
                 let event_log = crate::event_log::EventLog::new(&run_workspace);
                 let identity_state =
                     state_for_session(&state, session.as_str()).unwrap_or(&state);
+                let mut closed_panes = std::collections::BTreeSet::new();
                 for pane in &worker_panes {
                     let pane_target = vec![pane.as_str().to_string()];
                     let audit = crate::kill_audit::pre_kill_audit_scoped(
@@ -256,14 +248,21 @@ pub(super) fn shutdown_with_transport_and_state(
                         continue;
                     }
                     match transport.kill_pane(pane) {
-                        Ok(()) => if let Some(pid) = live_targets_now.iter().find(|p| p.pane_id == *pane).and_then(|p| p.pane_pid) {
-                            killed_worker_panes.insert((pane.as_str().to_owned(), pid));
-                        },
+                        Ok(()) => {
+                            closed_panes.insert(pane.as_str().to_owned());
+                            if let Some(pid) = live_targets_now.iter().find(|p| p.pane_id == *pane).and_then(|p| p.pane_pid) {
+                                killed_worker_panes.insert((pane.as_str().to_owned(), pid));
+                            }
+                        }
                         Err(error) if !tmux_absent_error(&error.to_string()) => { kill_error.get_or_insert_with(|| error.to_string()); },
                         Err(_) => (),
                     }
                 }
                 cleanup_owned_team_windows(&run_workspace, transport, &state, session, &protected_panes);
+                leader_only_spare = managed_anchor && !session_has_native_failure
+                    && super::shutdown_state::only_own_leader_spared(
+                        &state, transport, session, &protected_panes, &live_targets_now, &closed_panes,
+                    );
             } else {
                 let targets = vec![session.as_str().to_string()];
                 let event_log = crate::event_log::EventLog::new(&run_workspace);
@@ -464,7 +463,24 @@ pub(super) fn shutdown_with_transport_and_state(
         spared: target_session_spared,
         degraded: verification_degraded,
     });
-    // A spared or unverified session must retain its live seat registrations.
+    let managed_spare = target_session_spared && leader_only_spare && spared_sessions.len() == 1;
+    let mut outcome = classify_shutdown_outcome(ShutdownOutcomeInput {
+        kill_error: kill_error.is_some(),
+        session_residuals: !session_residuals.is_empty(),
+        process_residuals: !process_residuals.is_empty(),
+        owned_file_residuals: !owned_file_residuals.is_empty(),
+        cleanup_truth_degraded,
+        coordinator_timeout,
+        coordinator_stop_ok: stopped.as_ref().map(|stopped| stopped.ok),
+        coordinator_post_stop,
+        target_session_spared: target_session_spared && !managed_spare,
+    });
+    if outcome.ok && managed_spare {
+        outcome.status = "stopped";
+        outcome.phase = Some("leader_session_spared");
+    }
+    let clean_stop = clean_stop || (outcome.status == "stopped" && !verification_degraded);
+    // An unclean spare must retain its live seat registrations.
     let mut partial_worker_stops = Vec::new();
     if clean_stop { mark_agents_stopped(&mut state); }
     else if !killed_worker_panes.is_empty() {
@@ -534,23 +550,6 @@ pub(super) fn shutdown_with_transport_and_state(
         .as_ref()
         .and_then(|stopped| stopped.pid.map(|p| p.get()));
     let coordinator_pid = coordinator_pid.or(coordinator_pid_for_report);
-    // unit-2 (Stage 1) false-green guard fact:
-    //   target_session_spared = "we had a target worker session name AND
-    //                            that exact name appears in spared_sessions"
-    // Mirrors the "we asked to kill X but X is still alive" check the
-    // 0.3.39 false-green bug missed. session_name is the configured
-    // target; spared_sessions is the cleanup's "kept alive" list.
-    let outcome = classify_shutdown_outcome(ShutdownOutcomeInput {
-        kill_error: kill_error.is_some(),
-        session_residuals: !session_residuals.is_empty(),
-        process_residuals: !process_residuals.is_empty(),
-        owned_file_residuals: !owned_file_residuals.is_empty(),
-        cleanup_truth_degraded,
-        coordinator_timeout,
-        coordinator_stop_ok: stopped.as_ref().map(|stopped| stopped.ok),
-        coordinator_post_stop,
-        target_session_spared,
-    });
     let ok = outcome.ok;
     let status = outcome.status;
     let phase = outcome.phase;

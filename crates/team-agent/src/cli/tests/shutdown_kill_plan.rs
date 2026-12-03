@@ -1391,26 +1391,105 @@ fn e49_managed_leader_shutdown_spares_leader_session_and_kills_workers_per_pane(
             .any(|v| v.as_str() == Some("team-current")),
         "E49: report's spared_sessions MUST contain the leader session. Got {out_spared:?}"
     );
-    // 0.4.0 refactor: when the target session is deliberately spared (E49
-    // managed-leader topology), shutdown reports
-    // `status="dirty_state", phase="target_session_spared", ok=false`. This
-    // is semantically the SUCCESS path for E49 — leader pane preserved — but
-    // the new refactor surfaces it as a non-clean exit so callers can detect
-    // residual sessions. The E49 invariant (leader spared, workers killed per
-    // pane) is already verified by the preceding `out_killed` / `out_spared`
-    // assertions; here we pin the new top-level shape.
+    // Maintainer decision D3 (2026-12-03): sparing ONLY the managed leader's own
+    // session is the designed success path (E49), so the receipt reports
+    // success: ok=true, status="stopped", phase="leader_session_spared",
+    // session_killed=false. (Before D3 this path answered ok=false with
+    // status="dirty_state", phase="target_session_spared".)
+    assert_eq!(
+        out["ok"],
+        json!(true),
+        "D3 managed-leader spare: a stop whose only spared session is the managed \
+         leader's own must answer ok=true (exit 0). Got out={out}"
+    );
     assert_eq!(
         out["status"],
-        json!("dirty_state"),
-        "0.4.0 refactor: managed-leader spare path surfaces dirty_state \
-         (target_session_spared) — leader was spared, not killed. Got out={out}"
+        json!("stopped"),
+        "D3 managed-leader spare: status must be \"stopped\", not dirty_state. Got out={out}"
     );
     assert_eq!(
         out["phase"],
-        json!("target_session_spared"),
-        "0.4.0 refactor: phase must name the spare reason. Got out={out}"
+        json!("leader_session_spared"),
+        "D3 managed-leader spare: phase must be \"leader_session_spared\". Got out={out}"
     );
     assert_eq!(out["session_killed"], json!(false));
+}
+
+/// D3 (maintainer decision, 2026-12-03) on the scoped `stop --team` path: when
+/// the only spared session is the managed leader's own (its anchor pane lives in
+/// the team session) the stop is a CLEAN stop. Contract: L2
+/// backend:continuity/a-team-shutdown-reports-a-truthful-bounded-outcome-and-records-the-stop-only-when-clean
+/// — status `stopped`, phase `leader_session_spared`, ok true; worker rows become
+/// `stopped` and the team is stamped `shutdown`.
+#[test]
+fn d3_scoped_stop_sparing_only_the_managed_leader_session_is_clean_and_stamps_shutdown() {
+    let ws = tmp_shutdown_workspace("d3-scoped-managed-leader-spare");
+    let team_row = json!({
+        "team_key": "current",
+        "generation": "current",
+        "session_name": "team-current",
+        "team_dir": ws.display().to_string(),
+        "workspace": ws.display().to_string(),
+        "is_external_leader": false,
+        "leader_receiver": {"pane_id": "%leader"},
+        "team_owner": {"pane_id": "%leader"},
+        "agents": {
+            "w1": {"agent_id": "w1", "status": "running", "provider": "fake", "window": "w1", "pane_id": "%w1"}
+        }
+    });
+    let mut root = team_row.clone();
+    root["schema_version"] = json!(1);
+    root["active_team_key"] = json!("current");
+    root["teams"] = json!({"current": team_row});
+    crate::state::persist::save_runtime_state(&ws, &root).unwrap();
+    let pane = |id: &str, window: &str, index: u32| PaneInfo {
+        pane_id: PaneId::new(id),
+        session: SessionName::new("team-current"),
+        window_index: Some(index),
+        window_name: Some(WindowName::new(window)),
+        pane_index: Some(0),
+        tty: None,
+        current_command: Some("fake".to_string()),
+        current_path: None,
+        active: index == 0,
+        pane_pid: None,
+        leader_env: BTreeMap::new(),
+    };
+    let transport = CleanShutdownTransport::new()
+        .with_targets(vec![pane("%leader", "leader", 0), pane("%w1", "w1", 1)])
+        .with_targets_persist_after_kill()
+        .with_owned_session(&ws, "team-current", "current", "current");
+
+    let out = crate::cli::lifecycle_port::shutdown_with_transport(&ws, true, Some("current"), &transport)
+        .expect("stop should complete");
+
+    let killed_panes = transport.killed_panes();
+    assert!(
+        killed_panes.iter().any(|p| p == "%w1") && !killed_panes.iter().any(|p| p == "%leader"),
+        "precondition (E49): worker pane killed, leader pane spared; killed_panes={killed_panes:?}"
+    );
+    assert!(
+        out["spared_sessions"].as_array().is_some_and(|s| s.iter().any(|v| v == "team-current")),
+        "the leader's session must be listed in spared_sessions; out={out}"
+    );
+    assert_eq!(
+        (out["ok"].clone(), out["status"].clone(), out["phase"].clone()),
+        (json!(true), json!("stopped"), json!("leader_session_spared")),
+        "D3: a stop whose only spared session is the managed leader's own must answer \
+         ok=true, status=stopped, phase=leader_session_spared (exit 0), not dirty_state; out={out}"
+    );
+    let saved = crate::state::persist::load_runtime_state(&ws).unwrap();
+    assert_eq!(
+        saved.pointer("/teams/current/status").and_then(serde_json::Value::as_str),
+        Some("shutdown"),
+        "D3: the managed-leader spare is a clean stop, so the team must be stamped \
+         shutdown; saved={saved}"
+    );
+    assert_eq!(
+        saved.pointer("/teams/current/agents/w1/status").and_then(serde_json::Value::as_str),
+        Some("stopped"),
+        "D3: the killed worker row must be persisted stopped; saved={saved}"
+    );
 }
 
 /// E49 regression guard: external-leader topology (is_external_leader=true)
