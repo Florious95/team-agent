@@ -76,14 +76,21 @@ fn identity_proposals_do_not_register_a_generation_or_reuse_an_instance() {
 fn returned_uncertain_registry_probe_blocks_input_but_permits_owned_teardown() {
     use team_agent_contract::orchestration::{
         lifecycle::Lifecycle,
-        operator::OperatorSend,
         store::{Outcome, SeatStatus},
+        Error,
     };
     let sandbox = Sandbox::new();
     let mut store = sandbox.store();
     let mut host = FakeHost::default();
     let mut io = FakeIo::new("unused");
     let seat = start(&mut store, &mut host, &mut io, "worker").target;
+    let connection = InstanceId::new("probe-connection").unwrap();
+    // Control: a current, running seat answers the connection-facts input surface.
+    assert_eq!(
+        store.connection_facts(&seat.identity, &connection).unwrap(),
+        Vec::<String>::new(),
+        "a running seat must answer connection facts before its probe turns uncertain"
+    );
     let operation = OperationId::new("inspect").unwrap();
     store.begin_observation(&seat.identity, &operation).unwrap();
     assert!(store
@@ -97,15 +104,15 @@ fn returned_uncertain_registry_probe_blocks_input_but_permits_owned_teardown() {
         store.seat(&seat.identity.seat).unwrap().unwrap().status,
         SeatStatus::Unknown
     );
-    assert!(store
-        .send_from_operator(&OperatorSend {
-            recipient: seat.identity.seat.clone(),
-            content: "do not replay".into(),
-            task: None,
-            message: None,
-            mailbox: false
-        })
-        .is_err());
+    // The retired operator outbox refuses everything, so it cannot witness the block; the
+    // seat's live input surface must fence an Unknown seat.
+    assert!(
+        matches!(
+            store.connection_facts(&seat.identity, &connection),
+            Err(Error::Fence)
+        ),
+        "an uncertain (Unknown) seat must be fenced from input"
+    );
     let stopped = Lifecycle {
         store: &mut store,
         host: &mut host,
@@ -119,7 +126,7 @@ fn returned_uncertain_registry_probe_blocks_input_but_permits_owned_teardown() {
 
 #[test]
 fn readonly_status_connection_cannot_enqueue_or_change_a_seat() {
-    use team_agent_contract::orchestration::{operator::OperatorSend, store::ContractStore};
+    use team_agent_contract::orchestration::{store::ContractStore, Error};
     let sandbox = Sandbox::new();
     let mut store = sandbox.store();
     let seat = start(
@@ -133,15 +140,19 @@ fn readonly_status_connection_cannot_enqueue_or_change_a_seat() {
         ContractStore::open_readonly(store.root(), store.scope().clone(), store.endpoint())
             .unwrap();
     assert_eq!(view.seat(&seat.identity.seat).unwrap(), Some(seat.clone()));
-    assert!(view
-        .send_from_operator(&OperatorSend {
-            recipient: seat.identity.seat.clone(),
-            content: "must not write".into(),
-            task: None,
-            message: None,
-            mailbox: false
-        })
-        .is_err());
+    // The retired operator outbox refuses on every connection, so it cannot witness the
+    // read-only refusal; a real seat write through the read-only view must be refused.
+    assert!(
+        matches!(
+            view.begin_observation(&seat.identity, &OperationId::new("inspect").unwrap()),
+            Err(Error::Invalid("read-only contract projection"))
+        ),
+        "a read-only status connection must refuse every write"
+    );
+    assert!(
+        !store.leased(&seat.identity.seat).unwrap(),
+        "the refused read-only write must leave no lease"
+    );
     assert!(store.deliveries().unwrap().is_empty());
     assert_eq!(store.seat(&seat.identity.seat).unwrap(), Some(seat));
 }
