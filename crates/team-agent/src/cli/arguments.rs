@@ -167,7 +167,7 @@ fn schema(command: &str) -> Option<Schema> {
             ],
             0,
         ),
-        "attach-app-server-leader" => (&[("--socket", Path), ("--thread-id", Token)], 0),
+        "attach-app-server-leader" => (&[("--socket", Path), ("--thread-id", Token), ("--confirm", Switch)], 0),
         "wait" => (&[("--task", Token)], 0),
         "coordinator" => (
             &[("--once", Switch), ("--tick-interval", PositiveSeconds)],
