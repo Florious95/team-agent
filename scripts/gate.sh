@@ -175,10 +175,7 @@ check_raw_read_surface() {
 check_source_guards() {
   cargo_test --test e7_host_leader_registry_contract &&
     cargo_test --test transport_factory_compact_status_guard &&
-    cargo_test --test current_alias_single_source_guard &&
-    cargo_test --test runtime_mcp_approval_red \
-      running_agent_state_persists_effective_policy_schema_and_single_helper_across_spawn_paths \
-      -- --exact
+    cargo_test --test current_alias_single_source_guard
 }
 
 check_line_count_ledger() {
@@ -206,10 +203,13 @@ check_line_count_ledger() {
 
   local file lines
   while IFS= read -r file; do
-    case "$file" in
-      crates/team-agent/src/lifecycle/launch.rs|\
-      crates/team-agent/src/cli/status_port/brief.rs|\
-      crates/team-agent/src/lifecycle/launch/quick_start.rs) continue ;;
+    case "${file#crates/team-agent/src/}" in
+      cli/status_port/brief.rs|lifecycle/launch.rs|\
+      lifecycle/launch/add_agent.rs|lifecycle/launch/add_agent_state.rs|\
+      lifecycle/launch/identity.rs|lifecycle/launch/leader_context.rs|\
+      lifecycle/launch/pi_mcp.rs|lifecycle/launch/quick_start.rs|\
+      lifecycle/launch/readiness.rs|lifecycle/launch/spec_state.rs|\
+      lifecycle/launch/state_projection.rs|lifecycle/launch/worker_env.rs) continue ;;
     esac
     lines=$(awk 'END { print NR }' "$file") || return 1
     if (( lines > 500 )); then

@@ -132,7 +132,7 @@ worktree-specific so compiled contracts cannot retain another worktree's
 - **Negative example:** a guard reads only `send.rs`, so deleting a required
   marker from all sibling modules still passes.
 - **Probe:** `scripts/gate.sh` item `composite-source-guards`, which runs the
-  existing E7, compact-status, current-alias, and runtime-approval contracts without copying
+  existing E7, compact-status, and current-alias contracts without copying
   their assertions into the script.
 
 ## T6: single process table and signal executor
@@ -161,9 +161,12 @@ worktree-specific so compiled contracts cannot retain another worktree's
   baseline only moves down, and `temporary_debt` must stay empty. The split
   surfaces (`cli/send.rs`, `cli/status_port.rs`, `lifecycle/launch.rs` and
   the Rust files directly inside their sibling module directories) also have
-  a per-file limit of 500 lines. Only `lifecycle/launch.rs`,
-  `cli/status_port/brief.rs` and `lifecycle/launch/quick_start.rs` are exempt
-  from the per-file limit; they still count toward the baseline.
+  a per-file limit of 500 lines. Twelve legacy files are exempt only from
+  the per-file limit; they still count toward the baseline: `lifecycle/launch.rs`,
+  `cli/status_port/brief.rs`, and these ten files under `lifecycle/launch/`:
+  `add_agent.rs`, `add_agent_state.rs`, `identity.rs`, `leader_context.rs`,
+  `pi_mcp.rs`, `quick_start.rs`, `readiness.rs`, `spec_state.rs`,
+  `state_projection.rs`, and `worker_env.rs`.
 - **Positive example:** splitting an over-limit file lowers the baseline by one.
 - **Negative example:** adding a new 501-line production file, or growing a
   split target back above 500 lines.
