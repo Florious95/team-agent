@@ -117,8 +117,10 @@ fn restart_does_not_resurrect_tombstoned_event_session_and_refuses_without_allow
     let state = load_runtime_state(&fixture.team).unwrap();
 
     assert!(
-        matches!(report, RestartReport::RefusedResumeNotReady { .. } | RestartReport::RefusedResumeAtomicity { .. }),
-        "a newer discard.session_tombstone must block event-log resurrection and keep allow_fresh=false hard refusal; report={report:?} state={state}"
+        matches!(report, RestartReport::RefusedResumeNotReady { .. }),
+        "a newer discard.session_tombstone must block event-log resurrection; with the capture still \
+         incomplete and fresh starts not allowed, restart answers resume_not_ready (the shipped report, \
+         not a remapped atomicity refusal); report={report:?} state={state}"
     );
     assert!(
         state

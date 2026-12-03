@@ -22,7 +22,7 @@ use serial_test::serial;
 use team_agent::cli::{cmd_status_for_team, CmdOutput, StatusArgs};
 use team_agent::db::schema::{initialize_schema, open_db, table_layout, SCHEMA_VERSION};
 use team_agent::event_log::EventLog;
-use team_agent::lifecycle::restart::classify_restart_plan;
+use super::{classify_restart_plan_at, classify_restart_plan_in_temp_workspace};
 use team_agent::lifecycle::{restart_with_transport, ResumeDecision, StartMode};
 use team_agent::state::persist::save_runtime_state;
 use team_agent::state::selector::{resolve_active_team, SelectorMode};
@@ -135,8 +135,12 @@ fn upgrade_status_collect_scope_by_selected_team_key() {
 }
 
 #[test]
+#[serial(env)]
 fn upgrade_restart_plan_uses_persisted_session_id() {
-    let dir = tmp_dir("restart-plan-rollout");
+    // P0-B1 R3: the shipped classifier resumes a Copilot seat only from its row in
+    // `$HOME/.copilot/session-store.db`; a persisted rollout file alone is not backing.
+    let env = hermetic_guard::HermeticTestEnv::enter("upgrade-restart-plan");
+    let dir = env.workspace("restart-plan-rollout");
     let rollout = dir.join("rollout.jsonl");
     std::fs::write(&rollout, "{}\n").unwrap();
     let state = json!({
@@ -151,7 +155,29 @@ fn upgrade_restart_plan_uses_persisted_session_id() {
         }
     });
 
-    let plan = classify_restart_plan(&state, false).expect("restart plan");
+    let without_store = classify_restart_plan_at(&dir, &state, false).expect("restart plan");
+    assert_eq!(
+        without_store.decisions[0].decision,
+        ResumeDecision::Refuse,
+        "a Copilot rollout file without a session-store row is not resume backing"
+    );
+    assert!(
+        matches!(
+            without_store.unresumable[0].refusal_reason,
+            Some(team_agent::provider::session::ResumeRefusalReason::SessionBackingStoreMissing { .. })
+        ),
+        "the refusal must name the missing session store; plan={:?}",
+        without_store.unresumable
+    );
+
+    let db = env.home().join(".copilot").join("session-store.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("create table if not exists sessions (id text primary key);").unwrap();
+    conn.execute("insert or replace into sessions(id) values (?1)", params!["sess-upgrade"]).unwrap();
+    drop(conn);
+
+    let plan = classify_restart_plan_at(&dir, &state, false).expect("restart plan");
     assert_eq!(plan.decisions[0].decision, ResumeDecision::Resume);
     assert_eq!(plan.decisions[0].restart_mode, StartMode::Resumed);
     assert_eq!(
@@ -178,7 +204,7 @@ fn restart_auto_fresh_never_captured_worker_without_allow_fresh() {
         }
     });
 
-    let plan = classify_restart_plan(&state, false).expect("restart plan");
+    let plan = classify_restart_plan_in_temp_workspace(&state, false).expect("restart plan");
     assert_eq!(
         plan.decisions[0].decision,
         ResumeDecision::FreshStart,
@@ -212,7 +238,7 @@ fn restart_refuses_interacted_claude_worker_without_session_id_partial_resume_pr
         }
     });
 
-    let plan = classify_restart_plan(&state, false).expect("restart plan");
+    let plan = classify_restart_plan_in_temp_workspace(&state, false).expect("restart plan");
     assert_eq!(
         plan.decisions[0].decision,
         ResumeDecision::Refuse,
@@ -234,11 +260,11 @@ fn upgrade_restart_refuses_interacted_worker_without_session_id() {
         }
     });
 
-    let refused = classify_restart_plan(&state, false).expect("restart plan");
+    let refused = classify_restart_plan_in_temp_workspace(&state, false).expect("restart plan");
     assert_eq!(refused.decisions[0].decision, ResumeDecision::Refuse);
     assert_eq!(refused.unresumable[0].reason, "no_persisted_session_id");
 
-    let allowed = classify_restart_plan(&state, true).expect("restart plan with allow_fresh");
+    let allowed = classify_restart_plan_in_temp_workspace(&state, true).expect("restart plan with allow_fresh");
     assert_eq!(allowed.decisions[0].decision, ResumeDecision::FreshStart);
     assert!(
         allowed.unresumable.is_empty(),

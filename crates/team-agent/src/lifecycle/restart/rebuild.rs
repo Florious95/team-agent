@@ -3828,7 +3828,7 @@ mod tests {
                 view, &mut |_| panic!("paused carrier must not be scanned"), false, 1,
             ).unwrap();
             assert!(!capture.changed);
-            classify_restart_plan_with_resume_validation(None, view, true)
+            classify_restart_plan_with_resume_validation(root.path().into(), view, true)
         }).unwrap();
         assert!(plan.unresumable.is_empty());
         assert_eq!(plan.decisions.iter().map(|decision| decision.agent_id.as_str()).collect::<Vec<_>>(), ["active"]);

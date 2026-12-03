@@ -34,8 +34,9 @@ mod contract_route_tests {
             "cursor": {"provider":"cursor","runtime_family":"contract","status":"running","session_id":"native-cursor"},
             "kiro": {"provider":"kiro","runtime_family":"contract","status":"running","session_id":"native-kiro"},
         }});
+        let ws = crate::lifecycle::tests::TestWorkspace::new();
         for allow_fresh in [false, true] {
-            let plan = classify_restart_plan(&state, allow_fresh).unwrap();
+            let plan = classify_restart_plan_with_resume_validation(ws.path().into(), &state, allow_fresh).unwrap();
             assert!(plan.decisions.is_empty());
             assert!(plan.unresumable.is_empty());
         }
@@ -47,7 +48,8 @@ mod contract_route_tests {
             "native": {"provider":"cursor","runtime_family":"contract","status":"running","session_id":"native-id"},
             "legacy": {"provider":"pi","status":"running"},
         }});
-        let plan = classify_restart_plan(&state, false).unwrap();
+        let ws = crate::lifecycle::tests::TestWorkspace::new();
+        let plan = classify_restart_plan_with_resume_validation(ws.path().into(), &state, false).unwrap();
         assert_eq!(plan.decisions.len(), 1);
         assert_eq!(plan.decisions[0].agent_id.as_str(), "legacy");
         assert_eq!(plan.decisions[0].restart_mode, StartMode::Fresh);
@@ -143,8 +145,9 @@ mod stopped_restart_tests {
             "active": {"provider":"pi","status":"running"}
         }});
         let before = state.clone();
+        let ws = crate::lifecycle::tests::TestWorkspace::new();
         for allow_fresh in [false, true] {
-            let plan = classify_restart_plan(&state, allow_fresh).unwrap();
+            let plan = classify_restart_plan_with_resume_validation(ws.path().into(), &state, allow_fresh).unwrap();
             assert_eq!(plan.decisions.len(), 1);
             assert_eq!(plan.decisions[0].agent_id.as_str(), "active");
             assert!(plan.corrupt_entries.is_empty());
