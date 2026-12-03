@@ -139,24 +139,26 @@ impl GrammarCase {
         (parsed, combined)
     }
 
-    fn db_rows(&self, needle: &str) -> Vec<(String, String)> {
-        let db = self.workspace.join(".team").join("runtime").join("team.db");
-        if !db.exists() {
-            return Vec::new();
+    /// Durable records of the current message store (each recipient's own inbox) whose
+    /// content contains `needle`, as (message_id, recipient). The retired SQLite queue is
+    /// never created; reading it made every persistence check true by construction.
+    fn inbox_rows(&self, needle: &str) -> Vec<(String, String)> {
+        assert!(
+            !self.workspace.join(".team").join("runtime").join("team.db").exists(),
+            "physical delivery must not create the retired queue"
+        );
+        let mut rows = Vec::new();
+        for recipient in ["w1", "w2", "leader"] {
+            let value = team_agent::inbox_store::read(&self.workspace, recipient, 1000, Some(TEAM))
+                .unwrap_or_else(|error| panic!("read the {recipient} inbox: {error}"));
+            for record in value["messages"].as_array().into_iter().flatten() {
+                if record["content"].as_str().is_some_and(|content| content.contains(needle)) {
+                    let field = |key: &str| record[key].as_str().unwrap_or_default().to_string();
+                    rows.push((field("message_id"), field("recipient")));
+                }
+            }
         }
-        let connection = rusqlite::Connection::open(&db).expect("open team.db");
-        let mut statement = connection
-            .prepare(
-                "SELECT message_id, recipient FROM messages WHERE content LIKE ?1 ORDER BY rowid",
-            )
-            .expect("prepare message query");
-        statement
-            .query_map([format!("%{needle}%")], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .expect("query messages")
-            .filter_map(Result::ok)
-            .collect()
+        rows
     }
 
     fn shutdown(&self) {
@@ -193,21 +195,32 @@ fn assert_persisted(
         "M2c ({label}): the canonical positional TO grammar must accept this logical form; \
          got: {combined}"
     );
-    assert!(rows.is_empty(), "physical delivery must not write queue rows");
     // Fan-out receipts: the list key is pinned by the D-M5-2b oracles, not by this grammar test.
     let receipts = value.get("results").or_else(|| value.get("messages")).and_then(Value::as_array).cloned().unwrap_or_else(|| vec![value.clone()]);
     let mut recipients = Vec::new();
+    let mut receipt_rows = Vec::new();
     for receipt in &receipts {
         assert_eq!(receipt["delivery"], "physical");
         assert_eq!(receipt["status"], "sent");
         // R-M1a (M1 store-first): every physical receipt names its durable inbox record.
         assert!(receipt["message_id"].as_str().is_some_and(|id| !id.is_empty()), "{receipt}");
         recipients.push(receipt["recipient"].as_str().unwrap());
+        receipt_rows.push((
+            receipt["message_id"].as_str().unwrap().to_string(),
+            receipt["recipient"].as_str().unwrap().to_string(),
+        ));
     }
     recipients.sort_unstable();
     let mut expected = expected_recipients.to_vec();
     expected.sort_unstable();
     assert_eq!(recipients, expected, "address forms must resolve the same physical recipients");
+    let mut stored = rows.to_vec();
+    stored.sort();
+    receipt_rows.sort();
+    assert_eq!(
+        stored, receipt_rows,
+        "M2c ({label}): each receipt must name exactly the record stored in its recipient's own inbox"
+    );
 }
 
 /// Invariant 1 — the four accept-forms of the positional TO grammar all enter
@@ -231,7 +244,7 @@ fn positional_to_accepts_full_logical_grammar_into_one_funnel() {
     for (label, to, team, expected) in probes {
         let probe = format!("m2c grammar probe {label}");
         let (parsed, combined) = case.send_positional(to.as_str(), team, probe.as_str());
-        let rows = case.db_rows(probe.as_str());
+        let rows = case.inbox_rows(probe.as_str());
         assert_persisted(label, &parsed, &combined, &rows, &expected);
     }
     case.shutdown();
@@ -257,9 +270,10 @@ fn positional_to_leader_form_refuses_canonically_when_unbound() {
     assert_eq!(value["live"], false, "M2c (leader): {combined}");
     assert_eq!(value["recipient"], "leader", "M2c (leader): {combined}");
     assert!(value["delivery_error"].as_str().is_some_and(|e| !e.is_empty()), "M2c (leader): {combined}");
-    assert!(
-        case.db_rows("m2c leader probe").is_empty(),
-        "M2c (leader): an unbound leader send writes no queue rows"
+    assert_eq!(
+        case.inbox_rows("m2c leader probe"),
+        vec![(value["message_id"].as_str().unwrap_or_default().to_string(), "leader".to_string())],
+        "M2c (leader): an unbound leader send is stored once in the leader's own inbox and typed nowhere"
     );
     case.shutdown();
 }
@@ -291,7 +305,7 @@ fn positional_to_matches_to_name_alias_fingerprint() {
             ),
         )
     };
-    let alias_rows = case.db_rows("m2c parity alias probe");
+    let alias_rows = case.inbox_rows("m2c parity alias probe");
     assert_persisted(
         "alias-baseline",
         &alias_parsed,
@@ -302,7 +316,7 @@ fn positional_to_matches_to_name_alias_fingerprint() {
 
     let (positional_parsed, positional_combined) =
         case.send_positional(qualified.as_str(), None, "m2c parity positional probe");
-    let positional_rows = case.db_rows("m2c parity positional probe");
+    let positional_rows = case.inbox_rows("m2c parity positional probe");
     assert_persisted(
         "positional-parity",
         &positional_parsed,

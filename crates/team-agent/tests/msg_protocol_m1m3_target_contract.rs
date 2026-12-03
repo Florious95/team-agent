@@ -145,28 +145,26 @@ impl TargetCase {
         (parsed, combined, output.status.success())
     }
 
-    fn db_rows(&self, needle: &str) -> Vec<(String, String, String)> {
-        let db = self.workspace.join(".team").join("runtime").join("team.db");
-        if !db.exists() {
-            return Vec::new();
+    /// Durable records of the current message store (each recipient's own inbox) whose
+    /// content contains `needle`, as (message_id, sender, recipient). The retired SQLite
+    /// queue is never created; reading it made every "never persisted" check true.
+    fn inbox_rows(&self, needle: &str) -> Vec<(String, String, String)> {
+        let mut rows = Vec::new();
+        for recipient in ["w1", "w2", "leader"] {
+            let value = team_agent::inbox_store::read(&self.workspace, recipient, 1000, Some(TEAM))
+                .unwrap_or_else(|error| panic!("read the {recipient} inbox: {error}"));
+            for record in value["messages"].as_array().into_iter().flatten() {
+                if record["content"].as_str().is_some_and(|content| content.contains(needle)) {
+                    let field = |key: &str| record[key].as_str().unwrap_or_default().to_string();
+                    rows.push((field("message_id"), field("sender"), field("recipient")));
+                }
+            }
         }
-        let connection = rusqlite::Connection::open(&db).expect("open team.db");
-        let mut statement = connection
-            .prepare(
-                "SELECT message_id, sender, recipient FROM messages WHERE content LIKE ?1 ORDER BY rowid",
-            )
-            .expect("prepare message query");
-        statement
-            .query_map([format!("%{needle}%")], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .expect("query messages")
-            .filter_map(Result::ok)
-            .collect()
+        rows
+    }
+
+    fn legacy_queue_exists(&self) -> bool {
+        self.workspace.join(".team").join("runtime").join("team.db").exists()
     }
 
     fn shutdown(&self) {
@@ -218,7 +216,7 @@ fn m1a_sender_override_is_rejected_and_never_persisted() {
         "w2",
         "--no-wait",
     ]);
-    let rows = case.db_rows("m1a forged sender probe");
+    let rows = case.inbox_rows("m1a forged sender probe");
     let forged_persisted = rows.iter().any(|(_, sender, _)| sender == "w2");
     assert!(
         !accepted(&parsed, exit_ok),
@@ -226,8 +224,8 @@ fn m1a_sender_override_is_rejected_and_never_persisted() {
          (MUST-11 positive-source identity); got acceptance: {text}"
     );
     assert!(
-        !forged_persisted,
-        "M1a: a forged sender must never reach the message store; rows={rows:?}"
+        !forged_persisted && rows.is_empty(),
+        "M1a: a refused send stores nothing, and a forged sender must never reach any inbox; rows={rows:?}"
     );
     case.shutdown();
 }
@@ -245,14 +243,14 @@ fn m1b_unknown_flag_fails_closed_with_zero_side_effects() {
         "--definitely-not-a-real-flag",
         "--no-wait",
     ]);
-    let rows = case.db_rows("m1b unknown flag probe");
+    let rows = case.inbox_rows("m1b unknown flag probe");
     assert!(
         !accepted(&parsed, exit_ok),
         "M1b: an unrecognized flag must fail the command, never be silently ignored; got: {text}"
     );
     assert!(
         rows.is_empty(),
-        "M1b: a failed parse must have zero delivery side effects; rows={rows:?}"
+        "M1b: a failed parse must have zero delivery side effects (no inbox record); rows={rows:?}"
     );
     case.shutdown();
 }
@@ -318,13 +316,22 @@ fn m2a_all_logical_address_forms_share_physical_delivery() {
         // Fan-out receipts: the list key is pinned by the D-M5-2b oracles, not by this test.
         let receipts = value.get("results").or_else(|| value.get("messages")).and_then(Value::as_array).cloned().unwrap_or_else(|| vec![value.clone()]);
         assert_eq!(receipts.len(), expected_rows, "one physical receipt per recipient");
+        let mut receipt_ids = Vec::new();
         for receipt in receipts {
             assert_eq!(receipt["delivery"], "physical");
             assert_eq!(receipt["status"], "sent");
             // R-M1a (M1 store-first): every physical receipt names its durable inbox record.
             assert!(receipt["message_id"].as_str().is_some_and(|id| !id.is_empty()), "{receipt}");
+            receipt_ids.push(receipt["message_id"].as_str().unwrap_or_default().to_string());
         }
-        assert!(case.db_rows(needle).is_empty(), "direct delivery must not enter the queue");
+        let mut stored_ids: Vec<String> = case.inbox_rows(needle).into_iter().map(|(id, _, _)| id).collect();
+        stored_ids.sort();
+        receipt_ids.sort();
+        assert_eq!(
+            stored_ids, receipt_ids,
+            "M2a ({label}): every receipt must name exactly the record stored in its recipient's inbox (one per recipient)"
+        );
+        assert!(!case.legacy_queue_exists(), "M2a ({label}): direct delivery must not create the retired queue");
     }
     case.shutdown();
 }
@@ -368,7 +375,7 @@ fn m2b_pane_form_has_no_direct_inject_bypass() {
              direct-inject (pane_send_*); got {message_id}: {value}"
         );
         assert_eq!(
-            case.db_rows("m2b pane probe").len(),
+            case.inbox_rows("m2b pane probe").len(),
             1,
             "M2b: accepted --pane send must be store-backed"
         );
@@ -378,8 +385,8 @@ fn m2b_pane_form_has_no_direct_inject_bypass() {
         );
     } else {
         assert!(
-            case.db_rows("m2b pane probe").is_empty(),
-            "M2b: a refused --pane send must have zero side effects"
+            case.inbox_rows("m2b pane probe").is_empty(),
+            "M2b: a refused --pane send must have zero side effects (no inbox record)"
         );
     }
     case.shutdown();
@@ -400,7 +407,13 @@ fn m3a_bare_send_returns_physical_receipt_without_queue_identity() {
     assert_eq!(value["recipient"], "w1");
     // R-M1a (M1 store-first): the bare receipt names its durable inbox record, never a queue row.
     assert!(value["message_id"].as_str().is_some_and(|id| !id.is_empty()), "{value}");
-    assert!(case.db_rows("m3a bare send probe").is_empty());
+    let stored = case.inbox_rows("m3a bare send probe");
+    assert_eq!(
+        stored.iter().map(|(id, _, recipient)| (id.as_str(), recipient.as_str())).collect::<Vec<_>>(),
+        vec![(value["message_id"].as_str().unwrap_or_default(), "w1")],
+        "M3a: the bare receipt must name the one record stored in w1's inbox"
+    );
+    assert!(!case.legacy_queue_exists(), "M3a: a bare send must not create the retired queue");
     case.shutdown();
 }
 

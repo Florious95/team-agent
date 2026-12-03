@@ -9,11 +9,9 @@
 //!  * OFFLINE-DETERMINISTIC forms observe a baseline-visible seam that flips
 //!    on GREEN, using ONLY real public entry points — never calling future
 //!    API (that would be a compile error, not a red). These are LIVE now.
-//!  * REAL-MACHINE-INJECTION forms (physical leader transcript adjudication)
-//!    are env-gated behind `TEAM_AGENT_REALMACHINE_MSGROUTE=1` and skip (never
-//!    panic-placeholder — L3 incident criterion) when the gate is absent.
-//!    Their OFFLINE observable (SQL status allowlist / row presence) is still
-//!    asserted deterministically here.
+//!  * The REAL-MACHINE-INJECTION form (physical leader transcript adjudication)
+//!    runs in every default run through the hermetic `McpSimHarness`, with a
+//!    leader-sink positive control; it never returns early as a pass.
 //!
 //! §9 fifteen forms (locate.md): Pure1-4 / Behavior5-12 / Pipeline13-15.
 //!
@@ -26,8 +24,7 @@
 
 // R6 ISOLATION DECLARATION (test_isolation_escape_contract.rs guard).
 //
-// This file carries ONE real-machine form (`form13_rm`), env-gated behind
-// TEAM_AGENT_REALMACHINE_MSGROUTE=1, which drives the real mcp-server stdio,
+// This file carries ONE real-machine form (`form13_rm`), which drives the real mcp-server stdio,
 // a real TmuxBackend and a real MessageStore through `McpSimHarness`. That
 // harness provides equivalent real-machine isolation: it allocates a fresh
 // per-process workspace (its own TEAM_AGENT_WORKSPACE root under the test
@@ -82,12 +79,6 @@ fn assert_durable_result_route(sink: PresentationSink) {
     let submit = send_one.find("Submission::lock(").expect("physical submission guard");
     assert!(stored < gate && gate < submit, "durability must precede presentation and submission");
     assert!(send_one[gate..submit].contains("return Ok(result);"), "non-live results return before submission");
-}
-
-fn realmachine_gate() -> bool {
-    std::env::var("TEAM_AGENT_REALMACHINE_MSGROUTE")
-        .map(|v| v == "1")
-        .unwrap_or(false)
 }
 
 // ===========================================================================
@@ -375,26 +366,18 @@ fn form13_stage_result_pollable_absent_from_transcript_offline() {
     }
 }
 
-/// form13-rm (REAL-MACHINE, env-gated): physically assert — through the real
-/// mcp-server stdio + real tmux backend + real SQLite — that a casefile stage
-/// result is pollable from `results` yet NEVER appears in the live leader
-/// transcript. Skips (never panics) without the gate (leader nail ①: no panic
-/// placeholder; per-tip nail ②: this env-gate form is on the checklist and must
-/// be run for real, not assumed green).
+/// form13-rm (REAL-MACHINE, always run): physically assert — through the real
+/// mcp-server stdio + real tmux backend — that a casefile stage result is
+/// stored durably in the leader's own inbox yet NEVER appears in the live
+/// leader transcript. The harness is hermetic (its own workspace, tmux root
+/// and scrubbed caller env), so the case runs in every default run; it used to
+/// return early as a pass unless `TEAM_AGENT_REALMACHINE_MSGROUTE=1` was set.
 ///
-/// Baseline red: presentation metadata is dropped, so the casefile result is
-/// funneled to the leader exactly like any result and its summary DOES appear
-/// in the leader transcript — the "absent from transcript" assertion fails.
+/// A leader-sink control result is delivered first: it must appear in the
+/// transcript, otherwise the absence assertion below could not fail.
 #[test]
 #[serial(msgroute_rm)]
 fn form13_rm_stage_result_absent_from_live_transcript() {
-    if !realmachine_gate() {
-        eprintln!(
-            "SKIP form13_rm: set TEAM_AGENT_REALMACHINE_MSGROUTE=1 to run the live \
-             transcript-absence adjudication (real MCP stdio + real tmux + real SQLite)."
-        );
-        return;
-    }
     let harness = McpSimHarness::new();
     let mut worker = harness.spawn_mcp_client("worker_a", "teamA");
     let marker = "MSGROUTE_CASEFILE_ONLY_A17Q";
@@ -409,17 +392,38 @@ fn form13_rm_stage_result_absent_from_live_transcript() {
         }),
     );
     harness.drive_delivery_twice();
+    let after_casefile = harness.pane_text("leader");
+    let control = "MSGROUTE_LEADER_CONTROL_B29K";
+    let _ = worker.call_tool(
+        "report_result",
+        json!({
+            "task_id": "task_msgroute_control",
+            "agent_id": "worker_a",
+            "status": "success",
+            "summary": control,
+        }),
+    );
+    harness.drive_delivery_twice();
 
-    // The result row must be durable/pollable regardless of sink.
-    let stored = harness.message_rows_containing(marker);
     let transcript = harness.pane_text("leader");
-    // POST-GREEN: casefile => durable but NOT on the leader transcript.
+    let inbox = team_agent::inbox_store::read(harness.workspace_path(), "leader", 100, Some("teamA"))
+        .expect("read the leader inbox");
+    let durable = inbox.to_string();
     assert!(
-        !transcript.contains(marker),
-        "POST-GREEN: a casefile stage result must NOT appear in the live leader transcript; \
-         baseline funnels it to leader (red). transcript_has_marker={}, durable_rows={}",
+        !after_casefile.contains(marker) && !transcript.contains(marker),
+        "a casefile stage result must NOT appear in the live leader transcript; \
+         transcript_has_marker={}, inbox_has_marker={}",
         transcript.contains(marker),
-        stored.len()
+        durable.contains(marker)
+    );
+    assert!(
+        durable.contains(marker),
+        "a casefile stage result must be stored durably in the leader inbox (pollable); inbox={inbox}"
+    );
+    assert!(
+        transcript.contains(control),
+        "CONTROL: a leader-sink result must be typed into the live leader transcript; \
+         without it the casefile absence check is vacuous. transcript={transcript:?}"
     );
 }
 
