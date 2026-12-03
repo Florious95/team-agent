@@ -2935,3 +2935,106 @@ case " $* " in
     ;;
 esac
 "#;
+
+// P0-H3-3 RED (LE14). Contract (L2 `each-cli-leader-launch-gets-its-own-team-
+// and-identity-before-its-provider-starts`): the in-pane route decides only
+// where the provider runs, not which team and identity it gets. Only re-entry
+// in the active team's attached receiver pane keeps that team; a bare
+// `team-agent pi` typed in another verified terminal of the workspace follows
+// the independent allocation: with a live owner on the primary team it gets
+// `leader-<16 hex>` and a fresh uuid, never another team's key or another
+// pane's owner uuid, no `leader_receiver.claim_refused` names its pane, and its
+// Pi MCP binding names its own team.
+const LE14_GOOD_UUID: &str = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
+const LE14_PI_SHIM: &str = r#"#!/bin/sh
+case "${1-}" in
+  --version) printf 'pi 1.2.0\n'; exit 0 ;;
+  --list-models) printf 'provider model\nopenai-codex gpt-6-luna\n'; exit 0 ;;
+esac
+printf 'launch\n' >> "$TEAM_AGENT_TEST_PROVIDER_LAUNCH_LOG"
+env | grep '^TEAM_AGENT_' | sort > "$TEAM_AGENT_TEST_PROVIDER_LAUNCH_LOG.env"
+exit 0
+"#;
+
+#[test]
+#[serial(env)]
+fn le14_bare_pi_in_a_verified_non_receiver_pane_allocates_its_own_leader_team_and_uuid() {
+    let case = Case::new("le14-bare-pi");
+    case.set_mode("matching");
+    write_executable(&case.fake_bin.join("pi"), LE14_PI_SHIM);
+    let endpoint = case.endpoint.to_str().unwrap().to_string();
+    let owner = json!({
+        "pane_id": GOOD_PANE, "tmux_socket": endpoint, "provider": "codex",
+        "leader_session_uuid": LE14_GOOD_UUID, "owner_epoch": 1, "claimed_via": "claim-leader",
+        "session_name": "requested-leader", "pane_pid": 4103
+    });
+    save_runtime_state(&case.workspace, &json!({
+        "active_team_key": "current",
+        "teams": {"current": {
+            "team_key": "current",
+            "owner_epoch": 1,
+            "agents": {},
+            "team_owner": owner,
+            "leader_receiver": {
+                "status": "attached", "mode": "direct_tmux", "pane_id": GOOD_PANE,
+                "tmux_socket": endpoint, "provider": "codex", "leader_session_uuid": LE14_GOOD_UUID,
+                "owner_epoch": 1, "session_name": "requested-leader", "pane_pid": 4103
+            }
+        }}
+    })).expect("seed a primary team owned by a live leader pane");
+
+    let output = case.run_with_controlling_tty(&["pi", "--json"], AMBIENT_PANE);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let state: Value = serde_json::from_slice(&fs::read(case.state_path()).unwrap()).unwrap();
+    let events = fs::read_to_string(case.workspace.join(".team/logs/events.jsonl")).unwrap_or_default();
+    let diag = format!(
+        "stdout={stdout}\nstderr={stderr}\nteams={}\nevents={events}\nprovider_env={}",
+        state["teams"],
+        fs::read_to_string(format!("{}.env", case.provider_launch_log_path.display())).unwrap_or_default()
+    );
+
+    let allocated: Vec<String> = state["teams"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|key| {
+            key.strip_prefix("leader-")
+                .is_some_and(|hex| hex.len() == 16 && hex.chars().all(|ch| ch.is_ascii_hexdigit()))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        allocated.len(),
+        1,
+        "LE14: a bare `team-agent pi` in a verified pane that is not the active team's attached \
+         receiver, with a live owner on the primary team, must allocate exactly one \
+         leader-<16 hex> team instead of taking the team the state names; {diag}"
+    );
+    let team = &state["teams"][&allocated[0]];
+    let uuid = team["team_owner"]["leader_session_uuid"]
+        .as_str()
+        .or_else(|| team["leader_receiver"]["leader_session_uuid"].as_str())
+        .unwrap_or_default();
+    assert!(
+        uuid.len() == 32 && uuid.chars().all(|ch| ch.is_ascii_hexdigit()) && uuid != LE14_GOOD_UUID,
+        "LE14: the allocated team carries a fresh 32-hex leader uuid, never the live owner's; \
+         uuid={uuid:?}; {diag}"
+    );
+    assert_eq!(
+        state["teams"]["current"]["team_owner"], owner,
+        "LE14: the primary team's live owner is untouched; {diag}"
+    );
+    assert!(
+        !events.lines().any(|line| line.contains("leader_receiver.claim_refused") && line.contains(AMBIENT_PANE)),
+        "LE14: no leader_receiver.claim_refused names the launching pane; {diag}"
+    );
+    let pi_runtime = case.workspace.join(".team/runtime/pi");
+    assert!(
+        pi_runtime.join(&allocated[0]).join("leader").exists()
+            && !pi_runtime.join("current").join("leader").exists(),
+        "LE14: the Pi MCP binding is written for the allocated team only, never for `current`; \
+         pi runtime entries={:?}; {diag}",
+        fs::read_dir(&pi_runtime).map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name()).collect::<Vec<_>>()).unwrap_or_default()
+    );
+}

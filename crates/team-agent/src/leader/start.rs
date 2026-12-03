@@ -86,15 +86,17 @@ pub(crate) fn prepare_leader_start_with_nested_attach(
 ) -> Result<PreparedLeaderStart, PrepareLeaderStartError> {
     let explicit_external_path = external_leader || attach_existing || attach_session.is_some();
     let state_external_path = workspace_state_uses_external_leader(workspace);
+    let managed_reentry = !explicit_external_path && !state_external_path
+        && workspace_state_is_managed_provider_reentry(workspace);
     let (ambient_authority, managed_client_attach_mode, managed_exec_provider) =
         if explicit_external_path || state_external_path {
             (ambient_pane_authority_preflight(workspace)?, None, false)
         } else {
-            managed_launcher_ambient_route(provider, provider_args, workspace, allow_nested_attach)?
+            managed_launcher_ambient_route(provider, provider_args, workspace, allow_nested_attach, managed_reentry)?
         };
     // Allocate before rendering argv/MCP; serialize cold starts until the
     // first receiver exists, then release the reservation before attaching.
-    let independent = !explicit_external_path && !managed_exec_provider;
+    let independent = !explicit_external_path && !(managed_exec_provider && managed_reentry);
     let reservation = if independent {
         Some(crate::state::persist::reserve_leader_launch(workspace).map_err(LeaderError::from)?)
     } else { None };
@@ -183,9 +185,9 @@ fn leader_start_plan_with_ambient_authority(
     if !state.is_object() {
         return Err(LeaderError::Start("runtime state must be a JSON object".into()));
     }
-    let bound = managed_exec_provider.then(|| crate::state::selector::calling_leader_team(workspace)).flatten();
-    let projected = bound.as_ref().map(|team| crate::state::projection::project_top_level_view(&state, team));
-    let mut identity = leader_identity_context(workspace, bound.as_deref(), Some(projected.as_ref().unwrap_or(&state)))?;
+    let bound = (managed_exec_provider && !independent)
+        .then(|| state.get("active_team_key").and_then(serde_json::Value::as_str)).flatten();
+    let mut identity = leader_identity_context(workspace, bound, Some(&state))?;
     if independent {
         let raw = &state;
         let teams = raw.get("teams").and_then(serde_json::Value::as_object);
@@ -460,18 +462,27 @@ pub(crate) fn execute_prepared_leader_start(
     if reservation.is_some() && matches!(prepared.plan.mode, LeaderStartMode::ManagedTmuxClient | LeaderStartMode::NewTmuxSession) {
         return execute_managed_leader_plan_attempt(&prepared.plan, workspace, true, reservation);
     }
-    drop(reservation);
-    execute_leader_plan_after_ambient_authority(
-        &prepared.plan,
-        workspace,
-        prepared.ambient_authority.as_ref(),
-    )
+    if let Some(reservation) = reservation {
+        return execute_with_launch_reservation(
+            &prepared.plan, workspace, prepared.ambient_authority.as_ref(), Some(reservation),
+        );
+    }
+    execute_leader_plan_after_ambient_authority(&prepared.plan, workspace, prepared.ambient_authority.as_ref())
 }
 
 fn execute_leader_plan_after_ambient_authority(
     plan: &LeaderStartPlan,
     workspace: &Path,
     ambient_authority: Option<&VerifiedAmbientPaneAuthority>,
+) -> Result<LeaderLaunchOutcome, LeaderError> {
+    execute_with_launch_reservation(plan, workspace, ambient_authority, None)
+}
+
+fn execute_with_launch_reservation(
+    plan: &LeaderStartPlan,
+    workspace: &Path,
+    ambient_authority: Option<&VerifiedAmbientPaneAuthority>,
+    reservation: Option<crate::state::persist::RuntimeLock>,
 ) -> Result<LeaderLaunchOutcome, LeaderError> {
     if matches!(
         plan.mode,
@@ -485,6 +496,7 @@ fn execute_leader_plan_after_ambient_authority(
         })?;
         persist_exec_provider_leader_binding(plan, workspace, authority, plan.is_external_leader)?;
     }
+    drop(reservation); // An independent in-pane start has now published its receiver.
     // Attaching a client to an existing session is navigation, not an ownership claim.
     let process = run_leader_argv(&plan.argv, &plan.leader_env, plan, workspace, None)?;
     let code = process.status.code();
@@ -574,6 +586,7 @@ fn managed_launcher_ambient_route(
     provider_args: &[String],
     workspace: &Path,
     allow_nested_attach: bool,
+    managed_reentry: bool,
 ) -> Result<
     (
         Option<VerifiedAmbientPaneAuthority>,
@@ -594,7 +607,7 @@ fn managed_launcher_ambient_route(
         }
         Err(error) => return Err(error),
     };
-    if workspace_state_is_managed_provider_reentry(workspace)
+    if managed_reentry
         || (provider == Provider::Pi && provider_args.is_empty() && !allow_nested_attach)
     {
         // Only verified current-pane authority permits replacing the caller.
