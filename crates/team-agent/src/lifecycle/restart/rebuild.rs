@@ -210,7 +210,7 @@ fn resolve_restart_context(
     let selected = crate::state::selector::resolve_active_team(
         workspace,
         team,
-        crate::state::selector::SelectorMode::RequireSpec,
+        crate::state::selector::SelectorMode::RuntimeOnly,
     )
     .map_err(|e| LifecycleError::TeamSelect(e.to_string()))?;
     let transport_selection = lifecycle_worker_tmux_backend_selection_for_state(
