@@ -119,6 +119,38 @@ pub(crate) fn prepare_leader_start_with_nested_attach(
     })
 }
 
+pub(crate) fn leader_start_plan_after_ambient_authority_check(
+    provider: Provider,
+    provider_args: &[String],
+    workspace: &Path,
+    attach_existing: bool,
+    confirm_attach: bool,
+    attach_session: Option<&SessionName>,
+    external_leader: bool,
+) -> Result<LeaderStartPlan, LeaderError> {
+    let in_tmux = std::env::var_os("TMUX").is_some();
+    let explicit_external_path = external_leader || attach_existing || attach_session.is_some();
+    let managed_client_attach_mode = (!explicit_external_path).then_some(if in_tmux {
+        ManagedClientAttachMode::SwitchClient
+    } else {
+        ManagedClientAttachMode::AttachSession
+    });
+    leader_start_plan_with_ambient_authority(
+        provider,
+        provider_args,
+        workspace,
+        attach_existing,
+        confirm_attach,
+        attach_session,
+        external_leader,
+        in_tmux,
+        managed_client_attach_mode,
+        false,
+        false,
+        false,
+    )
+}
+
 fn leader_start_plan_with_ambient_authority(
     provider: Provider,
     provider_args: &[String],
