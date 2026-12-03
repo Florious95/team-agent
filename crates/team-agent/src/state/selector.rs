@@ -77,6 +77,36 @@ pub(crate) fn lifecycle_caller_team(workspace: &Path) -> Result<Option<String>, 
     Ok(retained)
 }
 
+/// A seat command may be scoped by the source recorded by an enclosing team.
+pub(crate) fn seat_input_scope(input: &Path, team: Option<&str>) -> Result<(PathBuf, Option<String>), StateError> {
+    let explicit = team.filter(|key| !key.is_empty()).map(str::to_owned);
+    let path = input.canonicalize().unwrap_or_else(|_| input.to_path_buf());
+    if runtime_state_path(&path).is_file() {
+        return Ok((path, explicit));
+    }
+    for root in path.ancestors().skip(1) {
+        if !runtime_state_path(root).is_file() { continue; }
+        let state = crate::state::persist::load_runtime_state_without_migrations(root)?;
+        let candidates: serde_json::Map<_, _> = state["teams"].as_object().into_iter().flatten()
+            .filter(|(_, row)| row["team_dir"].as_str().is_some_and(|source| {
+                let source = root.join(source);
+                source.canonicalize().unwrap_or(source) == path
+            })).map(|(key, row)| (key.clone(), row.clone())).collect();
+        if !candidates.is_empty() {
+            if explicit.is_none() && candidates.len() > 1 {
+                return Err(StateError::TeamSelect(format!("team selector is ambiguous. {}",
+                    super::projection::format_team_candidates(&candidates))));
+            }
+            return Ok((root.to_path_buf(), explicit.or_else(|| candidates.keys().next().cloned())));
+        }
+        if path.starts_with(root.join(".team")) {
+            return Ok((root.to_path_buf(), explicit));
+        }
+        break;
+    }
+    Ok((input.to_path_buf(), explicit))
+}
+
 pub fn resolve_active_team(
     input: &Path,
     team: Option<&str>,
@@ -100,6 +130,9 @@ fn resolve_active_team_with(
     mode: SelectorMode,
     resolve_scope: fn(&Path, Option<&str>) -> Result<TeamScopeResolution, StateError>,
 ) -> Result<SelectedTeam, StateError> {
+    let (scoped, team) = seat_input_scope(input, team)?;
+    let input = scoped.as_path();
+    let team = team.as_deref();
     let explicit_spec = input.join("team.spec.yaml");
     let (run_workspace, resolved) = if explicit_spec.exists() {
         let team_run = team_workspace(input).map_err(|e| StateError::TeamSelect(e.to_string()))?;

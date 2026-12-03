@@ -371,6 +371,11 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
             }
         }
     }
+    if matches!(intent.subject, Subject::Agent(_)) {
+        (intent.workspace, intent.team) = crate::state::selector::seat_input_scope(
+            &intent.workspace, intent.team.as_deref(),
+        )?;
+    }
     // Pin the physical caller before any claim, recovery or migration. A bare
     // selector would otherwise address the last writer's root projection.
     let caller_team = if !intent.pinned_workspace || crate::state::persist::runtime_state_path(&intent.workspace).is_file() {
