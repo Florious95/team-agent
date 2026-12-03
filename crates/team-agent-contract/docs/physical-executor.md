@@ -50,14 +50,14 @@ Journal 记录 identity/hash/length/steps，不 dump prompt、env、payload 或 
 
 ## 验证入口（只在 Grok 或授权 CI）
 
-准备者先核 Rust 1.95、tmux、Python 3，提供绝对路径（普通测试者不补环境）：
+准备者先核 Rust 1.95 与 tmux，提供 tmux 绝对路径（普通测试者不补环境）：
 
 ```sh
 export CONTRACT_TMUX="$(command -v tmux)"
-export CONTRACT_PYTHON="$(python3 -c 'import os,sys; print(os.path.realpath(sys.executable))')"
 export CONTRACT_OLD_SCOPE=fixture-old-scope
 export TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team
 cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --all-targets -- --nocapture
+cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --test host_native -- --include-ignored --skip native_terminal_fixture --nocapture
 cargo clippy --manifest-path crates/team-agent-contract/Cargo.toml --locked --all-targets -- -D warnings
 cargo fmt --manifest-path crates/team-agent-contract/Cargo.toml --check
 ```

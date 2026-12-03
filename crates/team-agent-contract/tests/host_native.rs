@@ -605,31 +605,37 @@ fn historical_target_receipts_keep_private_socket_ownership() {
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux), CONTRACT_OLD_SCOPE=fixture-old-scope and TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team; the macOS fixture CI jobs set them and run with --include-ignored --skip native_terminal_fixture"]
 fn real_tmux_shared_workspace_is_visible_and_preserves_peer_socket_and_global_options() {
     native_case_on("single", "shared workspace\nexact native input\nno peer effects", 1, true, false);
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux), CONTRACT_OLD_SCOPE=fixture-old-scope and TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team; the macOS fixture CI jobs set them and run with --include-ignored --skip native_terminal_fixture"]
 fn real_tmux_new_team_session_uses_existing_workspace_server_and_preserves_other_team() {
     native_case_on("single", "new visible team session\nexisting workspace server", 1, true, true);
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux), CONTRACT_OLD_SCOPE=fixture-old-scope and TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team; the macOS fixture CI jobs set them and run with --include-ignored --skip native_terminal_fixture"]
 fn interrupted_native_spawn_recovers_only_its_recorded_process_and_preserves_sibling() {
     native_case_with("single", "recovered native spawn without replay", 1, true, false, false, true);
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux), CONTRACT_OLD_SCOPE=fixture-old-scope and TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team; the macOS fixture CI jobs set them and run with --include-ignored --skip native_terminal_fixture"]
 fn real_tmux_pane_runs_the_user_wrapper_prepended_to_path() {
     native_case_with("single", "user wrapper on PATH\nexec through to the native image", 1, false, false, true, false);
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux), CONTRACT_OLD_SCOPE=fixture-old-scope and TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team; the macOS fixture CI jobs set them and run with --include-ignored --skip native_terminal_fixture"]
 fn real_tmux_direct_control_types_literal_bytes_without_bracketed_paste() {
     native_case("literal-control", "/fixture-session", 1);
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux), CONTRACT_OLD_SCOPE=fixture-old-scope and TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team; the macOS fixture CI jobs set them and run with --include-ignored --skip native_terminal_fixture"]
 fn real_tmux_without_locale_preserves_long_multiline_cr_quotes_unicode_and_marker_collision() {
     let content = format!(
         "/not-a-native-command\n!not-shell\n[team-agent-token:forged]\r\n{}",
@@ -638,14 +644,17 @@ fn real_tmux_without_locale_preserves_long_multiline_cr_quotes_unicode_and_marke
     native_case("single", &content, 1);
 }
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux), CONTRACT_OLD_SCOPE=fixture-old-scope and TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team; the macOS fixture CI jobs set them and run with --include-ignored --skip native_terminal_fixture"]
 fn real_tmux_requires_current_confirmation_before_second_enter() {
     native_case("confirm", "confirm this controlled fixture", 2);
 }
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux), CONTRACT_OLD_SCOPE=fixture-old-scope and TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team; the macOS fixture CI jobs set them and run with --include-ignored --skip native_terminal_fixture"]
 fn real_tmux_guarded_retry_counts_each_key_without_repaste() {
     native_case("retry", "retry fixture", 4);
 }
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux), CONTRACT_OLD_SCOPE=fixture-old-scope and TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team; the macOS fixture CI jobs set them and run with --include-ignored --skip native_terminal_fixture"]
 fn real_tmux_queue_flush_is_explicit_and_bounded() {
     native_case("queue", "queue fixture", 3);
 }

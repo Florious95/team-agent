@@ -129,14 +129,12 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           if ! command -v tmux >/dev/null; then brew install tmux; fi
           printf 'CONTRACT_TMUX=%s\n' "$(command -v tmux)" >> "$GITHUB_ENV"
-          printf 'CONTRACT_PYTHON=%s\n' "$(python3 -c 'import os,sys; print(os.path.realpath(sys.executable))')" >> "$GITHUB_ENV"
           printf 'CARGO_TARGET_DIR=%s\n' "$RUNNER_TEMP/contract-physical-target" >> "$GITHUB_ENV"
           mkdir contract-evidence
           git rev-parse HEAD 'HEAD^{tree}' > contract-evidence/source.txt
           rustc -vV > contract-evidence/toolchain.txt
           cargo --version >> contract-evidence/toolchain.txt
           tmux -V >> contract-evidence/toolchain.txt
-          python3 --version >> contract-evidence/toolchain.txt
       - name: Execute contract and real-tmux fake-process tests
         shell: bash
         run: |
@@ -146,6 +144,11 @@ jobs:
           printf '%s\n' "${statuses[0]}" > contract-evidence/test.exit
           test "${statuses[1]}" -eq 0 || exit 125
           exit "${statuses[0]}"
+      - name: Include the gated host_native cases
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --test host_native -- --include-ignored --skip native_terminal_fixture --nocapture 2>&1 | tee contract-evidence/host-native.log
       - name: Clippy
         shell: bash
         run: |
