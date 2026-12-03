@@ -717,6 +717,9 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 fn cmd_install_skill(args: &InstallSkillArgs) -> Result<CmdResult, CliError> {
     // 卸载分支(单源:走同一 SkillTarget 表的 dest_dir;all → SINGLE_TARGETS 全集)。
     if args.uninstall {
+        if args.target == crate::packaging::SkillTarget::All && args.dest.is_some() {
+            return Err(CliError::Runtime("--dest cannot be combined with --target all".into()));
+        }
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
@@ -728,7 +731,8 @@ fn cmd_install_skill(args: &InstallSkillArgs) -> Result<CmdResult, CliError> {
         };
         let mut removed: Vec<serde_json::Value> = Vec::new();
         for t in targets {
-            if let Some(dest) = t.dest_dir(&home) {
+            if let Some(dest) = args.dest.clone().map(crate::packaging::SkillDestDir)
+                .or_else(|| t.dest_dir(&home)) {
                 let existed = dest.0.exists();
                 if existed && !args.dry_run {
                     std::fs::remove_dir_all(&dest.0)
