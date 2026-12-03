@@ -129,7 +129,7 @@ pub trait CommandRunner: Send + Sync {
 /// Production runner: `std::process::Command::new(argv[0]).args(argv[1..]).output()`.
 pub struct RealCommandRunner;
 
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const SPAWN_IDENTITY_TIMEOUT: Duration = Duration::from_millis(500);
 const SPAWN_IDENTITY_POLL_INTERVAL: Duration = Duration::from_millis(25);
 

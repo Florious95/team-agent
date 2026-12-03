@@ -2084,6 +2084,13 @@ pub(crate) fn with_runtime_state_lock_without_migrations<T>(
 
 /// Select the same migrated view as a normal load without committing its sibling migrations.
 pub(crate) fn select_claim_state(workspace: &Path, team: &str) -> Result<Value, StateError> {
+    resolve_claim_scope(workspace, Some(team)).map(|scope| scope.state)
+}
+
+pub(crate) fn resolve_claim_scope(
+    workspace: &Path,
+    team: Option<&str>,
+) -> Result<super::projection::TeamScopeResolution, StateError> {
     let exists = runtime_state_path(workspace).exists();
     let mut state = load_runtime_state_without_migrations(workspace)?;
     if exists && state.get("station_projection").and_then(Value::as_bool) != Some(true) {
@@ -2091,7 +2098,7 @@ pub(crate) fn select_claim_state(workspace: &Path, team: &str) -> Result<Value, 
         migrate_active_team_key(&mut state);
         migrate_team_key_to_match_active_team(&mut state);
     }
-    super::projection::resolve_runtime_team_scope_loaded(state, Some(team)).map(|scope| scope.state)
+    super::projection::resolve_runtime_team_scope_loaded(state, team)
 }
 
 #[cfg(test)]

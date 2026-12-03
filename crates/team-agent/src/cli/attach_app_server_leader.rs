@@ -6,11 +6,12 @@ use super::*;
 pub fn cmd_attach_app_server_leader(
     args: &AttachAppServerLeaderArgs,
 ) -> Result<CmdResult, CliError> {
-    let mut value = crate::leader::attach_app_server_leader(
+    let mut value = crate::leader::attach_app_server_leader_with_confirm(
         &args.workspace,
         args.team.as_deref(),
         &args.socket,
         &args.thread_id,
+        args.confirm,
     )
     .map_err(|error| CliError::Runtime(error.to_string()))?;
     // E7 register-after-success (host-leader-registry-design §8.4): mirror

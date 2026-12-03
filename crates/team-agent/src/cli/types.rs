@@ -332,6 +332,7 @@ pub struct ClaimLeaderArgs {
 /// Explicit Codex app-server leader binding args.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachAppServerLeaderArgs {
+    pub confirm: bool,
     pub workspace: PathBuf,
     pub team: Option<String>,
     pub socket: String,

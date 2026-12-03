@@ -131,6 +131,20 @@ pub fn binding_from_receiver(receiver: &Value) -> Result<AppServerBinding, AppSe
     })
 }
 
+/// Only a rejected thread or a proven absent endpoint permits an unconfirmed replacement.
+pub(crate) fn recorded_thread_may_be_live(socket: &str, thread: &str) -> bool {
+    match attach_probe(socket, thread) {
+        Err(AppServerError::ThreadNotLive(_)) => false,
+        #[cfg(unix)]
+        Err(AppServerError::SocketUnreachable(_)) => !socket_path(socket).is_ok_and(|path| {
+            UnixStream::connect(path).is_err_and(|e| matches!(
+                e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ))
+        }),
+        _ => true,
+    }
+}
+
 pub fn receiver_is_app_server(receiver: &Value) -> bool {
     receiver.get("transport_kind").and_then(Value::as_str) == Some("codex_app_server")
         || receiver.get("mode").and_then(Value::as_str) == Some("codex_app_server")

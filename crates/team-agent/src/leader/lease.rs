@@ -56,32 +56,59 @@ impl From<LeaderError> for AttachLeaderError {
     }
 }
 
-
-
-/// Explicit app-server leader binding. Validates the supplied socket/thread tuple
-/// before writing the typed physical-channel anchor through the lease primitive.
+#[cfg(test)]
 pub fn attach_app_server_leader(
     workspace: &Path,
     team: Option<&str>,
     socket: &str,
     thread_id: &str,
 ) -> Result<Value, LeaderError> {
+    attach_app_server_leader_with_confirm(workspace, team, socket, thread_id, false)
+}
+
+/// Explicit app-server leader binding. Validates the supplied socket/thread tuple
+/// before writing the typed physical-channel anchor through the lease primitive.
+pub(crate) fn attach_app_server_leader_with_confirm(
+    workspace: &Path,
+    team: Option<&str>,
+    socket: &str,
+    thread_id: &str,
+    confirm: bool,
+) -> Result<Value, LeaderError> {
     let binding = crate::codex_app_server::attach_probe(socket, thread_id)
         .map_err(|error| LeaderError::Validation(error.to_string()))?;
     let event_log = crate::event_log::EventLog::new(workspace);
     let scoped_team = team.filter(|value| !value.is_empty());
-    let mut state = if scoped_team.is_some() {
-        crate::state::projection::select_runtime_state(workspace, scoped_team)?
-    } else {
-        crate::state::persist::load_runtime_state(workspace)?
-    };
-    if !state.is_object() {
-        state = json!({});
+    let selected = crate::state::persist::resolve_claim_scope(workspace, scoped_team)?;
+    let team_key = selected.canonical_team_key;
+    let mut state = selected.state;
+    let prior_owner = state["team_owner"].clone();
+    let prior_receiver = state["leader_receiver"].clone();
+    if !confirm {
+        let live = if prior_owner["transport_kind"] == "codex_app_server"
+            || crate::codex_app_server::receiver_is_app_server(&prior_receiver)
+        {
+            let old = &prior_receiver["app_server"];
+            match (old["socket"].as_str(), old["thread_id"].as_str()) {
+                (Some(s), Some(t)) if s == socket && t == thread_id => true,
+                (Some(s), Some(t)) => crate::codex_app_server::recorded_thread_may_be_live(s, t),
+                _ => true, // Unknown liveness cannot authorize replacement.
+            }
+        } else {
+            observed_bound_leader_live_with_budget(&state, crate::tmux_backend::COMMAND_TIMEOUT)?.unwrap_or(true)
+        };
+        if live {
+            return Ok(json!({
+                "ok": false, "status": "refused", "reason": "force_confirm_required",
+                "action": "rerun with --confirm to take over the live leader pane",
+                "team": team_key, "owner_epoch": current_owner_epoch(&state).0,
+                "bound_pane_id": bound_pane(&state),
+                "team_owner": prior_owner, "leader_receiver": prior_receiver,
+            }));
+        }
     }
-    if let Some(team) = scoped_team {
-        state["active_team_key"] = json!(team);
-    }
-    let team_key = canonical_owner_write_key(&state);
+    if !state.is_object() { state = json!({}); }
+    state["active_team_key"] = json!(team_key);
     let next_epoch = OwnerEpoch(current_owner_epoch(&state).0.saturating_add(1));
     let receiver = app_server_receiver_value(&binding, next_epoch);
     let owner = app_server_owner_value(next_epoch);
@@ -90,7 +117,8 @@ pub fn attach_app_server_leader(
         .with_team_owner(owner.clone())
         .with_owner_epoch(next_epoch.0);
     crate::state::ownership::write_owner(&mut state, &team_key, record);
-    write_claim_state(workspace, &state, scoped_team, Some(&team_key), None)?;
+    write_claim_state(workspace, &state, scoped_team.map(|_| team_key.as_str()), Some(&team_key),
+        Some((&prior_owner, &prior_receiver)))?;
     event_log.write(
         super::LeaderEvent::ReceiverAttached.name(),
         json!({
@@ -1394,6 +1422,13 @@ fn tmux_endpoints_match(bound: &str, current: &str) -> bool {
 /// Observe the recorded owner's socket, never a same-numbered caller pane on
 /// another server. A proven worker is not a live old leader; a nonce is optional.
 pub(super) fn observed_bound_leader_live(state: &Value) -> Result<Option<bool>, LeaderError> {
+    observed_bound_leader_live_with_budget(state, std::time::Duration::from_millis(500))
+}
+
+fn observed_bound_leader_live_with_budget(
+    state: &Value,
+    budget: std::time::Duration,
+) -> Result<Option<bool>, LeaderError> {
     let Some(pane) = bound_pane(state) else { return Ok(Some(false)); };
     let anchor = state.get("leader_receiver").filter(|receiver| receiver.is_object())
         .unwrap_or(&state["team_owner"]);
@@ -1402,7 +1437,7 @@ pub(super) fn observed_bound_leader_live(state: &Value) -> Result<Option<bool>, 
         return Ok(None);
     };
     let targets = match crate::transport_factory::bounded_endpoint_transport(
-        &endpoint, std::time::Instant::now() + std::time::Duration::from_millis(500),
+        &endpoint, std::time::Instant::now() + budget,
     ).list_targets() {
         Ok(targets) => targets,
         Err(crate::transport::TransportError::Subprocess { code: Some(1), stderr, .. })

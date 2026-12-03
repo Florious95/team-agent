@@ -1572,6 +1572,7 @@ fn attach_app_server_leader_args(
 ) -> Result<AttachAppServerLeaderArgs, CliError> {
     let parsed = parse_args(args);
     Ok(AttachAppServerLeaderArgs {
+        confirm: parsed.confirm,
         workspace: workspace(&parsed, cwd),
         team: parsed.team,
         socket: parsed
