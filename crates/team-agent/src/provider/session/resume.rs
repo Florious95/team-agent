@@ -3,7 +3,7 @@
 //! contract:
 //!   provides:
 //!     - name: ResumeRefusalReason
-//!       what: resume 拒绝原因闭合枚举(6 变体)，新原因必须改代码才能加
+//!       what: resume 拒绝原因闭合枚举，新原因必须改代码才能加
 //!     - name: wire
 //!       what: 枚举 → 历史 UnresumableWorker.reason 稳定串，供 JSON/日志沿用旧形状
 //!     - name: RecoveryHint
@@ -122,9 +122,6 @@ pub enum ResumeRefusalReason {
         /// Provider name (`codex` / `claude` / `copilot` / `fake`).
         provider: String,
     },
-    /// Session capture polling did not converge before the deadline
-    /// (the existing `RefusedResumeNotReady` shape).
-    SessionCaptureIncomplete,
     /// The persisted provider backing exists, but the transcript itself
     /// declares a different Team Agent worker identity.
     SessionIdentityMismatch {
@@ -148,7 +145,7 @@ impl ResumeRefusalReason {
     /// always have.
     /// ---
     /// purpose: 把结构化拒绝原因压回历史 UnresumableWorker.reason 稳定串
-    /// returns: 六个 canonical 串之一;Other 一律折回 "session_unresumable"——未 taxonomize 的新失败类型对外与历史大杂烩不可区分
+    /// returns: 稳定分类串;Other 一律折回 "session_unresumable"——未 taxonomize 的新失败类型对外与历史大杂烩不可区分
     /// contract:
     ///   provides:
     ///     - name: wire
@@ -163,7 +160,6 @@ impl ResumeRefusalReason {
                 "session_backing_store_missing"
             }
             ResumeRefusalReason::ProviderResumeUnsupported { .. } => "provider_resume_unsupported",
-            ResumeRefusalReason::SessionCaptureIncomplete => "session_capture_incomplete",
             ResumeRefusalReason::SessionIdentityMismatch { .. } => "session_identity_mismatch",
             // For Other we still report the legacy wire so the existing
             // `session_unresumable` JSON shape is preserved end-to-end.
