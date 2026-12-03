@@ -32,7 +32,6 @@ use crate::model::enums::Provider;
 use crate::cli::types::{CliError, LeaderLauncherArgs};
 use serde_json::{Value, json};
 
-///
 /// `runtime.quick_start`(`cmd_quick_start` 委派)。返回 `{ok, summary, ...}` 稳定形状。
 pub fn quick_start(
     workspace: &Path,
@@ -45,7 +44,10 @@ pub fn quick_start(
     match crate::lifecycle::quick_start_in_workspace_with_backend(
         workspace, agents_dir, name, yes, team_id, backend,
     ) {
-        Ok(report) => Ok(quick_start_value(report)),
+        Ok(report) => Ok(match quick_start_receipt::start_capture(workspace, &report) {
+            Some(capture) => quick_start_receipt::render_quick_start(report, Some(capture)),
+            None => quick_start_value(report),
+        }),
         Err(e) => Ok(error_value(e)),
     }
 }
