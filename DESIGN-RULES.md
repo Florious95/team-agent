@@ -97,8 +97,10 @@ worktree-specific so compiled contracts cannot retain another worktree's
 
 - **Why:** direct runtime-state saves outside the repository authority create
   competing write semantics and bypass typed reapply routing.
-- **Boundary:** the frozen 29-row save-call snapshot may only shrink; the direct
-  save family may not be aliased or imported outside `state/persist.rs`,
+- **Boundary:** compare the save-call allowlist with the frozen 26-row snapshot
+  as a multiset. No row may be restored, duplicated, or renamed relative to
+  that snapshot, and the baseline may not rise. The direct save family may
+  not be aliased or imported outside `state/persist.rs`,
   `state/projection.rs`, and `state/repository.rs`.
 - **Positive example:** a state transition routes through `StateRepository`, and
   removing an obsolete allowlist row lowers the baseline in the same change.
