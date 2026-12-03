@@ -221,7 +221,7 @@ fn cleanup_report(report: ScanReport, scope: &OrphanScanScope) -> CleanupReport 
     let mut killed = Vec::new();
     let mut failed = Vec::new();
     for orphan in &report.orphans {
-        if !assert_current_workspace_orphan(orphan, scope) {
+        if matches!(orphan.reason, OrphanReason::Unowned) || !assert_current_workspace_orphan(orphan, scope) {
             failed.push(orphan_value(orphan, "skipped"));
             continue;
         }
@@ -267,6 +267,28 @@ fn scan_orphans(scope: &OrphanScanScope) -> ScanReport {
     let mut scanned = 0;
     let mut orphans = Vec::new();
     let mut ignored_foreign = Vec::new();
+    let state = crate::state::persist::load_runtime_state_without_migrations(scope.workspace())
+        .unwrap_or(Value::Null);
+    let teams: Vec<_> = match state["teams"].as_object() {
+        Some(teams) if !teams.is_empty() => teams.values().collect(),
+        _ => vec![&state],
+    };
+    let live: Vec<_> = teams.into_iter().filter(|team|
+        crate::state::projection::team_is_alive_candidate(team)).collect();
+    let parents = ProcessTable::sample_query(TableQuery::Parents);
+    let mut owned_pids = BTreeSet::new();
+    for team in &live {
+        for row in team["agents"].as_object().into_iter().flat_map(|agents| agents.values()) {
+            if row["status"] == "stopped" { continue; }
+            for key in ["pid", "pane_pid", "provider_pid", "process_id", "child_pid"] {
+                if let Some(pid) = crate::lifecycle::reaper::value_u32(&row[key]) {
+                    if !crate::lifecycle::carrier::observe(row, pid).state.gone() {
+                        owned_pids.extend(crate::platform::process_table::process_tree_from_table(pid, &parents));
+                    }
+                }
+            }
+        }
+    }
     let commands = ProcessTable::sample_query(TableQuery::Commands);
     for process in commands.iter().filter(|row| is_team_agent_coordinator_command(&row.command)).cloned() {
         if protected.contains(&process.pid) {
@@ -293,15 +315,15 @@ fn scan_orphans(scope: &OrphanScanScope) -> ScanReport {
             });
         }
     }
-    for orphan in coordinator_pid_file_orphans(scope) {
+    for orphan in coordinator_pid_file_orphans(scope, !live.is_empty(), &owned_pids) {
         scanned += 1;
         orphans.push(orphan);
     }
-    for orphan in tmux_session_orphans(scope) {
+    for orphan in tmux_session_orphans(scope, &live) {
         scanned += 1;
         orphans.push(orphan);
     }
-    for orphan in provider_mcp_process_orphans(scope, commands) {
+    for orphan in provider_mcp_process_orphans(scope, commands, &protected, &owned_pids) {
         scanned += 1;
         orphans.push(orphan);
     }
@@ -312,50 +334,33 @@ fn scan_orphans(scope: &OrphanScanScope) -> ScanReport {
     }
 }
 
-fn coordinator_pid_file_orphans(scope: &OrphanScanScope) -> Vec<OrphanRecord> {
-    temp_scan_roots()
-        .into_iter()
-        .flat_map(|root| match std::fs::read_dir(root) {
-            Ok(entries) => entries.filter_map(Result::ok).collect::<Vec<_>>(),
-            Err(_) => Vec::new(),
-        })
-        .filter_map(|entry| {
-            let workspace = entry.path();
-            if !workspace.is_dir() || ephemeral_workspace_hint(&workspace).is_none() {
-                return None;
-            }
-            if !workspace_matches_scope(scope, &workspace) {
-                return None;
-            }
-            let pid_path = crate::model::paths::runtime_dir(&workspace).join("coordinator.pid");
-            let pid = read_pid_file(&pid_path)?;
-            let workspace_path = WorkspacePath::new(workspace.clone());
-            let metadata = read_coordinator_metadata(&workspace_path);
-            let reason = if pid_is_running(pid).ok() != Some(true) {
-                OrphanReason::PidNotRunning
-            } else if metadata.is_some() && !coordinator_metadata_ok(metadata.as_ref(), pid) {
-                OrphanReason::MetadataMismatch
-            } else {
-                OrphanReason::EphemeralTempdirPattern {
-                    hint: ephemeral_workspace_hint(&workspace)
-                        .unwrap_or_else(|| "ephemeral_workspace".to_string()),
-                }
-            };
-            Some(OrphanRecord {
-                kind: "coordinator_metadata",
-                pid: Some(pid),
-                session: None,
-                tmux_socket: None,
-                workspace: Some(workspace),
-                reason,
-                command: None,
-                action: "would_kill",
-            })
-        })
-        .collect()
+fn coordinator_pid_file_orphans(scope: &OrphanScanScope, has_live_team: bool, owned: &BTreeSet<u32>) -> Option<OrphanRecord> {
+    let workspace = scope.workspace();
+    let pid = read_pid_file(&crate::model::paths::runtime_dir(workspace).join("coordinator.pid"))?;
+    let metadata = read_coordinator_metadata(&WorkspacePath::new(workspace.to_path_buf()));
+    let reason = if let Some(hint) = ephemeral_workspace_hint(workspace) {
+        if pid_is_running(pid).ok() != Some(true) {
+            OrphanReason::PidNotRunning
+        } else if metadata.is_some() && !coordinator_metadata_ok(metadata.as_ref(), pid) {
+            OrphanReason::MetadataMismatch
+        } else {
+            OrphanReason::EphemeralTempdirPattern { hint }
+        }
+    } else if owned.contains(&pid.get()) || (has_live_team
+        && crate::platform::argv::names_workspace_coordinator(pid.get(), workspace)) {
+        return None;
+    } else {
+        OrphanReason::Unowned
+    };
+    Some(OrphanRecord {
+        kind: "coordinator_metadata", pid: Some(pid), session: None, tmux_socket: None,
+        workspace: Some(workspace.to_owned()), command: None,
+        action: if matches!(reason, OrphanReason::Unowned) { "report" } else { "would_kill" },
+        reason,
+    })
 }
 
-fn tmux_session_orphans(scope: &OrphanScanScope) -> Vec<OrphanRecord> {
+fn tmux_session_orphans(scope: &OrphanScanScope, live: &[&Value]) -> Vec<OrphanRecord> {
     tmux_socket_names()
         .into_iter()
         .flat_map(|socket| {
@@ -363,22 +368,23 @@ fn tmux_session_orphans(scope: &OrphanScanScope) -> Vec<OrphanRecord> {
                 .into_iter()
                 .filter_map(move |pane| {
                     let workspace = pane.workspace?;
-                    if !is_orphan_marker_workspace(&workspace) {
-                        return None;
-                    }
-                    if !workspace_matches_scope(scope, &workspace) {
-                        return None;
-                    }
-                    let reason = classify_workspace_without_pid(&workspace)?;
+                    if !workspace_matches_scope(scope, &workspace) { return None; }
+                    let reason = match classify_workspace_without_pid(&workspace) {
+                        Some(reason) => reason,
+                        None if live.iter().any(|team| team["session_name"] == pane.session
+                            && team["tmux_socket"].as_str().or(team["tmux_endpoint"].as_str())
+                                .is_none_or(|endpoint| crate::topology::same_endpoint(endpoint, &socket))) => return None,
+                        None => OrphanReason::Unowned,
+                    };
                     Some(OrphanRecord {
                         kind: "tmux_session",
                         pid: None,
                         session: Some(pane.session),
                         tmux_socket: Some(socket.clone()),
                         workspace: Some(workspace),
+                        action: if matches!(reason, OrphanReason::Unowned) { "report" } else { "would_kill" },
                         reason,
                         command: pane.command,
-                        action: "would_kill",
                     })
                 })
         })
@@ -447,46 +453,41 @@ fn tmux_list_panes(socket: &str) -> Vec<TmuxPaneRow> {
         .collect()
 }
 
-fn provider_mcp_process_orphans(scope: &OrphanScanScope, commands: ProcessTable) -> Vec<OrphanRecord> {
-    commands.into_rows()
-        .into_iter()
-        .filter(|row| is_provider_or_mcp_workspace_command(&row.command))
+fn provider_mcp_process_orphans(scope: &OrphanScanScope, commands: ProcessTable,
+    protected: &BTreeSet<u32>, owned: &BTreeSet<u32>) -> Vec<OrphanRecord> {
+    commands.into_rows().into_iter()
+        .filter(|row| !protected.contains(&row.pid) && is_provider_or_mcp_workspace_command(&row.command))
         .filter_map(|process| {
-            let workspace = parse_workspace_arg(&process.command)?;
-            if !is_orphan_marker_workspace(&workspace) {
-                return None;
-            }
-            if !workspace_matches_scope(scope, &workspace) {
-                return None;
-            }
-            let reason = classify_workspace_without_pid(&workspace)?;
+            let argv = crate::platform::argv::argv_tokens(process.pid);
+            let direct = argv.as_ref().is_some_and(|tokens| {
+                crate::platform::argv::argv_names_workspace(tokens, scope.workspace())
+                    // A process title in argv[0] may carry the complete MCP command.
+                    // Later argv entries aren't part of its workspace path.
+                    || tokens.first().and_then(|title| parse_workspace_arg(title))
+                        .is_some_and(|path| workspace_matches_scope(scope, &path))
+            });
+            let embedded = process.command.split_once("--mcp-config ").and_then(|(_, tail)|
+                serde_json::Deserializer::from_str(tail.trim_start()).into_iter::<Value>().next()?.ok()
+            ).is_some_and(|config| config["mcpServers"].as_object().is_some_and(|servers|
+                servers.values().any(|server| server["env"]["TEAM_AGENT_WORKSPACE"].as_str()
+                    .is_some_and(|path| workspace_matches_scope(scope, Path::new(path))))));
+            if !direct && !embedded && !parse_workspace_arg(&process.command)
+                .is_some_and(|path| workspace_matches_scope(scope, &path)) { return None; }
+            let reason = match classify_workspace_without_pid(scope.workspace()) {
+                Some(reason) => reason,
+                None if owned.contains(&process.pid) => return None,
+                None => OrphanReason::Unowned,
+            };
             Some(OrphanRecord {
-                kind: if process.command.contains("mcp-server") {
+                kind: if process.command.contains("mcp-server") && !process.command.contains("--mcp-config") {
                     "mcp_process"
-                } else {
-                    "provider_process"
-                },
-                pid: Some(Pid::new(process.pid)),
-                session: None,
-                tmux_socket: None,
-                workspace: Some(workspace),
+                } else { "provider_process" },
+                pid: Some(Pid::new(process.pid)), session: None, tmux_socket: None,
+                workspace: Some(scope.workspace().to_owned()), command: Some(process.command),
+                action: if matches!(reason, OrphanReason::Unowned) { "report" } else { "would_kill" },
                 reason,
-                command: Some(process.command),
-                action: "would_kill",
             })
-        })
-        .collect()
-}
-
-fn temp_scan_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(tmpdir) = std::env::var_os("TMPDIR") {
-        roots.push(PathBuf::from(tmpdir));
-    }
-    roots.push(std::env::temp_dir());
-    roots.sort();
-    roots.dedup();
-    roots
+        }).collect()
 }
 
 fn scan_orphans_bounded(scope: &OrphanScanScope) -> ScanReport {
@@ -537,6 +538,8 @@ fn is_team_agent_coordinator_command(command: &str) -> bool {
 fn is_provider_or_mcp_workspace_command(command: &str) -> bool {
     command.contains("--workspace")
         && (command.contains("mcp-server")
+            || command.starts_with("codex ") || command.starts_with("claude ")
+            || command.contains("/codex ") || command.contains("/claude ")
             || command.contains(" codex ")
             || command.ends_with(" codex")
             || command.contains(" claude ")
@@ -635,10 +638,6 @@ fn ephemeral_workspace_hint(workspace: &Path) -> Option<String> {
         .map(|pattern| (*pattern).to_string())
 }
 
-fn is_orphan_marker_workspace(workspace: &Path) -> bool {
-    ephemeral_workspace_hint(workspace).is_some()
-}
-
 fn protected_pids() -> BTreeSet<u32> {
     let mut protected = BTreeSet::new();
     let current = std::process::id();
@@ -729,6 +728,7 @@ fn kill_tmux_session(orphan: &OrphanRecord, audit_workspace: &Path) -> bool {
 
 fn reason_key(reason: &OrphanReason) -> &'static str {
     match reason {
+        OrphanReason::Unowned => "unowned",
         OrphanReason::WorkspacePathMissing => "workspace_path_missing",
         OrphanReason::EphemeralTempdirPattern { .. } => "ephemeral_tempdir_pattern",
         OrphanReason::WorkspaceAlive => "workspace_alive",

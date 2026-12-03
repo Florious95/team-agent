@@ -126,6 +126,8 @@ pub enum StopOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum OrphanReason {
+    /// Workspace evidence without a live team owner; report only.
+    Unowned,
     /// workspace 目录已不存在(`orphan_cleanup.py`)。
     WorkspacePathMissing,
     /// 临时目录模式命中(携带 hint,如 `/var/folders/...team-agent-watcher-dedupe-*`)。
