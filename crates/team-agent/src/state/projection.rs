@@ -15,14 +15,7 @@ use std::path::Path;
 use serde_json::{json, Map, Value};
 
 use super::StateError;
-use crate::state::persist::{
-    load_runtime_state, load_runtime_state_without_migrations,
-    save_runtime_state_with_deleted_agents,
-    save_runtime_state_with_lifecycle_topology_authority,
-    save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip,
-    save_runtime_state_with_team_tombstone_lifecycle_topology_authority,
-    save_runtime_state_with_team_tombstoned_agents,
-};
+use crate::state::persist::{load_runtime_state, load_runtime_state_without_migrations};
 
 pub(crate) const CURRENT_TEAM_ALIAS: &str = "current";
 
@@ -831,6 +824,17 @@ pub(super) fn merge_committed_team(existing: &Value, team_state: &Value, target_
     if teams.is_empty() && primary.as_deref() == Some(target_key) {
         return compact_team_state(team_state);
     }
+    if let Some(incoming) = team_state.get("teams").and_then(Value::as_object) {
+        for (key, row) in incoming {
+            // A compatibility alias may carry the caller's changes, but neither
+            // a stale nor a newly invented canonical sibling belongs to this save.
+            if key != target_key && row["team_key"].as_str() != Some(key)
+                && teams.get(key).is_none_or(|latest| latest["team_key"].as_str() != Some(key))
+            {
+                teams.insert(key.clone(), row.clone());
+            }
+        }
+    }
     teams.insert(target_key.to_string(), compact_team_state(team_state));
     let mut merged = if primary.is_none() || primary.as_deref() == Some(target_key) {
         to_object(team_state)
@@ -928,157 +932,22 @@ fn save_team_scoped_state_with_merge_options(
     topology_team_key: Option<&str>,
     topology_agent_ids: &[&str],
 ) -> Result<(), StateError> {
-    let target_key = team_state_key(team_state);
-    let existing = load_runtime_state(workspace)?;
-    // existing_primary_key = team_state_key(existing) if existing.get("session_name") else None
-    let mut existing_primary_key = if truthy_str(existing.get("session_name")) {
-        Some(team_state_key(&existing))
+    let key = team_state_key(team_state);
+    let team = topology_team_key.unwrap_or(&key);
+    use super::persist::SeatMerge;
+    let (policy, no_backfill) = if !tombstoned_agent_ids.is_empty() {
+        (SeatMerge::DiscardSession, tombstoned_agent_ids)
+    } else if topology_agent_ids.is_empty() && skip_capture_backfill_agent_ids.is_empty() {
+        (SeatMerge::KeepForkTargets, &[][..])
     } else {
-        None
+        (SeatMerge::Standard, skip_capture_backfill_agent_ids)
     };
-    // 异 key 但顶层 session_name 与 incoming 相同 → 视为同 primary(golden:把 existing_primary_key 拉成 target）。
-    let same_session = existing
-        .get("session_name")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .is_some_and(|s| {
-            team_state
-                .get("session_name")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t == s)
-        });
-    if existing_primary_key
-        .as_deref()
-        .is_some_and(|k| k != target_key)
-        && same_session
-    {
-        existing_primary_key = Some(target_key.clone());
-    }
-    let existing_teams = take_object(existing.get("teams"));
-    // incoming_teams = team_state.get("teams") if isinstance(dict) else None
-    let incoming_teams = team_state.get("teams").and_then(Value::as_object).cloned();
-    // not existing_teams and existing_primary_key == target_key → 纯 save(剔 teams)。
-    if existing_teams.is_empty() && existing_primary_key.as_deref() == Some(target_key.as_str()) {
-        let merged = compact_team_state(team_state);
-        if !topology_agent_ids.is_empty() {
-            if !tombstoned_agent_ids.is_empty() {
-                return save_runtime_state_with_team_tombstone_lifecycle_topology_authority(
-                    workspace,
-                    &merged,
-                    topology_team_key.unwrap_or(&target_key),
-                    topology_agent_ids,
-                );
-            }
-            if !skip_capture_backfill_agent_ids.is_empty() {
-                return save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip(
-                    workspace,
-                    &merged,
-                    topology_team_key.unwrap_or(&target_key),
-                    skip_capture_backfill_agent_ids,
-                    topology_agent_ids,
-                );
-            }
-            return save_runtime_state_with_lifecycle_topology_authority(
-                workspace,
-                &merged,
-                topology_team_key.unwrap_or(&target_key),
-                topology_agent_ids,
-            );
-        }
-        if !skip_capture_backfill_agent_ids.is_empty() {
-            return save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip(
-                workspace,
-                &merged,
-                &target_key,
-                skip_capture_backfill_agent_ids,
-                &[],
-            );
-        }
-        if tombstoned_agent_ids.is_empty() {
-            return save_runtime_state_with_deleted_agents(
-                workspace,
-                &merged,
-                deleted_agent_ids,
-            );
-        }
-        return save_runtime_state_with_team_tombstoned_agents(
-            workspace,
-            &merged,
-            &target_key,
-            tombstoned_agent_ids,
-        );
-    }
-    // teams = deepcopy(incoming_teams or existing_teams)
-    let mut teams = match incoming_teams {
-        Some(m) if !m.is_empty() => m,
-        _ => existing_teams,
-    };
-    teams.insert(target_key.clone(), compact_team_state(team_state));
-    let mut merged = if existing_primary_key.is_none()
-        || existing_primary_key.as_deref() == Some(target_key.as_str())
-    {
-        to_object(team_state)
-    } else {
-        to_object(&existing)
-    };
-    merged.insert("teams".to_string(), Value::Object(teams));
-    // if not merged.get("teams"): merged.pop("teams", None) —— teams 为空 dict(falsy)则剔除。
-    if merged
-        .get("teams")
-        .and_then(Value::as_object)
-        .is_some_and(Map::is_empty)
-    {
-        merged.remove("teams");
-    }
-    if tombstoned_agent_ids.is_empty() {
-        if !topology_agent_ids.is_empty() {
-            if !skip_capture_backfill_agent_ids.is_empty() {
-                save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip(
-                    workspace,
-                    &Value::Object(merged),
-                    topology_team_key.unwrap_or(&target_key),
-                    skip_capture_backfill_agent_ids,
-                    topology_agent_ids,
-                )
-            } else {
-                save_runtime_state_with_lifecycle_topology_authority(
-                    workspace,
-                    &Value::Object(merged),
-                    topology_team_key.unwrap_or(&target_key),
-                    topology_agent_ids,
-                )
-            }
-        } else if !skip_capture_backfill_agent_ids.is_empty() {
-            save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip(
-                workspace,
-                &Value::Object(merged),
-                &target_key,
-                skip_capture_backfill_agent_ids,
-                &[],
-            )
-        } else {
-            save_runtime_state_with_deleted_agents(
-                workspace,
-                &Value::Object(merged),
-                deleted_agent_ids,
-            )
-        }
-    } else {
-        if !topology_agent_ids.is_empty() {
-            return save_runtime_state_with_team_tombstone_lifecycle_topology_authority(
-                workspace,
-                &Value::Object(merged),
-                &target_key,
-                topology_agent_ids,
-            );
-        }
-        save_runtime_state_with_team_tombstoned_agents(
-            workspace,
-            &Value::Object(merged),
-            &target_key,
-            tombstoned_agent_ids,
-        )
-    }
+    let targets = topology_agent_ids.iter().map(|id| (team, *id)).collect::<Vec<_>>();
+    super::persist::update_runtime_state_with_authority(
+        workspace, &targets, (!no_backfill.is_empty()).then_some((team, no_backfill)), None,
+        Some((&key, deleted_agent_ids, policy)),
+        |latest| Ok(merge_committed_team(latest, team_state, &key)),
+    ).map(|_| ())
 }
 
 // ---- helpers ----

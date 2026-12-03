@@ -46,8 +46,6 @@ use super::persist::{
     load_runtime_state as helper_load_workspace,
     runtime_state_path as helper_workspace_path, save_runtime_state as helper_write_root,
     save_runtime_state_with_deleted_agents as helper_write_root_with_deleted_agents,
-    save_runtime_state_with_lifecycle_topology_authority as helper_write_root_with_lifecycle_topology_authority,
-    save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip as helper_write_root_with_lifecycle_topology_authority_and_capture_backfill_skip,
     save_runtime_state_with_receiver_authority as helper_write_root_with_receiver_authority,
     save_runtime_state_with_receiver_authority_and_expected
         as helper_write_root_with_receiver_authority_and_expected,
@@ -55,6 +53,12 @@ use super::persist::{
         as helper_write_root_with_exact_owner_receiver_cleanup,
     save_runtime_state_with_exact_owner_receiver_restore
         as helper_write_root_with_exact_owner_receiver_restore,
+};
+#[cfg(test)]
+#[allow(unused_imports)]
+use super::persist::{
+    save_runtime_state_with_lifecycle_topology_authority as helper_write_root_with_lifecycle_topology_authority,
+    save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip as helper_write_root_with_lifecycle_topology_authority_and_capture_backfill_skip,
     save_runtime_state_with_team_tombstone_lifecycle_topology_authority as helper_write_root_with_team_tombstone_lifecycle_topology_authority,
     save_runtime_state_with_team_tombstoned_agents as helper_write_root_with_team_tombstoned_agents,
 };
@@ -408,7 +412,13 @@ fn route_direct(
         // pre-S1a `shutdown_with_transport_and_state` branch at cli/mod.rs:886/895.
         StateWriteIntent::ShutdownTeam { team_key, clean } => {
             match team_key {
-                Some(_) => helper_write_team_scoped(workspace, state),
+                Some(key) => {
+                    // The explicit shutdown scope is canonical even if the legacy
+                    // projection identifies itself only by a session-name alias.
+                    let mut selected = state.clone();
+                    selected["team_key"] = Value::String(key.to_owned());
+                    helper_write_team_scoped(workspace, &selected)
+                }
                 None => helper_write_root(workspace, state),
             }?;
             if clean {

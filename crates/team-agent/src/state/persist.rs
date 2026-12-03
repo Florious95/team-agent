@@ -231,6 +231,13 @@ pub(crate) fn acquire_state_save_lock(
     RuntimeLock::acquire(workspace, "state-save", timeout)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SeatMerge {
+    Standard,
+    KeepForkTargets,
+    DiscardSession,
+}
+
 ///
 /// `save_runtime_state`(bug-084)。`state` 是 state.json 的内存 Value(插入序保留)。
 /// 注:Python 在此还调 `_migrate_state_identity`(identity slice 落地后接入;本 slice 不改 state 内容)。
@@ -245,7 +252,7 @@ pub fn save_runtime_state(workspace: &Path, state: &Value) -> Result<(), StateEr
         &[],
         None,
         None,
-        false,
+        SeatMerge::Standard,
     )
 }
 
@@ -265,11 +272,12 @@ pub(crate) fn save_runtime_state_with_receiver_authority(
         &[],
         Some(receiver_team_key),
         exact_owner_seed_to_clear,
-        false,
+        SeatMerge::Standard,
     )
 }
 
 
+#[cfg(test)]
 pub(crate) fn save_runtime_state_with_lifecycle_topology_authority(
     workspace: &Path,
     state: &Value,
@@ -286,10 +294,11 @@ pub(crate) fn save_runtime_state_with_lifecycle_topology_authority(
         agent_ids,
         None,
         None,
-        false,
+        SeatMerge::Standard,
     )
 }
 
+#[cfg(test)]
 pub(crate) fn save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip(
     workspace: &Path,
     state: &Value,
@@ -307,7 +316,7 @@ pub(crate) fn save_runtime_state_with_lifecycle_topology_authority_and_capture_b
         topology_agent_ids,
         None,
         None,
-        false,
+        SeatMerge::Standard,
     )
 }
 
@@ -326,10 +335,11 @@ pub(crate) fn save_runtime_state_with_deleted_agents(
         &[],
         None,
         None,
-        true,
+        SeatMerge::KeepForkTargets,
     )
 }
 
+#[cfg(test)]
 pub(crate) fn save_runtime_state_with_team_tombstoned_agents(
     workspace: &Path,
     state: &Value,
@@ -346,10 +356,11 @@ pub(crate) fn save_runtime_state_with_team_tombstoned_agents(
         &[],
         None,
         None,
-        false,
+        SeatMerge::DiscardSession,
     )
 }
 
+#[cfg(test)]
 pub(crate) fn save_runtime_state_with_team_tombstone_lifecycle_topology_authority(
     workspace: &Path,
     state: &Value,
@@ -366,7 +377,7 @@ pub(crate) fn save_runtime_state_with_team_tombstone_lifecycle_topology_authorit
         agent_ids,
         None,
         None,
-        false,
+        SeatMerge::DiscardSession,
     )
 }
 
@@ -380,7 +391,7 @@ fn save_runtime_state_with_merge_options(
     topology_update_agent_ids: &[&str],
     receiver_update_team_key: Option<&str>,
     exact_owner_seed_to_clear: Option<&Value>,
-    preserve_latest_fork_targets: bool,
+    seat_merge: SeatMerge,
 ) -> Result<(), StateError> {
     persist_runtime_state_with_merge_options_and_expected(
         workspace,
@@ -395,7 +406,7 @@ fn save_runtime_state_with_merge_options(
         None,
         None,
         None,
-        preserve_latest_fork_targets,
+        seat_merge,
     )
 }
 
@@ -419,7 +430,7 @@ pub(crate) fn save_runtime_state_with_receiver_authority_and_expected(
         Some((expected_owner, expected_receiver, false)),
         None,
         None,
-        false,
+        SeatMerge::Standard,
     )
 }
 
@@ -443,7 +454,7 @@ pub(crate) fn save_runtime_state_with_exact_owner_receiver_cleanup(
         None,
         Some((team_key, expected_owner, expected_receiver)),
         None,
-        false,
+        SeatMerge::Standard,
     )
 }
 
@@ -475,7 +486,7 @@ pub(crate) fn save_runtime_state_with_exact_owner_receiver_restore(
             previous_owner,
             previous_receiver,
         )),
-        false,
+        SeatMerge::Standard,
     )
 }
 
@@ -492,7 +503,7 @@ fn persist_runtime_state_with_merge_options_and_expected(
     expected_owner_receiver: Option<(&Value, &Value, bool)>,
     exact_owner_receiver_to_clear: Option<(&str, &Value, &Value)>,
     exact_owner_receiver_to_restore: Option<(&str, &Value, &Value, &Value, &Value)>,
-    preserve_latest_fork_targets: bool,
+    seat_merge: SeatMerge,
 ) -> Result<(), StateError> {
     let path = runtime_state_path(workspace);
     // Python `state.py:497`:先对入参 state 跑 `_migrate_state_identity`(就地填缺失 leader uuid)。
@@ -671,7 +682,7 @@ fn persist_runtime_state_with_merge_options_and_expected(
             receiver_update_team_key.zip(exact_owner_seed_to_clear),
             exact_owner_receiver_to_clear,
             exact_owner_receiver_to_restore,
-            preserve_latest_fork_targets,
+            seat_merge,
         )?;
     }
     super::abnormal_watch::compact_after_merge(&mut migrated, latest.as_ref(), deleted_agent_ids);
@@ -697,7 +708,7 @@ pub(super) fn commit_scoped_claim(
 ) -> Result<(), StateError> {
     persist_runtime_state_with_merge_options_and_expected(
         workspace, state, &[], None, &[], None, &[], Some(team), None,
-        Some((expected_owner, expected_receiver, true)), None, None, false,
+        Some((expected_owner, expected_receiver, true)), None, None, SeatMerge::Standard,
     )
 }
 
@@ -717,7 +728,7 @@ pub(super) fn update_runtime_state_with_lifecycle_target(
     skip_capture_backfill: Option<(&str, &[&str])>,
     update: impl FnOnce(&Value) -> Result<Value, StateError>,
 ) -> Result<Value, StateError> {
-    update_runtime_state_with_authority(workspace, targets, skip_capture_backfill, None, update)
+    update_runtime_state_with_authority(workspace, targets, skip_capture_backfill, None, None, update)
 }
 
 pub(super) fn update_runtime_state_with_receiver(
@@ -725,14 +736,15 @@ pub(super) fn update_runtime_state_with_receiver(
     team: &str,
     update: impl FnOnce(&Value) -> Result<Value, StateError>,
 ) -> Result<Value, StateError> {
-    update_runtime_state_with_authority(workspace, &[], None, Some(team), update)
+    update_runtime_state_with_authority(workspace, &[], None, Some(team), Some((team, &[], SeatMerge::Standard)), update)
 }
 
-fn update_runtime_state_with_authority(
+pub(super) fn update_runtime_state_with_authority(
     workspace: &Path,
     targets: &[(&str, &str)],
     skip_capture_backfill: Option<(&str, &[&str])>,
     receiver_team: Option<&str>,
+    scoped: Option<(&str, &[&str], SeatMerge)>,
     update: impl FnOnce(&Value) -> Result<Value, StateError>,
 ) -> Result<Value, StateError> {
     let path = runtime_state_path(workspace);
@@ -743,21 +755,40 @@ fn update_runtime_state_with_authority(
         Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
         Err(error) => return Err(error.into()),
     };
+    // A scoped writer owns one entry. Keep the untouched rows from the
+    // lock-held file, including fields that identity migrations normalize.
+    let siblings = scoped.and_then(|_| latest["teams"].as_object().cloned());
     normalize_agent_session_state(&mut latest);
     migrate_state_identity(&mut latest, &SystemEnv, workspace)?;
     let _ = migrate_active_team_key(&mut latest);
+    if scoped.is_some() && latest["station_projection"] != true {
+        migrate_team_key_to_match_active_team(&mut latest);
+    }
     let mut committed = update(&latest)?;
     let topology_updates = targets.iter()
         .map(|(team, agent)| ((*team).to_owned(), (*agent).to_owned())).collect();
     let skip_agents: BTreeSet<String> = skip_capture_backfill
         .map(|(_, agents)| agents.iter().map(|agent| (*agent).to_owned()).collect())
         .unwrap_or_default();
-    apply_persist_merge_contract(
-        &mut committed, &latest, &BTreeSet::new(), skip_capture_backfill.map(|(team, _)| team),
+    let deleted = scoped.map_or(&[][..], |(_, deleted, _)| deleted);
+    apply_persist_merge_contract_with_fork_target_preservation(
+        &mut committed, &latest, &deleted.iter().map(|id| (*id).to_owned()).collect(),
+        skip_capture_backfill.map(|(team, _)| team),
         &skip_agents, &topology_updates,
         &receiver_team.into_iter().map(str::to_owned).collect(), None, None, None,
+        scoped.map_or(SeatMerge::Standard, |(_, _, policy)| policy),
     )?;
     migrate_state_identity(&mut committed, &SystemEnv, workspace)?;
+    if let Some((team, _, _)) = scoped {
+        super::abnormal_watch::compact_after_merge(&mut committed, Some(&latest), deleted);
+        if let (Some(rows), Some(targets)) = (siblings, committed.get_mut("teams").and_then(Value::as_object_mut)) {
+            for (key, row) in rows {
+                if key != team && row["team_key"].as_str() == Some(&key) {
+                    targets.insert(key, row);
+                }
+            }
+        }
+    }
     crate::state::ownership::strip_top_level_ownership_if_canonical_present(&mut committed);
     if committed == latest {
         cache_set(&path, &committed);
@@ -823,6 +854,7 @@ fn read_latest_state_under_lock(workspace: &Path, path: &Path) -> Option<Value> 
     Some(latest)
 }
 
+#[cfg(test)]
 fn apply_persist_merge_contract(
     incoming: &mut Value,
     latest: &Value,
@@ -846,7 +878,7 @@ fn apply_persist_merge_contract(
         exact_owner_seed_to_clear,
         exact_owner_receiver_to_clear,
         exact_owner_receiver_to_restore,
-        false,
+        SeatMerge::Standard,
     )
 }
 
@@ -861,7 +893,7 @@ fn apply_persist_merge_contract_with_fork_target_preservation(
     exact_owner_seed_to_clear: Option<(&str, &Value)>,
     exact_owner_receiver_to_clear: Option<(&str, &Value, &Value)>,
     exact_owner_receiver_to_restore: Option<(&str, &Value, &Value, &Value, &Value)>,
-    preserve_latest_fork_targets: bool,
+    seat_merge: SeatMerge,
 ) -> Result<(), StateError> {
     // A0/R1: the projection gate only guards the TOP-LEVEL passes (top-level agents and
     // the top-level<->active-team cross projections depend on which team is active); the
@@ -925,7 +957,7 @@ fn apply_persist_merge_contract_with_fork_target_preservation(
             skip_capture_backfill_agent_ids,
             &topology_update_agent_ids,
             None,
-            preserve_latest_fork_targets,
+            seat_merge,
         )?;
         // Stage 3c (identity-boundary unified plan, architect direction
         // 2026-06-23): top-level owner copy-back removed. Pre-3c this
@@ -1005,11 +1037,11 @@ fn apply_persist_merge_contract_with_fork_target_preservation(
                 incoming_entry.get_mut("agents"),
                 latest_entry.get("agents"),
                 deleted_agent_ids,
-                should_skip_capture_backfill(Some(team), skip_capture_backfill_team_key),
+                should_skip_capture_backfill(authority_team, skip_capture_backfill_team_key),
                 skip_capture_backfill_agent_ids,
                 &topology_update_agent_ids,
                 team_alive,
-                preserve_latest_fork_targets,
+                seat_merge,
             )?;
             preserve_latest_ownership_fields(
                 incoming_entry,
@@ -1422,7 +1454,7 @@ fn merge_agent_projection(
     //   the merge must NOT protect stale topology so a live sibling's write
     //   can go through.
     team_alive: Option<bool>,
-    preserve_latest_fork_targets: bool,
+    seat_merge: SeatMerge,
 ) -> Result<(), StateError> {
     let Some(incoming_agents) = incoming_agents else {
         return Ok(());
@@ -1445,8 +1477,8 @@ fn merge_agent_projection(
             continue;
         }
         let tombstoned_for_projection =
-            skip_capture_backfill && skip_capture_backfill_agent_ids.contains(agent_id);
-        let fork_target = preserve_latest_fork_targets
+            seat_merge == SeatMerge::DiscardSession && skip_capture_backfill && skip_capture_backfill_agent_ids.contains(agent_id);
+        let fork_target = seat_merge == SeatMerge::KeepForkTargets
             && latest_agent
                 .get("forked_from")
                 .and_then(Value::as_str)
