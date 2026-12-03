@@ -11,11 +11,10 @@ pub struct AllowedStateSaveCall {
     pub evidence_line: usize,
 }
 
-// Was 29 at G0. Bumped to 30 for the leader-inbound `save_runtime_state_with_
-// receiver_authority` repository-internal authority helper (see its ALLOWED row).
-// This count tracks ALLOWED rows; the external-writer subset is ratcheted DOWN
-// separately (never up) — see the FROZEN_G0_ROW_KEYS extension predicate.
-// Stage 3 retired four reapply callsites; the current allowlist has 26 rows.
+// Tracks the ALLOWED rows below (26 since Stage 3 retired the four reapply
+// callsites). HARD1 fails if this count rises above the frozen 26-row snapshot;
+// the external-writer subset is ratcheted DOWN separately (never up) — see the
+// FROZEN_G0_ROW_KEYS extension predicate.
 pub const BASELINE_DIRECT_SAVE_COUNT: usize = 26;
 
 macro_rules! allow {

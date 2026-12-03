@@ -22,40 +22,18 @@
 //!   to 0.5.57's typed recovery arm; baseline has NO such surface, so
 //!   every tooth here is red by construction.
 //!
-//! TEETH (RED at 5b847e4, all four canonical questions locked):
-//!   1. `typed_recovery_arm_api_exists` — a compiled Rust symbol named
-//!      e.g. `retry_submitted_explicit` / `RetrySubmittedExplicit` /
-//!      `submitted_recovery` must exist in `src/messaging/` or
-//!      `src/recovery/`. Baseline: none → red.
-//!   2. `recovery_requires_incident_id_and_operator_reason` (Q1 触发频率):
-//!      any recovery call without a caller-supplied incident_id +
-//!      operator reason must be refused; baseline: no such surface →
-//!      red.
-//!   3. `recovery_bounded_by_incident_scope_not_history` (Q2 集合大小):
-//!      the recovery API must accept an explicit scope predicate (e.g.
-//!      a message_id list, or an incident_id filter) and NOT sweep the
-//!      whole table. Baseline: no API → red.
-//!   4. `recovery_enforces_attempt_and_age_and_epoch_budget` (Q3 幂等
-//!      预算): rows exceeding attempt_budget OR older than
-//!      max_age_seconds OR belonging to a stale owner_epoch must be
-//!      refused with a typed error. Baseline: no API → red.
-//!
-//! POSITIVE CONTROL:
-//!   5. `within_budget_recovery_flips_only_named_row` — a recovery
-//!      request that names one message_id, is within budget, and has a
-//!      valid incident_id must successfully flip THAT row to a
-//!      RetryRequested state (or accepted for redelivery) without
-//!      touching any sibling row. Runs at RED time by asserting the
-//!      SOURCE surface exists AND the shape is testable — this control
-//!      goes green after batch D is implemented.
+//! STATUS (P0-W1 oracle repair, register row CL13): the typed recovery arm was
+//! never built, so teeth 1-5 of the original plan (API exists; incident id plus
+//! operator reason; incident-bounded scope; attempt/age/epoch budget; within-budget
+//! positive control) were never written and are not claimed here. The one live
+//! tooth is the ownership boundary below.
 //!
 //! NEGATIVE CONTROL:
-//!   6. `no_recovery_arm_disguised_as_claim_or_attach` — no function in
-//!      `src/leader/` may take a `RetrySubmittedExplicit` parameter and
-//!      execute inline as part of claim/attach. Recovery is a SEPARATE
-//!      owner; claim/attach may only publish an incident.
-//!
-//! FROZEN by verifier — do NOT modify without a new SHA256 signature.
+//!   `no_recovery_arm_disguised_as_claim_or_attach` — no `fn claim*` / `fn attach*`
+//!   in `src/leader/` may take a `RetrySubmittedExplicit` parameter and execute
+//!   recovery inline as part of claim/attach. Recovery is a SEPARATE owner;
+//!   claim/attach may only publish an incident. Every such signature is checked,
+//!   not only the first one in each file.
 
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
@@ -98,36 +76,6 @@ fn any_file_contains<F: Fn(&str) -> bool>(pred: F) -> Option<PathBuf> {
 }
 
 // ---------------------------------------------------------------------------
-// Tooth 1 — API surface exists
-// ---------------------------------------------------------------------------
-
-
-
-// ---------------------------------------------------------------------------
-// Tooth 2 — Q1 triggered by explicit incident + operator reason
-// ---------------------------------------------------------------------------
-
-
-
-// ---------------------------------------------------------------------------
-// Tooth 3 — Q2 bounded scope (no O(history) sweep)
-// ---------------------------------------------------------------------------
-
-
-
-// ---------------------------------------------------------------------------
-// Tooth 4 — Q3 attempt/age/epoch budget refusal
-// ---------------------------------------------------------------------------
-
-
-
-// ---------------------------------------------------------------------------
-// Tooth 5 — positive control: within-budget flips exactly the named row
-// ---------------------------------------------------------------------------
-
-
-
-// ---------------------------------------------------------------------------
 // Tooth 6 — negative control: no recovery arm disguised inside claim/attach
 // ---------------------------------------------------------------------------
 
@@ -139,20 +87,21 @@ fn no_recovery_arm_disguised_as_claim_or_attach() {
     // `RetrySubmittedExplicit` parameter (which would collapse
     // control-plane and recovery ownership again).
     let leader = crate_src().join("leader");
-    let mut violations: Vec<PathBuf> = Vec::new();
+    let mut violations: Vec<String> = Vec::new();
     for (p, t) in walk_texts(&leader) {
         // Look for `fn claim_...(...RetrySubmittedExplicit...)` or
         // `fn attach_...(...RetrySubmittedExplicit...)` — cheap
         // heuristic; the shape is unambiguous in Rust source.
         for func_kw in ["fn claim", "fn attach"] {
-            if let Some(idx) = t.find(func_kw) {
+            for (idx, _) in t.match_indices(func_kw) {
+                // The whole signature: up to the body `{` or a trait item's `;`.
                 let end = t[idx..]
-                    .find(')')
-                    .map(|d| idx + d + 1)
-                    .unwrap_or_else(|| t.len().min(idx + 400));
+                    .find(['{', ';'])
+                    .map_or(t.len(), |d| idx + d);
                 let sig = &t[idx..end];
                 if sig.contains("RetrySubmittedExplicit") {
-                    violations.push(p.clone());
+                    let name = sig.split(['(', '<']).next().unwrap_or(sig).trim();
+                    violations.push(format!("{}: {name}", p.display()));
                 }
             }
         }

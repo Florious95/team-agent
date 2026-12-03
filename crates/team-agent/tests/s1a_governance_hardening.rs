@@ -1,7 +1,7 @@
 //! S1a governance-gate hardening (frozen by verifier).
 //!
 //! Successor teeth for the three escape probes from arch delta-car-a:
-//! 1. ratchet: the allowlist is pinned to the CURRENT 29-row snapshot -
+//! 1. ratchet: the allowlist is pinned to the CURRENT 26-row snapshot -
 //!    resurrecting any deleted row or raising the baseline goes red;
 //! 2. scanner anti-alias: renaming or importing the direct-save family
 //!    outside the state authority goes red;
@@ -13,15 +13,20 @@
 #[path = "support/state_save_allowlist.rs"]
 mod state_save_allowlist;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
 use state_save_allowlist::{ALLOWED_STATE_SAVE_CALLS, BASELINE_DIRECT_SAVE_COUNT};
 
-/// Post-car-A snapshot (external = 0, 30 authority-internal rows). The live
-/// allowlist may only DELETE relative to this set; the historical G0 67-row
-/// set is deliberately NOT used here - it would allow deleted debt back in.
+/// Current snapshot (external = 0, 26 authority-internal rows, one entry per
+/// allowlist row, so a key that appears twice in the allowlist appears twice
+/// here). The live allowlist may only DELETE relative to this multiset; the
+/// historical G0 67-row set is deliberately NOT used here - it would allow
+/// deleted debt back in. Stage 3 retired the four reapply-after-conflict rows
+/// (`save_runtime_state_reapplying_after_conflict`,
+/// `save_team_scoped_state_reapplying_after_conflict`, two each); they are no
+/// longer in this snapshot, so restoring any of them fails HARD1.
 ///
 /// Snapshot extension (verifier single-point sign-off, leader msg_f9bf8320c5d0):
 /// this snapshot was 29 rows; the leader-inbound
@@ -36,8 +41,6 @@ use state_save_allowlist::{ALLOWED_STATE_SAVE_CALLS, BASELINE_DIRECT_SAVE_COUNT}
 const FROZEN_CURRENT_ROW_KEYS: &[&str] = &[
     "state/persist.rs::load_runtime_state::save_runtime_state",
     "state/persist.rs::save_runtime_state::save_runtime_state_with_merge_options",
-    "state/persist.rs::save_runtime_state_reapplying_after_conflict::save_runtime_state",
-    "state/persist.rs::save_runtime_state_reapplying_after_conflict::save_runtime_state",
     "state/persist.rs::save_runtime_state_with_deleted_agents::save_runtime_state_with_merge_options",
     "state/persist.rs::save_runtime_state_with_receiver_authority::save_runtime_state_with_merge_options",
     "state/persist.rs::save_runtime_state_with_lifecycle_topology_authority::save_runtime_state_with_merge_options",
@@ -45,8 +48,6 @@ const FROZEN_CURRENT_ROW_KEYS: &[&str] = &[
     "state/persist.rs::save_runtime_state_with_team_tombstone_lifecycle_topology_authority::save_runtime_state_with_merge_options",
     "state/persist.rs::save_runtime_state_with_team_tombstoned_agents::save_runtime_state_with_merge_options",
     "state/projection.rs::save_team_scoped_state::save_team_scoped_state_with_deleted_agents",
-    "state/projection.rs::save_team_scoped_state_reapplying_after_conflict::save_team_scoped_state",
-    "state/projection.rs::save_team_scoped_state_reapplying_after_conflict::save_team_scoped_state",
     "state/projection.rs::save_team_scoped_state_with_deleted_agents::save_team_scoped_state_with_merge_exceptions",
     "state/projection.rs::save_team_scoped_state_with_lifecycle_topology_authority::save_team_scoped_state_with_merge_options",
     "state/projection.rs::save_team_scoped_state_with_lifecycle_topology_authority_and_capture_backfill_skip::save_team_scoped_state_with_merge_options",
@@ -133,11 +134,22 @@ fn walk_src(files: &mut Vec<(String, String)>, dir: &PathBuf) {
 
 #[test]
 fn hard1_ratchet_pins_current_snapshot_and_monotone_baseline() {
-    let frozen: BTreeSet<&str> = FROZEN_CURRENT_ROW_KEYS.iter().copied().collect();
+    // Compare multisets: every allowlist row key may occur at most as often as in the
+    // frozen snapshot, so a duplicated row or a retired row coming back is a rise.
+    let mut frozen: BTreeMap<&str, usize> = BTreeMap::new();
+    for key in FROZEN_CURRENT_ROW_KEYS {
+        *frozen.entry(key).or_default() += 1;
+    }
+    let mut live: BTreeMap<String, usize> = BTreeMap::new();
+    for row in ALLOWED_STATE_SAVE_CALLS {
+        *live
+            .entry(format!("{}::{}::{}", row.path, row.containing_fn, row.callee_family))
+            .or_default() += 1;
+    }
     let mut failures = Vec::new();
     if ALLOWED_STATE_SAVE_CALLS.len() > FROZEN_CURRENT_ROW_KEYS.len() {
         failures.push(format!(
-            "allowlist grew beyond the current snapshot: {} > {}",
+            "allowlist grew beyond the frozen snapshot: {} > {}",
             ALLOWED_STATE_SAVE_CALLS.len(),
             FROZEN_CURRENT_ROW_KEYS.len()
         ));
@@ -148,22 +160,26 @@ fn hard1_ratchet_pins_current_snapshot_and_monotone_baseline() {
             FROZEN_CURRENT_ROW_KEYS.len()
         ));
     }
-    for row in ALLOWED_STATE_SAVE_CALLS {
-        let key = format!("{}::{}::{}", row.path, row.containing_fn, row.callee_family);
-        if !frozen.contains(key.as_str()) {
+    for (key, count) in &live {
+        let allowed = frozen.get(key.as_str()).copied().unwrap_or(0);
+        if *count > allowed {
             failures.push(format!(
-                "row resurrected or renamed outside the snapshot: {key}"
+                "row resurrected, duplicated or renamed outside the snapshot: {key} ({count} > {allowed})"
             ));
         }
+    }
+    for row in ALLOWED_STATE_SAVE_CALLS {
         if !AUTHORITY_PATHS.contains(&row.path) {
             failures.push(format!(
-                "non-authority row present after external reached zero: {key}"
+                "non-authority row present after external reached zero: {}::{}::{}",
+                row.path, row.containing_fn, row.callee_family
             ));
         }
     }
     assert!(
         failures.is_empty(),
-        "HARD1: allowlist must only shrink from the frozen 29-row authority snapshot.\n{}",
+        "HARD1: the allowlist and its baseline must only shrink from the frozen {}-row authority snapshot.\n{}",
+        FROZEN_CURRENT_ROW_KEYS.len(),
         failures.join("\n")
     );
 }
