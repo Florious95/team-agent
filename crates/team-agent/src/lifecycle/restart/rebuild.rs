@@ -207,7 +207,7 @@ fn resolve_restart_context(
             crate::model::paths::runtime_dir(&resolved_ws).display()
         )));
     }
-    let selected = crate::state::selector::resolve_active_team(
+    let selected = crate::state::selector::resolve_active_team_readonly(
         workspace,
         team,
         crate::state::selector::SelectorMode::RuntimeOnly,
@@ -325,20 +325,9 @@ fn restart_with_selected_team_and_transport(
     readiness_deadline_ms: Option<u64>,
     tmux_endpoint_source: Option<&str>,
 ) -> Result<RestartReport, LifecycleError> {
-    // 0.5.38 Step 1 (`.team/artifacts/startup-latency-locate.md` §5): phase
-    // instrumentation. Timer boots when the caller's team selection has
-    // resolved a context; downstream phases are emitted with monotonic
-    // `elapsed_ms` for at-a-glance latency triage.
     let phase_timer = RestartPhaseTimer::start();
     phase_timer.emit(&selected.run_workspace, "restart.phase", LifecyclePhase::ResolveContext);
-    let lifecycle_lock = acquire_seat_lifecycle_lock(LifecycleLockRequest {
-        workspace: &selected.run_workspace,
-        operation: "restart",
-        team: Some(selected.team_key.as_str()),
-        agent_id: None,
-    })?;
-    // Selection happened before the lifecycle lock. A stop-agent that won the
-    // lock must not be undone by the old running snapshot used by restart.
+    // Resolve again for planning; the physical phase fences its targets below.
     let mut state = crate::state::selector::resolve_active_team_readonly(
         &selected.run_workspace,
         Some(selected.team_key.as_str()),
@@ -378,6 +367,9 @@ fn restart_with_selected_team_and_transport(
             issue_ids: topology_issue_ids,
         });
     }
+    if let Some(stopped_agents) = inactive_roster(&state, &declared_paused) {
+        return Ok(RestartReport::RefusedNoRestartableSeat { stopped_agents });
+    }
     // E5 task#3 / RC-A6a + E4(leader 裁定:每次 restart 都从角色定义重建 runtime spec,覆盖):
     // 角色定义=第一真相源。角色齐 → compile_team 重建 + 保留运行期 override(session_name)+
     // 写 runtime spec。角色缺(TEAM.md/agents 不在)→ 显式拒(列缺哪些),旧 spec 原地保留不删不用。
@@ -398,13 +390,8 @@ fn restart_with_selected_team_and_transport(
     let spec_workspace = runtime_spec.parent().ok_or_else(|| {
         LifecycleError::TeamSelect("active team spec workspace not found".to_string())
     })?;
-    // Bug 1 (0.4.2 P0): the rebuilt spec is the single source of truth for the
-    // active roster. Any agent in state.agents that is NOT in the rebuilt
-    // spec is a stale leftover (role doc was deleted between sessions) and
-    // must NOT be restarted — otherwise a `team-agent restart` would re-spawn
-    // a removed worker from stale state. Prune state.agents in-place before
-    // convergence/plan/spawn so every downstream step (resume validation,
-    // event log, spawn loop) sees the bounded roster.
+    // A deleted role must never be respawned from a stale state row.
+    let mut preparation_saved = false;
     let spec_agent_ids = crate::lifecycle::launch::spec_agent_id_set(&spec);
     if let Some(agents_obj) = state.get_mut("agents").and_then(|v| v.as_object_mut()) {
         let stale_ids: Vec<String> = agents_obj
@@ -429,6 +416,7 @@ fn restart_with_selected_team_and_transport(
         }
         if !stale_ids.is_empty() {
             save_restart_state(&selected.run_workspace, &mut state, &selected.team_key)?;
+            preparation_saved = true;
         }
     }
     declared_paused.retain(|id| state.get("agents").and_then(|agents| agents.get(id)).is_some());
@@ -440,6 +428,7 @@ fn restart_with_selected_team_and_transport(
     })?;
     if convergence.converged && convergence.changed {
         save_restart_state(&selected.run_workspace, &mut state, &selected.team_key)?;
+        preparation_saved = true;
     }
     let repaired_agent_ids = with_declared_pauses(&mut state, &declared_paused, |state| {
         repair_resume_sessions_from_event_log(&selected.run_workspace, state)
@@ -451,6 +440,7 @@ fn restart_with_selected_team_and_transport(
             &selected.team_key,
             &repaired_agent_ids,
         )?;
+        preparation_saved = true;
         let missing_after_repair = with_declared_pauses(&mut state, &declared_paused, |state| {
             restart_required_missing_session_agent_ids(state)
         });
@@ -473,6 +463,7 @@ fn restart_with_selected_team_and_transport(
     }
     if !convergence.converged && convergence.changed {
         save_restart_state(&selected.run_workspace, &mut state, &selected.team_key)?;
+        preparation_saved = true;
     }
     let forced_fresh_missing = if convergence.converged {
         std::collections::BTreeSet::new()
@@ -533,6 +524,38 @@ fn restart_with_selected_team_and_transport(
                 ),
                 issue_ids: vec![reason.clone()],
             });
+        }
+    }
+    // Spawn, verification, retirement and publication form one physical batch.
+    // Fence only its legacy targets, in stable order; native seats are locked
+    // by restart_prepared. Metadata-only restore never enters this phase.
+    let mut ids: Vec<_> = plan.decisions.iter().map(|d| &d.agent_id).collect();
+    ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    let mut seat_locks = Vec::with_capacity(ids.len());
+    for id in &ids {
+        seat_locks.push(acquire_seat_lifecycle_lock(LifecycleLockRequest {
+            workspace: &selected.run_workspace,
+            operation: "restart",
+            team: Some(selected.team_key.as_str()),
+            agent_id: Some(id),
+        })?);
+    }
+    if !ids.is_empty() {
+        let current = crate::state::selector::resolve_active_team_readonly(
+            &selected.run_workspace, Some(selected.team_key.as_str()),
+            crate::state::selector::SelectorMode::RuntimeOnly,
+        ).map_err(|e| LifecycleError::TeamSelect(e.to_string()))?;
+        // In-memory legacy recovery reaches disk only if preparation saved it.
+        let persisted = if preparation_saved { &state } else { &carrier_state };
+        for id in ids {
+            let original = &persisted["agents"][id.as_str()];
+            let now = &current.state["agents"][id.as_str()];
+            if ["pane_id", "spawn_epoch", "status", "explicit_stop", "paused"].iter()
+                .any(|&key| original.get(key) != now.get(key)) {
+                return Err(LifecycleError::RequirementUnmet(format!(
+                    "seat {id} changed during restart preparation; retry team restart"
+                )));
+            }
         }
     }
     if super::super::role_config::paused_agents(
@@ -1112,7 +1135,7 @@ fn restart_with_selected_team_and_transport(
             attach_commands,
         });
     }
-    drop(lifecycle_lock);
+    drop(seat_locks);
     let coordinator = crate::lifecycle::CoordinatorStartSummary::not_required();
     let coordinator_started = false;
     phase_timer.emit(&selected.run_workspace, "restart.phase", LifecyclePhase::ReadinessWait);
@@ -3361,6 +3384,18 @@ fn write_restart_resume_decision_event(
         )
         .map(|_| ())
         .map_err(|e| LifecycleError::StatePersist(e.to_string()))
+}
+
+fn inactive_roster(
+    state: &serde_json::Value,
+    declared_paused: &std::collections::BTreeSet<String>,
+) -> Option<Vec<String>> {
+    let retired = retired_agent_ids(state);
+    let rows = state["agents"].as_object();
+    rows.into_iter().flatten().all(|(id, row)| {
+        retired.contains(id) || declared_paused.contains(id)
+            || crate::state::projection::agent_stopped_for_restart(row)
+    }).then(|| rows.into_iter().flat_map(|rows| rows.keys().cloned()).collect())
 }
 
 fn retired_agent_ids(state: &serde_json::Value) -> std::collections::BTreeSet<String> {

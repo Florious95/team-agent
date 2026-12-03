@@ -550,6 +550,9 @@ pub enum RestartReport {
         next_actions: Vec<String>,
         attach_commands: Vec<String>,
     },
+    RefusedNoRestartableSeat {
+        stopped_agents: Vec<String>,
+    },
     /// atomic refusal(`reason=resume_atomicity`):某 interacted worker 不可 resume
     /// 且非 allow_fresh。**nothing created yet**,无需回滚。
     RefusedResumeAtomicity {

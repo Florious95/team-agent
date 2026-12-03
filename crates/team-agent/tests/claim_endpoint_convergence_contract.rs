@@ -82,7 +82,7 @@ fn red1_claim_converges_dead_old_endpoint_then_restart_succeeds() {
         "claim-leader",
         "RED1: claim-leader must emit or return explicit topology convergence metadata",
     );
-    assert_restart_succeeds(
+    assert_restart_leaves_dirty_topology_loop(
         &case,
         "RED1: after claim-leader converges endpoint state, restart must exit the same refused_dirty_topology loop",
     );
@@ -119,7 +119,7 @@ fn red2_takeover_inherits_dead_old_endpoint_convergence() {
         "claim-leader",
         "RED2: takeover must emit or return explicit topology convergence metadata",
     );
-    assert_restart_succeeds(
+    assert_restart_leaves_dirty_topology_loop(
         &case,
         "RED2: after takeover converges endpoint state, restart must exit the same refused_dirty_topology loop",
     );
@@ -155,7 +155,7 @@ fn red3_already_bound_branch_still_converges_dead_old_endpoint() {
         &case.read_state(),
         "RED3: already-bound must not be a no-op when endpoint fields are still split; it must converge the dead old endpoint",
     );
-    assert_restart_succeeds(
+    assert_restart_leaves_dirty_topology_loop(
         &case,
         "RED3: after already-bound convergence, restart must exit the same refused_dirty_topology loop",
     );
@@ -433,13 +433,21 @@ fn assert_state_still_split(state: &Value, message: &str) {
     );
 }
 
-fn assert_restart_succeeds(case: &EndpointCase, message: &str) {
+/// After convergence the dirty-topology refusal is gone. The fixture's only seat
+/// (`fetcher`) is still `stopped`, so the roster L2 (H4-1 / R5) refuses the restart
+/// as `no_restartable_seat` instead of answering `restarted` with an empty roster.
+fn assert_restart_leaves_dirty_topology_loop(case: &EndpointCase, message: &str) {
     let restart = case.run_ta(&["restart", case.workspace_str(), "--team", TEAM, "--json"]);
     let restart_json = json_output(&restart, message);
     assert_eq!(
-        restart_json.get("status").and_then(Value::as_str),
-        Some("restarted"),
-        "{message}; expected status=restarted, got json={restart_json} stdout={} stderr={}",
+        (
+            restart_json.get("ok").and_then(Value::as_bool),
+            restart_json.get("status").and_then(Value::as_str),
+            restart_json.get("reason").and_then(Value::as_str),
+            restart_json.get("stopped_agents"),
+        ),
+        (Some(false), Some("refused"), Some("no_restartable_seat"), Some(&json!([WORKER]))),
+        "{message}; expected status=refused reason=no_restartable_seat for the stopped-only roster, got json={restart_json} stdout={} stderr={}",
         String::from_utf8_lossy(&restart.stdout),
         String::from_utf8_lossy(&restart.stderr)
     );

@@ -460,6 +460,13 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
             "invalid": invalid.iter().map(|w| w.worker_id.as_str()).collect::<Vec<_>>(),
             "reminder": crate::cli::QUICK_START_REMINDER,
         }),
+        crate::lifecycle::RestartReport::RefusedNoRestartableSeat { stopped_agents } => json!({
+            "ok": false,
+            "status": "refused",
+            "reason": "no_restartable_seat",
+            "stopped_agents": stopped_agents,
+            "next_action": "run `team-agent start` to reopen the team, or `team-agent start <id>` to reopen one stopped seat",
+        }),
         crate::lifecycle::RestartReport::RefusedDirtyTopology {
             session_name,
             reason,

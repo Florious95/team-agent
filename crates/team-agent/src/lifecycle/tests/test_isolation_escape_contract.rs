@@ -522,8 +522,11 @@ impl RestartAutoAttachCase {
     }
 
     fn seed_restartable_workspace(&self) {
+        // A crashed seat is restartable; an all-stopped roster is refused by the
+        // roster L2 (no restartable seat) before any auto-attach could happen.
         let worker = json!({
-            "status": "stopped",
+            "status": "dead",
+            "explicit_stop": false,
             "provider": "fake",
             "role": format!("Worker {WORKER}"),
             "tools": ["mcp_team"],
