@@ -2018,3 +2018,83 @@ fn issue269_already_gone_root_returns_without_fixed_grace_sleep() {
     assert!(!out.to_string().contains("unverified carrier identity"), "{out}");
     carrier.assert_no_signals(&workspace);
 }
+
+// D6-R8(3) (maintainer decision, 2026-12-03): an escaped provider/MCP process of
+// the selected team that lives outside every pane tree is signalled only with a
+// recorded Team Agent identity; every unprotected survivor whose argv names this
+// workspace and the selected team is listed in residuals.processes, so the stop
+// answers ok=false. Contract: L2
+// backend:continuity/a-team-shutdown-signals-only-processes-whose-identity-it-can-prove.
+const D6R8_ESCAPED_PID: u32 = 99_917;
+static D6R8_ESCAPED_TABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn d6r8_escaped_process_table() -> Result<Vec<String>, String> {
+    Ok(D6R8_ESCAPED_TABLE.lock().unwrap().clone())
+}
+
+fn d6r8_escaped_pid_alive(pid: u32) -> bool {
+    pid == D6R8_ESCAPED_PID
+}
+
+#[test]
+fn d6r8_escaped_team_process_outside_every_pane_tree_is_a_residual_and_never_signalled() {
+    let ws = tmp_shutdown_workspace("d6r8-escaped-team-process");
+    let _cleanup = ShutdownWorkspaceCleanup(ws.clone());
+    let canonical = ws.canonicalize().unwrap_or_else(|_| ws.clone());
+    let team_row = json!({
+        "team_key": "current",
+        "generation": "current",
+        "session_name": "team-current",
+        "team_dir": ws.display().to_string(),
+        "workspace": ws.display().to_string(),
+        "agents": {
+            "alpha": {"agent_id": "alpha", "status": "running", "provider": "claude", "window": "alpha"}
+        }
+    });
+    let mut root = team_row.clone();
+    root["schema_version"] = json!(1);
+    root["active_team_key"] = json!("current");
+    root["teams"] = json!({"current": team_row});
+    crate::state::persist::save_runtime_state(&ws, &root).unwrap();
+    // A provider-like process re-parented to init (ppid 1), outside every pane
+    // tree, whose argv names this workspace and team `current` (the shape of a
+    // Claude worker's --mcp-config). It has no recorded spawn identity.
+    let argv = format!(
+        "claude --mcp-config {{\"mcpServers\":{{\"team_orchestrator\":{{\"command\":\"team-agent\",\"args\":[\"mcp-server\",\"--workspace\",\"{ws}\"],\"env\":{{\"TEAM_AGENT_WORKSPACE\":\"{ws}\",\"TEAM_AGENT_TEAM_ID\":\"current\"}}}}}}}} --model claude-haiku-5-5",
+        ws = canonical.display()
+    );
+    *D6R8_ESCAPED_TABLE.lock().unwrap() =
+        vec![format!("{p} 1 {p} {p} {argv}", p = D6R8_ESCAPED_PID)];
+    let transport =
+        CleanShutdownTransport::new().with_owned_session(&ws, "team-current", "current", "current");
+
+    let out = crate::cli::lifecycle_port::with_process_table_test_probe(d6r8_escaped_process_table, || {
+        crate::cli::lifecycle_port::with_pid_liveness_test_probe(d6r8_escaped_pid_alive, || {
+            crate::cli::lifecycle_port::shutdown_with_transport(&ws, true, Some("current"), &transport)
+                .expect("stop should complete")
+        })
+    });
+
+    let pid_text = D6R8_ESCAPED_PID.to_string();
+    let signalled = crate::event_log::EventLog::new(&ws)
+        .tail(0)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|event| event["event"] == "transport.pre_kill_audit" && event["action"] == "signal-pid")
+        .any(|event| event["targets"].as_array().is_some_and(|t| t.iter().any(|v| v == pid_text.as_str())));
+    assert!(
+        !signalled,
+        "D6-R8: an escaped process without a recorded Team Agent identity must never be signalled; out={out}"
+    );
+    let listed = out["residuals"]["processes"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["pid"] == json!(D6R8_ESCAPED_PID)));
+    assert!(
+        listed && out["ok"] == json!(false),
+        "D6-R8: an unprotected process whose argv names this workspace and the selected team \
+         and that is still alive after the reap must be listed in residuals.processes, and the \
+         stop must answer ok=false (exit 1); got ok={} residuals.processes={} out={out}",
+        out["ok"],
+        out["residuals"]["processes"]
+    );
+}

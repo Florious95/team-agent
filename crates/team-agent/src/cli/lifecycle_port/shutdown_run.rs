@@ -372,6 +372,7 @@ pub(super) fn shutdown_with_transport_and_state(
         shutdown_table_snapshot(&run_workspace, &mut probe_degraded, "post_verify");
     let process_residuals = process_residuals(
         &run_workspace,
+        team,
         &root_pids,
         &process_protection,
         &verify_table,

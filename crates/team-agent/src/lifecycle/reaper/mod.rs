@@ -82,6 +82,7 @@ pub(crate) fn wait_for_processes_gone(pids: &[u32], timeout: std::time::Duration
 
 pub(crate) fn process_residuals(
     workspace: &Path,
+    team: Option<&str>,
     root_pids: &[u32],
     protected: &ShutdownProtection,
     table: &ProcessTable,
@@ -91,6 +92,20 @@ pub(crate) fn process_residuals(
         .iter()
         .map(|process| process.pid)
         .collect::<std::collections::BTreeSet<_>>();
+    // A matching argv is evidence for the receipt, never authority to signal.
+    for process in table.iter() {
+        if protected.contains_pid(process.pid) || seen.contains(&process.pid) {
+            continue;
+        }
+        let argv = crate::platform::argv::argv_tokens(process.pid);
+        // The verification snapshot still has the process title when a native
+        // argv probe is unavailable. Neither observation grants signal authority.
+        let argv = argv.as_deref().unwrap_or(std::slice::from_ref(&process.command));
+        if argv_names_team(argv, workspace, team) {
+            seen.insert(process.pid);
+            residuals.push(process.clone());
+        }
+    }
     for pid in root_pids {
         if !protected.contains_pid(*pid) && shutdown_pid_is_alive(*pid) && seen.insert(*pid) {
             residuals.push(ProcessInfo {
@@ -114,6 +129,39 @@ pub(crate) fn process_residuals(
             })
         })
         .collect()
+}
+
+fn argv_names_team(argv: &[String], workspace: &Path, team: Option<&str>) -> bool {
+    let matches_team = |id: &str| !id.is_empty() && team.is_none_or(|team| team == id);
+    let flags_match = |args: &[String]| {
+        args.iter().enumerate().any(|(i, arg)| {
+            let value = if arg == "--team" { args.get(i + 1).map(String::as_str) }
+                else { arg.strip_prefix("--team=") };
+            value.is_some_and(matches_team)
+        }) && crate::platform::argv::argv_names_workspace(args, workspace)
+    };
+    if flags_match(argv) || argv.first().is_some_and(|title| {
+        title.contains(" --workspace")
+            && flags_match(&title.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+    }) {
+        return true;
+    }
+    // Some providers expose a flattened process title in argv[0]. Decode one
+    // JSON value (later flags are not part of it), rather than substring-matching IDs.
+    let title_config = argv.first().and_then(|title| title.split_once(" --mcp-config "))
+        .map(|(_, config)| config);
+    argv.windows(2).filter(|args| args[0] == "--mcp-config").map(|args| args[1].as_str())
+        .chain(title_config).any(|raw| {
+        let Some(Ok(config)) = serde_json::Deserializer::from_str(raw).into_iter::<Value>().next()
+            else { return false };
+        config["mcpServers"].as_object().is_some_and(|servers| servers.values().any(|server| {
+            let env = &server["env"];
+            env["TEAM_AGENT_TEAM_ID"].as_str().is_some_and(matches_team)
+                && (env["TEAM_AGENT_WORKSPACE"].as_str().is_some_and(|path| Path::new(path) == workspace)
+                    || server["args"].as_array().is_some_and(|args| args.windows(2).any(|pair|
+                        pair[0] == "--workspace" && pair[1].as_str().is_some_and(|path| Path::new(path) == workspace))))
+        }))
+    })
 }
 
 pub(crate) fn matched_processes(
