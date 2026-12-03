@@ -935,19 +935,26 @@ fn event_rollout_path(event: &Value) -> Option<PathBuf> {
 ///   - 从没派过活的席位不进清单——沉默席位不算捕获失败
 /// ---
 pub fn incomplete_interacted_resumable_agent_ids(state: &Value) -> Vec<String> {
-    let mut out = incomplete_resumable_agent_ids(state)
-        .into_iter()
-        .filter(|agent_id| {
-            state
-                .get("agents")
-                .and_then(|agents| agents.get(agent_id))
-                .and_then(|agent| agent.get("first_send_at"))
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty())
-        })
-        .collect::<Vec<_>>();
-    out.sort();
-    out
+    interacted_session_capture(state).1
+}
+
+pub(crate) fn interacted_session_capture(state: &Value) -> (usize, Vec<String>) {
+    let mut checked = 0;
+    let mut incomplete = Vec::new();
+    if let Some(agents) = state.get("agents").and_then(Value::as_object) {
+        for (id, agent) in agents {
+            if agent.get("first_send_at").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
+                && resumable_capture_provider(agent, &mut crate::provider::get_adapter, false).is_some()
+            {
+                checked += 1;
+                if !agent_session_complete(agent) {
+                    incomplete.push(id.clone());
+                }
+            }
+        }
+    }
+    incomplete.sort();
+    (checked, incomplete)
 }
 
 struct PendingSessionCapture {
@@ -1053,6 +1060,16 @@ fn incomplete_resumable_provider_with_policy<F>(
 where
     F: FnMut(Provider) -> Box<dyn ProviderAdapter>,
 {
+    if agent_session_complete(agent) {
+        return None;
+    }
+    resumable_capture_provider(agent, adapter_for, allow_stopped)
+}
+
+fn resumable_capture_provider<F>(agent: &Value, adapter_for: &mut F, allow_stopped: bool) -> Option<Provider>
+where
+    F: FnMut(Provider) -> Box<dyn ProviderAdapter>,
+{
     if !allow_stopped
         && (crate::state::projection::agent_explicit_stop(agent)
             || agent
@@ -1060,9 +1077,6 @@ where
                 .and_then(Value::as_str)
                 .is_some_and(|status| status != "running"))
     {
-        return None;
-    }
-    if agent_session_complete(agent) {
         return None;
     }
     let provider = agent

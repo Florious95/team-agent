@@ -29,7 +29,21 @@ pub(crate) fn compact_quick_start_value(value: &mut Value) {
     }
 }
 
+pub(super) fn start_capture(
+    workspace: &std::path::Path,
+    report: &crate::lifecycle::QuickStartReport,
+) -> Option<(usize, Vec<String>)> {
+    let crate::lifecycle::QuickStartReport::Ready { team, .. } = report else { return None };
+    let state = crate::state::persist::load_runtime_state_without_migrations(workspace).ok()?;
+    let selected = state.get("teams").and_then(|teams| teams.get(team)).unwrap_or(&state);
+    Some(crate::session_capture::interacted_session_capture(selected))
+}
+
 pub(super) fn quick_start_value(report: crate::lifecycle::QuickStartReport) -> Value {
+    render_quick_start(report, None)
+}
+
+pub(super) fn render_quick_start(report: crate::lifecycle::QuickStartReport, capture: Option<(usize, Vec<String>)>) -> Value {
     match report {
         crate::lifecycle::QuickStartReport::Ready {
             session_name,
@@ -43,8 +57,10 @@ pub(super) fn quick_start_value(report: crate::lifecycle::QuickStartReport) -> V
             // The summary string + a structured `worker_readiness` block tell the
             // caller exactly which agents are unhealthy (Degraded) or that the
             // tool-set load has not been confirmed yet (PendingToolLoad).
-            let incomplete_session_capture_agents =
-                launch.session_capture_incomplete_agents.clone();
+            let (checked, incomplete_session_capture_agents) = capture.unwrap_or_else(|| {
+                let missing = launch.session_capture_incomplete_agents.clone();
+                (missing.len(), missing)
+            });
             let agent_ids: Vec<_> = launch
                 .started
                 .iter()
@@ -53,12 +69,11 @@ pub(super) fn quick_start_value(report: crate::lifecycle::QuickStartReport) -> V
                 .collect();
             let all_spawned = !agent_ids.is_empty();
             let leader_receiver_attached = launch.leader_receiver_attached;
-            let all_resumable_have_session = incomplete_session_capture_agents.is_empty();
+            let capture_incomplete = !incomplete_session_capture_agents.is_empty();
             let all_workers_spawned = all_spawned;
             let attached_receiver = leader_receiver_attached;
             let all_attached_receiver = leader_receiver_attached;
-            let all_resumable_agents_have_sessions = all_resumable_have_session;
-            let (summary, ok, readiness_json) = match &worker_readiness {
+            let (summary, ok, mut readiness_json) = match &worker_readiness {
                 crate::lifecycle::QuickStartReadiness::Degraded { unhealthy_agents } => (
                     format!(
                         "quick-start degraded: {}; unhealthy: {}",
@@ -73,19 +88,16 @@ pub(super) fn quick_start_value(report: crate::lifecycle::QuickStartReport) -> V
                         "all_attached_receiver": all_attached_receiver,
                         "attached_receiver": attached_receiver,
                         "leader_receiver_attached": leader_receiver_attached,
-                        "all_resumable_have_session": all_resumable_have_session,
-                        "all_resumable_agents_have_sessions": all_resumable_agents_have_sessions,
-                        "ready": all_spawned && all_attached_receiver && all_resumable_have_session,
+                        "ready": all_spawned && all_attached_receiver && !capture_incomplete,
                         "state": "degraded",
-                        "session_capture_complete": all_resumable_have_session,
-                        "session_capture_incomplete": !all_resumable_have_session,
+                        "session_capture_incomplete": capture_incomplete,
                         "incomplete_session_capture_agents": incomplete_session_capture_agents.clone(),
                         "pending_session_agent_ids": incomplete_session_capture_agents,
                         "unhealthy_agents": unhealthy_agents,
                     }),
                 ),
                 crate::lifecycle::QuickStartReadiness::PendingToolLoad => {
-                    if !all_resumable_have_session {
+                    if capture_incomplete {
                         (
                             format!(
                                 "quick-start pending: {}; provider session capture incomplete",
@@ -98,12 +110,9 @@ pub(super) fn quick_start_value(report: crate::lifecycle::QuickStartReport) -> V
                                 "all_attached_receiver": all_attached_receiver,
                                 "attached_receiver": attached_receiver,
                                 "leader_receiver_attached": leader_receiver_attached,
-                                "all_resumable_have_session": all_resumable_have_session,
-                                "all_resumable_agents_have_sessions": all_resumable_agents_have_sessions,
-                                "ready": all_spawned && all_attached_receiver && all_resumable_have_session,
+                                "ready": all_spawned && all_attached_receiver && !capture_incomplete,
                                 "state": "session_capture_incomplete",
-                                "session_capture_complete": all_resumable_have_session,
-                                "session_capture_incomplete": !all_resumable_have_session,
+                                "session_capture_incomplete": capture_incomplete,
                                 "incomplete_session_capture_agents": incomplete_session_capture_agents.clone(),
                                 "pending_session_agent_ids": incomplete_session_capture_agents,
                                 "reason": "provider session capture is incomplete; restart is not yet resume-safe",
@@ -115,19 +124,16 @@ pub(super) fn quick_start_value(report: crate::lifecycle::QuickStartReport) -> V
                                 "team started; leader bound; send a task next (worker tool load unverified): {}",
                                 session_name.as_str()
                             ),
-                            all_spawned && all_attached_receiver && all_resumable_have_session,
+                            all_spawned && all_attached_receiver && !capture_incomplete,
                             json!({
                                 "all_spawned": all_spawned,
                                 "all_workers_spawned": all_workers_spawned,
                                 "all_attached_receiver": all_attached_receiver,
                                 "attached_receiver": attached_receiver,
                                 "leader_receiver_attached": leader_receiver_attached,
-                                "all_resumable_have_session": all_resumable_have_session,
-                                "all_resumable_agents_have_sessions": all_resumable_agents_have_sessions,
-                                "ready": all_spawned && all_attached_receiver && all_resumable_have_session,
+                                "ready": all_spawned && all_attached_receiver && !capture_incomplete,
                                 "state": "pending_tool_load",
-                                "session_capture_complete": all_resumable_have_session,
-                                "session_capture_incomplete": !all_resumable_have_session,
+                                "session_capture_incomplete": capture_incomplete,
                                 "incomplete_session_capture_agents": incomplete_session_capture_agents.clone(),
                                 "pending_session_agent_ids": incomplete_session_capture_agents,
                                 "reason": "team started; leader bound; send a task next (worker tool load unverified)",
@@ -145,12 +151,9 @@ pub(super) fn quick_start_value(report: crate::lifecycle::QuickStartReport) -> V
                             "all_attached_receiver": all_attached_receiver,
                             "attached_receiver": attached_receiver,
                             "leader_receiver_attached": leader_receiver_attached,
-                            "all_resumable_have_session": all_resumable_have_session,
-                            "all_resumable_agents_have_sessions": all_resumable_agents_have_sessions,
                             "ready": false,
                             "state": state,
-                            "session_capture_complete": all_resumable_have_session,
-                            "session_capture_incomplete": !all_resumable_have_session,
+                            "session_capture_incomplete": capture_incomplete,
                             "incomplete_session_capture_agents": incomplete_session_capture_agents.clone(),
                             "pending_session_agent_ids": incomplete_session_capture_agents,
                             "reason": reason,
@@ -171,8 +174,19 @@ pub(super) fn quick_start_value(report: crate::lifecycle::QuickStartReport) -> V
                     }
                 }
             };
+            let complete = (checked != 0).then_some(!capture_incomplete);
+            readiness_json["session_capture_checked"] = json!(checked);
+            readiness_json["session_capture"] = json!(match complete {
+                None => "not_applicable",
+                Some(true) => "complete",
+                Some(false) => "incomplete",
+            });
+            readiness_json["session_capture_complete"] = json!(complete);
+            readiness_json["all_resumable_have_session"] = json!(complete);
+            readiness_json["all_resumable_agents_have_sessions"] = json!(complete);
             json!({
                 "ok": ok,
+                "start_mode": "fresh",
                 "summary": summary,
                 "status": readiness_json.get("state").cloned().unwrap_or(Value::Null),
                 "reason": readiness_json.get("reason").cloned().unwrap_or(Value::Null),
