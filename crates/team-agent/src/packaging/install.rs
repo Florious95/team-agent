@@ -35,7 +35,7 @@ pub fn install_skill(
                 PackagingError::InvalidOptions("target all has no single dest".to_string())
             })?,
         };
-        let mut removed_stale = Vec::new();
+        let removed_stale = collect_files(&dest.0)?;
         if !opts.dry_run {
             // T2-1 (harvest §1): NEVER pre-wipe the user's existing skill dir — stage
             // the copy into a sibling temp dir and only swap after the copy succeeded
@@ -48,7 +48,6 @@ pub fn install_skill(
                 return Err(error);
             }
             if dest.0.exists() {
-                removed_stale = collect_files(&dest.0)?;
                 std::fs::remove_dir_all(&dest.0)?;
             }
             if let Err(error) = std::fs::rename(&staging, &dest.0) {
