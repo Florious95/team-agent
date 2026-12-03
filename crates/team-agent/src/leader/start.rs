@@ -170,11 +170,6 @@ fn leader_start_plan_with_ambient_authority(
             "--attach-session requires --confirm".to_string(),
         ));
     }
-    if attach_existing && !confirm_attach {
-        return Err(LeaderError::Start(
-            "attach existing leader session requires confirm".to_string(),
-        ));
-    }
     let adapter = get_adapter(provider);
     if !adapter.is_installed() {
         let command_name = provider_command_name(provider);
