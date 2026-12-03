@@ -1832,10 +1832,11 @@ mod role_cli_tests {
 
 fn stop_agent_args(args: &[String], cwd: &Path) -> Result<StopAgentArgs, CliError> {
     let parsed = parse_args(args);
+    let (workspace, team) = crate::state::selector::seat_input_scope(&workspace(&parsed, cwd), parsed.team.as_deref())?;
     Ok(StopAgentArgs {
         agent: required_pos(&parsed, 0, "agent")?,
-        workspace: workspace(&parsed, cwd),
-        team: parsed.team,
+        workspace,
+        team,
         json: parsed.json,
     })
 }
@@ -1848,12 +1849,12 @@ fn reset_agent_args(args: &[String], cwd: &Path) -> Result<ResetAgentArgs, CliEr
             "missing --discard-session; add this option only after explicit authorization to discard the saved session association".to_string(),
         ));
     }
-    let workspace = workspace(&parsed, cwd);
-    refuse_if_multi_alive_team_missing_scope("reset-agent", &workspace, parsed.team.as_deref())?;
+    let (workspace, team) = crate::state::selector::seat_input_scope(&workspace(&parsed, cwd), parsed.team.as_deref())?;
+    refuse_if_multi_alive_team_missing_scope("reset-agent", &workspace, team.as_deref())?;
     Ok(ResetAgentArgs {
         agent,
         workspace,
-        team: parsed.team,
+        team,
         discard_session: parsed.discard_session,
         json: parsed.json,
     })
@@ -1891,12 +1892,12 @@ fn clone_agent_args(args: &[String], cwd: &Path) -> Result<CloneAgentArgs, CliEr
 fn remove_agent_args(args: &[String], cwd: &Path) -> Result<RemoveAgentArgs, CliError> {
     let parsed = parse_args(args);
     let agent = required_pos(&parsed, 0, "agent")?;
-    let workspace = workspace(&parsed, cwd);
-    refuse_if_multi_alive_team_missing_scope("remove-agent", &workspace, parsed.team.as_deref())?;
+    let (workspace, team) = crate::state::selector::seat_input_scope(&workspace(&parsed, cwd), parsed.team.as_deref())?;
+    refuse_if_multi_alive_team_missing_scope("remove-agent", &workspace, team.as_deref())?;
     Ok(RemoveAgentArgs {
         agent,
         workspace,
-        team: parsed.team,
+        team,
         from_spec: parsed.from_spec,
         confirm: parsed.confirm,
         force: parsed.force,

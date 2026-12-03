@@ -390,7 +390,7 @@ pub(crate) fn agent_status_is_terminal(status: &str) -> bool {
 
 ///
 /// `format_team_candidates`(`state.py:148`):候选摘要串(key 排序;agents 排序逗号连,空→`-`)。
-fn format_team_candidates(team_states: &Map<String, Value>) -> String {
+pub(super) fn format_team_candidates(team_states: &Map<String, Value>) -> String {
     if team_states.is_empty() {
         return "No team state was found.".to_string();
     }
