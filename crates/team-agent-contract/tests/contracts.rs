@@ -630,6 +630,41 @@ fn plans_are_deterministic_and_keep_argv_boundaries() {
     assert!(plan
         .arguments
         .contains(&OsString::from("native/vendor/model-X")));
+    // The fixture plan alone proves nothing about the product. The owned pane's launch
+    // script must hand every plan argument to the public command as exactly one argv
+    // element, byte for byte: replay its exec line through sh and read argv back.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let script = team_agent_contract::host::shell::launch_script(&plan, &BTreeSet::new())
+            .expect("launch script for a valid plan");
+        // The exec statement is the script's last statement; a quoted argument may span lines.
+        let at = script
+            .windows(b"\nexec ".len())
+            .rposition(|window| window == b"\nexec ")
+            .expect("launch script ends with one exec statement");
+        let exec = &script[at + b"\nexec ".len()..];
+        let replay = [
+            b"argv_of() { shift; printf '%s\\000' \"$@\"; }; argv_of ".as_slice(),
+            exec,
+        ]
+        .concat();
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(std::ffi::OsStr::from_bytes(&replay))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .output()
+            .expect("run sh");
+        assert!(output.status.success(), "replaying the exec line failed: {output:?}");
+        let mut argv: Vec<&[u8]> = output.stdout.split(|byte| *byte == 0).collect();
+        assert_eq!(argv.pop(), Some(&b""[..]), "argv replay ends with a NUL");
+        let expected: Vec<&[u8]> = plan.arguments.iter().map(|arg| arg.as_encoded_bytes()).collect();
+        assert_eq!(
+            argv, expected,
+            "the launch script must keep every plan argument as one argv element, byte for byte"
+        );
+    }
 }
 
 #[test]
@@ -1245,20 +1280,10 @@ fn stale_generation_endpoint_sequence_time_and_pid_cannot_reuse_ready() {
 
 #[test]
 fn independent_protocol_facts_are_preserved_when_process_probe_fails() {
-    let protocol = Probe {
-        scope: scope(),
-        outcome: ProbeOutcome::Observed(NativeRoundTripEvidence {
-            message: None,
-            attempt: None,
-            call_id: "call-one".into(),
-            tool: LogicalTool::SendMessage,
-            facts: vec![
-                RoundTripFact::InvocationReceived,
-                RoundTripFact::ResponseWritten,
-            ],
-        }),
-    };
-    let original = protocol.clone();
+    // An Unknown process probe blocks input, and only the process layer is reported: the
+    // current pane and binding facts are neither discarded nor turned into failures.
+    // (A round-trip probe is never a gate input, so comparing one with its own clone, as
+    // this case used to, could not fail.)
     let p = Probe {
         scope: scope(),
         outcome: ProbeOutcome::Unknown(NO),
@@ -1266,23 +1291,22 @@ fn independent_protocol_facts_are_preserved_when_process_probe_fails() {
     let owner = identity();
     let process = process_identity();
     let e = expected(&owner, &process);
-    assert!(matches!(
-        evaluate_send_gate(
-            &p,
-            &pane_probe(),
-            &binding_probe(),
-            &e,
-            Operation::OrdinarySend,
-            BootstrapAllowance::Disabled
-        ),
-        SendGate::Blocked(_)
-    ));
-    assert_eq!(protocol, original);
-    if let ProbeOutcome::Observed(value) = protocol.outcome {
-        assert!(!value
-            .facts
-            .contains(&RoundTripFact::ClientConsumptionObserved));
-    }
+    let gate = evaluate_send_gate(
+        &p,
+        &pane_probe(),
+        &binding_probe(),
+        &e,
+        Operation::OrdinarySend,
+        BootstrapAllowance::Disabled,
+    );
+    assert_eq!(
+        gate,
+        SendGate::Blocked(vec![GateIssue {
+            layer: ProbeLayer::Process,
+            failure: GateFailure::Unknown,
+        }]),
+        "an Unknown process probe must block with exactly one Process issue; the independent pane and binding facts stay valid"
+    );
 }
 
 fn new_seat_fork(mode: ForkMode) -> ForkRequest {
