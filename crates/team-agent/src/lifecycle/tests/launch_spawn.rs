@@ -2549,7 +2549,7 @@ fn restart_allow_fresh_copilot_keeps_session_id_null_until_capture_confirms() {
     }
     // Second classify must NOT silently refuse — the row has no session_id
     // (caller still needs to use --allow-fresh or wait for capture).
-    let plan = crate::lifecycle::restart::classify_restart_plan(&state, false)
+    let plan = super::classify_restart_plan_at(&ws, &state, false)
         .expect("classify second restart");
     // The worker has session_id=null + a non-empty _pending_session_id,
     // so classify treats it as no-persisted-session-id (not backing-missing),

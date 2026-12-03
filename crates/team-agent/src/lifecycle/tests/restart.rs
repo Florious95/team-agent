@@ -17,7 +17,6 @@
 //!   decision (no entries in `unresumable`).
 
 use super::*;
-use crate::lifecycle::restart::classify_restart_plan;
 use crate::lifecycle::types::{ResumeDecision, StartMode};
 
 fn agent_copilot(session_id: Option<&str>, first_send_at: serde_json::Value) -> serde_json::Value {
@@ -38,7 +37,7 @@ fn unit0_restart_missing_session_id_is_no_persisted_session_id() {
             "a": agent_copilot(None, json!("2026-01-01T00:00:00Z")),
         }
     });
-    let plan = classify_restart_plan(&state, false).unwrap();
+    let plan = classify_restart_plan_in_temp_workspace(&state, false).unwrap();
     assert_eq!(plan.unresumable.len(), 1);
     assert_eq!(plan.unresumable[0].agent_id.as_str(), "a");
     assert_eq!(plan.unresumable[0].reason, "no_persisted_session_id");
@@ -56,7 +55,7 @@ fn unit0_restart_session_id_present_no_backing_is_session_unresumable() {
             "a": agent_copilot(Some("sess-unit0-missing"), json!("2026-01-01T00:00:00Z")),
         }
     });
-    let plan = classify_restart_plan(&state, false).unwrap();
+    let plan = classify_restart_plan_in_temp_workspace(&state, false).unwrap();
     assert_eq!(plan.unresumable.len(), 1);
     assert_eq!(plan.unresumable[0].agent_id.as_str(), "a");
     assert_eq!(plan.unresumable[0].reason, "session_unresumable");
@@ -71,7 +70,7 @@ fn unit0_restart_allow_fresh_converts_refusals_into_fresh_decisions() {
             "b": agent_copilot(Some("sess-unit0-allow-fresh"), json!("2026-01-01T00:00:00Z")),
         }
     });
-    let plan = classify_restart_plan(&state, true).unwrap();
+    let plan = classify_restart_plan_in_temp_workspace(&state, true).unwrap();
     // Both unresumable-class workers should be turned into FreshStart.
     assert!(
         plan.unresumable.is_empty(),
@@ -121,12 +120,7 @@ fn layer2_backing_missing_refusal_carries_checked_paths_and_recovery_hint() {
     agent.insert("spawn_cwd".to_string(), json!(ws.to_string_lossy()));
     let state = json!({ "agents": { "a": serde_json::Value::Object(agent) } });
 
-    let plan = crate::lifecycle::restart::classify_restart_plan_with_resume_validation(
-        Some(&ws),
-        &state,
-        false,
-    )
-    .unwrap();
+    let plan = classify_restart_plan_at(&ws, &state, false).unwrap();
     assert_eq!(plan.unresumable.len(), 1);
     let entry = &plan.unresumable[0];
     assert_eq!(entry.agent_id.as_str(), "a");
@@ -177,7 +171,7 @@ fn unit0_restart_corrupt_first_send_at_blocks_before_resume_classification() {
             "a": agent_copilot(Some("sess-unit0-corrupt"), json!(false)),
         }
     });
-    let plan = classify_restart_plan(&state, false).unwrap();
+    let plan = classify_restart_plan_in_temp_workspace(&state, false).unwrap();
     assert_eq!(plan.corrupt_entries.len(), 1);
     assert_eq!(plan.corrupt_entries[0].worker_id.as_str(), "a");
     assert_eq!(plan.corrupt_entries[0].raw_first_send_at_type, "bool");
