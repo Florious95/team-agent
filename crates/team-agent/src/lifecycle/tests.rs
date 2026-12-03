@@ -138,6 +138,7 @@ mod swallow_batch4_semantics_red;
 mod team_in_team_identity_scope_red;
 mod team_in_team_sibling_quick_start_red;
 mod team_in_team_state_scope_red;
+mod team_key_path_segment_red;
 mod team_key_retirement_roster_red;
 mod team_key_retirement_txn_red;
 mod test_isolation_escape_contract;
