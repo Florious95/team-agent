@@ -54,6 +54,18 @@ pub(crate) fn attribute_command_provider(command: &str) -> Option<Provider> {
     provider_from_command_text(command)
 }
 
+pub(crate) fn attribute_argv_provider(argv: &[String]) -> Option<Provider> {
+    let (exe, args) = argv.split_first()?;
+    let operand = args.first().map(String::as_str);
+    if matches!(exe.rsplit('/').next()?, "sh" | "bash" | "dash" | "ksh" | "zsh") {
+        // A shebang launch exposes the interpreter as argv[0]. Only the script
+        // operand identifies the wrapper; never interpret shell -c text or later args.
+        let script = operand.filter(|arg| !arg.starts_with('-'))?;
+        return provider_from_command_name(script.rsplit('/').next()?);
+    }
+    provider_from_entrypoint(exe, operand)
+}
+
 pub(crate) fn command_matches_provider(provider: Provider, command: &str) -> bool {
     attribute_command_provider(command)
         .is_some_and(|candidate| provider_matches(candidate, provider))
@@ -90,9 +102,17 @@ fn provider_from_pid_env(pid: u32) -> Option<Provider> {
 }
 
 fn provider_from_command_text(text: &str) -> Option<Provider> {
-    let lower = text.to_ascii_lowercase().replace('\\', "/");
-    let mut words = lower.split_whitespace();
-    let executable = words.next()?.trim_matches(['\'', '"']);
+    let mut words = text.split_whitespace();
+    provider_from_entrypoint(words.next()?, words.next())
+}
+
+fn provider_from_command_name(name: &str) -> Option<Provider> {
+    COMMAND_GRAMMAR_PROVIDER_COMMANDS.iter().find_map(|(cmd, provider)| (*cmd == name).then_some(*provider))
+}
+
+fn provider_from_entrypoint(executable: &str, operand: Option<&str>) -> Option<Provider> {
+    let normalize = |word: &str| word.trim_matches(['\'', '"']).to_ascii_lowercase().replace('\\', "/");
+    let executable = normalize(executable);
     let name = executable.rsplit('/').next()?;
     let interpreted = matches!(name, "node" | "node.exe" | "bun" | "bun.exe" | "python" | "python3")
         || name.starts_with("python3.");
@@ -100,15 +120,15 @@ fn provider_from_command_text(text: &str) -> Option<Provider> {
     // executable identity. Inspect its real children instead. For interpreters,
     // only the script operand (never prompts or later arguments) is evidence.
     let entrypoint = if interpreted {
-        let script = words.next()?.trim_matches(['\'', '"']);
+        let script = normalize(operand?);
         if script.starts_with('-') { return None; }
         script
     } else { executable };
     let basename = entrypoint.rsplit('/').next()?;
     let basename = [".js", ".mjs", ".cjs", ".py"].into_iter()
         .find_map(|suffix| basename.strip_suffix(suffix)).unwrap_or(basename);
-    if let Some((_, provider)) = COMMAND_GRAMMAR_PROVIDER_COMMANDS.iter().find(|(name, _)| *name == basename) {
-        return Some(*provider);
+    if let Some(provider) = provider_from_command_name(basename) {
+        return Some(provider);
     }
     if !interpreted { return None; }
     // Public npm entrypoints whose file is named cli.js/index.js, rather than

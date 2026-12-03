@@ -28,7 +28,7 @@ pub(crate) fn provider_bypass_flag(provider: Provider) -> Option<&'static str> {
     }
 }
 
-/// 0.5.66 §3.2 跨 workspace 兼容警示用:扫 **team-agent 进程自己的** argv tokens
+/// 0.5.66 §3.2 跨 workspace 兼容警示用:扫 leader provider 的 argv tokens
 /// 找已知 bypass flag。**只做检测,不做行为决策**(0.6.0 删)。
 ///
 /// 不认 `--force`:那是 team-agent 自己的 CLI 旗(`init --force` /
