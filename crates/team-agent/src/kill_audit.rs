@@ -72,6 +72,27 @@ pub(crate) fn pre_kill_audit_scoped(
     Ok(())
 }
 
+/// Keep the seat retirement audit and its exact transport target inseparable.
+pub(crate) fn kill_seat_target(
+    workspace: &Path,
+    transport: &dyn Transport,
+    caller: &str,
+    target: &crate::transport::Target,
+) -> Result<(), crate::transport::TransportError> {
+    use crate::transport::Target;
+    let (action, name) = match target {
+        Target::Pane(pane) => ("kill-pane", pane.as_str().to_owned()),
+        Target::SessionWindow { session, window } =>
+            ("kill-window", format!("{}:{}", session.as_str(), window.as_str())),
+    };
+    pre_kill_audit(&EventLog::new(workspace), transport, caller, action, &[name])
+        .map_err(|error| std::io::Error::other(format!("pre-kill audit failed: {error}")))?;
+    match target {
+        Target::Pane(pane) => transport.kill_pane(pane),
+        Target::SessionWindow { .. } => transport.kill_window(target),
+    }
+}
+
 pub(crate) fn pre_signal_audit(
     event_log: &EventLog, caller: &str, targets: &[String], workspace: &Path,
     team: Option<&str>, generation: Option<&str>, owner_evidence: &str, reason: &str,

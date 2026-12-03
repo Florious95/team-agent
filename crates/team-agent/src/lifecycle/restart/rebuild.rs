@@ -988,7 +988,7 @@ fn restart_with_selected_team_and_transport(
             .cloned()
             .collect::<Vec<_>>();
         if let Err(error) =
-            retire_expected_same_role_cohorts(transport, &carrier_state, "restart", &old_successful_targets)
+            retire_expected_same_role_cohorts(&selected.run_workspace, transport, &carrier_state, "restart", &old_successful_targets)
         {
             cleanup_actual_restart_spawns(transport, &actual_spawn_panes);
             return Err(LifecycleError::RequirementUnmet(error));

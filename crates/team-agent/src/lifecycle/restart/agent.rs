@@ -1301,24 +1301,12 @@ pub(crate) fn stop_agent_at_paths(
         //      kill-window -t session:window ambiguous).
         //   3. no pane_id at all but window exists → kill_window as
         //      before (legacy compat for state without pane_id field).
-        let kill_result: Result<(), crate::transport::TransportError> =
-            if let Some(pane) = pane_id.as_ref().filter(|_| stored_pane_live) {
-                transport.kill_pane(pane)
-            } else if !same_role_panes.is_empty() {
-                let mut last_err: Option<crate::transport::TransportError> = None;
-                for residual in &same_role_panes {
-                    if let Err(e) = transport.kill_pane(&residual.pane_id) {
-                        last_err = Some(e);
-                    }
-                }
-                last_err.map(Err).unwrap_or(Ok(()))
-            } else {
-                let target = Target::SessionWindow {
-                    session: session_name.clone(),
-                    window: WindowName::new(&window),
-                };
-                transport.kill_window(&target)
-            };
+        let mut kill_result = Ok(());
+        for target in &stop_targets {
+            if let Err(error) = crate::kill_audit::kill_seat_target(workspace, transport, "stop_agent", target) {
+                kill_result = Err(error);
+            }
+        }
         if let Err(e) = kill_result {
             let stderr = match &e {
                 crate::transport::TransportError::Subprocess { stderr, .. } => {
