@@ -185,6 +185,12 @@ fn b7_unset_leader_pane_env_passes_through() {
     seed_healthy_coordinator(&ws);
     let _g = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     std::env::remove_var("TEAM_AGENT_LEADER_PANE_ID");
+    // No caller pane either, so the start must pass the leader-pane fail-fast and stop at
+    // the next preflight stage, the caller pane, deterministically.
+    let saved: Vec<_> = ["TMUX", "TMUX_PANE"].iter().map(|key| (*key, std::env::var_os(key))).collect();
+    for (key, _) in &saved {
+        std::env::remove_var(key);
+    }
 
     let result = team_agent::lifecycle::quick_start_with_transport_in_workspace(
         &ws,
@@ -194,11 +200,24 @@ fn b7_unset_leader_pane_env_passes_through() {
         Some("b7uteam"),
         &WindowedTransport::new("b7uteam", &["worker_a"]),
     );
-    assert!(
-        result.is_ok(),
-        "B-7: an unset TEAM_AGENT_LEADER_PANE_ID must not trip the fail-fast (no false \
-positive); got {result:?}"
-    );
+    for (key, value) in saved {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+    match result {
+        Ok(team_agent::lifecycle::QuickStartReport::PreflightBlocked { blockers, .. }) => assert_eq!(
+            blockers,
+            vec!["stage=caller_pane reason=caller_pane_missing".to_string()],
+            "B-7: an unset TEAM_AGENT_LEADER_PANE_ID must not trip the leader-pane fail-fast; the start \
+must reach the caller-pane preflight and stop only there"
+        ),
+        other => panic!(
+            "B-7: an unset TEAM_AGENT_LEADER_PANE_ID must not trip the fail-fast (no false positive); \
+expected the caller-pane preflight refusal, got {other:?}"
+        ),
+    }
 }
 
 // ───────────────────────────────────── fixtures ─────────────────────────────────────

@@ -706,18 +706,21 @@ fn classify_restart_plan_produces_corrupt_entries_with_python_type_names() {
 #[test]
 fn quick_start_empty_dir_returns_typed_report_not_error_path_only() {
     let ws = temp_ws();
-    // 空目录无可编译 team:应是 typed 阻塞 / 编译错,绝不 Ready。
+    // An empty directory has no team to compile: quick-start stops at the compile step
+    // with the missing TEAM.md named, and writes no runtime state.
     match quick_start(&ws, None, false, None) {
-        Ok(QuickStartReport::Ready { .. }) => {
-            panic!("空 agents_dir 不应 Ready —— 无 team 可编译")
+        Err(LifecycleError::Compile(message)) => {
+            assert!(
+                message.contains("missing TEAM.md") && message.contains(&ws.join("TEAM.md").display().to_string()),
+                "an empty directory must be refused at compile, naming its missing TEAM.md; got {message}"
+            );
         }
-        Ok(QuickStartReport::PreflightBlocked { blockers, .. }) => {
-            assert!(!blockers.is_empty(), "PreflightBlocked 必列 blockers");
-        }
-        Ok(QuickStartReport::ExistingRuntime { .. }) => {}
-        Err(LifecycleError::Compile(_)) | Err(LifecycleError::RequirementUnmet(_)) => {}
-        other => panic!("意外结果:{other:?}"),
+        other => panic!("an empty directory must be refused at compile (missing TEAM.md); got {other:?}"),
     }
+    assert!(
+        !ws.join(".team").exists(),
+        "a quick-start refused at compile must write no runtime state"
+    );
 }
 
 #[test]
