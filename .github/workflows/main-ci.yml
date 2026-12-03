@@ -13,6 +13,17 @@ env:
   RUSTUP_TOOLCHAIN: '1.95.0'
 
 jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Select Rust for the gate's isolated environment
+        run: rustup default "$RUSTUP_TOOLCHAIN"
+      - name: Run governance checks
+        run: scripts/gate.sh
+
   workspace:
     runs-on: ubuntu-24.04
     env:
