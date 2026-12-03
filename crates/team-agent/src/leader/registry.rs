@@ -378,6 +378,7 @@ pub struct RegistryPruneItem {
     pub workspace: PathBuf,
     pub team_key: String,
     pub reason: String,
+    pub file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,6 +403,7 @@ fn prune_item(entry: &LeaderRegistryEntry, reason: impl Into<String>) -> Registr
         workspace: entry.workspace.clone(),
         team_key: entry.team_key.clone(),
         reason: reason.into(),
+        file: None,
     }
 }
 
@@ -550,11 +552,10 @@ pub fn unregister_entry(workspace: &Path, team_key: &str) -> Option<PathBuf> {
 }
 
 /// Read and deserialize every `*.json` file under the registry directory.
-/// Skips unreadable / malformed files silently (returns fewer entries) —
-/// registry is a derived discovery index and unreadable files are the
-/// "STALE / UNREADABLE" dirty class rather than an error.
+/// Retain unreadable paths for discovery and maintenance, and the observed
+/// bytes for a lock-held comparison before deletion.
 #[must_use]
-fn read_all_entries_with_bytes() -> Vec<(PathBuf, LeaderRegistryEntry, Vec<u8>)> {
+fn read_all_entries_with_bytes() -> Vec<(PathBuf, Option<LeaderRegistryEntry>, Option<Vec<u8>>)> {
     let Some(dir) = registry_dir() else {
         return Vec::new();
     };
@@ -574,12 +575,9 @@ fn read_all_entries_with_bytes() -> Vec<(PathBuf, LeaderRegistryEntry, Vec<u8>)>
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let Ok(entry) = serde_json::from_slice::<LeaderRegistryEntry>(&bytes) else {
-            continue;
-        };
+        if entry.file_type().is_ok_and(|ty| ty.is_dir()) { continue; }
+        let bytes = std::fs::read(&path).ok();
+        let entry = bytes.as_deref().and_then(|b| serde_json::from_slice(b).ok());
         out.push((path, entry, bytes));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -590,7 +588,7 @@ fn read_all_entries_with_bytes() -> Vec<(PathBuf, LeaderRegistryEntry, Vec<u8>)>
 fn read_all_entries() -> Vec<(PathBuf, LeaderRegistryEntry)> {
     read_all_entries_with_bytes()
         .into_iter()
-        .map(|(path, entry, _bytes)| (path, entry))
+        .filter_map(|(path, entry, _bytes)| Some((path, entry?)))
         .collect()
 }
 
@@ -708,36 +706,51 @@ pub(crate) fn prune_registry(dry_run: bool, workspace: Option<&Path>) -> Registr
     };
     let mut registry_lock_unavailable = false;
     for (path, entry, snapshot) in read_all_entries_with_bytes() {
-        if workspace.is_some_and(|w| w != entry.workspace) { continue; }
-        let ((_, classified_reason), _) = inspect(&entry, &mut probes);
-        let reason = prune_reason(classified_reason.as_deref()).filter(|reason| {
-            *reason == "workspace_removed" || crate::state::persist::runtime_state_path(&entry.workspace).is_file()
-        });
-        let kept_reason = classified_reason.as_deref().unwrap_or("LIVE");
-        let Some(reason) = reason else {
-            report.kept.push(prune_item(&entry, kept_reason));
-            continue;
+        let candidate = if let Some(entry) = entry.as_ref() {
+            if workspace.is_some_and(|w| w != entry.workspace) { continue; }
+            let ((_, classified_reason), _) = inspect(entry, &mut probes);
+            let Some(reason) = prune_reason(classified_reason.as_deref()).filter(|reason| {
+                *reason == "workspace_removed" || crate::state::persist::runtime_state_path(&entry.workspace).is_file()
+            }) else {
+                report.kept.push(prune_item(entry, classified_reason.as_deref().unwrap_or("LIVE")));
+                continue;
+            };
+            prune_item(entry, reason)
+        } else {
+            if workspace.is_some() { continue; }
+            RegistryPruneItem {
+                workspace: PathBuf::new(), team_key: String::new(), reason: "registry_entry_unreadable".into(),
+                file: path.file_name().map(PathBuf::from),
+            }
         };
-        let candidate = prune_item(&entry, reason);
         report.candidates.push(candidate.clone());
         if dry_run {
             continue;
         }
-        if registry_lock_unavailable {
-            report
-                .skipped
-                .push(prune_item(&entry, "registry_lock_unavailable"));
-            continue;
-        }
-        match prune_entry_if_current(&path, &entry, &snapshot) {
+        let attempt = if registry_lock_unavailable {
+            PruneAttempt::Skipped("registry_lock_unavailable")
+        } else if let Some(entry) = entry.as_ref() {
+            prune_entry_if_current(&path, entry, snapshot.as_deref().unwrap_or_default())
+        } else {
+            with_registry_lock(|_| match std::fs::read(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => PruneAttempt::Skipped("registry_entry_missing"),
+                Ok(bytes) if Some(bytes.as_slice()) == snapshot.as_deref() => match std::fs::remove_file(&path) {
+                    Ok(()) => PruneAttempt::Removed,
+                    Err(_) => PruneAttempt::Error,
+                },
+                Ok(_) => PruneAttempt::Skipped("registry_entry_changed"),
+                Err(_) => PruneAttempt::Error,
+            }).unwrap_or(PruneAttempt::Skipped("registry_lock_unavailable"))
+        };
+        match attempt {
             PruneAttempt::Removed => report.removed.push(candidate),
             PruneAttempt::Skipped(reason) => {
                 if reason == "registry_lock_unavailable" {
                     registry_lock_unavailable = true;
                 }
-                report.skipped.push(prune_item(&entry, reason));
+                report.skipped.push(RegistryPruneItem { reason: reason.into(), ..candidate });
             }
-            PruneAttempt::Error => report.errors.push(prune_item(&entry, "remove_failed")),
+            PruneAttempt::Error => report.errors.push(RegistryPruneItem { reason: "remove_failed".into(), ..candidate }),
         }
     }
     report
@@ -748,12 +761,19 @@ pub(crate) fn prune_registry(dry_run: bool, workspace: Option<&Path>) -> Registr
 /// `registry_stale` (and never silently fall through to
 /// `leader_name_not_found` just because a listing ran first).
 #[must_use]
-pub fn list_validated_no_gc(workspace: Option<&Path>) -> Vec<(LeaderRegistryEntry, &'static str, Option<String>)> {
+pub(crate) fn list_with_unreadable(workspace: Option<&Path>, unreadable: &mut Vec<PathBuf>)
+    -> Vec<(LeaderRegistryEntry, &'static str, Option<String>)>
+{
     let mut probes = Probes::new();
-    read_all_entries()
+    read_all_entries_with_bytes()
         .into_iter()
-        .filter(|(_, entry)| workspace.is_none_or(|w| w == entry.workspace))
-        .map(|(_path, mut entry)| {
+        .filter_map(|(path, entry, _)| {
+            if entry.is_none() && workspace.is_none() {
+                if let Some(name) = path.file_name() { unreadable.push(name.into()); }
+            }
+            entry.filter(|entry| workspace.is_none_or(|w| w == entry.workspace))
+        })
+        .map(|mut entry| {
             let ((status, reason), receiver) = inspect(&entry, &mut probes);
             entry.channel = receiver;
             (entry, status, reason)
