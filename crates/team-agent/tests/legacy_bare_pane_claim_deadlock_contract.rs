@@ -216,10 +216,16 @@ fn red3_refused_dirty_topology_next_actions_are_executable_deadlock_exits() {
     }
 }
 
+/// `takeover` is retired; the stale-legacy-worker fix is inherited only through
+/// `claim-leader --confirm` (case above). The retired verb must refuse with exactly that
+/// next step and leave the stale fixture untouched. It used to assert only that one
+/// refusal reason was absent, which every refusal of a retired verb satisfies.
 #[test]
 #[serial(env)]
 fn red1_takeover_inherits_stale_legacy_bare_worker_fix() {
     let case = LegacyPaneCase::new("red1-stale-takeover", PaneShape::StaleLegacyWorker);
+    let before = tree_bytes(&case.workspace.join(".team"));
+    assert!(!before.is_empty(), "FIXTURE: the stale legacy worker state must exist");
     let output = case.run_ta(&[
         "takeover",
         "--workspace",
@@ -230,12 +236,45 @@ fn red1_takeover_inherits_stale_legacy_bare_worker_fix() {
         "--json",
     ]);
     let value = json_output(&output, "RED1 takeover stale legacy worker");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "RED1/takeover: the retired takeover verb must be a usage refusal (exit 2); value={value}"
+    );
+    assert_eq!(value.get("ok"), Some(&Value::Bool(false)), "RED1/takeover: value={value}");
+    let error = value.get("error").and_then(Value::as_str).unwrap_or_default();
+    assert!(
+        error.contains("takeover is retired")
+            && error.contains("claim-leader")
+            && error.contains("--confirm"),
+        "RED1/takeover: the refusal must name the retired verb and its replacement `claim-leader --confirm`; value={value}"
+    );
+    assert!(
+        tree_bytes(&case.workspace.join(".team")) == before,
+        "RED1/takeover: a refused retired verb must leave the stale fixture's .team tree byte-identical"
+    );
     assert_not_caller_not_leader_shaped(
         &case.workspace,
         &output,
         &value,
-        "RED1/takeover: takeover shares the claim lease path and must not be blocked by a dead legacy worker row that only matches the caller by bare pane_id",
+        "RED1/takeover: a retired-verb refusal must not reach the claim lease path",
     );
+}
+
+fn tree_bytes(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                files.insert(path, bytes);
+            }
+        }
+    }
+    files
 }
 
 fn assert_not_caller_not_leader_shaped(
