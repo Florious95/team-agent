@@ -233,8 +233,18 @@ pub fn launch_with_transport_in_workspace(
 ///
 /// TODO(0.6.0): remove(0.6.0 删源头 A 后此警示无意义)。
 fn emit_dangerous_flag_no_role_declared_warning(workspace: &Path, spec: &Value) {
-    let argv: Vec<String> = std::env::args().collect();
-    emit_dangerous_flag_no_role_declared_warning_with_argv(workspace, spec, &argv);
+    let mut pid = std::process::id();
+    while let Some(parent) = crate::platform::argv::parent_pid(pid) {
+        if parent <= 1 || parent == pid {
+            break;
+        }
+        pid = parent;
+        let Some(argv) = crate::platform::argv::argv_tokens(pid) else { continue };
+        if crate::leader::provider_attribution::attribute_argv_provider(&argv).is_some() {
+            emit_dangerous_flag_no_role_declared_warning_with_argv(workspace, spec, &argv);
+            break;
+        }
+    }
 }
 
 /// 带显式 argv 的可测版。
