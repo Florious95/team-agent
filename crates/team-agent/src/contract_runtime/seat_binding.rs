@@ -8,7 +8,6 @@ use serde_json::Value;
 pub(crate) enum SeatBinding {
     Legacy,
     Retired,
-    ContractSeed,
     ContractRecorded,
     ContractIncomplete,
 }
@@ -27,9 +26,6 @@ impl SeatBinding {
             } else {
                 Self::Legacy
             };
-        }
-        if row["status"] == "paused" && instance.is_none_or(Value::is_null) {
-            return Self::ContractSeed;
         }
         // This is an intent fence, not proof of a live store or valid authority.
         // Declaration-only aliases cannot supply a recorded runtime identity.
@@ -67,7 +63,7 @@ mod tests {
     #[test]
     fn row_shapes_match_the_framework_and_original_intent_predicates() {
         // Cross product: absence vs null, wrong types, empty vs whitespace IDs,
-        // descriptor vs declaration aliases, and paused with/without an instance.
+        // descriptor vs declaration aliases, and status with/without an instance.
         let mut rows = vec![json!({})];
         for (key, values) in [
             (
@@ -89,7 +85,7 @@ mod tests {
                 "contract_instance",
                 json!([null, 7, false, {}, [], "", " ", "abc"]),
             ),
-            ("status", json!([null, 7, "paused", "stopped"])),
+            ("status", json!([null, 7, "stopped"])),
         ] {
             for index in 0..rows.len() {
                 for value in values.as_array().unwrap() {
@@ -110,11 +106,6 @@ mod tests {
                 !marked && super::is_retired_provider(provider),
                 "{row}"
             );
-            assert_eq!(
-                binding == ContractSeed,
-                framework::is_paused_unstarted(&row),
-                "{row}"
-            );
             // B0 intent::runtime::has_native_incarnation, before that consumer delegated here.
             let native = registry::descriptor(provider).is_some()
                 && row
@@ -128,7 +119,7 @@ mod tests {
     #[test]
     fn decoded_rosters_match_framework_any_and_nonempty_all() {
         let retired = json!({"provider":"codex"});
-        let seed = json!({"runtime_family":"contract", "status":"paused"});
+        let stopped = json!({"runtime_family":"contract", "status":"stopped"});
         let incomplete = json!({"contract_scope":null});
         let recorded = json!({"provider":"cursor", "contract_instance":"i"});
         for state in [
@@ -138,7 +129,7 @@ mod tests {
             json!({"agents":[]}),
             json!({"agents":{}}),
             json!({"agents":{"a":null, "b":retired}}),
-            json!({"agents":{"a":seed, "b":incomplete, "c":recorded}}),
+            json!({"agents":{"a":stopped, "b":incomplete, "c":recorded}}),
             json!({"agents":{"a":retired, "b":incomplete}}),
         ] {
             let decoded: Vec<_> = state["agents"]

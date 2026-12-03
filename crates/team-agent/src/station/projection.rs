@@ -194,7 +194,7 @@ pub(crate) fn publish(
             "starting" => "starting",
             "stopping" => "stopping",
             "removed" => "removed",
-            "stopped" | "paused" => "stopped",
+            "stopped" => "stopped",
             _ => "failed",
         };
         let old_row = previous

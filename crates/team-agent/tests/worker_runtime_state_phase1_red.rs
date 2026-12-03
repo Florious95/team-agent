@@ -28,7 +28,7 @@ use std::path::Path;
 /// CR R5 grep guard, re-pointed after M3 (R-M3: the coordinator's `sync_agent_health` in
 /// `src/coordinator/tick.rs` was retired, so the guard now covers every runtime source): no
 /// production path may write `status = "busy"`. Lifecycle status is launch/stop-owned
-/// (running/paused/stopped), and the M4 send authority delivers only to `running` seats, so a
+/// (running/stopped), and the M4 send authority delivers only to `running` seats, so a
 /// turn-level busy written into `status` would silently block delivery.
 #[test]
 fn no_runtime_path_writes_lifecycle_busy_grep_guard() {

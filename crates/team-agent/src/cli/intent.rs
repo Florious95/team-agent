@@ -160,7 +160,7 @@ pub(super) fn help(command: &str) -> String {
         "team" => (
             "Select a team lifecycle operation explicitly.",
             "<start|stop|restart|status> [OPTIONS]",
-            "start [TEAMDIR] or --from TEAMDIR creates once or starts stopped members.\nstop delegates to the original team shutdown; status keeps the original read-only output.\nrestart defaults to --session auto and preserves paused or explicitly stopped seats.\nLegacy bare or explicit-path restart still defaults to preserve and keeps its old receipt.\n--workspace PATH and --team KEY select the team; no ambiguous directory is guessed.\n--dry-run on start/restart is read-only; native refusals never fall back to legacy.\nauto is not reset and cannot invent an unsupported fresh capability.",
+            "start [TEAMDIR] or --from TEAMDIR creates once or starts stopped members.\nstop delegates to the original team shutdown; status keeps the original read-only output.\nrestart defaults to --session auto and preserves explicitly stopped seats.\nLegacy bare or explicit-path restart still defaults to preserve and keeps its old receipt.\n--workspace PATH and --team KEY select the team; no ambiguous directory is guessed.\n--dry-run on start/restart is read-only; native refusals never fall back to legacy.\nauto is not reset and cannot invent an unsupported fresh capability.",
             "  team-agent team start . --dry-run --json\n  team-agent team restart --workspace . --dry-run --json",
             "Use team-agent team status; only an explicit agent start clears that seat's stop intent.",
         ),
@@ -900,18 +900,10 @@ fn append_restart_binding_status(value: &mut Value) {
 fn seat_actions(
     verb: Verb,
     observation: Observation,
-    paused: bool,
     explicit_stop: bool,
     patch: bool,
     team: bool,
 ) -> Result<Vec<&'static str>, CliError> {
-    if paused {
-        return if team {
-            Ok(vec![])
-        } else {
-            Err(refusal("paused agent: start/restart does not unpause"))
-        };
-    }
     if team && matches!(verb, Verb::Start | Verb::Restart) && explicit_stop {
         return Ok(vec![]);
     }

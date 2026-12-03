@@ -14,13 +14,13 @@ fn workspace() -> std::path::PathBuf {
 }
 
 #[test]
-fn complete_empty_roster_prunes_but_missing_roster_and_paused_members_survive() {
+fn complete_empty_roster_prunes_but_missing_roster_and_stopped_members_survive() {
     let mut state = json!({
         "agents": {},
         "teams": {
             "empty": {"agents": {}, "coordinator": {"abnormal_exit_watch": {"old": {}}}},
             "unknown": {"coordinator": {"abnormal_exit_watch": {"old": {}}}},
-            "paused": {"agents": {"p": {"status": "paused"}}, "coordinator": {
+            "stopped": {"agents": {"p": {"status": "stopped"}}, "coordinator": {
                 "abnormal_exit_watch": {"p": {"last_notified_key": "keep"}, "gone": {}}
             }}
         },
@@ -36,7 +36,7 @@ fn complete_empty_roster_prunes_but_missing_roster_and_paused_members_survive() 
         json!({"old": {}})
     );
     assert_eq!(
-        state["teams"]["paused"]["coordinator"]["abnormal_exit_watch"],
+        state["teams"]["stopped"]["coordinator"]["abnormal_exit_watch"],
         json!({"p": {"last_notified_key": "keep"}})
     );
     assert_eq!(
@@ -146,7 +146,7 @@ fn unchanged_normal_save_compacts_large_old_snapshots_and_cannot_resurrect_them(
 fn latest_roster_merge_precedes_pruning_and_explicit_deletion_removes_watch() {
     let ws = workspace();
     let latest = json!({"active_team_key": "a", "session_name": "team-a", "agents": {
-        "w": {"agent_id": "w", "provider": "codex", "status": "paused"}
+        "w": {"agent_id": "w", "provider": "codex", "status": "unknown"}
     }, "coordinator": {"abnormal_exit_watch": {"w": {"last_notified_key": "keep"}}}});
     save_runtime_state(&ws, &latest).unwrap();
     let mut stale = load_runtime_state(&ws).unwrap();

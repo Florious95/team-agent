@@ -220,7 +220,6 @@ fn native_settings_changed(
         || old.model != current.model
         || old.effort != current.effort
         || old.bypass != current.bypass
-        || old.paused != current.paused
 }
 
 fn check_native_noop_settings(
@@ -271,28 +270,6 @@ fn check_native_noop_settings(
         ))?;
     }
     Ok(())
-}
-
-fn paused(row: &Value) -> bool {
-    row["paused"] == true || row.get("status")
-        .and_then(Value::as_str)
-        .is_some_and(|status| status.eq_ignore_ascii_case("paused"))
-}
-
-fn seat_paused(plan: &mut Plan, selected: &SelectedTeam, id: &str, row: &Value) -> Result<bool, CliError> {
-    if paused(row) {
-        return Ok(true);
-    }
-    let source = crate::lifecycle::launch::role_source::role_source_path(
-        &selected.run_workspace, &selected.team_dir, &selected.state, &AgentId::new(id),
-    );
-    if !source.try_exists()? {
-        return Ok(false);
-    }
-    // Interpret exactly the bytes fenced by locked execution, not a second read.
-    let bytes = remember(plan, &source)?;
-    let text = checked(std::str::from_utf8(bytes))?;
-    checked(crate::lifecycle::role_config::declaration_paused(text))
 }
 
 /// Shared positive observation, with only the CLI error envelope adapted.
@@ -368,17 +345,13 @@ fn preflight_transition(
             .iter()
             .find(|r| r.id.as_str() == id)
             .ok_or_else(|| refusal("missing native role"))?;
-        if crate::contract_runtime::framework::is_paused_unstarted(row) {
+        if checked(crate::contract_runtime::backend::preflight_role(
+            &selected.run_workspace,
+            &selected.team_key,
+            role,
+            before_stop,
+        ))? {
             checked(crate::contract_runtime::backend::preflight(&config))?;
-        } else {
-            if checked(crate::contract_runtime::backend::preflight_role(
-                &selected.run_workspace,
-                &selected.team_key,
-                role,
-                before_stop,
-            ))? {
-                checked(crate::contract_runtime::backend::preflight(&config))?;
-            }
         }
         return Ok(());
     }
@@ -661,19 +634,7 @@ fn plan_with_observer(
             backend: None,
         };
         #[cfg(unix)]
-        if let Some(config) = checked(crate::contract_runtime::config::read_team(&create))? {
-            if config.roles.len() == config.members.len()
-                && config.roles.iter().all(|role| role.paused)
-            {
-                plan.skipped.extend(
-                    config
-                        .roles
-                        .iter()
-                        .map(|role| json!({"agent":role.id.as_str(),"reason":"paused"})),
-                );
-                return Ok(no_eligible(plan, "all configured native roles are paused"));
-            }
-        }
+        checked(crate::contract_runtime::config::read_team(&create))?;
         remember(&mut plan, &source.join("TEAM.md"))?;
         for entry in std::fs::read_dir(source.join("agents"))? {
             let path = entry?.path();
@@ -719,7 +680,6 @@ fn plan_with_observer(
     if plan.intent.verb == Verb::Stop {
         if let Some((id, row)) = target.as_ref().and_then(|id| selected.state["agents"].get(id.as_str()).map(|row| (id, row))) {
             if crate::contract_runtime::framework::is_contract(row)
-                && !crate::contract_runtime::framework::is_paused_unstarted(row)
                 && crate::contract_runtime::recovery::preflight_stop_without_authority(&selected, id.as_str())?
             {
                 // This is only a plan. Locked execution re-proves absence and
@@ -742,9 +702,7 @@ fn plan_with_observer(
             .ok_or_else(|| refusal("missing agents"))?;
         let mut active = false;
         for (id, row) in rows {
-            let is_paused = seat_paused(&mut plan, &selected, id, row)?;
-            if !is_paused
-                && !crate::state::projection::agent_explicit_stop(row)
+            if !crate::state::projection::agent_explicit_stop(row)
                 && !crate::state::projection::agent_stopped_for_restart(row)
             {
                 if observe(&selected, id, row)? == Observation::Unknown {
@@ -752,7 +710,7 @@ fn plan_with_observer(
                 }
                 active = true;
             } else {
-                plan.skipped.push(json!({"agent":id,"reason":if is_paused{"paused"}else if crate::state::projection::agent_explicit_stop(row){"explicit_stop"}else{"stopped_preserved_by_original_restart"},"observation":if is_paused { Observation::Unknown } else { Observation::Unstarted }}));
+                plan.skipped.push(json!({"agent":id,"reason":if crate::state::projection::agent_explicit_stop(row){"explicit_stop"}else{"stopped_preserved_by_original_restart"},"observation":Observation::Unstarted}));
             }
         }
         if !active {
@@ -864,13 +822,9 @@ fn plan_with_observer(
                 return Err(refusal("registered agent cannot replace its role source"));
             }
         }
-        let is_paused = if plan.intent.verb == Verb::Stop { paused(row) } else { seat_paused(&mut plan, &selected, &id, row)? };
         let explicit = crate::state::projection::agent_explicit_stop(row);
         let preserve_stop = team && explicit && matches!(plan.intent.verb, Verb::Start | Verb::Restart);
-        let obs = if is_paused {
-            // Paused is desired policy, not evidence that a live carrier stopped.
-            Observation::Unknown
-        } else if preserve_stop {
+        let obs = if preserve_stop {
             Observation::Unstarted
         } else {
             observe(&selected, &id, row)?
@@ -878,7 +832,6 @@ fn plan_with_observer(
         let actions = seat_actions(
             plan.intent.verb,
             obs,
-            is_paused,
             explicit,
             plan.intent.patch != RoleConfigPatch::default() || plan.intent.role_file.is_some(),
             team,
@@ -896,7 +849,7 @@ fn plan_with_observer(
                     )));
                 }
             }
-            plan.skipped.push(json!({"agent":id,"reason":if is_paused{"paused"}else if preserve_stop{"explicit_stop"}else if obs==Observation::Live{"already_running"}else{"already_stopped"},"observation":obs}));
+            plan.skipped.push(json!({"agent":id,"reason":if preserve_stop{"explicit_stop"}else if obs==Observation::Live{"already_running"}else{"already_stopped"},"observation":obs}));
         } else {
             if plan.intent.verb != Verb::Stop {
                 let (_, compiled) = role(&mut plan, &selected, &id, None)?;
@@ -931,27 +884,27 @@ fn plan_with_observer(
             }
         }
         plan.expected.insert(id.clone(), expected);
-        observations.push((id, obs, explicit, is_paused));
+        observations.push((id, obs, explicit));
     }
     if team && plan.intent.verb == Verb::Restart {
         let eligible: Vec<_> = observations
             .iter()
-            .filter(|(_, _, explicit, paused)| !explicit && !paused)
+            .filter(|(_, _, explicit)| !explicit)
             .collect();
         if eligible.is_empty() {
             return Ok(no_eligible(
                 plan,
-                "use team start to explicitly activate a nonpaused roster",
+                "use team start to explicitly activate the roster",
             ));
         }
         let shutdown = selected.state.get("status").and_then(Value::as_str) == Some("shutdown");
         if !shutdown
-            && !eligible.iter().any(|(id, _, _, _)| {
+            && !eligible.iter().any(|(id, _, _)| {
                 rows.get(id.as_str())
                     .is_some_and(|row| !crate::state::projection::agent_stopped_for_restart(row))
             })
         {
-            plan.skipped.extend(eligible.iter().map(|(id,obs,_,_)| json!({"agent":id,"observation":obs,"reason":"stopped_preserved_by_original_restart"})));
+            plan.skipped.extend(eligible.iter().map(|(id,obs,_)| json!({"agent":id,"observation":obs,"reason":"stopped_preserved_by_original_restart"})));
             return Ok(no_eligible(
                 plan,
                 "stopped roster requires explicit team start",
@@ -960,9 +913,9 @@ fn plan_with_observer(
         if !shutdown
             || eligible
                 .iter()
-                .any(|(_, obs, _, _)| *obs == Observation::Live)
+                .any(|(_, obs, _)| *obs == Observation::Live)
         {
-            for (id, obs, _, _) in &eligible {
+            for (id, obs, _) in &eligible {
                 if rows
                     .get(id.as_str())
                     .is_some_and(crate::state::projection::agent_stopped_for_restart)
@@ -981,7 +934,7 @@ fn plan_with_observer(
             .iter()
             .any(|s| s.get("reason").and_then(Value::as_str) == Some("already_running"))
     {
-        return Ok(no_eligible(plan, "no eligible nonpaused roster"));
+        return Ok(no_eligible(plan, "no eligible roster"));
     }
     if missing_spec {
         plan.steps.insert(

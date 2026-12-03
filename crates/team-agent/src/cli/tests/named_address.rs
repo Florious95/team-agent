@@ -683,21 +683,24 @@ fn resolve_name_state_missing() {
 
 
 #[test]
-fn resolve_paused_agent_with_live_pane_succeeds_with_warning() {
-    let ws = named_ws("paused-live");
+fn resolve_stopped_agent_with_live_pane_succeeds_with_warning() {
+    let ws = named_ws("stopped-live");
     seed_state(
         &ws,
         state_with_teams(json!({
-            "alpha": worker_team_with_status("alpha-session", "qa", "%paused", "qa", "paused")
+            "alpha": worker_team_with_status("alpha-session", "qa", "%stopped", "qa", "stopped")
         })),
     );
     let transport =
-        OfflineTransport::new().with_targets(vec![pane("alpha-session", "qa", "%paused")]);
+        OfflineTransport::new().with_targets(vec![pane("alpha-session", "qa", "%stopped")]);
 
     let resolved = resolve_name_with_transport(&ws, "alpha/qa", &transport).unwrap();
-    assert_eq!(resolved.pane_id, "%paused");
-    assert_eq!(resolved.agent_status.as_deref(), Some("paused"));
-    assert!(resolved.warning.as_deref().unwrap_or("").contains("paused"));
+    assert_eq!(resolved.pane_id, "%stopped");
+    assert_eq!(resolved.agent_status.as_deref(), Some("stopped"));
+    assert_eq!(
+        resolved.warning.as_deref(),
+        Some("agent_status:stopped; pane is live, so delivery is allowed")
+    );
     let _ = std::fs::remove_dir_all(&ws);
 }
 

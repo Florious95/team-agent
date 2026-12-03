@@ -40,8 +40,6 @@ pub struct RoleConfig {
     pub model: String,
     pub effort: Option<String>,
     pub bypass: bool,
-    #[serde(default)]
-    pub paused: bool,
     pub body: String,
     pub prompt: Prompt,
 }
@@ -334,11 +332,6 @@ fn read_team_inner(
             Some(Value::Bool(value)) => *value,
             _ => return Err(invalid(&source, "dangerously_skip_permissions")),
         };
-        let paused = match meta.get("paused") {
-            None => false,
-            Some(Value::Bool(value)) => *value,
-            _ => return Err(invalid(&source, "paused")),
-        };
         if body.trim().is_empty() || body.contains('\0') {
             return Err(invalid(&source, "role body"));
         }
@@ -372,7 +365,6 @@ fn read_team_inner(
             model: required(&meta, "model", &source)?,
             effort: text(&meta, "effort", &source)?,
             bypass,
-            paused,
             body,
             prompt,
         });

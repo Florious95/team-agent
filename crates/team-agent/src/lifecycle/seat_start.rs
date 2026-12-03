@@ -113,7 +113,6 @@ pub fn resolve(
         .transpose()?
         .unwrap_or_default();
     let (mut meta, body) = role_config::role_parts(&original)?;
-    let declaration_paused = role_config::declaration_paused(&original)?;
     let body = body.to_owned();
     if let Yaml::Map(fields) = &meta {
         let mut names = std::collections::BTreeSet::new();
@@ -234,26 +233,13 @@ pub fn resolve(
             "role identity does not match the requested agent id",
         ));
     }
-    let row = selected.and_then(|selected| selected.state["agents"].get(request.agent.as_str()));
-    if declaration_paused
-        || compiled.agent.get("paused") == Some(&Yaml::Bool(true))
-        || row.is_some_and(|row| {
-            row["paused"] == true
-                || row["status"]
-                    .as_str()
-                    .is_some_and(|status| status.eq_ignore_ascii_case("paused"))
-        })
-    {
-        return Err(refused(format!("agent is paused; edit paused: false in its role declaration, then run `team-agent start {}`", command_arg(request.agent.as_str()))));
-    }
     // Only linked roles preserve their bytes for semantic no-ops. Regular role
     // files retain the existing normalization/default-materialization contract.
     let text = if std::fs::symlink_metadata(&destination).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         std::fs::read_to_string(&destination).ok().filter(|current| {
-            role_config::declaration_paused(current).ok() == Some(declaration_paused)
-                && crate::compiler::compile_role_text(
-                    &destination, current, &team_meta, &request.workspace.to_string_lossy(),
-                ).is_ok_and(|previous| role_config::to_json(&previous.agent) == role_config::to_json(&compiled.agent))
+            crate::compiler::compile_role_text(
+                &destination, current, &team_meta, &request.workspace.to_string_lossy(),
+            ).is_ok_and(|previous| role_config::to_json(&previous.agent) == role_config::to_json(&compiled.agent))
         }).unwrap_or(text)
     } else { text };
     Ok(Declaration {
@@ -418,12 +404,6 @@ pub(crate) fn describe_resolved(
     });
     let row = selected.and_then(|s| s.state["agents"].get(request.agent.as_str()));
     let op = if let (Some(selected), Some(row)) = (selected, row) {
-        if row["paused"].as_bool() == Some(true) || desired.get("paused") == Some(&Yaml::Bool(true))
-        {
-            return Err(refused(
-                format!("agent is paused; edit paused: false in its role declaration, then run `team-agent start {}`", command_arg(request.agent.as_str())),
-            ));
-        }
         let migration = !same_provider(row["provider"].as_str().unwrap_or(""), provider(desired));
         if live {
             let spec = if selected
@@ -975,11 +955,6 @@ fn converge(
             result["status"] = json!("already_running");
             return Ok(result);
         }
-        if row["paused"].as_bool() == Some(true) {
-            return Err(refused(
-                "agent is paused; change its declaration before starting",
-            ));
-        }
         if !native(row["provider"].as_str().unwrap_or("")) {
             if let Some(orphan) =
                 super::restart::live_agent_target(&selected.state, &request.agent, &transport)?
@@ -1388,9 +1363,6 @@ fn start_existing(
                 "startup_receipt":startup_receipt,"configuration_committed":true}),
         StartAgentOutcome::Noop { target, .. } => {
             json!({"status":"already_running","target":target})
-        }
-        StartAgentOutcome::Paused { .. } => {
-            json!({"ok":false,"status":"paused","reason":"agent_paused"})
         }
     })
 }
@@ -1883,27 +1855,6 @@ mod tests {
         }
         assert_eq!(non_null(&after["agents"]["sibling"]), state["agents"]["sibling"]);
         assert_eq!(row["explicit_stop"], true);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn paused_unstarted_native_observation_does_not_require_materialized_authority() {
-        let workspace = super::super::tests::TestWorkspace::new();
-        let row = json!({"provider":"cursor","runtime_family":"contract",
-            "status":"paused","contract_instance":null});
-        let selected = SelectedTeam {
-            run_workspace: workspace.path().into(),
-            team_key: "current".into(),
-            state: json!({"agents":{"reviewer":row.clone()}}),
-            team_dir: workspace.path().into(),
-            spec_workspace: None,
-            spec_path: None,
-        };
-        assert_eq!(
-            super::super::seat_observation::observe(&selected, "reviewer", &row).unwrap(),
-            super::super::seat_observation::SeatObservation::Unstarted
-        );
-        assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
     }
 
     fn request(workspace: &Path) -> StartRequest {

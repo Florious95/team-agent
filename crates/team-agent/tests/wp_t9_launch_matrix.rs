@@ -471,32 +471,3 @@ fn historical_grok_teardown() {
     );
     assert!(!c.root.join("records/grok.old").exists())
 }
-#[test]
-fn paused_grok_uses_native_route() {
-    let c = Case::new();
-    c.docs(&[("worker", "grok")]);
-    let path = c.ws.join("agents/worker.md");
-    let doc = fs::read_to_string(&path)
-        .unwrap()
-        .replace("provider: grok", "provider: grok\npaused: true");
-    write(&path, doc);
-    let o = c.start();
-    assert!(!o.ok);
-    let outcome: serde_json::Value = serde_json::from_str(&o.text).unwrap();
-    assert_eq!(outcome["error"], "all configured native roles are paused");
-    assert_eq!(outcome["status"], "no_eligible_agents");
-    assert_eq!(
-        outcome["skipped"],
-        json!([{"agent":"worker","reason":"paused"}])
-    );
-    let compiled = team_agent::compiler::compile_team(&c.ws).unwrap();
-    let seat = &compiled.get("agents").unwrap().as_list().unwrap()[0];
-    assert_eq!(
-        seat.get("provider").and_then(|v| v.as_str()),
-        Some("grok_build")
-    );
-    assert_eq!(fs::read_dir(c.root.join("calls")).unwrap().count(), 0);
-    for p in ["state.json", "mcp", "provider-env"] {
-        assert!(!c.ws.join(".team/runtime").join(p).exists())
-    }
-}

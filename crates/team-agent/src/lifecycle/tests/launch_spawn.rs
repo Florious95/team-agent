@@ -675,38 +675,13 @@ impl Drop for EnvVarGuard {
     }
 }
 
-fn compiled_spec_path_with_paused_agent(team: &std::path::Path) -> PathBuf {
-    let mut spec = crate::compiler::compile_team(team).expect("compile team");
-    let crate::model::yaml::Value::Map(root) = &mut spec else {
-        panic!("compiled spec must be a map");
-    };
-    let agents = root
-        .iter_mut()
-        .find(|(key, _)| key == "agents")
-        .and_then(|(_, value)| match value {
-            crate::model::yaml::Value::List(agents) => Some(agents),
-            _ => None,
-        })
-        .expect("compiled spec must contain agents");
-    let first = agents
-        .first_mut()
-        .expect("compiled spec must contain an agent");
-    let crate::model::yaml::Value::Map(agent) = first else {
-        panic!("compiled agent must be a map");
-    };
-    agent.push(("paused".to_string(), crate::model::yaml::Value::Bool(true)));
-    let spec_path = team.join("team.spec.yaml");
-    std::fs::write(&spec_path, crate::model::yaml::dumps(&spec)).unwrap();
-    spec_path
-}
-
-fn unowned_running_ws_all_paused() -> PathBuf {
+fn unowned_running_ws_all_stopped() -> PathBuf {
     let ws = temp_ws();
     crate::state::persist::save_runtime_state(
         &ws,
         &json!({
             "session_name": "team-x",
-            "agents": { "w1": { "provider": "fake", "role": "Worker", "model": "fake", "auth_mode": "subscription", "status": "paused" } },
+            "agents": { "w1": { "provider": "fake", "role": "Worker", "model": "fake", "auth_mode": "subscription", "status": "stopped" } },
         }),
     )
     .unwrap();
@@ -756,16 +731,16 @@ fn spine_launch_dry_run_routes_one_per_task_with_route_reason() {
     assert_eq!(route.selected_agent.as_str(), "implementer");
 }
 
-// #13 — an empty/all-paused restart decision set is NOT an atomic refusal (remove the empty-decisions
+// #13 — an empty/all-stopped restart decision set is NOT an atomic refusal (remove the empty-decisions
 // clause); only a non-empty unresumable set (and !allow_fresh) refuses. Golden orchestration.py.
 #[test]
 fn spine_restart_empty_team_is_not_atomic_refusal() {
-    let ws = unowned_running_ws_all_paused();
+    let ws = unowned_running_ws_all_stopped();
     let transport = OfflineTransport::new();
     let result = restart_with_transport(&ws, true, None, &transport);
     assert!(
         !matches!(result, Ok(RestartReport::RefusedResumeAtomicity { .. })),
-        "an all-paused/empty team must NOT yield an atomic refusal (empty decision set is not a refusal); got {result:?}"
+        "an all-stopped/empty team must NOT yield an atomic refusal (empty decision set is not a refusal); got {result:?}"
     );
 }
 
@@ -2235,7 +2210,7 @@ fn restart_times_out_when_spawned_worker_pane_is_not_addressable() {
     );
 }
 
-// 3 [P0] — start_agent_with_transport on a non-paused agent with a session_id must spawn EXACTLY ONE
+// 3 [P0] — start_agent_with_transport on an agent with a session_id must spawn EXACTLY ONE
 // worker (resume) carrying the provider resume command. Today the stub returns RequirementUnmet with
 // ZERO spawns -> RED at recorded.len(). Copilot is the resumable legacy provider; its backing is the
 // hermetic HOME session store.
@@ -3049,62 +3024,6 @@ fn quick_start_running_agent_state_shape_after_spawn_is_golden() {
     assert_eq!(
         actual_keys, expected_keys,
         "spawn event schema must be canonical"
-    );
-}
-
-// Stage B2 — golden launch/core.py:171-173 writes paused workers as exactly
-// {status, provider} and skips spawn entirely.
-#[test]
-fn quick_start_paused_agent_state_is_paused_provider_only_and_not_spawned() {
-    let team = quick_start_team_dir(QS_VALID_ROLE);
-    let spec_path = compiled_spec_path_with_paused_agent(&team);
-    let workspace = team
-        .parent()
-        .expect("team_workspace(<base>/teamdir) = <base>");
-    crate::state::persist::save_runtime_state(
-        workspace,
-        &json!({
-            "session_name": "team-quickteam",
-            "team_dir": team.to_string_lossy(),
-            "agents": {
-                "implementer": {
-                    "provider": "fake",
-                    "role": "Implementation Engineer",
-                    "model": "fake",
-                    "auth_mode": "subscription"
-                }
-            },
-            "tasks": []
-        }),
-    )
-    .expect("seed pre-launch runtime state");
-    let transport = OfflineTransport::new();
-    let _ = launch_with_transport(&spec_path, false, true, true, &transport);
-    let (raw, state) = raw_runtime_state(workspace);
-    let agent = state
-        .pointer("/agents/implementer")
-        .unwrap_or_else(|| panic!("implementer agent state missing; raw={raw}"));
-    let keys = agent
-        .as_object()
-        .expect("agent state object")
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>();
-    assert_eq!(
-        keys,
-        vec!["status", "provider", "station_instance_id"],
-        "paused agent state must be exactly golden launch/core.py:171-173 plus the M2 C4 seat manifest token; raw={raw}"
-    );
-    assert!(
-        agent["station_instance_id"].as_str().is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())),
-        "station_instance_id must be a 32-hex seat manifest instance; raw={raw}"
-    );
-    assert_eq!(agent["status"], json!("paused"));
-    assert_eq!(agent["provider"], json!("fake"));
-    assert!(
-        transport.spawn_records().is_empty(),
-        "paused agent must not spawn any terminal window; got {:?}",
-        transport.spawn_records()
     );
 }
 

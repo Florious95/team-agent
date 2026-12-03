@@ -1424,7 +1424,7 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
         )));
     }
     for agent in spec_agent_values(&spec) {
-        if !agent_is_paused(agent) && agent.get("profile").is_some() {
+        if agent.get("profile").is_some() {
             crate::lifecycle::profile_launch::preflight_role_profile(
                 &workspace, agent, &agents_dir.join("profiles"),
             )?;

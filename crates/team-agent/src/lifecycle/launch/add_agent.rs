@@ -580,21 +580,6 @@ fn add_agent_with_transport_at_paths_reserved(
                 "start_agent.noop: newly added agent {agent_id} must spawn, not reuse a live window"
             )), skipped));
         }
-        StartAgentOutcome::Paused { .. } => {
-            let skipped = rollback_add_agent_atomic(
-                run_workspace,
-                &spec_path,
-                pre_spec_text.as_deref(),
-                Some(&written_spec_text),
-                None,
-                Some(&canonical_team_key),
-                agent_id,
-                "added_agent_paused",
-            );
-            return Err(with_spec_rollback_warning(LifecycleError::RequirementUnmet(format!(
-                "added agent {agent_id} is paused"
-            )), skipped));
-        }
     };
     if let Some(reservation) = reservation {
         reservation.commit();

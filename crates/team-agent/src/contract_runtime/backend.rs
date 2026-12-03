@@ -517,7 +517,7 @@ pub(super) fn bind_workspace_session(workspace: &Path, team: &str, seat: &SeatId
 }
 
 /// A session-wide legacy kill must not bypass canonical teardown of any
-/// contract window, including a paused or currently unselected seat.
+/// contract window, including a currently unselected seat.
 pub(crate) fn has_shared_windows(workspace: &Path, team: &str) -> Result<bool, BackendError> {
     let cwd = resolve_cwd(workspace)?;
     if !root_for(&cwd.path, &scope_for(&cwd, team)?).exists() { return Ok(false); }
@@ -647,7 +647,7 @@ pub(super) fn request(
 /// seats (including legacy peers). Bounded read-only native commands run; no
 /// runtime store, worker config, private socket, or worker process is created.
 pub fn preflight(team: &super::config::TeamConfig) -> Result<(), BackendError> {
-    if team.roles.iter().all(|role| role.paused) {
+    if team.roles.is_empty() {
         return Ok(());
     }
     let mut discoveries = BTreeMap::new();
@@ -665,7 +665,7 @@ pub fn preflight(team: &super::config::TeamConfig) -> Result<(), BackendError> {
         tmux: discovery::public_command("tmux")?.entry,
         transport_root: "/tmp/preflight-no-write".into(),
     };
-    for role in team.roles.iter().filter(|role| !role.paused) {
+    for role in &team.roles {
         let selected = registry::provider(role.provider.as_str())?;
         if !discoveries.contains_key(&role.provider) {
             discoveries.insert(
@@ -1250,15 +1250,12 @@ pub(crate) fn prepare_restart(
     let agents = state.get("agents").and_then(serde_json::Value::as_object).ok_or(BackendError::Metadata)?;
     for (id, _) in agents.iter().filter(|(_, row)| {
         super::framework::is_contract(row)
-            && row["paused"] != true
-            && !row["status"].as_str().is_some_and(|status| status.eq_ignore_ascii_case("paused"))
             && !crate::state::projection::agent_stopped_for_restart(row)
     }) {
         let Some(role) = config.roles.iter().find(|role| role.id.as_str() == id) else {
             // Removed roles are not silently re-created from an old snapshot.
             continue;
         };
-        if role.paused { continue; }
         // The native store is authoritative even if its framework mirror is
         // stale. Only explicit start-agent may resume a stopped generation.
         let backend = Backend::open_readonly(workspace, team)?;
@@ -2154,7 +2151,7 @@ mod tests {
                 endpoint: "controlled".into(), candidate: "/controlled/candidate".into(), candidate_sha256: digest(b"candidate"),
                 tmux: "/controlled/tmux".into(), transport_root: "/controlled/transport".into() };
             let role = RoleConfig { id: seat, provider: ProviderId::new("cursor").unwrap(), source: root.join("role.md"),
-                role: "worker".into(), model: "first-model".into(), effort: None, bypass: false, paused: false,
+                role: "worker".into(), model: "first-model".into(), effort: None, bypass: false,
                 body: "bounded fixture".into(), prompt: super::super::prompt::Prompt {
                     text: "bounded fixture".into(), sha256: digest(b"bounded fixture"), sources: vec![],
                 } };
@@ -2810,7 +2807,7 @@ mod tests {
         let role = RoleConfig {
             id: seat.clone(), provider: provider.clone(), source: "/controlled/role.md".into(),
             role: "worker".into(), model: "gpt-5.6-luna-xhigh".into(), effort: None,
-            bypass: true, paused: false, body: "role".into(),
+            bypass: true, body: "role".into(),
             prompt: super::super::prompt::Prompt { text: "prompt".into(), sha256: digest(b"prompt"), sources: vec![] },
         };
         let identity = InstanceIdentity { scope, seat, instance: InstanceId::new("preflight").unwrap(), generation: Generation(1) };

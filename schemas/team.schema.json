@@ -142,7 +142,6 @@
         "credential_ref": { "type": "string", "minLength": 1 },
         "forked_from": { "type": "string", "minLength": 1 },
         "working_directory": { "type": "string", "minLength": 1 },
-        "paused": { "type": "boolean" },
         "system_prompt": {
           "type": "object",
           "required": ["inline", "file"],

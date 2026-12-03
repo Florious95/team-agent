@@ -4,10 +4,10 @@ use super::*;
 #[test]
 fn provider_exited_retains_owned_cleanup_before_start() {
     for verb in [Verb::Start, Verb::Restart] {
-        assert_eq!(seat_actions(verb, Observation::ProviderExited, false, false, false, false).unwrap(), vec!["stop", "start"]);
+        assert_eq!(seat_actions(verb, Observation::ProviderExited, false, false, false).unwrap(), vec!["stop", "start"]);
     }
-    assert_eq!(seat_actions(Verb::Stop, Observation::ProviderExited, false, false, false, false).unwrap(), vec!["stop"]);
-    assert!(seat_actions(Verb::Stop, Observation::Unknown, false, false, false, false).is_err());
+    assert_eq!(seat_actions(Verb::Stop, Observation::ProviderExited, false, false, false).unwrap(), vec!["stop"]);
+    assert!(seat_actions(Verb::Stop, Observation::Unknown, false, false, false).is_err());
 }
 
 #[test]
@@ -100,7 +100,6 @@ fn native_receipt_reconciliation_preserves_start_and_allows_explicit_restart() {
             Observation::NativeReconcile,
             false,
             false,
-            false,
             true
         )
         .unwrap(),
@@ -111,13 +110,11 @@ fn native_receipt_reconciliation_preserves_start_and_allows_explicit_restart() {
         Observation::NativeReconcile,
         false,
         false,
-        false,
         false
     ).unwrap(), vec!["stop", "start"]);
     assert!(seat_actions(
         Verb::Restart,
         Observation::NativeReconcile,
-        false,
         true,
         false,
         true
@@ -196,29 +193,25 @@ fn registered_truth_table_keeps_physics_configuration_and_intent_separate() {
         (Restart, StoppedVerified, vec!["start"]),
     ] {
         assert_eq!(
-            seat_actions(verb, obs, false, false, false, false).unwrap(),
+            seat_actions(verb, obs, false, false, false).unwrap(),
             expected
         );
     }
     for verb in [Start, Stop, Restart] {
-        assert!(seat_actions(verb, Unknown, false, false, false, false).is_err());
-        assert!(seat_actions(verb, Live, true, false, false, false).is_err());
+        assert!(seat_actions(verb, Unknown, false, false, false).is_err());
     }
-    assert!(seat_actions(Start, Live, false, false, true, false).is_err());
-    assert!(seat_actions(Start, Live, false, true, false, false).is_err());
-    assert!(seat_actions(Restart, Unstarted, false, false, false, false).is_err());
-    assert!(seat_actions(Start, Live, true, false, false, true)
-        .unwrap()
-        .is_empty());
-    assert!(seat_actions(Restart, Live, false, true, false, true)
+    assert!(seat_actions(Start, Live, false, true, false).is_err());
+    assert!(seat_actions(Start, Live, true, false, false).is_err());
+    assert!(seat_actions(Restart, Unstarted, false, false, false).is_err());
+    assert!(seat_actions(Restart, Live, true, false, true)
         .unwrap()
         .is_empty());
     assert_eq!(
-        seat_actions(Start, StoppedVerified, false, true, false, true).unwrap(),
+        seat_actions(Start, StoppedVerified, true, false, true).unwrap(),
         Vec::<&str>::new()
     );
     assert_eq!(
-        seat_actions(Start, StoppedVerified, false, true, false, false).unwrap(),
+        seat_actions(Start, StoppedVerified, true, false, false).unwrap(),
         ["start"]
     );
 }
@@ -705,8 +698,8 @@ fn no_eligible_is_scoped_nonzero_with_skipped_and_zero_handlers_even_in_dry_run(
     for dry_run in [false, true] {
         let mut p = plan(Verb::Start, &["start"]);
         p.intent.dry_run = dry_run;
-        p.no_eligible = Some("all selected seats are paused");
-        p.skipped.push(json!({"agent":"one","reason":"paused"}));
+        p.no_eligible = Some("stopped roster requires explicit team start");
+        p.skipped.push(json!({"agent":"one","reason":"explicit_stop"}));
         let result = execute_plan(p, &mut |_| panic!("blocked handler"), &mut |_, _, _| {
             panic!("blocked recheck")
         })
@@ -719,7 +712,7 @@ fn no_eligible_is_scoped_nonzero_with_skipped_and_zero_handlers_even_in_dry_run(
         assert_eq!(value["status"], "no_eligible_agents");
         assert_eq!(value["phase"], "planning");
         assert_eq!(value["skipped"][0]["agent"], "one");
-        assert_eq!(value["skipped"][0]["reason"], "paused");
+        assert_eq!(value["skipped"][0]["reason"], "explicit_stop");
         assert_eq!(value["steps"], json!([]));
         assert_eq!(value["dry_run"], dry_run);
     }

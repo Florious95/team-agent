@@ -731,7 +731,7 @@ fn resolve_worker(
             let agent_status = string_field(agent_entry, "status").map(str::to_string);
             let warning = agent_status
                 .as_deref()
-                .filter(|status| *status == "paused" || *status == "stopped")
+                .filter(|status| *status == "stopped")
                 .map(|status| {
                     format!("agent_status:{status}; pane is live, so delivery is allowed")
                 });

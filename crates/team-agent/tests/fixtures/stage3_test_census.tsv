@@ -27,7 +27,9 @@ a06_retired_cursor_names_refuse_without_route_config_mutation	1	1	P
 a07_attach_existing_never_opens_enabled_invalid_route_config	1	1	P	
 a07_leader_new_existing_exec_managed_new_session_and_attach_modes	1	1	P	
 a07_pi_explicit_invalid_arguments_remain_rejected_under_routing	1	1	P	
-a08_quick_start_first_later_paused_dry_run_and_live_noop	1	1	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). renamed after dropping its paused-launch tail; quick-start, dry-run and live-noop checks are unchanged.
+a08_quick_start_first_later_paused_dry_run_and_live_noop	0	0	P	
+a08_quick_start_first_later_dry_run_and_live_noop	1	1	P	
 a09_claude_fork_spawns_native_fork_seat_and_leaves_source_unchanged	1	1	P	
 a09_pi_fork_inherits_session_and_routes_only_new_native_spawn	1	1	P	
 a09_public_clone_reaches_native_argv_without_inheriting_old_route	1	1	P	
@@ -128,7 +130,8 @@ agent_subcommand_help_teaches_only_canonical_verbs	1	1	P
 aliases_first_entry_is_canonical_wire	1	1	P	
 all_dispatch_kinds_have_exactly_one_spec	1	1	P	
 all_four_layers_retain_whole_documents_and_exact_hash_ranges	1	1	P	
-all_paused_no_eligible_and_single_restart_never_unpauses	1	1	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). retired: it only exercised the removed paused skip/refusal.
+all_paused_no_eligible_and_single_restart_never_unpauses	0	0	P	
 all_provider_mode_prompts_share_silence_contract_without_unconditional_replies	1	1	P	
 all_six_actions_converge_and_replay_without_repeating_effects	0	0	X	tests/station_lifecycle_dev.rs
 allowlist_mcp_tool_auto_approved_by_runtime_prompt_step	1	0	P	
@@ -517,7 +520,9 @@ compile_runtime_front_matter_defaults_match_python	1	1	P
 compile_subscription_without_model_keeps_provider_native_default	1	1	P	
 compile_subscription_without_profile_is_thin_manifest	1	1	P	
 compile_two_agents_sorted_by_filename_with_routing_and_startup_order	1	1	P	
-complete_empty_roster_prunes_but_missing_roster_and_paused_members_survive	1	1	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). renamed; the surviving member is now a stopped row (watch compaction ignores status).
+complete_empty_roster_prunes_but_missing_roster_and_paused_members_survive	0	0	P	
+complete_empty_roster_prunes_but_missing_roster_and_stopped_members_survive	1	1	P	
 composite_reads_file_plus_sibling_dir_sorted_and_panics_on_empty	1	1	P	
 concurrent_appends_do_not_interleave	1	1	P	
 concurrent_first_claims_persist_shared_conditional_write_winner	1	1	P	
@@ -652,7 +657,8 @@ decide_start_mode_copilot_missing_rollout_without_allow_fresh_refuses	1	1	P
 decide_start_mode_copilot_rollout_present_is_resumed_regardless_of_fresh	1	1	P	
 decide_start_mode_no_session_is_fresh	1	1	P	
 decide_start_mode_refuses_session_id_for_nonresumable_providers	1	1	P	
-declared_pause_excludes_live_carriers_from_restart_and_capture_without_rewriting_them	1	1	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). retired with the removed declared-pause restart view.
+declared_pause_excludes_live_carriers_from_restart_and_capture_without_rewriting_them	0	0	P	
 declared_provider_aliases_do_not_create_false_drift_or_absorb_native_routes	1	1	P	
 declared_workspace_team_names_the_leader_without_inheriting_a_phantom_uuid	1	1	P	
 dedup_on_stable_key	1	1	P	
@@ -1266,7 +1272,8 @@ lanea_remove_rollback_restarts_force_stopped_worker	1	1	P
 lanea_remove_rollback_restores_via_spec_state_file_path	1	1	P	
 lanea_remove_unknown_agent_precedes_from_spec_refusal	1	1	P	
 lanea_remove_writes_markdown_team_state_not_json	1	1	P	
-lanea_reset_paused_agent_returns_ok_not_err	1	1	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). retired: reset of a paused seat no longer exists.
+lanea_reset_paused_agent_returns_ok_not_err	0	0	P	
 lanea_stop_agent_kills_window_and_marks_stopped	1	0	P	
 lanea_stop_agent_unknown_agent_is_unknown_worker_not_owner_refused	1	1	P	
 lanea_stop_window_absent_returns_stopped_false_no_kill	1	1	P	
@@ -1560,7 +1567,8 @@ missing_workspace_does_not_classify_as_unbound_claim	0	0	P
 mixed_broadcast_and_aliases_deduplicate_canonical_destinations	1	1	P	
 mixed_contract_providers_route_every_cursor_name_without_migrating_state	1	1	P	
 mixed_external_value_is_idempotent	1	1	P	
-mixed_restart_fences_the_paused_declaration_without_probing_its_live_carrier	1	1	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). retired: it only exercised the removed paused declaration fence.
+mixed_restart_fences_the_paused_declaration_without_probing_its_live_carrier	0	0	P	
 mixed_team_retains_legacy_classification_without_native_codex_fallback	1	1	P	
 mixed_team_routes_each_role_and_malformed_kiro_still_refuses	1	1	P	
 modal_appearing_after_paste_withholds_enter_and_reports_uncertainty	1	1	P	
@@ -1603,7 +1611,9 @@ native_input_runtime_endpoint_factory_preserves_workspace_and_native_capability	
 native_kernel_exit_can_recover_ready_but_mismatched_liveness_never_noops	1	1	P	
 native_leaf_names_never_fall_back_to_snapshot_panes	1	1	P	
 native_lifecycle_construction_is_guarded_in_every_production_entrypoint	1	1	P	
-native_noop_compares_all_five_authoritative_launch_settings	1	1	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). renamed; `paused` is no longer a launch setting.
+native_noop_compares_all_five_authoritative_launch_settings	0	0	P	
+native_noop_compares_all_four_authoritative_launch_settings	1	1	P	
 native_pane_fallback_uses_its_private_endpoint_without_rewriting_snapshot	1	1	P	
 native_persisted_binding_matches_full_socket_path_symlink_alias	1	1	P	
 native_persisted_binding_matches_workspace_short_socket_without_weakening_identity	1	1	P	
@@ -1793,9 +1803,12 @@ parses_canonical_send_grammar_without_runtime_state	1	1	P
 partial_json_exposes_leader_bind_ok	1	1	P	
 partial_patch_preserves_body_and_false_presence	1	1	P	
 partial_start_keeps_sources_adopted_by_runtime	1	1	P	
-pause_policy_reads_only_strict_frontmatter_booleans	1	1	P	
-paused_contract_roles_do_not_probe_or_materialize_runtime	1	1	P	
-paused_unstarted_native_observation_does_not_require_materialized_authority	1	1	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). retired with the removed `paused:` front-matter reader.
+pause_policy_reads_only_strict_frontmatter_booleans	0	0	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). retired with the removed contract role `paused` flag.
+paused_contract_roles_do_not_probe_or_materialize_runtime	0	0	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). retired with the removed paused-unstarted native row.
+paused_unstarted_native_observation_does_not_require_materialized_authority	0	0	P	
 payload_delimiter_preserves_help_no_display_and_equal_bytes	1	1	P	
 payload_help_is_not_control_and_compatibility_flags_do_not_delete_literals	1	1	P	
 pending_capture_state_stays_pending_until_a_trigger_expires	1	1	P	
@@ -1981,7 +1994,8 @@ quick_start_guidance_lists_every_known_agent_without_guessing	1	1	P
 quick_start_human_preserves_original_error_and_actions	1	1	P	
 quick_start_human_preserves_typed_refusals_without_error_field	1	1	P	
 quick_start_invalid_role_doc_surfaces_real_compile_error	1	1	P	
-quick_start_paused_agent_state_is_paused_provider_only_and_not_spawned	1	1	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). retired with the removed paused launch projection.
+quick_start_paused_agent_state_is_paused_provider_only_and_not_spawned	0	0	P	
 quick_start_persists_selected_tmux_endpoint_and_attach_commands	1	1	P	
 quick_start_preserves_external_leader_receiver_when_worker_pane_id_collides_across_tmux_sockets	1	1	P	
 quick_start_preserves_managed_leader_topology_without_inventing_a_leader_window	1	1	P	
@@ -2307,7 +2321,9 @@ resolve_name_stale_pane	1	1	P
 resolve_name_state_missing	1	1	P	
 resolve_name_team_disambiguated	1	1	P	
 resolve_name_workspace_not_found	1	1	P	
-resolve_paused_agent_with_live_pane_succeeds_with_warning	1	1	P	
+# P0-EXC-PAUSE (2026-12-03): the `paused` role declaration and seat state are removed (user ruling; replaces #460/H1-2). renamed; the live-pane warning is now proven for a stopped row.
+resolve_paused_agent_with_live_pane_succeeds_with_warning	0	0	P	
+resolve_stopped_agent_with_live_pane_succeeds_with_warning	1	1	P	
 resolve_qualified_name_canonicalizes_legacy_session_alias	1	1	P	
 resolve_qualified_name_prefers_unique_state_pane_over_same_window_idle_pane	1	1	P	
 resolve_qualified_name_state_pane_must_uniquely_match_scoped_candidates	1	1	P	

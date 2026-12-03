@@ -416,7 +416,7 @@ pub(crate) fn python_type_name(value: &serde_json::Value) -> &'static str {
 /// params:
 ///   workspace: 用于校验会话 backing 和席位身份的 workspace
 ///   allow_fresh: 允许无会话席位改跑全新会话
-/// returns: 每个非 paused/非 stopped 席位的 resume 决策、损坏的 first_send_at 条目与不可 resume 名单
+/// returns: 每个非 stopped 席位的 resume 决策、损坏的 first_send_at 条目与不可 resume 名单
 /// errors: 计算过程中的错误以 LifecycleError 返回
 /// contract_id: lifecycle.selection.classify_restart_plan
 /// ---
@@ -444,9 +444,7 @@ pub(crate) fn classify_restart_plan_with_resume_validation(
         if crate::contract_runtime::framework::is_contract(agent) {
             continue;
         }
-        if crate::state::projection::agent_stopped_for_restart(agent)
-            || agent.get("status").and_then(|v| v.as_str()) == Some("paused")
-        {
+        if crate::state::projection::agent_stopped_for_restart(agent) {
             continue;
         }
 

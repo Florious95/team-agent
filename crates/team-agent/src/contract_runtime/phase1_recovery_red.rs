@@ -152,7 +152,6 @@ impl Workspace {
             model: "first-model".into(),
             effort: None,
             bypass: false,
-            paused: false,
             body: body.clone(),
             prompt: Prompt { text: body.clone(), sha256: digest(body.as_bytes()), sources: vec![] },
         }
@@ -178,7 +177,7 @@ impl Workspace {
         backend::write_role(&self.binding, &identity, &role).unwrap();
         self.state(json!({ SEAT: {
             "provider":"codex_tui","contract_provider":"codex_tui","runtime_family":"contract",
-            "status":"stopped","paused":false,"explicit_stop":true,
+            "status":"stopped","explicit_stop":true,
             "contract_scope":self.binding.scope.as_str(),"contract_instance":"instance-before-purge","generation":1,
             "native_endpoint":endpoint,"native_pane":pane,"model":"first-model",
             "owner_team_id":TEAM,"team_key":TEAM}}));

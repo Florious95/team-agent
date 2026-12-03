@@ -67,9 +67,6 @@ impl NewTeamAttempt {
                 continue;
             };
             paths.push(station.join("seats").join(format!("{}.json", encode(id)?)));
-            if super::agent_is_paused(agent) {
-                continue;
-            }
             paths.push(worker_mcp_config_path(workspace, team, id));
             let provider = agent.get("provider").and_then(Value::as_str);
             if agent.get("profile").and_then(Value::as_str).is_some() {

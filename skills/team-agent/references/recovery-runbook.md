@@ -56,13 +56,13 @@ team-agent agent restart "$AGENT_ID" --session preserve --workspace "$WORKSPACE"
 
 Run the applicable operation, not both automatically. Single-seat restart preflights continuation/capabilities before stop and starts only after confirmed stop. Known missing capture/backing for existing context refuses before destruction. A genuinely never-used seat may still take its original first-fresh path; that is not evidence of remembered-context restoration.
 
-Team restart leaves explicitly stopped and paused seats alone. To intentionally wake the selected stopped non-paused roster, use:
+Team restart leaves explicitly stopped seats alone. To intentionally wake the selected stopped roster, use:
 
 ```sh
 team-agent start --workspace "$WORKSPACE" --team "$TEAM" --json
 ```
 
-This activation is not a repair fallback and must be authorized for the roster. It neither unpauses seats nor guesses around corrupt/spec-only/unknown state. A live no-op is not changed role-file synchronization or business readiness.
+This activation is not a repair fallback and must be authorized for the roster. It does not guess around corrupt/spec-only/unknown state. A live no-op is not changed role-file synchronization or business readiness.
 
 New restart defaults to **auto** when the option is omitted: proven resume or only the original legal fresh fallback. Auto can lose remembered context; it is not synonymous with preserve or reset. If strict continuation refuses, retain the receipt and escalate. Only if the user explicitly authorizes the possible loss may the Leader choose:
 

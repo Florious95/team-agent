@@ -239,11 +239,15 @@ fn importer_reads_committed_wal_without_mutating_the_legacy_database() {
 #[test]
 fn stale_nonrunning_addresses_are_rejected_before_any_tmux_input() {
     let fixture = Fixture::new();
-    for status in ["stopped", "unknown", "removed", "foreign", "paused"] {
+    for status in ["stopped", "unknown", "removed", "foreign"] {
         let directory = team_agent::direct_delivery::Directory { workspace: fixture.root.clone(), team: Some("test".into()),
             state: json!({"agents":{"worker":{"provider":"legacy-fixture","status":status,"pane_id":"%0","native_endpoint":"/nonexistent-p7-socket"}}}) };
         assert!(directory.send("worker", "MUST NOT TYPE").unwrap_err().contains("recipient_not_running"));
     }
+    // An explicit stop fences delivery even while the saved row still says running.
+    let directory = team_agent::direct_delivery::Directory { workspace: fixture.root.clone(), team: Some("test".into()),
+        state: json!({"agents":{"worker":{"provider":"legacy-fixture","status":"running","explicit_stop":true,"pane_id":"%0","native_endpoint":"/nonexistent-p7-socket"}}}) };
+    assert!(directory.send("worker", "MUST NOT TYPE").unwrap_err().contains("recipient_not_running"));
     assert!(!fixture.root.join(".team").exists());
 }
 

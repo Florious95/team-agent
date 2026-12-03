@@ -167,7 +167,7 @@ Hook 路由唯一化：P2→H1，P3→H2，P4→H3，P6/P8 的 native UI→H6，
 | cold fresh / display split | 通常 direct shell；允许 native 未指定模型的缺省 |
 | dynamic add/start/restart | worker wrapper；停止旧实例与准备新实例是分立 effects，不宣称事务无副作用 |
 | resume | P3 接受已验证 binding；保原会话，失败拒绝，不冒充 fresh 成功 |
-| reset | 必须显式 discard-session；停止前后检查残留，bump generation；paused 不强行 spawn |
+| reset | 必须显式 discard-session；停止前后检查残留，bump generation |
 | native leader | 保留 native 参数入口；Pi 有专门参数准入；不可强套 worker 的 role 解析 |
 | fork | 先选明确定义的 fork 模式，再进入 §7；不是统一调用旧 `fork()` |
 | agent stop/remove、team stop | 走 §8；不把停止当作删除用户会话或全局配置的许可 |

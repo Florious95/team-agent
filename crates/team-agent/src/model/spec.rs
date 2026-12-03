@@ -256,7 +256,6 @@ fn check_agent(agent: &Yaml, path: &str, errors: &mut Vec<String>) {
         "avoid_for",
         "output_contract",
         "communication_mode",
-        "paused",
         "auth_mode",
         "profile",
         "credential_ref",

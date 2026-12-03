@@ -65,11 +65,11 @@ team-agent team restart --workspace . --team project-team --json
 
 | 命令 | 意图与边界 |
 |---|---|
-| `start` | 完整配置首次建队；后续激活所选非 paused 席位；已确证存活且无配置漂移的实例保持不变 |
+| `start` | 完整配置首次建队；后续激活所选席位；已确证存活且无配置漂移的实例保持不变 |
 | `start AGENT` | 唤醒停止席位、确证存活 no-op，或从完整角色文件加入 RoleOnly 席位；全新 ID 必须明确 Provider/bypass |
 | `stop [AGENT]` | 停单席或所选整队，保留会话关联；整队停止返回自有残留报告 |
 | `restart AGENT` | 先预检、确认停止后再启动该席位；不偷偷改角色或 reset |
-| `team restart` | 明确重启整队，保留显式停止和 paused 席位 |
+| `team restart` | 明确重启整队，保留显式停止的席位 |
 | `team status` / `status` | 读取简要节点投影；深入诊断用 `doctor` |
 | `agent add/remove/reset/clone/fork` | 保留原确认/能力门禁；reset 要求 `--discard-session`，fork 要求 `--as NEW_ID` |
 

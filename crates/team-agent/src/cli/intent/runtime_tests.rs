@@ -315,8 +315,8 @@ fn bare_and_agent_start_share_the_scoped_stop_advice_for_unverified_seats() {
 
 #[test]
 fn owned_native_reconciliation_still_allows_the_original_fenced_stop() {
-    assert_eq!(seat_actions(Verb::Stop, Observation::NativeReconcile, false, false, false, false).unwrap(), ["stop"]);
-    assert!(seat_actions(Verb::Stop, Observation::Unknown, false, false, false, false).is_err());
+    assert_eq!(seat_actions(Verb::Stop, Observation::NativeReconcile, false, false, false).unwrap(), ["stop"]);
+    assert!(seat_actions(Verb::Stop, Observation::Unknown, false, false, false).is_err());
 }
 
 #[test]
@@ -570,45 +570,6 @@ fn new_restart_preserves_held_seats_and_shutdown_branch_starts_only_eligible() {
         panic!()
     };
     assert!(args.allow_fresh);
-}
-#[test]
-#[serial_test::serial(env)]
-fn mixed_restart_fences_the_paused_declaration_without_probing_its_live_carrier() {
-    let (root, mut intent) = fixture(&["one", "two"]);
-    install(root.path(), &[("one", "running", false), ("two", "running", false)]);
-    let source = root.path().join("agents/one.md");
-    let original = std::fs::read_to_string(&source).unwrap();
-    std::fs::write(&source, original.replacen("---\n", "---\npaused: true\n", 1)).unwrap();
-    intent.verb = Verb::Restart;
-    intent.session = SessionPolicy::Auto;
-    let state_path = crate::state::persist::runtime_state_path(root.path());
-    let before = std::fs::read(&state_path).unwrap();
-    let plan = plan_with_observer(intent, |_, id, _| {
-        assert_eq!(id, "two", "declaration-paused carrier must not be probed");
-        Ok(Observation::Live)
-    }).unwrap();
-    assert_eq!(actions(&plan), [("restart_team", None)]);
-    assert_eq!(plan.skipped[0]["agent"], "one");
-    assert_eq!(plan.skipped[0]["reason"], "paused");
-    assert!(plan.skipped[0].get("observation").is_some());
-    assert_eq!(std::fs::read(state_path).unwrap(), before);
-    std::fs::write(source, original).unwrap();
-    let error = recheck(&plan, &plan.steps[0], false).unwrap_err();
-    assert!(error.to_string().contains("role/spec changed since planning"));
-}
-
-#[test]
-#[serial_test::serial(env)]
-fn all_paused_no_eligible_and_single_restart_never_unpauses() {
-    let (root, mut intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "paused", false)]);
-    let blocked = plan_with_observer(intent.clone(), |_, _, _| panic!("paused probe")).unwrap();
-    assert!(blocked.no_eligible.is_some());
-    assert!(blocked.steps.is_empty());
-    assert_eq!(blocked.skipped[0]["reason"], "paused");
-    intent.verb = Verb::Restart;
-    intent.subject = Subject::Agent(AgentId::new("one"));
-    assert!(plan_with_observer(intent, |_, _, _| panic!("paused probe")).is_err());
 }
 #[test]
 #[serial_test::serial(env)]
@@ -1038,7 +999,7 @@ fn declared_provider_aliases_do_not_create_false_drift_or_absorb_native_routes()
 
 #[test]
 #[cfg(unix)]
-fn native_noop_compares_all_five_authoritative_launch_settings() {
+fn native_noop_compares_all_four_authoritative_launch_settings() {
     use crate::contract_runtime::{config::RoleConfig, prompt::Prompt};
     use team_agent_contract::contract::types::{Digest, ProviderId, SeatId};
     let old = RoleConfig {
@@ -1049,7 +1010,6 @@ fn native_noop_compares_all_five_authoritative_launch_settings() {
         model: "original".into(),
         effort: None,
         bypass: true,
-        paused: false,
         body: "body".into(),
         prompt: Prompt {
             text: String::new(),
@@ -1058,14 +1018,13 @@ fn native_noop_compares_all_five_authoritative_launch_settings() {
         },
     };
     assert!(!native_settings_changed(&old, &old.clone()));
-    for field in ["provider", "model", "effort", "bypass", "paused"] {
+    for field in ["provider", "model", "effort", "bypass"] {
         let mut current = old.clone();
         match field {
             "provider" => current.provider = ProviderId::new("kiro").unwrap(),
             "model" => current.model = "changed".into(),
             "effort" => current.effort = Some("high".into()),
-            "bypass" => current.bypass = false,
-            _ => current.paused = true,
+            _ => current.bypass = false,
         }
         assert!(
             native_settings_changed(&old, &current),

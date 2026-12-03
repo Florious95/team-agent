@@ -71,7 +71,6 @@ where F: FnOnce(&mut Value),
 {
     let mut projected = framework::project_seat(workspace, team, id.as_str()).map_err(error)?;
     let mut fields = projected.as_object().ok_or(BackendError::Metadata).map_err(error)?.clone();
-    fields.insert("paused".into(), Value::Bool(false));
     if clear_stop { fields.insert("explicit_stop".into(), Value::Bool(false)); }
     let mut preview = resolve_active_team_readonly(workspace, Some(team), SelectorMode::RuntimeOnly)
         .map_err(error)?.state;
@@ -205,9 +204,6 @@ pub fn stop_agent(
     agent: &str,
 ) -> Result<Option<Value>, CliError> {
     with_agent(workspace, team, agent, "stop-agent", |selected, id| {
-        if selected.state.get("agents").and_then(|agents| agents.get(agent)).is_some_and(framework::is_paused_unstarted) {
-            return Ok(json!({"ok":true,"agent_id":agent,"stopped":false,"status":"paused","runtime":"contract"}));
-        }
         if super::recovery::stop_if_authority_lost(selected, id)? {
             return Ok(json!({"ok":true,"agent_id":agent,"status":"stopped","stopped":true,
                 "runtime":"contract","native_authority":"lost","physical_action":"not_attempted"}));
@@ -388,7 +384,7 @@ pub fn remove_agent(
         if !confirm {
             return Ok(refused(agent, "confirm_required", "agent remove requires --confirm", None, &format!("after confirming removal, rerun `team-agent agent remove {agent} --confirm`")));
         }
-        let row = selected.state.get("agents").and_then(|agents| agents.get(agent))
+        selected.state.get("agents").and_then(|agents| agents.get(agent))
             .ok_or(BackendError::Metadata).map_err(error)?;
         let agent_id = AgentId::new(agent);
         // Every shared-record input resolves before the native seat is touched.
@@ -396,23 +392,21 @@ pub fn remove_agent(
             &selected.run_workspace, &agent_id, Some(&selected.team_key),
         ).map_err(error)?;
         let mut stopped = None;
-        if !framework::is_paused_unstarted(row) {
-            match activity(&selected.run_workspace, &selected.team_key, id)? {
-                Activity::Stopped => {}
-                Activity::Working(evidence) => return Ok(refused(agent, "agent_working", REMOVE_WORKING,
-                    Some(evidence), &format!("wait for the agent to finish, or run `team-agent stop {agent}` before retrying the authorized removal"))),
-                Activity::Unverified(evidence) => return Ok(refused(agent, "agent_activity_unverified",
-                    "agent activity could not be verified idle; stop the agent before removing it",
-                    Some(evidence), &format!("run `team-agent stop {agent}` before retrying the authorized removal"))),
-                Activity::Idle if !force => return Ok(refused(agent, "force_required",
-                    "agent is running; stop it before removal", None,
-                    &format!("run `team-agent stop {agent}` before retrying the authorized removal"))),
-                Activity::Idle | Activity::Exited => stopped = Some(stop_seat(selected, id)?),
-            }
-            // The native identity ends before the shared records: a failure
-            // below leaves a row a rerun removes, never a resumable old seat.
-            backend::retire(&selected.run_workspace, &selected.team_key, id).map_err(error)?;
+        match activity(&selected.run_workspace, &selected.team_key, id)? {
+            Activity::Stopped => {}
+            Activity::Working(evidence) => return Ok(refused(agent, "agent_working", REMOVE_WORKING,
+                Some(evidence), &format!("wait for the agent to finish, or run `team-agent stop {agent}` before retrying the authorized removal"))),
+            Activity::Unverified(evidence) => return Ok(refused(agent, "agent_activity_unverified",
+                "agent activity could not be verified idle; stop the agent before removing it",
+                Some(evidence), &format!("run `team-agent stop {agent}` before retrying the authorized removal"))),
+            Activity::Idle if !force => return Ok(refused(agent, "force_required",
+                "agent is running; stop it before removal", None,
+                &format!("run `team-agent stop {agent}` before retrying the authorized removal"))),
+            Activity::Idle | Activity::Exited => stopped = Some(stop_seat(selected, id)?),
         }
+        // The native identity ends before the shared records: a failure
+        // below leaves a row a rerun removes, never a resumable old seat.
+        backend::retire(&selected.run_workspace, &selected.team_key, id).map_err(error)?;
         let report = crate::lifecycle::restart::remove::remove_contract_records_locked(
             &selected.run_workspace, &agent_id, from_spec, force, stopped.is_some(),
             Some(&selected.team_key),
@@ -456,34 +450,25 @@ pub fn reset_agent(
         if !registry::same_provider(row.get("provider").and_then(Value::as_str).unwrap_or(""), role.provider.as_str()) {
             return Err(error("provider change requires a new seat identity"));
         }
-        if role.paused {
-            return Ok(json!({"ok":false,"agent_id":agent,"status":"paused","reason":"agent_paused","runtime":"contract"}));
-        }
-        let live = !framework::is_paused_unstarted(row);
         // The guard runs when the command is invoked, before the slow native
         // admission below: a message sent just before reset is still queued or
         // in flight then. It runs again right before the stop, so work that
         // began during admission is refused too.
-        if live {
-            if let Err(refusal) = reset_guard(activity(&selected.run_workspace, &selected.team_key, id)?, agent) {
-                return Ok(refusal);
-            }
+        if let Err(refusal) = reset_guard(activity(&selected.run_workspace, &selected.team_key, id)?, agent) {
+            return Ok(refusal);
         }
         // Pure admission of the replacement precedes any stop or retirement.
         let mut admission = config.clone();
         admission.roles.retain(|candidate| &candidate.id == id);
         backend::preflight(&admission).map_err(error)?;
         let mut stopped = None;
-        let mut discarded = None;
-        if live {
-            match reset_guard(activity(&selected.run_workspace, &selected.team_key, id)?, agent) {
-                Err(refusal) => return Ok(refusal),
-                Ok(Activity::Stopped) => {}
-                Ok(_) => stopped = Some(stop_seat(selected, id)?),
-            }
-            discarded = backend::retire(&selected.run_workspace, &selected.team_key, id).map_err(error)?
-                .and_then(|seat| seat.session).map(|session| session.native_session);
+        match reset_guard(activity(&selected.run_workspace, &selected.team_key, id)?, agent) {
+            Err(refusal) => return Ok(refusal),
+            Ok(Activity::Stopped) => {}
+            Ok(_) => stopped = Some(stop_seat(selected, id)?),
         }
+        let discarded = backend::retire(&selected.run_workspace, &selected.team_key, id).map_err(error)?
+            .and_then(|seat| seat.session).map(|session| session.native_session);
         // The row stops naming the retired incarnation. If the fresh start
         // below fails, this unbound stopped seed is skipped by team restart
         // and admitted fresh by a later start.
