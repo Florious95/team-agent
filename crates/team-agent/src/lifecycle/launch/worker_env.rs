@@ -5,7 +5,7 @@
 //!     - name: inherited_env_with_team_overrides
 //!       what: 由当前进程环境按白名单派生 worker spawn 环境，并叠加 team 身份
 //!     - name: apply_mcp_auto_approval_env
-//!       what: 按 bypass 结论写或清 MCP 自动放行相关变量
+//!       what: 清除继承的 MCP 自动放行标记并禁用 leader bypass
 //!     - name: apply_copilot_instructions_overlay
 //!       what: 把角色提示词写成 per-agent 的 AGENTS.md 并指向它
 //!     - name: fill_spawn_placeholders_full
@@ -140,15 +140,11 @@ pub(crate) fn inherited_env_with_team_overrides(
 }
 
 /// ---
-/// purpose: 按 bypass 结论设置或清除 MCP 自动放行相关环境变量
-/// params:
-///   env: 就地改写的环境表，六个相关键先被无条件清掉
-///   safety: 只有来源为 leader 进程且确为继承而来时才写入放行变量
-/// returns: 不满足条件时只写一个关闭标记
+/// purpose: 清除继承的 MCP 自动放行标记，并把 leader bypass 置零
 /// ---
 pub(crate) fn apply_mcp_auto_approval_env(
     env: &mut BTreeMap<String, String>,
-    safety: &DangerousApproval,
+    _safety: &DangerousApproval,
 ) {
     for key in [
         "TEAM_AGENT_LEADER_BYPASS",
@@ -160,38 +156,7 @@ pub(crate) fn apply_mcp_auto_approval_env(
     ] {
         env.remove(key);
     }
-    if safety.enabled
-        && matches!(safety.source, DangerousApprovalSource::LeaderProcess)
-        && safety.inherited
-    {
-        env.insert("TEAM_AGENT_LEADER_BYPASS".to_string(), "1".to_string());
-        env.insert(
-            "TEAM_AGENT_LEADER_BYPASS_SOURCE".to_string(),
-            "leader_process".to_string(),
-        );
-        if let Some(provider) = safety.provider.as_deref() {
-            env.insert(
-                "TEAM_AGENT_LEADER_BYPASS_PROVIDER".to_string(),
-                provider.to_string(),
-            );
-        }
-        if let Some(flag) = safety.flag.as_deref() {
-            env.insert(
-                "TEAM_AGENT_LEADER_BYPASS_FLAG".to_string(),
-                flag.to_string(),
-            );
-        }
-        env.insert(
-            "TEAM_AGENT_MCP_AUTO_APPROVE".to_string(),
-            "team_orchestrator".to_string(),
-        );
-        env.insert(
-            "TEAM_AGENT_MCP_AUTO_APPROVE_SOURCE".to_string(),
-            "leader_bypass".to_string(),
-        );
-    } else {
-        env.insert("TEAM_AGENT_LEADER_BYPASS".to_string(), "0".to_string());
-    }
+    env.insert("TEAM_AGENT_LEADER_BYPASS".to_string(), "0".to_string());
 }
 
 /// ---
