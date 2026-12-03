@@ -3,6 +3,7 @@
 # must_survive counts protected + repoint occurrences of the name; retire occurrences may disappear.
 # class: P protected (untouched by Stage 3 scope) | R repoint (reaches a Stage 3 item, asserts live behavior)
 #        X retire (subject is a Stage 3 item; retirement must be recorded in the ledger) | mixed rows list both.
+#        P0B1 retired in Phase 0 task P0-B1 together with the unreachable production branch it exercised (Track B dead-branch deletion; not a Stage 3 item).
 P_doctor_empty_workspace_stays_read_only	1	1	P	
 R1_no_display_flag_is_silently_ignored	1	1	P	
 R2_team_md_display_backend_is_ignored_and_tmux_stays_silent	1	1	P	
@@ -1506,7 +1507,7 @@ matcher_uses_and_tokens_and_all_catalog_fields	1	1	P
 matching_owner_inherits_only_its_identified_receiver_socket	1	1	P	
 mcp_admission_rejects_all_targets_before_any_effect	1	1	P	
 mcp_auto_approval_env_clears_when_leader_is_restricted	1	1	P	
-mcp_auto_approval_env_marks_leader_bypass_namespace_only	1	1	P	
+mcp_auto_approval_env_marks_leader_bypass_namespace_only	0	0	P0B1	
 mcp_get_team_status_returns_scoped_rich_status_without_sibling_leak	1	1	P	
 mcp_harness_uses_same_binary_env_jsonrpc_trace_and_no_cli_fallback	1	1	P	
 mcp_physical_send_uses_captured_scope_not_stale_owner_control_plane	1	1	P	

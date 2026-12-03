@@ -906,41 +906,6 @@ fn leader_pane_env_cross_socket_all_probe_errors_stays_unknown() {
 }
 
 #[test]
-fn mcp_auto_approval_env_marks_leader_bypass_namespace_only() {
-    let mut env = std::collections::BTreeMap::new();
-    let safety = DangerousApproval {
-        enabled: true,
-        source: DangerousApprovalSource::LeaderProcess,
-        inherited: true,
-        provider: Some("codex".to_string()),
-        flag: Some("--dangerously-bypass-approvals-and-sandbox".to_string()),
-        worker_capability_above_leader: false,
-        ancestry_binary_name: Some("codex".to_string()),
-        unexpected_binary: false,
-    };
-
-    apply_mcp_auto_approval_env(&mut env, &safety);
-
-    assert_eq!(
-        env.get("TEAM_AGENT_LEADER_BYPASS").map(String::as_str),
-        Some("1")
-    );
-    assert_eq!(
-        env.get("TEAM_AGENT_MCP_AUTO_APPROVE").map(String::as_str),
-        Some("team_orchestrator")
-    );
-    assert_eq!(
-        env.get("TEAM_AGENT_MCP_AUTO_APPROVE_SOURCE")
-            .map(String::as_str),
-        Some("leader_bypass")
-    );
-    assert_eq!(
-        env.get("TEAM_AGENT_LEADER_BYPASS_FLAG").map(String::as_str),
-        Some("--dangerously-bypass-approvals-and-sandbox")
-    );
-}
-
-#[test]
 fn mcp_auto_approval_env_clears_when_leader_is_restricted() {
     let mut env = std::collections::BTreeMap::from([
         (
