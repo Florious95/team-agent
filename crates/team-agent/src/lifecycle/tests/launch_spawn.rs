@@ -492,20 +492,28 @@ fn launch_dry_run_resolves_real_plan_not_stub_error() {
 
     let result = launch(&spec_path, true, true, true);
 
-    match result {
-        Err(LifecycleError::RequirementUnmet(msg)) if msg.contains("not available") => {
-            panic!("launch returned the hardcoded stub error; the real dry_run plan was never resolved");
-        }
-        Ok(report) => {
-            assert!(report.dry_run, "dry_run launch must report dry_run=true");
-            assert!(
-                !report.routes.is_empty(),
-                "dry_run launch must resolve a real route plan from the compiled spec"
-            );
-        }
-        // any OTHER Err (a real requirement/transport error) still proves the stub is gone.
-        Err(_) => {}
-    }
+    // The seeded valid team resolves to exactly one plan: its initial task routed to its
+    // only seat, and nothing started. Any error, including a real requirement or
+    // transport error, means the dry-run plan was not resolved.
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => panic!("dry_run launch over a valid compiled spec must resolve its plan; got {error:?}"),
+    };
+    assert!(report.dry_run, "dry_run launch must report dry_run=true");
+    assert!(
+        report.started.is_empty() && report.contract_started.is_empty(),
+        "dry_run launch must start nothing; report={report:?}"
+    );
+    let routes: Vec<(Option<&str>, &str, &str)> = report
+        .routes
+        .iter()
+        .map(|route| (route.task_id.as_deref(), route.selected_agent.as_str(), route.reason.as_str()))
+        .collect();
+    assert_eq!(
+        routes,
+        vec![(Some("task_initial"), "implementer", "explicit assignee on task")],
+        "dry_run launch must route the compiled spec's initial task to its explicit assignee"
+    );
 }
 
 // P1 — start_agent must PROCEED past the owner gate for a no-owner workspace (check_team_owner →
