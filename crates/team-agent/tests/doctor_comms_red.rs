@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use serial_test::{file_serial, serial};
 use team_agent::state::persist::save_runtime_state;
 
+/// The name predates ruling D6-T1; the expectation below is the ruled own-workspace scope.
 #[test]
 #[ignore = "real-machine: spawns a persistent coordinator-shaped process for orphan scanning"]
 #[file_serial(tmux)]
@@ -46,42 +47,28 @@ fn doctor_orphans_gate_reports_real_orphan_coordinator_instead_of_empty_pass() {
     ]);
     let body = parse_stdout_json(&output);
 
+    // Ruling D6-T1 (own-workspace scope): a coordinator-shaped process of ANOTHER workspace
+    // (here one whose workspace was removed) never fails this workspace's orphan gate and is
+    // never touched; at most it is reported as information.
     assert!(
-        !output.status.success(),
-        "doctor --gate orphans must exit nonzero when real orphan residue is present; stdout={} stderr={}",
+        output.status.success(),
+        "a foreign workspace's residue must not fail this workspace's orphan gate; stdout={} stderr={}",
         stdout(&output),
         stderr(&output)
     );
     assert_eq!(
         body["ok"],
-        json!(false),
-        "orphan gate must not return ok:true while a real orphan coordinator process exists; body={body}"
+        json!(true),
+        "the clean workspace's orphan gate must pass despite a foreign coordinator-shaped process; body={body}"
     );
+    let pid = i64::from(child.id());
     assert!(
-        matches!(
-            body["status"].as_str(),
-            Some("failed" | "fail" | "degraded")
-        ),
-        "orphan gate must report a non-pass status for real orphan residue; body={body}"
+        !body["orphans"]
+            .as_array()
+            .is_some_and(|orphans| orphans.iter().any(|item| item["pid"].as_i64() == Some(pid))),
+        "a foreign-workspace process must not be listed as this workspace's orphan; pid={pid} body={body}"
     );
-    assert!(
-        body["scanned"].as_i64().unwrap_or_default() > 0,
-        "orphan gate must provide scan evidence, not scanned=0 placeholder; body={body}"
-    );
-    let expected_workspace = child.workspace_str().to_string();
-    let orphans = body["orphans"]
-        .as_array()
-        .unwrap_or_else(|| panic!("orphan gate must expose an orphans array; body={body}"));
-    assert!(
-        orphans.iter().any(|item| {
-            item["kind"].as_str() == Some("coordinator_process")
-                && item["pid"].as_i64() == Some(i64::from(child.id()))
-                && item["workspace"].as_str() == Some(expected_workspace.as_str())
-                && item.get("reason").is_some()
-        }),
-        "orphan gate must report the real orphan coordinator pid/workspace/reason; pid={} body={body}",
-        child.id()
-    );
+    child.assert_still_running();
 }
 
 #[test]

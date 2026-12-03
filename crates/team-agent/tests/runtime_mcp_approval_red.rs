@@ -30,7 +30,9 @@ const CLAUDE_DANGEROUS: &str = "--dangerously-skip-permissions";
 const CLAUDE_PERMISSION_MODE: &str = "--permission-mode";
 const CLAUDE_PERMISSION_DEFAULT: &str = "default";
 
-#[ignore = "red-by-design: pending contract, tracked in private backlog"]
+/// Ruling D6-P10 (code wins): the two communication tools, `report_result` and
+/// `send_message`, are auto-approved whatever the leader's approval mode, so results and
+/// messages never wait on a human; `get_team_status` follows the leader's bypass.
 #[test]
 fn allowlist_mcp_tool_auto_approved_by_runtime_prompt_step() {
     for tool in TEAM_ORCHESTRATOR_MCP_TOOLS {
@@ -43,7 +45,19 @@ fn allowlist_mcp_tool_auto_approved_by_runtime_prompt_step() {
         assert_eq!(
             runtime_approval_decision(&prompt, true),
             RuntimeApprovalDecision::AutoApprove,
-            "team_orchestrator.{tool} must inherit leader bypass"
+            "team_orchestrator.{tool} is auto-approved under a bypassing leader"
+        );
+        let restricted = if matches!(tool, "report_result" | "send_message") {
+            RuntimeApprovalDecision::AutoApprove
+        } else {
+            RuntimeApprovalDecision::AwaitingHumanConfirm
+        };
+        assert_eq!(
+            runtime_approval_decision(&prompt, false),
+            restricted,
+            "under a restricted leader, the communication tools report_result and send_message are \
+             always auto-approved (results and messages never block on a human); team_orchestrator.{tool} \
+             otherwise follows the leader's restriction"
         );
     }
 
@@ -464,12 +478,27 @@ fn worker_mcp_rpc_arguments_cannot_widen_team_scope_or_bypass_owner_gate() {
     );
 }
 
-#[ignore = "red-by-design: pending contract, tracked in private backlog"]
+/// Ruling D6-P10: a restricted leader keeps its workers' command approvals and every
+/// non-communication tool blocked on a human; only report_result and send_message pass.
 #[test]
 fn leader_restricted_worker_runtime_approvals_stay_blocked() {
     let prompt = extract_approval_prompt("worker_a", &command_approval_prompt_capture()).unwrap();
     assert_eq!(runtime_approval_decision(&prompt, false), RuntimeApprovalDecision::AwaitingHumanConfirm);
     assert_eq!(awaiting_human_confirm_reason(&prompt, false), Some("command_approval_requires_human"));
+    let status = extract_approval_prompt("worker_a", &team_orchestrator_approval_prompt_capture("get_team_status")).unwrap();
+    assert_eq!(
+        awaiting_human_confirm_reason(&status, false),
+        Some("leader_restricted"),
+        "a restricted leader keeps team_orchestrator.get_team_status blocked on a human"
+    );
+    for tool in ["report_result", "send_message"] {
+        let communication = extract_approval_prompt("worker_a", &team_orchestrator_approval_prompt_capture(tool)).unwrap();
+        assert_eq!(
+            awaiting_human_confirm_reason(&communication, false),
+            None,
+            "team_orchestrator.{tool} is a communication tool: it is always auto-approved, even under a restricted leader"
+        );
+    }
     let all_sources = source_tree("src");
     let mut failures = Vec::new();
 
