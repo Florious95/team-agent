@@ -84,6 +84,12 @@ pub(crate) fn launched_as_provider(pid: u32, native: crate::provider::Provider) 
             })
 }
 
+/// A failed replacement left its original pane registered. This mark selects
+/// which evidence to inspect; it is not evidence of liveness or ownership.
+pub(super) fn retained_restart_pane(row: &Value) -> bool {
+    row["status"] == "failed" && row["restart_failed_at"].is_string() && row["pane_id"].is_string()
+}
+
 /// Positive native/store or exact carrier+pane+provider observations only.
 pub(crate) fn observe(
     selected: &SelectedTeam,
@@ -97,7 +103,8 @@ pub(crate) fn observe(
 /// Recover only a station-projected incarnation independently verified as the live
 /// carrier. Never adopt a pane on name alone, or sweep history from the inbox.
 pub(super) fn live_station_row(selected: &SelectedTeam, id: &str, row: &Value) -> Result<Option<Value>, LifecycleError> {
-    if !row.is_object() || row["status"] == "running" && row["pane_id"].is_string() && row["explicit_stop"] != true {
+    if !row.is_object() || retained_restart_pane(row)
+        || row["status"] == "running" && row["pane_id"].is_string() && row["explicit_stop"] != true {
         return Ok(None);
     }
     let Some(seat) = checked(crate::station::projection::target(&selected.run_workspace, &selected.team_key, id))? else { return Ok(None) };
@@ -231,7 +238,13 @@ fn observe_row(selected: &SelectedTeam, id: &str, row: &Value) -> Result<SeatObs
     let native = crate::provider::wire::parse_provider(provider(row))
         .ok_or_else(|| refusal("unknown provider"))?;
     let status = row.get("status").and_then(Value::as_str).unwrap_or("");
-    if !["running", "stopped", "dead"]
+    let retained = retained_restart_pane(row);
+    if retained && (crate::state::projection::agent_explicit_stop(row)
+        || !row["pane_birth_identity"].is_string())
+    {
+        return Ok(SeatObservation::Unknown);
+    }
+    if !retained && !["running", "stopped", "dead"]
         .iter()
         .any(|known| status.eq_ignore_ascii_case(known))
     {
@@ -246,11 +259,11 @@ fn observe_row(selected: &SelectedTeam, id: &str, row: &Value) -> Result<SeatObs
         { SeatObservation::StoppedVerified } else { SeatObservation::Unknown });
     };
     let carrier = super::carrier::observe(row, pid);
-    if carrier.state.gone() {
+    if !retained && carrier.state.gone() {
         return Ok(SeatObservation::StoppedVerified);
     }
     if carrier.state != super::carrier::CarrierState::Possible
-        || !status.eq_ignore_ascii_case("running") {
+        || !(retained || status.eq_ignore_ascii_case("running")) {
         return Ok(SeatObservation::Unknown);
     }
     #[cfg(unix)]
