@@ -148,6 +148,7 @@ pub(in crate::lifecycle) fn require_safe_carrier_targets(
 /// errors: 杀 pane 失败时返回带席位、窗口与 pane 的错误串
 /// ---
 pub(super) fn retire_expected_same_role_cohorts(
+    workspace: &Path,
     transport: &dyn crate::transport::Transport,
     carrier_state: &serde_json::Value,
     operation: &str,
@@ -163,7 +164,8 @@ pub(super) fn retire_expected_same_role_cohorts(
         }
         require_safe_carrier_targets(carrier_state, transport, |target| target.pane_id == pane)
             .map_err(|error| error.to_string())?;
-        transport.kill_pane(&pane).map_err(|error| {
+        crate::kill_audit::kill_seat_target(workspace, transport, "restart.same_role_cohort",
+            &crate::transport::Target::Pane(pane)).map_err(|error| {
             format!(
                 "{operation} failed to retire old same-role cohort {}:window={}:pane={pane_id}: {error}",
                 target.agent_id, target.window

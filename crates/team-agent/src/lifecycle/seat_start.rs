@@ -1037,7 +1037,8 @@ fn converge(
                         &orphan.session,
                         &[crate::transport::Target::Pane(orphan.pane_id.clone())],
                     ).map_err(|error| LifecycleError::Transport(error.to_string()))?;
-                    transport.kill_pane(&orphan.pane_id)
+                    crate::kill_audit::kill_seat_target(&selected.run_workspace, &transport,
+                        "start_agent.orphan_stop", &crate::transport::Target::Pane(orphan.pane_id.clone()))
                         .map_err(|error| LifecycleError::Transport(error.to_string()))?;
                     crate::event_log::EventLog::new(&selected.run_workspace).write(
                         "start_agent.orphan_stop",

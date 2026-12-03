@@ -1208,3 +1208,84 @@ fn restart_emits_golden_resume_decision_event_payload() {
         "restart.resume_decision.worker_id must name a real worker (golden); got {worker_ids:?}"
     );
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// P0-H2-7a (row T3). Contract: L2
+// backend:terminal/team-shutdown-audits-each-tmux-kill-first-and-aims-only-at-exact-team-targets
+// — every pane or window kill is audited first, not only the shutdown kills:
+// stopping one seat (including the stop step of a seat restart) appends
+// `transport.pre_kill_audit` with phase "pre_call", the action and the exact
+// targets BEFORE the kill; when that audit cannot be written the kill is skipped.
+// ═══════════════════════════════════════════════════════════════════════════
+
+fn t3_kill_calls(transport: &OfflineTransport) -> Vec<&'static str> {
+    transport
+        .calls()
+        .into_iter()
+        .filter(|call| *call == "kill_window" || *call == "kill_pane")
+        .collect()
+}
+
+#[test]
+fn t3_stop_agent_writes_a_pre_kill_audit_naming_the_seat_target_before_killing_it() {
+    let ws = lanea_team_ws("running");
+    let transport = OfflineTransport::new()
+        .with_session_present(true)
+        .with_windows(vec![
+            crate::transport::WindowName::new("alpha"),
+            crate::transport::WindowName::new("bravo"),
+        ]);
+    let report = crate::lifecycle::stop_agent_with_transport(&ws, &aid("alpha"), None, &transport)
+        .expect("stop_agent alpha");
+    assert!(report.stopped, "precondition: the running seat alpha must be stopped; got {report:?}");
+    assert!(
+        !t3_kill_calls(&transport).is_empty(),
+        "precondition: stopping alpha must kill its window or pane; calls={:?}",
+        transport.calls()
+    );
+    let events = lifecycle_events(&ws);
+    let event_names = names(&events);
+    let audit_index = events.iter().position(|event| {
+        event["event"] == "transport.pre_kill_audit"
+            && event["phase"] == "pre_call"
+            && matches!(event["action"].as_str(), Some("kill-window" | "kill-pane"))
+            && event["targets"]
+                .as_array()
+                .is_some_and(|targets| targets.iter().any(|t| t.as_str().is_some_and(|t| t.contains("alpha"))))
+    });
+    let complete_index = events
+        .iter()
+        .position(|event| event["event"] == "stop_agent.complete");
+    assert!(
+        audit_index.is_some() && (complete_index.is_none() || audit_index < complete_index),
+        "T3: stopping one seat must append transport.pre_kill_audit (phase pre_call, action \
+         kill-window/kill-pane, targets naming the seat's exact window or pane) BEFORE the kill; \
+         events seen: {event_names:?}"
+    );
+}
+
+#[test]
+fn t3_stop_agent_skips_the_kill_when_its_pre_kill_audit_cannot_be_written() {
+    let ws = lanea_team_ws("running");
+    // Make the workspace event log unwritable: events.jsonl is a directory in
+    // every workspace the verb may resolve to (team dir and its parent).
+    for candidate in [Some(ws.clone()), crate::model::paths::team_workspace(&ws).ok()]
+        .into_iter()
+        .flatten()
+    {
+        std::fs::create_dir_all(candidate.join(".team/logs/events.jsonl")).unwrap();
+    }
+    let transport = OfflineTransport::new()
+        .with_session_present(true)
+        .with_windows(vec![
+            crate::transport::WindowName::new("alpha"),
+            crate::transport::WindowName::new("bravo"),
+        ]);
+    let outcome = crate::lifecycle::stop_agent_with_transport(&ws, &aid("alpha"), None, &transport);
+    assert!(
+        t3_kill_calls(&transport).is_empty(),
+        "T3: when the pre-kill audit cannot be written the seat kill must be skipped; \
+         transport calls={:?} outcome={outcome:?}",
+        transport.calls()
+    );
+}
