@@ -247,7 +247,7 @@ pub(crate) fn restart_with_transport(
 /// purpose: 带就绪等待上限的重建入口
 /// params:
 ///   readiness_deadline_ms: 等待就绪的上限
-/// returns: 重建报告；注意本入口把 RefusedResumeNotReady 重映射成 RefusedResumeAtomicity 并把原因记为会话捕获未收敛，两种拒绝在此入口不可分辨
+/// returns: 重建报告
 /// errors: 透传实体实现的错误
 /// ---
 #[cfg(test)]
@@ -258,37 +258,14 @@ pub(crate) fn restart_with_transport_with_readiness_deadline(
     transport: &dyn crate::transport::Transport,
     readiness_deadline_ms: Option<u64>,
 ) -> Result<RestartReport, LifecycleError> {
-    match restart_with_transport_with_session_convergence_deadline(
+    restart_with_transport_with_session_convergence_deadline(
         workspace,
         allow_fresh,
         team,
         transport,
         None,
         readiness_deadline_ms,
-    )? {
-        RestartReport::RefusedResumeNotReady {
-            missing,
-            allow_fresh,
-            error,
-            ..
-        } => Ok(RestartReport::RefusedResumeAtomicity {
-            unresumable: missing
-                .into_iter()
-                .map(|agent_id| UnresumableWorker {
-                    agent_id,
-                    reason: "session_capture_incomplete".to_string(),
-                    refusal_reason: Some(
-                        crate::provider::session::ResumeRefusalReason::SessionCaptureIncomplete,
-                    ),
-                    session_id: None,
-                    first_send_at: None,
-                })
-                .collect(),
-            allow_fresh,
-            error,
-        }),
-        report => Ok(report),
-    }
+    )
 }
 
 /// ---
@@ -504,9 +481,7 @@ fn restart_with_selected_team_and_transport(
     };
     let forced_fresh_convergence = (!convergence.converged).then_some(convergence.clone());
     let plan = with_declared_pauses(&mut state, &declared_paused, |state| {
-        classify_restart_plan_with_resume_validation(
-            Some(&selected.run_workspace), state, allow_fresh,
-        )
+        classify_restart_plan_with_resume_validation(&selected.run_workspace, state, allow_fresh)
     })?;
     phase_timer.emit(
         &selected.run_workspace,
@@ -3828,7 +3803,7 @@ mod tests {
                 view, &mut |_| panic!("paused carrier must not be scanned"), false, 1,
             ).unwrap();
             assert!(!capture.changed);
-            classify_restart_plan_with_resume_validation(None, view, true)
+            classify_restart_plan_with_resume_validation(root.path().into(), view, true)
         }).unwrap();
         assert!(plan.unresumable.is_empty());
         assert_eq!(plan.decisions.iter().map(|decision| decision.agent_id.as_str()).collect::<Vec<_>>(), ["active"]);

@@ -138,8 +138,6 @@ pub(crate) fn surface_resume_backing_probe(
     (probe.exists, probe.checked_paths)
 }
 pub(crate) use selection::{classify_first_send_at, python_type_name};
-#[cfg(test)]
-pub(crate) use selection::classify_restart_plan;
 // Layer 2 (leader follow-up 2026-06-22): test-visible workspace-aware
 // classification so lifecycle/tests/restart.rs can exercise the
 // SessionBackingStoreMissing + checked_paths + RecoveryHint path

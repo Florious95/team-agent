@@ -8,7 +8,7 @@
 //!       what: 严格分类 first_send_at，绝不靠真值性
 //!     - name: restart_agent_has_context_to_preserve
 //!       what: 判断该席位是否有会被静默 fresh 丢掉的上下文
-//!     - name: classify_restart_plan
+//!     - name: classify_restart_plan_with_resume_validation
 //!       what: 纯计算出整队的 resume 决策、损坏条目与不可 resume 名单
 //!     - name: python_type_name
 //!       what: 给出与 Python 一致的类型名，用于审计载荷
@@ -34,8 +34,9 @@ mod contract_route_tests {
             "cursor": {"provider":"cursor","runtime_family":"contract","status":"running","session_id":"native-cursor"},
             "kiro": {"provider":"kiro","runtime_family":"contract","status":"running","session_id":"native-kiro"},
         }});
+        let ws = crate::lifecycle::tests::TestWorkspace::new();
         for allow_fresh in [false, true] {
-            let plan = classify_restart_plan(&state, allow_fresh).unwrap();
+            let plan = classify_restart_plan_with_resume_validation(ws.path().into(), &state, allow_fresh).unwrap();
             assert!(plan.decisions.is_empty());
             assert!(plan.unresumable.is_empty());
         }
@@ -47,7 +48,8 @@ mod contract_route_tests {
             "native": {"provider":"cursor","runtime_family":"contract","status":"running","session_id":"native-id"},
             "legacy": {"provider":"pi","status":"running"},
         }});
-        let plan = classify_restart_plan(&state, false).unwrap();
+        let ws = crate::lifecycle::tests::TestWorkspace::new();
+        let plan = classify_restart_plan_with_resume_validation(ws.path().into(), &state, false).unwrap();
         assert_eq!(plan.decisions.len(), 1);
         assert_eq!(plan.decisions[0].agent_id.as_str(), "legacy");
         assert_eq!(plan.decisions[0].restart_mode, StartMode::Fresh);
@@ -143,8 +145,9 @@ mod stopped_restart_tests {
             "active": {"provider":"pi","status":"running"}
         }});
         let before = state.clone();
+        let ws = crate::lifecycle::tests::TestWorkspace::new();
         for allow_fresh in [false, true] {
-            let plan = classify_restart_plan(&state, allow_fresh).unwrap();
+            let plan = classify_restart_plan_with_resume_validation(ws.path().into(), &state, allow_fresh).unwrap();
             assert_eq!(plan.decisions.len(), 1);
             assert_eq!(plan.decisions[0].agent_id.as_str(), "active");
             assert!(plan.corrupt_entries.is_empty());
@@ -409,41 +412,16 @@ pub(crate) fn python_type_name(value: &serde_json::Value) -> &'static str {
 }
 
 /// ---
-/// purpose: 纯计算出整队的 restart 计划
+/// purpose: 校验会话依据并计算整队的 restart 计划
 /// params:
+///   workspace: 用于校验会话 backing 和席位身份的 workspace
 ///   allow_fresh: 允许无会话席位改跑全新会话
 /// returns: 每个非 paused/非 stopped 席位的 resume 决策、损坏的 first_send_at 条目与不可 resume 名单
 /// errors: 计算过程中的错误以 LifecycleError 返回
 /// contract_id: lifecycle.selection.classify_restart_plan
 /// ---
-/// Route B 全量验证(纯计算,**无破坏性副作用**;`_emit_resume_decisions` +
-/// `_collect_corrupt_first_send_at`,`orchestration.py:430/467`)。读 fixture state 的
-/// `agents.<id>`,对每非 paused/非 stopped worker（explicit_stop 也跳过）:
-/// (1) corrupt first_send_at → 收进 `corrupt_entries`(carry python type-name);
-/// (2) 算 resume 决策(`session_id→Resume` / `null session && allow_fresh→FreshStart` /
-///     否则 `Refuse`;E6 层2:null session 不再因 first_send_at=null 静默 fresh);
-/// (3) `Refuse` 的 worker(reason=`no_persisted_session_id`(无 session)|`session_unresumable`)
-///     进 `unresumable`。
-/// restart() **先**调它再 teardown;corrupt 非空 → `RefusedInvalidFirstSendAt`,unresumable
-/// 非空且 !allow_fresh → `RefusedResumeAtomicity`。**refuse 早于一切 teardown,nothing created**。
-#[cfg(test)]
-pub(crate) fn classify_restart_plan(
-    state: &serde_json::Value,
-    allow_fresh: bool,
-) -> Result<RestartPlan, LifecycleError> {
-    classify_restart_plan_with_resume_validation(None, state, allow_fresh)
-}
-
-/// ---
-/// purpose: 同上，并可带 workspace 以校验 resume 依据是否真的在盘上
-/// params:
-///   workspace: 给出时才做落盘依据校验
-/// returns: 同 classify_restart_plan
-/// errors: 计算过程中的错误以 LifecycleError 返回
-/// contract_id: lifecycle.selection.classify_restart_plan
-/// ---
 pub(crate) fn classify_restart_plan_with_resume_validation(
-    workspace: Option<&Path>,
+    workspace: &Path,
     state: &serde_json::Value,
     allow_fresh: bool,
 ) -> Result<RestartPlan, LifecycleError> {
@@ -504,9 +482,9 @@ pub(crate) fn classify_restart_plan_with_resume_validation(
         // actually checked into the refusal — operators need to see WHICH
         // places we looked, not just "missing".
         let (resume_backing_exists, backing_checked_paths) =
-            match (workspace, session_id.as_ref(), provider_can_resume) {
-                (_, Some(_), false) => (false, Vec::new()),
-                (Some(workspace), Some(session), true) => {
+            match (session_id.as_ref(), provider_can_resume) {
+                (Some(_), false) => (false, Vec::new()),
+                (Some(session), true) => {
                     let probe = resume_backing_probe_for_agent(
                         workspace,
                         &agent_id,
@@ -517,32 +495,16 @@ pub(crate) fn classify_restart_plan_with_resume_validation(
                     );
                     (probe.exists, probe.checked_paths)
                 }
-                (None, Some(_), true) if resumable_provider_requires_backing(provider_wire) => {
-                    let exists = rollout_path
-                        .as_ref()
-                        .is_some_and(|path| path.as_path().exists());
-                    let checked = rollout_path
-                        .as_ref()
-                        .map(|p| vec![p.as_path().to_path_buf()])
-                        .unwrap_or_default();
-                    (exists, checked)
-                }
-                _ => (true, Vec::new()),
+                (None, _) => (true, Vec::new()),
             };
-        let identity_probe = workspace
-            .map(|workspace| {
-                session_identity_probe_for_agent_with_fork_ancestry(
-                    workspace,
-                    state,
-                    &agent_id,
-                    agent,
-                    provider,
-                    rollout_path.as_ref(),
-                )
-            })
-            .unwrap_or_else(|| {
-                session_identity_probe_for_agent(&agent_id, provider, rollout_path.as_ref())
-            });
+        let identity_probe = session_identity_probe_for_agent_with_fork_ancestry(
+            workspace,
+            state,
+            &agent_id,
+            agent,
+            provider,
+            rollout_path.as_ref(),
+        );
         let session_identity_mismatch = session_id.is_some()
             && provider_can_resume
             && resume_backing_exists

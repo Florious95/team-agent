@@ -1118,10 +1118,6 @@ fn guard_protected_unreachable_items_are_not_swept_up() {
     if word_offsets(&repository, "CoordinatorConptyShim").is_empty() {
         missing.push("src/state/repository.rs :: StateWriteIntent::CoordinatorConptyShim (Windows conpty shim writer)".into());
     }
-    let resume = masked(&crate_root().join("src/provider/session/resume.rs"));
-    if word_offsets(&resume, "SessionCaptureIncomplete").is_empty() {
-        missing.push("src/provider/session/resume.rs :: SessionCaptureIncomplete".into());
-    }
     for file in SURVIVOR_FILES {
         if !crate_root().join(file).exists() {
             missing.push((*file).to_string());

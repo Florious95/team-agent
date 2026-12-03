@@ -28,6 +28,30 @@ impl Drop for TestWorkspace {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
 }
 
+/// The shipped restart classifier (`classify_restart_plan_with_resume_validation`
+/// with a workspace), so unit tests exercise the same backing probes as
+/// `team-agent restart`. P0-B1 R3 retired the workspace-less `#[cfg(test)]`
+/// classifier, whose backing rule the shipped path never applied.
+fn classify_restart_plan_at(
+    workspace: &std::path::Path,
+    state: &serde_json::Value,
+    allow_fresh: bool,
+) -> Result<crate::lifecycle::types::RestartPlan, crate::lifecycle::types::LifecycleError> {
+    crate::lifecycle::restart::classify_restart_plan_with_resume_validation(
+        workspace.into(),
+        state,
+        allow_fresh,
+    )
+}
+
+/// The shipped restart classifier on a fresh, empty, isolated workspace.
+fn classify_restart_plan_in_temp_workspace(
+    state: &serde_json::Value,
+    allow_fresh: bool,
+) -> Result<crate::lifecycle::types::RestartPlan, crate::lifecycle::types::LifecycleError> {
+    classify_restart_plan_at(&temp_ws(), state, allow_fresh)
+}
+
 fn aid(s: &str) -> AgentId {
     AgentId::new(s)
 }

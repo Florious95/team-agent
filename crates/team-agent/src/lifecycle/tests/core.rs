@@ -292,7 +292,7 @@ fn classify_restart_plan_interacted_unresumable_no_allow_fresh_yields_refuse() {
             }
         }
     });
-    let plan = classify_restart_plan(&state, false)
+    let plan = classify_restart_plan_in_temp_workspace(&state, false)
         .expect("纯验证不应 Err(资源型失败才走 LifecycleError)");
     assert!(plan.corrupt_entries.is_empty(), "valid ISO 不应判 corrupt");
     // 恰一条决策(每非 paused worker 一条),且为 Refuse。
@@ -321,7 +321,7 @@ fn classify_restart_plan_fake_stale_session_refuses_without_allow_fresh() {
             }
         }
     });
-    let plan = classify_restart_plan(&state, false).expect("pure validation should not Err");
+    let plan = classify_restart_plan_in_temp_workspace(&state, false).expect("pure validation should not Err");
     assert_eq!(plan.decisions.len(), 1);
     assert_eq!(plan.decisions[0].decision, ResumeDecision::Refuse);
     assert_eq!(plan.decisions[0].restart_mode, StartMode::Noop);
@@ -345,7 +345,7 @@ fn classify_restart_plan_interacted_unresumable_with_allow_fresh_yields_fresh_st
             }
         }
     });
-    let plan = classify_restart_plan(&state, true).expect("纯验证不应 Err");
+    let plan = classify_restart_plan_in_temp_workspace(&state, true).expect("纯验证不应 Err");
     assert_eq!(plan.decisions.len(), 1);
     assert_eq!(plan.decisions[0].decision, ResumeDecision::FreshStart);
     assert!(
@@ -371,7 +371,7 @@ fn classify_restart_plan_never_captured_null_session_auto_fresh_partial_resume()
     let state = json!({
         "agents": { "w1": { "provider": "claude", "session_id": null } }
     });
-    let plan = classify_restart_plan(&state, false).expect("纯验证不应 Err");
+    let plan = classify_restart_plan_in_temp_workspace(&state, false).expect("纯验证不应 Err");
     assert_eq!(plan.decisions.len(), 1);
     assert_eq!(
         plan.decisions[0].decision,
@@ -473,7 +473,7 @@ fn classify_restart_plan_null_session_with_last_result_at_refuses_without_allow_
             }
         }
     });
-    let plan = classify_restart_plan(&state, false).expect("纯验证不应 Err");
+    let plan = classify_restart_plan_in_temp_workspace(&state, false).expect("纯验证不应 Err");
     assert_eq!(plan.decisions.len(), 1);
     assert_eq!(
         plan.decisions[0].decision,
@@ -490,7 +490,7 @@ fn classify_restart_plan_never_interacted_null_session_with_allow_fresh_marks_fo
     let state = json!({
         "agents": { "w1": { "provider": "claude", "session_id": null } }
     });
-    let plan = classify_restart_plan(&state, true).expect("纯验证不应 Err");
+    let plan = classify_restart_plan_in_temp_workspace(&state, true).expect("纯验证不应 Err");
     assert_eq!(plan.decisions.len(), 1);
     assert_eq!(
         plan.decisions[0].decision,
@@ -504,16 +504,20 @@ fn classify_restart_plan_never_interacted_null_session_with_allow_fresh_marks_fo
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn classify_restart_plan_copilot_with_session_still_resumes() {
     // E6 层2 回归锁(不误伤): copilot worker first_send_at=null 但 session_id 已捕 →
     // 仍走 Resume(分流轴是 session_id 有无,不是 interacted)。防层2 修法把 has_session 也误判。
+    // P0-B1 R3: the shipped classifier's Copilot backing is a row in
+    // `$HOME/.copilot/session-store.db` (a rollout file alone is not backing).
     let ws = temp_ws();
-    let rollout = ws.join("copilot-rollout.jsonl");
-    std::fs::write(&rollout, "{}\n").unwrap();
+    let home = ws.join("home");
+    super::launch_spawn::seed_copilot_session_store(&home, &["sess-copilot-abc"]);
+    let _home = EnvVarGuard::set("HOME", home.to_str().unwrap());
     let state = json!({
-        "agents": { "w1": { "provider": "copilot", "session_id": "sess-copilot-abc", "rollout_path": rollout.to_string_lossy() } }
+        "agents": { "w1": { "provider": "copilot", "session_id": "sess-copilot-abc" } }
     });
-    let plan = classify_restart_plan(&state, false).expect("纯验证不应 Err");
+    let plan = classify_restart_plan_at(&ws, &state, false).expect("纯验证不应 Err");
     assert_eq!(plan.decisions.len(), 1);
     assert_eq!(
         plan.decisions[0].decision,
@@ -656,7 +660,7 @@ fn classify_restart_plan_produces_corrupt_entries_with_python_type_names() {
         }
     });
     // corrupt 非空 → restart 在 teardown 之前 hard refuse(决策前)。
-    let plan = classify_restart_plan(&state, false).expect("纯验证不应 Err");
+    let plan = classify_restart_plan_in_temp_workspace(&state, false).expect("纯验证不应 Err");
     let by_id: BTreeMap<String, &CorruptFirstSendAt> = plan
         .corrupt_entries
         .iter()
