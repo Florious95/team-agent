@@ -282,9 +282,11 @@ fn eventlog_producers_share_the_central_writer_and_canonical_schema() {
         "fn retired_agent_ids(",
     );
 
+    // Row R6 removed the fake-harness spawn-event producer from rebuild.rs, so the
+    // shipped producers are launch and restart only.
     assert_eq!(
-        helper_calls, 3,
-        "launch/restart/fake must share one spawn schema helper"
+        helper_calls, 2,
+        "launch/restart must share one spawn schema helper"
     );
     assert!(!common.contains("\"required_missing\": progress"));
     assert!(!common.contains("\"pending\": pending_agent_ids"));
