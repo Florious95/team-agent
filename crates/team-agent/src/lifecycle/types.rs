@@ -141,13 +141,11 @@ pub enum FirstSendAtState {
 }
 
 
-/// 危险审批继承来源(`config.py:16` `dangerous_auto_approve_source`)。**应 enum**:
-/// launch 在 `inherited=false` 且无 `--yes` 时 raise(`core.py:120`)。
+/// 审批策略来源：角色自身声明，或关闭。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DangerousApprovalSource {
     RuntimeConfig,
-    LeaderProcess,
     Disabled,
 }
 

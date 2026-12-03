@@ -174,12 +174,11 @@ pub(crate) fn persist_effective_approval_policy(
 
 /// ---
 /// purpose: 给出审批来源的稳定 wire 字符串
-/// returns: runtime_config、leader_process 或 disabled
+/// returns: runtime_config 或 disabled
 /// ---
 pub(super) fn dangerous_approval_source_str(source: DangerousApprovalSource) -> &'static str {
     match source {
         DangerousApprovalSource::RuntimeConfig => "runtime_config",
-        DangerousApprovalSource::LeaderProcess => "leader_process",
         DangerousApprovalSource::Disabled => "disabled",
     }
 }
