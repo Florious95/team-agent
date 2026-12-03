@@ -2214,7 +2214,7 @@ pub(super) fn state_spawn_epoch_for_agent(workspace: &Path, agent_id: &AgentId) 
 /// 0.5.32 (`.team/artifacts/restart-resumed-stale-activity-locate.md` §5):
 /// clear the per-agent turn/activity observation set on a successful new
 /// worker process cohort. Called from `mark_agent_started` /
-/// `mark_agent_respawned` / `mark_fake_harness_agent_respawned`; NOT from
+/// `mark_agent_respawned`; NOT from
 /// `mark_agent_running_noop` (no new process was created there).
 ///
 /// Removes only observation fields — never lifecycle/topology fields. After

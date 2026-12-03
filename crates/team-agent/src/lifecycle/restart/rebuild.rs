@@ -774,26 +774,6 @@ fn restart_with_selected_team_and_transport(
         if let Some(row) = agent.as_object_mut() {
             roles.apply(&decision.agent_id, row);
         }
-        if endpoint_convergence_fake_harness_enabled(&state) && is_fake_model_harness_agent(&agent)
-        {
-            write_fake_harness_spawn_argv_event(
-                &selected.run_workspace,
-                decision,
-                &agent,
-                transport,
-                tmux_endpoint_source,
-            );
-            mark_fake_harness_agent_respawned(
-                &mut state,
-                &decision.agent_id,
-                &session_name,
-                &selected.team_key,
-            );
-            // 0.5.32: fake harness respawn shares the same spawn cohort
-            // boundary — clear the matching `agent_health` observation.
-            successful_agents.push(decision.clone());
-            continue;
-        }
         let session_id = if matches!(decision.restart_mode, StartMode::Resumed) {
             decision.session_id.as_ref()
         } else {
@@ -1841,18 +1821,6 @@ fn restart_worker_panes_addressable(
     if decisions.is_empty() {
         return true;
     }
-    if endpoint_convergence_fake_harness_enabled(state)
-        && decisions.iter().all(|decision| {
-            state
-                .get("agents")
-                .and_then(|agents| agents.get(decision.agent_id.as_str()))
-                .and_then(|agent| agent.get("pane_id"))
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|pane| pane.starts_with("__team_agent_fake_harness_"))
-        })
-    {
-        return true;
-    }
     decisions.iter().all(|decision| {
         let Some(pane_id) = state
             .get("agents")
@@ -2550,42 +2518,6 @@ fn mark_agent_respawned(
     Ok(())
 }
 
-fn mark_fake_harness_agent_respawned(
-    state: &mut serde_json::Value,
-    agent_id: &AgentId,
-    session_name: &SessionName,
-    team_key: &str,
-) {
-    let Some(agent) = state
-        .get_mut("agents")
-        .and_then(serde_json::Value::as_object_mut)
-        .and_then(|agents| agents.get_mut(agent_id.as_str()))
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return;
-    };
-    // 0.5.32 (`.team/artifacts/restart-resumed-stale-activity-locate.md` §5):
-    // fake harness respawn is also a new process cohort — RED fixtures must
-    // not preserve stale activity observations across restart.
-    clear_agent_runtime_activity_observation(agent);
-    agent.insert("status".to_string(), serde_json::json!("running"));
-    agent.insert("window".to_string(), serde_json::json!(agent_id.as_str()));
-    agent.insert(
-        "pane_id".to_string(),
-        serde_json::json!(format!("__team_agent_fake_harness_{}", agent_id.as_str())),
-    );
-    crate::lifecycle::carrier::record(agent, None);
-    agent.insert(
-        "session_name".to_string(),
-        serde_json::json!(session_name.as_str()),
-    );
-    agent.insert(
-        "spawned_at".to_string(),
-        serde_json::json!(chrono::Utc::now().to_rfc3339()),
-    );
-    agent.insert("owner_team_id".to_string(), serde_json::json!(team_key));
-}
-
 fn same_role_cohort_targets_from_decisions(
     state: &serde_json::Value,
     _spec_workspace: &Path,
@@ -2689,29 +2621,6 @@ fn cleanup_actual_restart_spawns(
     for pane in actual_spawn_panes {
         let _ = transport.kill_pane(&pane.pane_id);
     }
-}
-
-fn write_fake_harness_spawn_argv_event(
-    workspace: &Path,
-    decision: &RestartedAgent,
-    agent: &serde_json::Value,
-    transport: &dyn crate::transport::Transport,
-    tmux_endpoint_source: Option<&str>,
-) {
-    let _ = crate::event_log::EventLog::new(workspace).write(
-        crate::event_log::PROVIDER_WORKER_SPAWN_ARGV,
-        crate::event_log::provider_worker_spawn_argv_fields(serde_json::json!({
-            "agent_id": decision.agent_id.as_str(),
-            "provider": agent_provider(agent),
-            "argv": [],
-            "session_id_in_argv": null,
-            "expected_session_id": decision.session_id.as_ref().map(|s| s.as_str()),
-            "tmux_start_mode": "fake_harness",
-            "source": "restart",
-            "tmux_endpoint": transport.tmux_endpoint(),
-            "tmux_endpoint_source": tmux_endpoint_source.unwrap_or("transport"),
-        })),
-    );
 }
 
 fn restart_failed_agent(
@@ -2949,11 +2858,6 @@ fn run_bounded_parallel_worker_spawns(
         };
         if let Some(row) = agent.as_object_mut() {
             roles.apply(&decision.agent_id, row);
-        }
-        if endpoint_convergence_fake_harness_enabled(state) && is_fake_model_harness_agent(&agent) {
-            // Fake harness respawn is a synchronous state mutation; keep it
-            // serial so the pre-0.5.38 semantics are preserved.
-            continue;
         }
         let session_id = if matches!(decision.restart_mode, StartMode::Resumed) {
             decision.session_id.as_ref()
@@ -3556,10 +3460,6 @@ pub(crate) fn compile_runtime_spec_from_roles(
         ));
     }
     if !missing.is_empty() {
-        if let Some(spec) = load_endpoint_convergence_runtime_spec(run_workspace, team_key, state)?
-        {
-            return Ok(spec);
-        }
         // N38 三行式:error / action / log。旧 runtime spec 原地保留(不删不用)。
         return Err(LifecycleError::TeamSelect(format!(
             "cannot restart: role definitions missing for team '{team_key}': {}. \
@@ -3720,36 +3620,6 @@ fn merge_state_dynamic_role_files(
     Ok(())
 }
 
-fn load_endpoint_convergence_runtime_spec(
-    run_workspace: &Path,
-    team_key: &str,
-    state: &serde_json::Value,
-) -> Result<Option<YamlValue>, LifecycleError> {
-    if std::env::var_os("TEAM_AGENT_TEST_ENDPOINT_CONVERGENCE_HARNESS_SPEC_FALLBACK").is_none() {
-        return Ok(None);
-    }
-    if !has_endpoint_convergence_marker(state) {
-        return Ok(None);
-    }
-    let spec_path = crate::model::paths::runtime_spec_path(run_workspace, team_key);
-    if !spec_path.exists() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(&spec_path)
-        .map_err(|e| LifecycleError::Compile(format!("{}: {e}", spec_path.display())))?;
-    let mut spec =
-        crate::model::yaml::loads(&text).map_err(|e| LifecycleError::Compile(e.to_string()))?;
-    crate::lifecycle::launch::override_spec_workspace(&mut spec, run_workspace);
-    if let Some(session_name) = state
-        .get("session_name")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        crate::lifecycle::launch::override_spec_session_name(&mut spec, session_name);
-    }
-    Ok(Some(spec))
-}
-
 /// 0.5.40 Slice 3: collect the set of agent ids that state marks as
 /// running with a real pane_id. "Running with pane_id" is the
 /// discriminator between "state has an authoritative live team the
@@ -3778,24 +3648,6 @@ fn collect_live_agents_from_state(state: &serde_json::Value) -> Vec<String> {
         .collect();
     live.sort();
     live
-}
-
-fn has_endpoint_convergence_marker(state: &serde_json::Value) -> bool {
-    state
-        .get("topology_convergence")
-        .and_then(|v| v.get("status"))
-        .and_then(serde_json::Value::as_str)
-        == Some("converged")
-}
-
-fn endpoint_convergence_fake_harness_enabled(state: &serde_json::Value) -> bool {
-    has_endpoint_convergence_marker(state)
-        && std::env::var_os("TEAM_AGENT_TEST_ENDPOINT_CONVERGENCE_HARNESS_SPEC_FALLBACK").is_some()
-}
-
-fn is_fake_model_harness_agent(agent: &serde_json::Value) -> bool {
-    agent_provider(agent) == crate::model::enums::Provider::Fake
-        && agent.get("model").and_then(serde_json::Value::as_str) == Some("fake")
 }
 
 
