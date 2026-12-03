@@ -79,4 +79,4 @@ For an intentionally clean-context worker, only after explicit approval:
 team-agent agent reset "$AGENT_ID" --workspace "$CHILD_WORKSPACE" --team "$CHILD_TEAM" --discard-session --json
 ```
 
-This is not incident recovery; use [the recovery reference](recovery-runbook.md) for that. Legacy initial-creation, shutdown and suffixed agent commands remain compatibility bridges only; new child-team instructions use the forms above.
+This is not incident recovery; use [the recovery reference](recovery-runbook.md) for that. `shutdown` is retired; use the scoped `team-agent stop` shown above. Legacy suffixed agent commands remain compatibility bridges.

@@ -73,7 +73,7 @@ fn tit16_scoped_child_shutdown_reaps_only_child_and_parent_still_delivers() {
 
     let shutdown = case.run_cli(
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             case.root_str().as_str(),
             "--team",

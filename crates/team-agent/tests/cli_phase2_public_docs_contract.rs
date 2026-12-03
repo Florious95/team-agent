@@ -95,9 +95,15 @@ fn actual_help_keeps_new_and_legacy_commands_discoverable_without_effects() {
             .any(|line| line.split_whitespace().next() == Some(command));
         assert_eq!(listed, !LEGACY.contains(&command), "root help listing of {command}: {root}");
         let output = case.run(&[command, "--help"]);
-        if command == "quick-start" {
-            // D1 (0.6.0): quick-start is retired, not a hidden compatibility verb.
-            // Every form, `--help` included, is refused with exit 2 and no effects.
+        // D1 (0.6.0) retired quick-start; shutdown was removed by maintainer order
+        // (2026-12-03). Neither is a hidden compatibility verb: every form, `--help`
+        // included, is refused with exit 2 and no effects, naming the successor.
+        let retired = match command {
+            "quick-start" => Some("team-agent start --from"),
+            "shutdown" => Some("team-agent stop"),
+            _ => None,
+        };
+        if let Some(successor) = retired {
             assert_eq!(output.status.code(), Some(2), "{command}: {output:?}");
             let text = format!(
                 "{}{}",
@@ -105,8 +111,8 @@ fn actual_help_keeps_new_and_legacy_commands_discoverable_without_effects() {
                 String::from_utf8_lossy(&output.stderr)
             );
             assert!(
-                text.contains("team-agent start --from") && !text.contains("team-agent quick-start"),
-                "{command} --help must name start --from and never the retired verb: {text}"
+                text.contains(successor) && !text.contains(&format!("team-agent {command}")),
+                "{command} --help must name {successor} and never the retired verb: {text}"
             );
             continue;
         }
@@ -127,10 +133,10 @@ fn actual_help_keeps_new_and_legacy_commands_discoverable_without_effects() {
 
 #[test]
 fn every_legacy_lifecycle_help_redirects_only_to_current_daily_forms() {
-    // D1 (0.6.0): quick-start is retired, so it has no alias row here. LEGACY
-    // still lists it, so no next action may name it.
+    // D1 (0.6.0) retired quick-start and the 2026-12-03 maintainer order removed
+    // shutdown, so neither has an alias row here. LEGACY still lists both, so no
+    // next action may name them.
     for (legacy, preferred) in [
-        ("shutdown", "team-agent stop"),
         ("add-agent", "team-agent start"),
         ("start-agent", "team-agent start"),
         ("stop-agent", "team-agent stop"),

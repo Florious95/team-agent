@@ -20,7 +20,7 @@ fn shut_003_shutdown_is_idempotent() {
     let ws_path = ws.path().to_str().unwrap();
     let first = run_ta(
         &ws,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
     assert!(
         first.is_success(),
@@ -34,7 +34,7 @@ fn shut_003_shutdown_is_idempotent() {
     // Second shutdown — workspace is already torn down. Should not error.
     let second = run_ta(
         &ws,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
     assert!(
         second.is_success(),

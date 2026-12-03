@@ -37,7 +37,7 @@ impl Drop for Sandbox {
 fn p1_read_and_lifecycle_unknown_flags_are_usage_without_writes() {
     for command in [
         "status",
-        "shutdown",
+        "stop",
         "restart",
         "approvals",
         "doctor",
@@ -55,7 +55,7 @@ fn p1_missing_duplicate_extra_and_invalid_numeric_arguments_refuse() {
         vec!["status", "--workspace", "--team", "x"],
         vec!["status", "--team=x", "--team", "y"],
         vec!["status", "worker", "extra"],
-        vec!["shutdown", "extra"],
+        vec!["stop", "worker", "extra"],
         vec!["inbox", "leader", "--limit", "NaN"],
         vec!["inbox", "leader", "-n", "3", "--limit=4"],
         vec!["restart", "--session-converge-deadline=inf"],

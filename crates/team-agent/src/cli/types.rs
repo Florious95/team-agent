@@ -340,7 +340,7 @@ pub struct AttachAppServerLeaderArgs {
     pub json: bool,
 }
 
-/// `shutdown`(`parser.py:355`)。`--keep-logs` 默认 true。
+/// Inputs to the team shutdown step of `stop`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShutdownArgs {
     pub workspace: PathBuf,

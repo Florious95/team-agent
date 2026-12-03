@@ -37,7 +37,6 @@ const HUMAN: &[&str] = &[
     "status",
     "models",
     "restart",
-    "shutdown",
     "add-agent",
     "start-agent",
     "stop-agent",
@@ -480,7 +479,7 @@ macro_rules! human_properties {
 human_properties! {
     start => "start", stop => "stop", team => "team", agent => "agent",
     send => "send", status => "status", models => "models",
-    restart => "restart", shutdown => "shutdown", stop_agent => "stop-agent",
+    restart => "restart", stop_agent => "stop-agent",
     doctor => "doctor", approvals => "approvals", leaders => "leaders",
     route => "route", leader_prompt => "leader-prompt", profile => "profile", install_skill => "install-skill",
     claim_leader => "claim-leader",
@@ -519,7 +518,70 @@ retired_alias_properties! {
     retired_start_agent => "start-agent", retired_reset_agent => "reset-agent",
     retired_clone_agent => "clone-agent", retired_fork_agent => "fork-agent", retired_remove_agent => "remove-agent",
     retired_takeover => "takeover", retired_attach_leader => "attach-leader",
-    retired_coordinator => "coordinator",
+    retired_coordinator => "coordinator", retired_shutdown => "shutdown",
+}
+/// Maintainer order 2026-12-03 removed `team-agent shutdown`. The name is refused
+/// before argument parsing or workspace access (exit 2), names `team-agent stop`, and
+/// leaves an existing team's state, logs and every other file byte-identical.
+#[test]
+#[serial(env)]
+fn retired_shutdown_refuses_before_touching_a_live_team() {
+    const REFUSAL: &str =
+        "'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]";
+    let env = HermeticTestEnv::enter("retired-shutdown");
+    let cwd = env.workspace("live-team");
+    let path = canary_path(&env);
+    fs::create_dir_all(cwd.join(".team/runtime")).unwrap();
+    fs::create_dir_all(cwd.join(".team/logs")).unwrap();
+    let row = r#"{"status":"running","pane_id":"%1","window_name":"worker"}"#;
+    fs::write(
+        cwd.join(".team/runtime/state.json"),
+        format!(
+            r#"{{"status":"alive","active_team_key":"t","team_key":"t","session_name":"team-t","agents":{{"worker":{row}}},"teams":{{"t":{{"team_key":"t","status":"alive","session_name":"team-t","agents":{{"worker":{row}}}}}}}}}"#
+        ),
+    )
+    .unwrap();
+    fs::write(cwd.join(".team/logs/events.jsonl"), "{\"event\":\"fixture\"}\n").unwrap();
+    let ws = cwd.to_str().unwrap().to_string();
+    let before = snapshot(env.root());
+    for argv in [
+        vec!["shutdown"],
+        vec!["shutdown", "--help"],
+        vec!["shutdown", "-h"],
+        vec!["shutdown", "--keep-logs"],
+        vec!["shutdown", "--workspace", ws.as_str(), "--team", "t"],
+        vec!["shutdown", "--workspace", ws.as_str(), "--team", "t", "--keep-logs", "--json"],
+        vec!["shutdown", "--json"],
+    ] {
+        let out = env.run_cli_env(&cwd, &argv, &[("PATH", &path)]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{argv:?} must exit 2: stdout={stdout} stderr={stderr}");
+        if argv.contains(&"--json") {
+            let value: serde_json::Value = serde_json::from_str(stdout.trim())
+                .unwrap_or_else(|_| panic!("{argv:?} --json refusal must be JSON: stdout={stdout} stderr={stderr}"));
+            assert_eq!(value["ok"], serde_json::Value::Bool(false), "{argv:?}: {value}");
+            assert!(
+                value["error"].as_str().is_some_and(|error| error.contains(REFUSAL)),
+                "{argv:?} must name team-agent stop: {value}"
+            );
+        } else {
+            assert!(stdout.is_empty(), "{argv:?} printed on stdout: {stdout}");
+            assert!(
+                stderr.lines().next().is_some_and(|line| line.ends_with(REFUSAL)),
+                "{argv:?} must refuse on stderr with the retired-name line: {stderr}"
+            );
+        }
+        assert!(
+            !format!("{stdout}{stderr}").contains("team-agent shutdown"),
+            "{argv:?} sends the user back to the retired verb: {stdout}{stderr}"
+        );
+        assert_eq!(
+            snapshot(env.root()),
+            before,
+            "{argv:?} touched the workspace, its team state/logs, HOME or a native tool: {stdout}{stderr}"
+        );
+    }
 }
 macro_rules! hidden_properties {
     ($($id:ident => $command:literal),+ $(,)?) => {$ (

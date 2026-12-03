@@ -36,10 +36,9 @@ fn shut_001_clean_shutdown_kills_worker_session() {
     let out = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );
@@ -51,7 +50,7 @@ fn shut_001_clean_shutdown_kills_worker_session() {
         out.stderr
     );
 
-    let j = out.json();
+    let j = stop_receipt(&out.json());
     assert_json_field_eq_bool(&j, "/ok", true);
     assert_json_field_eq_str(&j, "/status", "ok");
     assert_json_field_eq_bool(&j, "/session_killed", true);

@@ -14,10 +14,9 @@ fn dirty_004_stale_session_id_missing_backing_refuses_restart() {
         &ws,
         team_id,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

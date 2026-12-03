@@ -480,13 +480,13 @@ fn e1_lifecycle(sb: &Sandbox, bin: &Path) -> Vec<Step> {
     assert_ok(&send);
     let restart = sb.run(bin, &["restart", "--allow-fresh", "--team", "demo", "--json"]);
     assert_ok(&restart);
-    let shutdown = sb.run(bin, &["shutdown", "--json"]);
-    assert_ok(&shutdown);
-    assert_eq!(shutdown.json()["status"], Value::String("ok".into()), "{}", shutdown.context());
+    let stop = sb.run(bin, &["stop", "--json"]);
+    assert_ok(&stop);
+    assert_eq!(stop.json()["steps"][0]["receipt"]["status"], Value::String("ok".into()), "{}", stop.context());
     let after = sb.run(bin, &["status", "--json"]);
     assert_eq!(node_status(&after, "worker").as_deref(), Some("stopped"), "{}", after.context());
-    // `doctor` scans live state; after shutdown its scope link is host-independent.
-    vec![exact(start), exact(status), shape(doctor), exact(send), exact(restart), exact(shutdown), exact(after)]
+    // `doctor` scans live state; after the team stop its scope link is host-independent.
+    vec![exact(start), exact(status), shape(doctor), exact(send), exact(restart), exact(stop), exact(after)]
 }
 
 #[test]
@@ -540,7 +540,7 @@ fn e3_retired(sb: &Sandbox, bin: &Path) -> Vec<Step> {
     let ws_before = sb.tree(&sb.ws);
     let home_before = sb.tree(sb.env.home());
     let mut steps = Vec::new();
-    for verb in ["quick-start", "coordinator", "attach-leader", "takeover"] {
+    for verb in ["quick-start", "coordinator", "attach-leader", "takeover", "shutdown"] {
         for tail in [&[][..], &["--help"], &["--json"], &["--workspace", "./missing"], &["--json", "--team", "x"]] {
             let mut argv = vec![verb];
             argv.extend_from_slice(tail);
@@ -568,7 +568,7 @@ fn e3_retired_and_unknown_verbs_fail_closed_without_side_effects() {
     differential("e3", e3_retired);
 }
 
-// ───────────────────────────── E4 · sibling teams shutdown ─────────────────────────────
+// ───────────────────────────── E4 · sibling teams stop ─────────────────────────────
 
 fn e4_sibling_teams(sb: &Sandbox, bin: &Path) -> Vec<Step> {
     sb.team("alpha", "alpha", &["aworker"]);
@@ -578,17 +578,17 @@ fn e4_sibling_teams(sb: &Sandbox, bin: &Path) -> Vec<Step> {
     assert_ok(&alpha);
     let beta = sb.run(bin, &["start", "--from", "./beta", "--workspace", &ws, "--team", "beta", "--json"]);
     assert_ok(&beta);
-    let bare = sb.run(bin, &["shutdown", "--json"]);
-    assert_eq!(bare.code, Some(2), "bare shutdown with two alive teams must refuse as usage\n{}", bare.context());
-    let scoped = sb.run(bin, &["shutdown", "--team", "alpha", "--json"]);
+    // The bare multi-alive-team refusal belonged to the removed `shutdown` argument
+    // builder (maintainer order 2026-12-03); this journey keeps the scoped stops.
+    let scoped = sb.run(bin, &["stop", "--team", "alpha", "--json"]);
     assert_ok(&scoped);
     let beta_status = sb.run(bin, &["status", "--team", "beta", "--json"]);
     assert_eq!(node_status(&beta_status, "bworker").as_deref(), Some("running"), "{}", beta_status.context());
     let alpha_status = sb.run(bin, &["status", "--team", "alpha", "--json"]);
     assert_eq!(node_status(&alpha_status, "aworker").as_deref(), Some("stopped"), "{}", alpha_status.context());
-    let last = sb.run(bin, &["shutdown", "--team", "beta", "--json"]);
+    let last = sb.run(bin, &["stop", "--team", "beta", "--json"]);
     assert_ok(&last);
-    vec![exact(alpha), exact(beta), exact(bare), exact(scoped), exact(beta_status), exact(alpha_status), exact(last)]
+    vec![exact(alpha), exact(beta), exact(scoped), exact(beta_status), exact(alpha_status), exact(last)]
 }
 
 #[test]
@@ -620,8 +620,8 @@ fn e5_agent_ops(sb: &Sandbox, bin: &Path) -> Vec<Step> {
     let fork = sb.run(bin, &["agent", "fork", "worker", "--as", "w3", "--team", "demo", "--json"]);
     assert_refused(&fork);
     let legacy_remove = sb.run(bin, &["remove-agent", "w2", "--team", "demo", "--json"]);
-    let shutdown = sb.run(bin, &["shutdown", "--team", "demo", "--json"]);
-    assert_ok(&shutdown);
+    let stop = sb.run(bin, &["stop", "--team", "demo", "--json"]);
+    assert_ok(&stop);
     vec![
         exact(start),
         exact(remove_json),
@@ -630,7 +630,7 @@ fn e5_agent_ops(sb: &Sandbox, bin: &Path) -> Vec<Step> {
         exact(clone),
         exact(fork),
         exact(legacy_remove),
-        exact(shutdown),
+        exact(stop),
     ]
 }
 
@@ -655,9 +655,9 @@ fn e6_leader_port(sb: &Sandbox, bin: &Path) -> Vec<Step> {
     assert!(leaders.stdout.contains("\"schema\":\"team-agent.leaders.v2\""), "{}", leaders.context());
     let prune = sb.run(bin, &["leaders", "--prune", "--dry-run", "--json"]);
     assert_ok(&prune);
-    let shutdown = sb.run(bin, &["shutdown", "--json"]);
-    assert_ok(&shutdown);
-    vec![exact(start), exact(claim), exact(claim_human), exact(leaders), exact(prune), exact(shutdown)]
+    let stop = sb.run(bin, &["stop", "--json"]);
+    assert_ok(&stop);
+    vec![exact(start), exact(claim), exact(claim_human), exact(leaders), exact(prune), exact(stop)]
 }
 
 #[test]
@@ -669,14 +669,14 @@ fn e6_leader_port_claim_and_registry() {
 
 const CATALOG: &[&str] = &[
     "start", "stop", "team", "agent", "send", "migrate", "schedule", "status", "models", "locate", "inbox",
-    "restart", "shutdown", "add-agent", "start-agent", "stop-agent", "reset-agent", "clone-agent",
+    "restart", "add-agent", "start-agent", "stop-agent", "reset-agent", "clone-agent",
     "fork-agent", "remove-agent", "leaders", "doctor", "approvals", "route", "leader-prompt", "profile",
     "install-skill", "claim-leader", "kiro", "pi", "codex", "claude", "copilot", "grok",
 ];
 
-/// The 21 verbs `dispatch_prepared` handles (DEV-PLAN §3.3).
+/// The verbs `dispatch_prepared` handles (DEV-PLAN §3.3; `shutdown` removed 2026-12-03).
 const PREPARED: &[&str] = &[
-    "send", "locate", "migrate", "schedule", "status", "shutdown", "restart", "stop-agent", "reset-agent",
+    "send", "locate", "migrate", "schedule", "status", "restart", "stop-agent", "reset-agent",
     "clone-agent", "fork-agent", "remove-agent", "claim-leader", "approvals", "inbox", "doctor", "leaders",
     "models", "kiro", "install-skill", "profile",
 ];

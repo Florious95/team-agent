@@ -45,10 +45,9 @@ fn stat_003_status_dirty_state_reporting() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

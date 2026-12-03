@@ -38,10 +38,9 @@ fn dirty_006_message_stuck_in_accepted_is_not_false_delivered() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

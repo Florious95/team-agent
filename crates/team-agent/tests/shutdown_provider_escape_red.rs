@@ -82,7 +82,7 @@ fn shutdown_reaps_workspace_mcp_process_not_descended_from_pane_pid() {
     let pid = mcp.pid();
 
     let out = run_shutdown(&workspace);
-    let report = stdout_json(&out);
+    let report = stop_receipt(stdout_json(&out));
     let alive = mcp.is_alive();
 
     assert!(
@@ -104,7 +104,7 @@ fn shutdown_reaps_provider_process_by_pgid_or_workspace_when_ppid_escaped() {
     let pid = provider.pid();
 
     let out = run_shutdown(&workspace);
-    let report = stdout_json(&out);
+    let report = stop_receipt(stdout_json(&out));
     let alive = provider.is_alive();
 
     assert!(
@@ -130,7 +130,7 @@ fn shutdown_session_killed_requires_post_reap_has_session_false() {
     seed_state(&workspace, session.as_str());
 
     let out = run_shutdown(&workspace);
-    let report = stdout_json(&out);
+    let report = stop_receipt(stdout_json(&out));
     let live_after_shutdown = case.has_session(&session);
 
     assert!(
@@ -306,17 +306,21 @@ fn seed_state(workspace: &Path, session_name: &str) {
 fn run_shutdown(workspace: &Path) -> Output {
     Command::new(bin())
         .args([
-            "shutdown",
+            "stop",
             "--workspace",
             workspace.to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ])
         .current_dir(workspace)
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .output()
-        .expect("run shutdown")
+        .expect("run stop")
+}
+
+/// `team-agent stop` without an agent runs the team shutdown as its single step.
+fn stop_receipt(envelope: Value) -> Value {
+    envelope.pointer("/steps/0/receipt").cloned().unwrap_or(envelope)
 }
 
 fn stdout_json(out: &Output) -> Value {

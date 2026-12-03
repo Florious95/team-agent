@@ -84,7 +84,6 @@ fn schema(command: &str) -> Option<Schema> {
         "models" => (&[("--provider", Token), ("--search", Query)], usize::MAX),
         "inbox" => (&[("--limit", Count)], 1),
         "locate" | "migrate" => (&[], 0),
-        "shutdown" => (&[("--keep-logs", Switch)], 0),
         "restart" => (
             &[
                 ("--allow-fresh", Switch),

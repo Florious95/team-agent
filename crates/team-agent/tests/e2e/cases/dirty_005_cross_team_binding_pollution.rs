@@ -128,12 +128,11 @@ fn dirty_005_cross_team_binding_pollution_keeps_explicit_team_scope() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
             "--team",
             team_id,
-            "--keep-logs",
             "--json",
         ],
     );

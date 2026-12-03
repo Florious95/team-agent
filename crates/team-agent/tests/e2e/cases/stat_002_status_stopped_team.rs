@@ -12,10 +12,9 @@ fn stat_002_status_stopped_team() {
     let shut = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

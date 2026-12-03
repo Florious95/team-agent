@@ -43,15 +43,14 @@ fn shut_002_false_green_guard() {
     let out = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );
 
-    let j = out.json();
+    let j = stop_receipt(&out.json());
     let session_killed = j
         .pointer("/session_killed")
         .and_then(|v| v.as_bool())

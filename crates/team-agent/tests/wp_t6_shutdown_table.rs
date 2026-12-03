@@ -213,9 +213,9 @@ impl Case {
             }
         }
         let mut cmd = self.cmd(env!("CARGO_BIN_EXE_team-agent"));
-        cmd.args(["shutdown", "--workspace"])
+        cmd.args(["stop", "--workspace"])
             .arg(&self.ws)
-            .args(["--team", "alpha", "--keep-logs", "--json"])
+            .args(["--team", "alpha", "--json"])
             .stdin(Stdio::null())
             .stdout(File::create(self.ws.join("out")).unwrap())
             .stderr(File::create(self.ws.join("err")).unwrap());
@@ -228,14 +228,19 @@ impl Case {
             if start.elapsed() >= Duration::from_secs(8) {
                 let _ = cli.kill();
                 let _ = cli.wait();
-                panic!("shutdown did not exit (cycle or stalled CLI)");
+                panic!("stop did not exit (cycle or stalled CLI)");
             }
             std::thread::sleep(Duration::from_millis(10)); // deadline polling only
         };
         let stdout = read(self.ws.join("out"));
         let stderr = read(self.ws.join("err"));
-        let v: Value = serde_json::from_str(&stdout)
-            .unwrap_or_else(|_| panic!("missing shutdown receipt: {stdout} {stderr}"));
+        let envelope: Value = serde_json::from_str(&stdout)
+            .unwrap_or_else(|_| panic!("missing stop receipt: {stdout} {stderr}"));
+        // `team-agent stop` without an agent runs the team shutdown as its single step.
+        let v = envelope
+            .pointer("/steps/0/receipt")
+            .cloned()
+            .unwrap_or_else(|| panic!("stop did not run the team shutdown step: {envelope} {stderr}"));
         let events: Vec<Value> = read(self.ws.join(".team/logs/events.jsonl"))
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())

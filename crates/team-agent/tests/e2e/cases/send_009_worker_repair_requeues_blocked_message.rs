@@ -59,7 +59,7 @@ fn send_009_worker_repair_requires_an_explicit_retry() {
     assert_ne!(retry.json()["message_id"], failed["message_id"]);
     let _ = run_ta(
         &ws,
-        &["shutdown", "--workspace", path, "--keep-logs", "--json"],
+        &["stop", "--workspace", path, "--json"],
     );
 }
 

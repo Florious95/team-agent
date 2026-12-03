@@ -781,10 +781,9 @@ fn shutdown(ws: &TestWorkspace) {
     let _ = run_ta(
         ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().expect("workspace utf8"),
-            "--keep-logs",
             "--json",
         ],
     );

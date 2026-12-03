@@ -57,7 +57,7 @@ fn every_command_reminder_is_free_of_collect() {
     park_team_panes_and_shutdown(
         &ws,
         team_id,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
     ws.seed_crashed_workers_for_restart(team_id, &["a"]);
     let restart = run_ta(&ws, &["restart", ws_path, "--json"]);
@@ -160,7 +160,7 @@ fn stopping_the_only_worker_keeps_session_and_restartability() {
 
     let _ = run_ta(
         &ws,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
 
     assert!(

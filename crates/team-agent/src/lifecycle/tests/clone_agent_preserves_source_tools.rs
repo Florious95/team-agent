@@ -124,7 +124,7 @@ impl Case {
 
     fn shutdown(&self) {
         let _ = self.run(&[
-            "shutdown",
+            "stop",
             "--workspace",
             self.ws(),
             "--team",

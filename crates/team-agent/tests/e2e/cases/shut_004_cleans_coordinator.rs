@@ -19,7 +19,7 @@ fn shut_004_shutdown_cleans_coordinator_sidecar() {
     let ws_path = ws.path().to_str().unwrap();
     let out = run_ta(
         &ws,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
     assert!(
         out.is_success(),
@@ -27,7 +27,7 @@ fn shut_004_shutdown_cleans_coordinator_sidecar() {
         out.exit_code,
         out.stderr
     );
-    let j = out.json();
+    let j = stop_receipt(&out.json());
 
     assert_json_field_eq_bool(&j, "/ok", true);
 

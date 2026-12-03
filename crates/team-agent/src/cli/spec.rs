@@ -26,7 +26,6 @@ pub(crate) enum DispatchKind {
     Inbox,
     Locate,
     Restart,
-    Shutdown,
     AddAgent,
     StartAgent,
     StopAgent,
@@ -45,7 +44,7 @@ pub(crate) enum DispatchKind {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PreparedCommand {
-    Send, Locate, Migrate, Schedule, Status, Shutdown, Restart,
+    Send, Locate, Migrate, Schedule, Status, Restart,
     StopAgent, ResetAgent, CloneAgent, ForkAgent, RemoveAgent, ClaimLeader,
     Approvals, Inbox, Doctor, Leaders, Models, Kiro, InstallSkill, Profile,
     Machine(MachineCommand),
@@ -92,7 +91,6 @@ pub(crate) const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec { name: "locate", tier: CommandTier::Core, kind: CommandKind::Dispatch(DispatchKind::Locate), summary: "List live endpoints from the read-only snapshot", usage: "team-agent locate [--workspace DIR] [--team NAME] [--json]", default_help: true, command_help: true, suggestion_index: true, sunset: None, action: None },
     CommandSpec { name: "inbox", tier: CommandTier::Core, kind: CommandKind::Dispatch(DispatchKind::Inbox), summary: "Read agent replies", usage: "team-agent inbox <agent> [-n N|--limit N] [--workspace WORKSPACE] [--team TEAM] [--json]", default_help: true, command_help: true, suggestion_index: true, sunset: None, action: None },
     CommandSpec { name: "restart", tier: CommandTier::Core, kind: CommandKind::Dispatch(DispatchKind::Restart), summary: "Restart one agent, or use the frozen bare/path team bridge", usage: "team-agent restart [AGENT|./WORKSPACE] [--workspace WORKSPACE] [--team TEAM] [--session auto|preserve] [--dry-run] [--allow-fresh] [--session-converge-deadline SECONDS] [--json] [--detail]", default_help: true, command_help: true, suggestion_index: true, sunset: None, action: None },
-    CommandSpec { name: "shutdown", tier: CommandTier::Core, kind: CommandKind::Dispatch(DispatchKind::Shutdown), summary: "Compatibility: shut down the selected team; prefer stop", usage: "team-agent shutdown [--workspace WORKSPACE] [--team TEAM] [--keep-logs] [--json]", default_help: false, command_help: true, suggestion_index: false, sunset: None, action: None },
     CommandSpec { name: "add-agent", tier: CommandTier::Core, kind: CommandKind::Dispatch(DispatchKind::AddAgent), summary: "Compatibility alias of start AGENT; one declaration and session contract", usage: "team-agent add-agent <agent> [--role-file FILE] [--provider TOOL] [--model MODEL] [--effort LEVEL] [--bypass true|false] [--prompt TEXT] [--profile NAME] [--workspace WORKSPACE] [--team TEAM] [--json]", default_help: false, command_help: true, suggestion_index: false, sunset: None, action: None },
     CommandSpec { name: "start-agent", tier: CommandTier::Core, kind: CommandKind::Dispatch(DispatchKind::StartAgent), summary: "Compatibility alias of start AGENT; create, adopt or resume", usage: "team-agent start-agent <agent> [--provider TOOL] [--model MODEL] [--effort LEVEL] [--bypass true|false] [--prompt TEXT] [--profile NAME] [--workspace WORKSPACE] [--team TEAM] [--allow-fresh] [--json]", default_help: false, command_help: true, suggestion_index: false, sunset: None, action: None },
     CommandSpec { name: "stop-agent", tier: CommandTier::Core, kind: CommandKind::Dispatch(DispatchKind::StopAgent), summary: "Compatibility: stop an agent; prefer stop AGENT", usage: "team-agent stop-agent <agent> [--workspace WORKSPACE] [--team TEAM] [--json]", default_help: false, command_help: true, suggestion_index: false, sunset: None, action: None },

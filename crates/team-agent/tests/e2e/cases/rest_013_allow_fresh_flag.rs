@@ -19,7 +19,7 @@ fn rest_013_restart_allow_fresh_succeeds_for_fake_team() {
     park_team_panes_and_shutdown(
         &ws,
         team_id,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
 
     ws.seed_crashed_workers_for_restart(team_id, &["a"]);
@@ -44,6 +44,6 @@ fn rest_013_restart_allow_fresh_succeeds_for_fake_team() {
 
     let _ = run_ta(
         &ws,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
 }

@@ -69,10 +69,9 @@ fn g1_shutdown_after_stopped_runtime_is_idempotent_when_tmux_server_is_absent() 
 
     let out = run(
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             fixture.root.to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
         &fixture.root,

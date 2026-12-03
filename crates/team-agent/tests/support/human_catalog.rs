@@ -35,7 +35,6 @@ pub const HUMAN_COMMANDS: &[&str] = &[
 /// 34d41fc7: compatibility verbs that still dispatch (each keeps its own
 /// help, redirecting to the canonical form) but are absent from root help.
 pub const HIDDEN_COMPAT_COMMANDS: &[&str] = &[
-    "shutdown",
     "add-agent",
     "start-agent",
     "stop-agent",
@@ -50,6 +49,7 @@ pub const MACHINE_COMMANDS: &[&str] = &["wait", "attach-app-server-leader"];
 /// commands. e0652b62 retired attach-leader and takeover (refused, naming
 /// claim-leader); coordinator is refused as retired (successor: schedule).
 /// D1 (0.6.0) retired quick-start (refused, naming `start --from`).
+/// shutdown was removed by maintainer order (2026-12-03; refused, naming `stop`).
 pub const RETIRED_COMMANDS: &[&str] = &[
     "cursor",
     "e2e",
@@ -66,6 +66,7 @@ pub const RETIRED_COMMANDS: &[&str] = &[
     "takeover",
     "coordinator",
     "quick-start",
+    "shutdown",
 ];
 
 pub fn expected_human_commands() -> BTreeSet<String> {

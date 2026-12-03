@@ -614,18 +614,26 @@ struct CliRun {
 }
 
 fn run_shutdown_with_timeout(workspace: &Path, stub_path: &str, timeout: Duration) -> CliRun {
-    run_team_agent_with_path_timeout(
+    let mut run = run_team_agent_with_path_timeout(
         workspace,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             workspace.to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
         stub_path,
         timeout,
-    )
+    );
+    // `team-agent stop` without an agent runs the team shutdown as its single step;
+    // the contract checks read that step's receipt.
+    if let Some(receipt) = serde_json::from_str::<Value>(&run.stdout)
+        .ok()
+        .and_then(|envelope| envelope.pointer("/steps/0/receipt").cloned())
+    {
+        run.stdout = receipt.to_string();
+    }
+    run
 }
 
 fn run_team_agent_with_timeout(workspace: &Path, args: &[&str], timeout: Duration) -> CliRun {

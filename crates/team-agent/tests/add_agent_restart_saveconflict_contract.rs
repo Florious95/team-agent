@@ -431,12 +431,11 @@ impl Drop for CliCase {
         if self.workspace.exists() {
             let _ = Command::new(team_agent_bin())
                 .args([
-                    "shutdown",
+                    "stop",
                     "--workspace",
                     self.ws(),
                     "--team",
                     self.team(),
-                    "--keep-logs",
                     "--json",
                 ])
                 .current_dir(&self.workspace)

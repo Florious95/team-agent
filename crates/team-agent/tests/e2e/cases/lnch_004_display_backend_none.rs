@@ -32,6 +32,6 @@ fn lnch_004_display_backend_none_topology() {
 
     let _ = run_ta(
         &ws,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
 }

@@ -48,7 +48,7 @@ fn inbox_001_mailbox_is_append_only_and_non_consuming() {
     assert_eq!(inbox_files(ws.path()), before);
     let _ = run_ta(
         &ws,
-        &["shutdown", "--workspace", path, "--keep-logs", "--json"],
+        &["stop", "--workspace", path, "--json"],
     );
 }
 
