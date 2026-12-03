@@ -380,16 +380,6 @@ fn form13_stage_result_pollable_absent_from_transcript_offline() {
 fn form13_rm_stage_result_absent_from_live_transcript() {
     let harness = McpSimHarness::new();
     let mut worker = harness.spawn_mcp_client("worker_a", "teamA");
-    let control = "MSGROUTE_LEADER_CONTROL_B29K";
-    let _ = worker.call_tool(
-        "report_result",
-        json!({
-            "task_id": "task_msgroute_control",
-            "agent_id": "worker_a",
-            "status": "success",
-            "summary": control,
-        }),
-    );
     let marker = "MSGROUTE_CASEFILE_ONLY_A17Q";
     let _ = worker.call_tool(
         "report_result",
@@ -402,26 +392,38 @@ fn form13_rm_stage_result_absent_from_live_transcript() {
         }),
     );
     harness.drive_delivery_twice();
+    let after_casefile = harness.pane_text("leader");
+    let control = "MSGROUTE_LEADER_CONTROL_B29K";
+    let _ = worker.call_tool(
+        "report_result",
+        json!({
+            "task_id": "task_msgroute_control",
+            "agent_id": "worker_a",
+            "status": "success",
+            "summary": control,
+        }),
+    );
+    harness.drive_delivery_twice();
 
     let transcript = harness.pane_text("leader");
     let inbox = team_agent::inbox_store::read(harness.workspace_path(), "leader", 100, Some("teamA"))
         .expect("read the leader inbox");
     let durable = inbox.to_string();
     assert!(
-        transcript.contains(control),
-        "CONTROL: a leader-sink result must be typed into the live leader transcript; \
-         without it the casefile absence check is vacuous. transcript={transcript:?}"
+        !after_casefile.contains(marker) && !transcript.contains(marker),
+        "a casefile stage result must NOT appear in the live leader transcript; \
+         transcript_has_marker={}, inbox_has_marker={}",
+        transcript.contains(marker),
+        durable.contains(marker)
     );
     assert!(
         durable.contains(marker),
         "a casefile stage result must be stored durably in the leader inbox (pollable); inbox={inbox}"
     );
     assert!(
-        !transcript.contains(marker),
-        "a casefile stage result must NOT appear in the live leader transcript; \
-         transcript_has_marker={}, inbox_has_marker={}",
-        transcript.contains(marker),
-        durable.contains(marker)
+        transcript.contains(control),
+        "CONTROL: a leader-sink result must be typed into the live leader transcript; \
+         without it the casefile absence check is vacuous. transcript={transcript:?}"
     );
 }
 
