@@ -41,6 +41,9 @@ fn quick_start_sibling_teamdir_in_same_workspace_starts_new_team_not_existing_ru
         "TEAM_AGENT_LEADER_PROVIDER",
     ]);
     let root = tmp_dir("sibling-teamdirs");
+    // Ruling D6-L16 (code wins): session names are hashed per workspace, as in the identity contract.
+    let session_a = crate::compiler::default_session_name(&root, "teamA");
+    let session_b = crate::compiler::default_session_name(&root, "teamB");
     seed_healthy_coordinator(&root);
     let team_a = team_dir(&root, "teamA", "worker_a");
     let team_b = team_dir(&root, "teamB", "worker_b");
@@ -48,17 +51,17 @@ fn quick_start_sibling_teamdir_in_same_workspace_starts_new_team_not_existing_ru
 
     let first = quick_start_with_transport(&team_a, Some("teamA"), true, Some("teamA"), &transport)
         .expect("fixture: first teamA quick-start should succeed");
-    assert_ready_team("teamA first quick-start", &first, "team-teamA");
+    assert_ready_team("teamA first quick-start", &first, &session_a);
 
     let second =
         quick_start_with_transport(&team_b, Some("teamB"), true, Some("teamB"), &transport)
             .expect("teamB quick-start must not be refused by teamA's runtime");
 
-    assert_ready_team("sibling teamB quick-start", &second, "team-teamB");
+    assert_ready_team("sibling teamB quick-start", &second, &session_b);
     let state =
         load_runtime_state(&root).expect("state.json should exist in shared parent workspace");
-    assert_team_present(&state, "teamA", "team-teamA");
-    assert_team_present(&state, "teamB", "team-teamB");
+    assert_team_present(&state, "teamA", &session_a);
+    assert_team_present(&state, "teamB", &session_b);
     assert_eq!(
         state.get("active_team_key").and_then(Value::as_str),
         Some("teamB"),
@@ -66,8 +69,8 @@ fn quick_start_sibling_teamdir_in_same_workspace_starts_new_team_not_existing_ru
     );
     let sessions = transport.spawned_sessions();
     assert!(
-        sessions.iter().any(|session| session == "team-teamA")
-            && sessions.iter().any(|session| session == "team-teamB"),
+        sessions.iter().any(|session| *session == session_a)
+            && sessions.iter().any(|session| *session == session_b),
         "sibling teamdirs must spawn independent tmux sessions derived from requested team identity; sessions={sessions:?}"
     );
 }
@@ -87,6 +90,9 @@ fn quick_start_sibling_teamdir_without_team_arg_infers_compiled_spec_name() {
         "TEAM_AGENT_LEADER_PROVIDER",
     ]);
     let root = tmp_dir("sibling-no-team-infers-spec-name");
+    // Ruling D6-L16 (code wins): session names are hashed per workspace, as in the identity contract.
+    let session_a = crate::compiler::default_session_name(&root, "teamA");
+    let session_b = crate::compiler::default_session_name(&root, "teamB");
     seed_healthy_coordinator(&root);
     let team_a = team_dir(&root, "teamA", "worker_a");
     let team_b = team_dir(&root, "teamB", "worker_b");
@@ -94,7 +100,7 @@ fn quick_start_sibling_teamdir_without_team_arg_infers_compiled_spec_name() {
 
     let first = quick_start_with_transport(&team_a, Some("teamA"), true, Some("teamA"), &transport)
         .expect("fixture: first teamA quick-start should succeed");
-    assert_ready_team("teamA first quick-start", &first, "team-teamA");
+    assert_ready_team("teamA first quick-start", &first, &session_a);
 
     let second = quick_start_with_transport(&team_b, None, true, None, &transport)
         .expect("quick-start teamB without --team should still use TEAM.md name=teamB");
@@ -102,12 +108,12 @@ fn quick_start_sibling_teamdir_without_team_arg_infers_compiled_spec_name() {
     assert_ready_team(
         "sibling teamB quick-start without --team",
         &second,
-        "team-teamB",
+        &session_b,
     );
     let state =
         load_runtime_state(&root).expect("state.json should exist in shared parent workspace");
-    assert_team_present(&state, "teamA", "team-teamA");
-    assert_team_present(&state, "teamB", "team-teamB");
+    assert_team_present(&state, "teamA", &session_a);
+    assert_team_present(&state, "teamB", &session_b);
     assert_eq!(
         state.get("active_team_key").and_then(Value::as_str),
         Some("teamB"),
@@ -115,8 +121,8 @@ fn quick_start_sibling_teamdir_without_team_arg_infers_compiled_spec_name() {
     );
     let sessions = transport.spawned_sessions();
     assert!(
-        sessions.iter().any(|session| session == "team-teamA")
-            && sessions.iter().any(|session| session == "team-teamB"),
+        sessions.iter().any(|session| *session == session_a)
+            && sessions.iter().any(|session| *session == session_b),
         "missing --team must not collapse sibling teamB into teamA's existing runtime; sessions={sessions:?}"
     );
 }
@@ -136,6 +142,8 @@ fn quick_start_sibling_teamdir_without_team_arg_same_spec_name_still_returns_exi
         "TEAM_AGENT_LEADER_PROVIDER",
     ]);
     let root = tmp_dir("sibling-no-team-same-spec-name");
+    // Ruling D6-L16 (code wins): session names are hashed per workspace, as in the identity contract.
+    let session_a = crate::compiler::default_session_name(&root, "teamA");
     seed_healthy_coordinator(&root);
     let team_a = team_dir(&root, "teamA", "worker_a");
     let team_b_same_name = team_dir_with_name(&root, "teamB", "teamA", "worker_b");
@@ -143,7 +151,7 @@ fn quick_start_sibling_teamdir_without_team_arg_same_spec_name_still_returns_exi
 
     let first = quick_start_with_transport(&team_a, Some("teamA"), true, Some("teamA"), &transport)
         .expect("fixture: first teamA quick-start should succeed");
-    assert_ready_team("teamA first quick-start", &first, "team-teamA");
+    assert_ready_team("teamA first quick-start", &first, &session_a);
 
     let duplicate = quick_start_with_transport(&team_b_same_name, None, true, None, &transport)
         .expect("same spec.name should return a typed ExistingRuntime report");
@@ -154,7 +162,7 @@ fn quick_start_sibling_teamdir_without_team_arg_same_spec_name_still_returns_exi
             state_path,
             ..
         } => {
-            assert_eq!(session_name.as_ref().map(|s| s.as_str()), Some("team-teamA"));
+            assert_eq!(session_name.as_ref().map(|s| s.as_str()), Some(session_a.as_str()));
             assert!(
                 state_path.as_ref().is_some_and(|path| path.starts_with(&root)),
                 "same-name ExistingRuntime should point at the shared workspace state path; state_path={state_path:?}"
@@ -166,7 +174,7 @@ fn quick_start_sibling_teamdir_without_team_arg_same_spec_name_still_returns_exi
     }
     assert_eq!(
         transport.spawned_sessions(),
-        vec!["team-teamA".to_string()],
+        vec![session_a.clone()],
         "same compiled spec.name must not spawn a second sibling session without --fresh"
     );
 }
@@ -186,13 +194,15 @@ fn quick_start_same_existing_team_still_returns_existing_runtime() {
         "TEAM_AGENT_LEADER_PROVIDER",
     ]);
     let root = tmp_dir("same-team-existing");
+    // Ruling D6-L16 (code wins): session names are hashed per workspace, as in the identity contract.
+    let session_a = crate::compiler::default_session_name(&root, "teamA");
     seed_healthy_coordinator(&root);
     let team_a = team_dir(&root, "teamA", "worker_a");
     let transport = SessionRecordingTransport::default();
 
     let first = quick_start_with_transport(&team_a, Some("teamA"), true, Some("teamA"), &transport)
         .expect("fixture: first teamA quick-start should succeed");
-    assert_ready_team("teamA first quick-start", &first, "team-teamA");
+    assert_ready_team("teamA first quick-start", &first, &session_a);
 
     let duplicate =
         quick_start_with_transport(&team_a, Some("teamA"), true, Some("teamA"), &transport)
@@ -206,7 +216,7 @@ fn quick_start_same_existing_team_still_returns_existing_runtime() {
             ..
         } => {
             assert_eq!(team.as_deref(), Some("teamA"));
-            assert_eq!(session_name.as_ref().map(|s| s.as_str()), Some("team-teamA"));
+            assert_eq!(session_name.as_ref().map(|s| s.as_str()), Some(session_a.as_str()));
             assert!(
                 state_path.as_ref().is_some_and(|path| path.starts_with(&root)),
                 "ExistingRuntime should point at the shared workspace state path; state_path={state_path:?}"
@@ -218,7 +228,7 @@ fn quick_start_same_existing_team_still_returns_existing_runtime() {
     }
     assert_eq!(
         transport.spawned_sessions(),
-        vec!["team-teamA".to_string()],
+        vec![session_a.clone()],
         "same-team duplicate must not spawn another session without --fresh"
     );
 }
@@ -238,6 +248,8 @@ fn quick_start_sibling_after_shutdown_is_allowed_not_nested() {
         "TEAM_AGENT_LEADER_PROVIDER",
     ]);
     let root = tmp_dir("sibling-after-shutdown");
+    // Ruling D6-L16 (code wins): session names are hashed per workspace, as in the identity contract.
+    let session_a = crate::compiler::default_session_name(&root, "teamA");
     seed_healthy_coordinator(&root);
     let team_a = team_dir(&root, "teamA", "worker_a");
     let team_b = team_dir(&root, "child-team", "worker_b");
@@ -245,7 +257,7 @@ fn quick_start_sibling_after_shutdown_is_allowed_not_nested() {
 
     let first = quick_start_with_transport(&team_a, Some("teamA"), true, Some("teamA"), &transport)
         .expect("fixture: first teamA quick-start should succeed");
-    assert_ready_team("teamA first quick-start", &first, "team-teamA");
+    assert_ready_team("teamA first quick-start", &first, &session_a);
 
     let shutdown = team_agent::cli::lifecycle_port::shutdown_with_transport(
         &root,
@@ -277,7 +289,7 @@ fn quick_start_sibling_after_shutdown_is_allowed_not_nested() {
         "team-child-team",
     );
     let state = load_runtime_state(&root).expect("state after sibling quick-start");
-    assert_team_present(&state, "teamA", "team-teamA");
+    assert_team_present(&state, "teamA", &session_a);
     assert_team_present(&state, "child-team", "team-child-team");
     assert_eq!(
         state.get("active_team_key").and_then(Value::as_str),
@@ -438,22 +450,16 @@ fn dirty_sibling_quick_start_from_same_leader_pane_binds_receiver_and_delivers_t
     );
 }
 
+/// Ruling D6-L16 (code wins): without a provable caller pane, start refuses before any
+/// write; it does not return a degraded start with state. (This case used to expect a
+/// written `leader_receiver` that the shipped preflight never writes.)
 #[test]
-#[ignore = "real-machine: quick-start/session lifecycle gate"]
 #[serial(env)]
 fn quick_start_returns_degraded_when_no_positive_caller_pane() {
-    let _env = EnvGuard::unset([
-        "TMUX",
-        "TMUX_PANE",
-        "TEAM_AGENT_ID",
-        "TEAM_AGENT_TEAM_ID",
-        "TEAM_AGENT_LEADER_PANE_ID",
-        "TEAM_AGENT_LEADER_SESSION_UUID",
-        "TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE",
-        "TEAM_AGENT_LEADER_PROVIDER",
-    ]);
     let root = tmp_dir("no-positive-caller-degraded");
     let team = fake_team_dir(&root, "unbound", "worker_a");
+    let home = root.join("isolated-home");
+    std::fs::create_dir_all(&home).unwrap();
     let out = Command::new(crate::lifecycle::tests::test_binary_path())
         .args([
             "start",
@@ -465,47 +471,36 @@ fn quick_start_returns_degraded_when_no_positive_caller_pane() {
             "unbound",
             "--json",
         ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .current_dir(&root)
         .output()
-        .expect("run team-agent quick-start");
+        .expect("run team-agent start");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let value: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|err| {
         panic!(
-            "quick-start stdout must be JSON: {err}; stdout={stdout} stderr={}",
+            "start stdout must be JSON: {err}; stdout={stdout} stderr={}",
             String::from_utf8_lossy(&out.stderr)
         )
     });
-    let state = load_runtime_state(&root).expect("state after unbound quick-start");
-    let receiver = state
-        .pointer("/teams/unbound/leader_receiver")
-        .or_else(|| state.pointer("/leader_receiver"))
-        .unwrap_or_else(|| panic!("leader_receiver must exist after quick-start; state={state}"));
-
+    assert_eq!(out.status.code(), Some(1), "a start without a provable caller pane must fail (exit 1); value={value}");
+    assert_eq!(value.get("ok").and_then(Value::as_bool), Some(false), "value={value}");
     assert_eq!(
-        receiver.get("status").and_then(Value::as_str),
-        Some("unbound"),
-        "fixture sanity: no positive caller pane should persist an unbound receiver; receiver={receiver} state={state}"
-    );
-    assert_ne!(
-        value.get("ok").and_then(Value::as_bool),
-        Some(true),
-        "C1-C3: quick-start --json must not return ok=true when launched leader_receiver is unbound; value={value} state={state}"
+        value.get("current_state").and_then(Value::as_str),
+        Some("unchanged"),
+        "the refused start must report that nothing changed; value={value}"
     );
     assert!(
         value
-            .get("state")
-            .and_then(Value::as_str)
-            .is_some_and(|state| state == "leader_receiver_unbound")
-            || value
-                .get("worker_readiness")
-                .and_then(|v| v.get("state"))
-                .and_then(Value::as_str)
-                .is_some_and(|state| state == "leader_receiver_unbound"),
-        "C2: unbound quick-start must return structured degraded state=leader_receiver_unbound; value={value}"
+            .get("blockers")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(|item| item == "stage=caller_pane reason=caller_pane_missing")),
+        "the refusal must name the caller-pane preflight (caller_pane_missing); value={value}"
     );
     assert!(
-        value.to_string().contains("claim-leader"),
-        "C2: unbound quick-start must include a claim-leader recovery next action; value={value}"
+        !root.join(".team").exists(),
+        "a start refused before spawn must write no runtime state (no .team under the workspace); value={value}"
     );
 }
 
