@@ -3,8 +3,9 @@
 //!
 //! Verifies:
 //!
-//! 1. All 5 migration sites still reference the factory-routed call
-//!    (grep guard against silent revert during Batch 4/5).
+//! 1. The five Batch 3 read sites, each on its own file: the two live status
+//!    sites still reference the factory-routed call, and the three retired
+//!    sites stay retired (grep guard against silent revert).
 //! 2. `resolve_read_only_transport` for tmux state returns a tmux
 //!    backend byte-equivalent to `tmux_backend_for_runtime_state_or_workspace`.
 //! 3. `resolve_read_only_transport` for conpty state returns a ConPTY
@@ -24,30 +25,62 @@ use std::path::PathBuf;
 
 #[test]
 fn batch3_all_five_migration_sites_route_through_factory() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let sites = [
-        // R-M3: the `coordinator/backoff.rs` boot site was retired with the coordinator daemon.
-        (
-            "cli/status_port.rs",
-            "resolve_read_only_transport",
-            "status has_session + approvals",
-        ),
-        // T7 Slice 2 (GM16, P1 adjudication): the `cli/adapters.rs`
-        // "diagnose-runtime + peek" row pinned `resolve_read_only_transport` inside
-        // `unified_default_doctor_report`. That is the legacy default-doctor branch
-        // `cmd_doctor` can never reach (DEV-PLAN §3.1), so it is excised.
-    ];
-    for (rel, needle, purpose) in sites {
-        let body = composite_source::composite_source(&format!("src/{rel}"));
-        assert!(
-            body.contains(needle),
-            "Batch 3 migration site `{rel}` ({purpose}) lost its `{needle}` \
-             reference — either the site was reverted to
-             `tmux_backend::for_workspace` directly (breaks conpty read paths + \
-             violates factory single source of truth), or the site was removed. \
-             Update this test if the migration is intentional."
-        );
+    // The five Batch 3 read sites, each checked on its own file:
+    // - status has_session (`cli/status_port/agents.rs`) and status approvals
+    //   (`cli/status_port/approvals.rs`) still read through the factory;
+    // - the coordinator boot site left with the coordinator daemon (R-M3);
+    // - the diagnose-runtime + peek site in `cli/adapters.rs` left with the
+    //   unreachable legacy default doctor (T7 Slice 2, GM16);
+    // - diagnose session-present (`cli/diagnose.rs`) now takes
+    //   `tmux_session_present` from the status projection and opens no transport.
+    // Code lines only: a comment that names a call is not a call.
+    let read = |rel: &str| {
+        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src").join(rel))
+            .unwrap_or_else(|error| panic!("Batch 3 site `{rel}` is missing: {error}"))
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let direct_tmux = ["TmuxBackend::for_workspace", "tmux_backend::for_workspace", "tmux_backend_for_runtime_state_or_workspace"];
+    let mut problems = Vec::new();
+    for (rel, purpose) in [
+        ("cli/status_port/agents.rs", "status has_session"),
+        ("cli/status_port/approvals.rs", "status approvals"),
+    ] {
+        let body = read(rel);
+        if !body.contains("resolve_read_only_transport") {
+            problems.push(format!("`{rel}` ({purpose}) no longer reads through `resolve_read_only_transport`"));
+        }
+        for direct in direct_tmux {
+            if body.contains(direct) {
+                problems.push(format!("`{rel}` ({purpose}) builds a tmux backend directly via `{direct}`"));
+            }
+        }
     }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    if root.join("coordinator/backoff.rs").exists() {
+        problems.push("the retired coordinator boot site `coordinator/backoff.rs` is back".to_string());
+    }
+    if read("cli/adapters.rs").contains("unified_default_doctor_report") {
+        problems.push("the excised diagnose-runtime + peek site (`unified_default_doctor_report`) is back in `cli/adapters.rs`".to_string());
+    }
+    let diagnose = read("cli/diagnose.rs");
+    if !diagnose.contains("tmux_session_present") {
+        problems.push("`cli/diagnose.rs` no longer takes session presence from the status projection (`tmux_session_present`)".to_string());
+    }
+    for opener in direct_tmux.iter().copied().chain(["TmuxBackend", "resolve_read_only_transport", ".has_session("]) {
+        if diagnose.contains(opener) {
+            problems.push(format!("`cli/diagnose.rs` opens its own transport (`{opener}`) instead of reading the status projection"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "Batch 3 read paths: a site was reverted to a direct tmux backend (breaks conpty read paths and the \
+         factory single source of truth), a retired site came back, or a live site was removed. Update this \
+         test only when the migration change is intentional.\n{}",
+        problems.join("\n")
+    );
 }
 
 #[test]

@@ -2,7 +2,10 @@
 //!
 //! References:
 //! - `.team/artifacts/c2-command-internalization-deletion-design.md` §3
-//!   deletion plan, §5 worker reference cleanup, and §6 RED1-RED8.
+//!   deletion plan, §5 worker reference cleanup, and §6 RED1-RED7. RED8 (the
+//!   verdict-layer net-LOC/shortstat rule) was a review-time rule, not a test: its
+//!   only check read marker strings from this file, so it could never fail; it is
+//!   retired. The exact published command set stays guarded by RED1 and RED7.
 //!
 //! User story: workers and users should use the normal send/report_result,
 //! collect, diagnose, and doctor paths. C2 deletes the old user-invoked repair
@@ -380,29 +383,6 @@ fn red7_g0_visible_command_metric_is_hard_fail() {
         failures.join("\n")
     );
 }
-
-#[test]
-fn red8_net_negative_loc_verdict_gate_documented() {
-    let source =
-        read_repo_file("crates/team-agent/tests/c2_command_internalization_deletion_contract.rs");
-    for required in [
-        "C2_VERDICT_REQUIRES_SHORTSTAT",
-        "C2_VERDICT_REQUIRES_NET_NEGATIVE_PRODUCT_LOC",
-        "C2_VERDICT_TARGET_MINUS_400_LOC",
-        "C2_VERDICT_REQUIRES_ZERO_NEW_COMMANDS",
-    ] {
-        assert!(
-            source.contains(required),
-            "RED8: C2 verdict-layer net LOC gate marker `{required}` must stay documented in this contract"
-        );
-    }
-}
-
-// RED8 verdict-layer markers:
-// C2_VERDICT_REQUIRES_SHORTSTAT: implementation report must attach `git diff --shortstat`.
-// C2_VERDICT_REQUIRES_NET_NEGATIVE_PRODUCT_LOC: product code net LOC must be negative.
-// C2_VERDICT_TARGET_MINUS_400_LOC: target is at least -400 LOC, stretch target -800 LOC.
-// C2_VERDICT_REQUIRES_ZERO_NEW_COMMANDS:新增命令数 must be 0.
 
 struct Case {
     root: PathBuf,

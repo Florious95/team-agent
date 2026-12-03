@@ -2143,7 +2143,8 @@ red6_repair_state_daily_path_removed_and_schema_hint_points_to_doctor	1	1	P
 red7_g0_visible_command_metric_is_hard_fail	1	1	P	
 red7_pane_and_profile_scrubbers_converge_without_losing_existing_policy	1	1	P	
 red8_bearer_token_inside_free_text_is_masked_without_over_redaction	1	1	P	
-red8_net_negative_loc_verdict_gate_documented	1	1	P	
+# retired 2026-12-02 outside the Stage 3 X list (must_survive 0; P0-W1 oracle repair CL13: RED8 only read marker strings from its own file, so it could never fail; its net-LOC rule is a review-time verdict, not a test)
+red8_net_negative_loc_verdict_gate_documented	0	0	P	
 red8b_bearer_terminal_matrix_masks_every_rfc6750_tail_with_zero_remnant	1	1	P	
 red_1_bare_to_name_explicit_team_scope_matrix	1	1	P	
 red_1_cli_send_help_exposes_only_the_mailbox_bit	1	1	P	
