@@ -174,40 +174,49 @@ fn tit16_scoped_child_shutdown_reaps_only_child_and_parent_still_delivers() {
 
 
 
+/// `collect` (result-file ingestion) is retired: results reach the leader only through the
+/// `report_result` team tool. Explicit ingestion stays fatal in the only form left: the verb
+/// is refused as an unknown command with exit 1 and writes nothing. (It used to run a full
+/// real-machine fixture and then accept any non-zero exit, which an unknown verb always gives.)
 #[test]
-#[ignore = "real-machine: needs real tmux/coordinator/binary"]
-#[file_serial(tmux)]
 fn collect_explicit_invalid_result_file_remains_fatal() {
-    let case = RealCase::new("collect-invalid-file");
-    let team = case.unique_team("current");
-    write_fake_team(case.root(), &team, "worker_a", &[]);
-    let quick = case.quick_start(&team, "worker_a", &[]);
-    assert_success_json("quick-start fixture", &quick);
-    let bad = case.root().join("bad-result.json");
-    std::fs::write(
-        &bad,
-        r#"{"schema_version":"result_envelope_v1","task_id":"manual","agent_id":"worker_a"}"#,
-    )
-    .unwrap();
-
-    let collect = case.run_cli(
-        &[
-            "collect",
-            "--workspace",
-            case.root_str().as_str(),
-            "--result-file",
-            bad.to_string_lossy().as_ref(),
-            "--json",
-        ],
-        &[],
-        Duration::from_secs(8),
+    static N: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ta-rs-collect-{}-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    let bad = root.join("bad-result.json");
+    let bad_bytes = r#"{"schema_version":"result_envelope_v1","task_id":"manual","agent_id":"worker_a"}"#;
+    std::fs::write(&bad, bad_bytes).unwrap();
+    let output = Command::new(bin())
+        .env_clear()
+        .env("HOME", root.join("home"))
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .current_dir(&root)
+        .args(["collect", "--workspace"])
+        .arg(&root)
+        .arg("--result-file")
+        .arg(&bad)
+        .arg("--json")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "explicit --result-file ingestion must remain fatal (exit 1); stdout={stdout} stderr={stderr}"
     );
     assert!(
-        collect.code != Some(0),
-        "explicit invalid --result-file ingestion must remain fatal/rc1; stdout={} stderr={}",
-        collect.stdout,
-        collect.stderr
+        stderr.contains("Unknown command: 'collect'"),
+        "the retired ingestion verb must be refused as an unknown command, not run; stdout={stdout} stderr={stderr}"
     );
+    assert!(!root.join(".team").exists(), "a refused ingestion must write no runtime state");
+    assert_eq!(std::fs::read_to_string(&bad).unwrap(), bad_bytes, "the result file must be untouched");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 struct RealCase {

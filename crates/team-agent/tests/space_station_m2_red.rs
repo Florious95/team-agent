@@ -732,15 +732,34 @@ fn guard_m2_g5_removed_seat_stays_removed_across_start_and_restart() {
     assert!(!bay.status("m2g5").contains_key("wb"), "removed wb came back after team restart");
 }
 
-/// Seat verbs never wait on the coordinator: with it frozen, stop and start of a seat finish
-/// promptly.
+/// Seat verbs never wait on the coordinator: with a frozen process recorded as a legacy
+/// coordinator, stop and start of a seat finish promptly, and that process (not an owned
+/// coordinator) is never signalled. The coordinator is retired, so the fixture plants the
+/// record itself; before, `Frozen` found no coordinator and froze nothing.
 #[test]
 fn guard_m2_g6_a_frozen_coordinator_does_not_slow_seat_verbs() {
     let mut bay = Bay::new("g6");
     bay.team("m2g6", &["wa", "wb"]);
-    let _frozen = Frozen::coordinator(&bay);
+    let mut legacy = Command::new("sleep").arg("300").stdin(Stdio::null()).spawn().unwrap();
+    let runtime = bay.ws.join(".team/runtime");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::write(runtime.join("coordinator.pid"), format!("{}\n", legacy.id())).unwrap();
+    fs::write(
+        runtime.join("coordinator.json"),
+        format!(r#"{{"pid":{},"protocol_version":2,"source":"m2-g6"}}"#, legacy.id()),
+    )
+    .unwrap();
+    let frozen = Frozen::coordinator(&bay);
+    assert_eq!(frozen.0, Some(legacy.id()), "FIXTURE: the recorded legacy coordinator must be frozen");
     let stop = bay.ta(&["stop-agent", "wa", "--team", "m2g6"]);
     assert!(stop.ok() && stop.elapsed < UNRELATED_BUDGET, "{}", stop.describe());
     let start = bay.ta(&["start-agent", "wa", "--team", "m2g6"]);
     assert!(start.ok() && start.elapsed < UNRELATED_BUDGET, "{}", start.describe());
+    assert!(
+        legacy.try_wait().unwrap().is_none(),
+        "a frozen process that is not an owned coordinator must never be signalled by seat verbs"
+    );
+    drop(frozen);
+    let _ = legacy.kill();
+    let _ = legacy.wait();
 }
