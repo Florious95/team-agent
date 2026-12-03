@@ -343,6 +343,34 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
             return Err(usage("--session fresh requires an explicit agent; team start preserves stopped seats"));
         }
     }
+    // Do not claim, migrate or select a recovered projection as authority to stop.
+    if intent.verb == Verb::Stop && matches!(intent.subject, Subject::Team { .. }) {
+        let workspace = if intent.pinned_workspace {
+            intent.workspace.clone()
+        } else {
+            crate::model::paths::canonical_run_workspace(&intent.workspace)
+                .map_err(|error| refusal(error.to_string()))?
+        };
+        if !crate::state::persist::runtime_state_path(&workspace).try_exists()? {
+            let runtime = crate::model::paths::runtime_dir(&workspace);
+            let mut records = workspace.join("team.spec.yaml").is_file();
+            if runtime.is_dir() {
+                for entry in std::fs::read_dir(runtime)? {
+                    if entry?.path().is_dir() {
+                        records = true;
+                        break;
+                    }
+                }
+            }
+            if records {
+                let receipt = json!({"action":"stop","ok":false,"status":"failed",
+                    "killed_sessions":[],"error":"Runtime state is missing; nothing was reaped. Run team-agent doctor --gate orphans."});
+                let mut result = CmdResult::from_json(receipt.clone(), intent.json);
+                if !intent.json { result.output = CmdOutput::Human(intent_human(&receipt)); }
+                return Ok(result);
+            }
+        }
+    }
     // Pin the physical caller before any claim, recovery or migration. A bare
     // selector would otherwise address the last writer's root projection.
     let caller_team = if !intent.pinned_workspace || crate::state::persist::runtime_state_path(&intent.workspace).is_file() {
