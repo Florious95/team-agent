@@ -137,10 +137,10 @@ pub fn launch_with_transport_in_workspace(
     skip_profile_smoke: bool,
     transport: &dyn Transport,
 ) -> Result<LaunchReport, LifecycleError> {
+    let spawns = attempt::SpawnReceipts::for_launch();
     let _ = skip_profile_smoke;
-    let _ = auto_approve; // 0.5.66: bypass 单源后无 runtime.dangerous_auto_approve,`--yes` 为 no-op。
-                          // 0.5.38 (`.team/artifacts/startup-latency-locate.md` §5): launch.phase
-                          // timer with monotonic `elapsed_ms` for latency triage.
+    let _ = auto_approve;
+    // Monotonic elapsed time for launch.phase telemetry.
     let phase_timer = crate::lifecycle::restart::RestartPhaseTimer::start();
     if !spec_path.exists() {
         return Err(LifecycleError::Compile(format!(
@@ -177,7 +177,7 @@ pub fn launch_with_transport_in_workspace(
             super::restart::LifecyclePhase::SpawnAll,
         );
         let (started, contract_started) =
-            spawn_agents(workspace, spec_path, &spec, &session_name, transport)?;
+            spawn_agents(workspace, spec_path, &spec, &session_name, transport, &mut spawns.borrow_mut())?;
         persist_spawn_agent_state(
             workspace,
             spec_path,
@@ -200,42 +200,6 @@ pub fn launch_with_transport_in_workspace(
                     generation,
                 )
                 .map_err(|error| LifecycleError::Transport(error.to_string()))?;
-        }
-        // 0.5.38: per-worker timing tags (source="launch") so operators can
-        // trace which worker's spawn dominates wall time. Zeros for now on
-        // the sub-timings — Step 1 first enables shape assertion; a later
-        // slice may thread real command_plan / transport_spawn / handler
-        // timings from spawn_agents.
-        for agent in &started {
-            let provider = spec_agent_values(&spec)
-                .into_iter()
-                .find(|entry| {
-                    entry
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(|id| id == agent.agent_id.as_str())
-                        .unwrap_or(false)
-                })
-                .and_then(|entry| {
-                    entry
-                        .get("provider")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| "fake".to_string());
-            crate::lifecycle::restart::write_worker_spawn_timing_event(
-                workspace,
-                phase_timer.elapsed_ms(),
-                agent.agent_id.as_str(),
-                &provider,
-                agent.start_mode,
-                "new-window",
-                0,
-                0,
-                0,
-                0,
-                "launch",
-            );
         }
         (started, contract_started)
     };
@@ -302,6 +266,7 @@ fn emit_dangerous_flag_no_role_declared_warning_with_argv(
 }
 
 
+mod attempt;
 pub mod spawn;
 pub(crate) use spawn::agent_id_spec_source_path;
 pub(super) use spawn::*;

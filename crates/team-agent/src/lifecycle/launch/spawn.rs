@@ -27,6 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 use crate::lifecycle::profile_launch::parse_provider;
 use crate::lifecycle::*;
@@ -54,19 +55,12 @@ pub(super) fn spawn_agents(
     spec: &Value,
     session_name: &SessionName,
     transport: &dyn Transport,
+    receipts: &mut super::attempt::SpawnReceipts,
 ) -> Result<(Vec<StartedAgent>, Vec<AgentId>), LifecycleError> {
     // E5 解耦:team_dir(角色定义 + profiles 所在)≠ spec_path.parent()(spec 已迁出到 .team/runtime)。
     // 优先取 state.team_dir(角色目录),回落 spec_path.parent()(legacy 同目录布局)。
     let team = runtime_team_key_for_spec(spec_path, spec, session_name);
-    let team_dir_buf = crate::state::projection::select_runtime_state(workspace, Some(&team))
-        .ok()
-        .and_then(|state| {
-            state
-                .get("team_dir")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-        });
+    let team_dir_buf = runtime_team_dir(workspace, &team);
     let team_dir = team_dir_buf
         .as_deref()
         .unwrap_or_else(|| spec_path.parent().unwrap_or_else(|| Path::new(".")));
@@ -103,6 +97,7 @@ pub(super) fn spawn_agents(
                 &team,
                 agent_id_raw,
             )?;
+            receipts.native.push(agent_id_raw.to_owned());
             contract_started.push(AgentId::new(agent_id_raw));
             // No legacy target is manufactured for the private native socket.
             // persist_spawn_agent_state projects the actual K3 seat separately.
@@ -119,6 +114,7 @@ pub(super) fn spawn_agents(
                 crate::provider::wire::retired_provider_error(retired).into(),
             ));
         }
+        let worker_start = Instant::now();
         let agent_id = AgentId::new(agent_id_raw);
         // No provider silently falls back to a legacy engine.
         let raw_provider = agent.get("provider").and_then(Value::as_str).unwrap_or("");
@@ -340,6 +336,7 @@ pub(super) fn spawn_agents(
         }
         crate::provider::argv_route::apply(provider, &mut plan.argv)
             .map_err(|error| LifecycleError::Provider(error.to_string()))?;
+        let command_plan_ms = worker_start.elapsed().as_millis() as u64;
         let spawn_epoch = u64::try_from(started.len()).unwrap_or(u64::MAX);
         let spawned_at = spawn_timestamp_for_agent(u32::try_from(spawn_epoch).unwrap_or(u32::MAX));
         // E6 层1 实证3 + 诊断留痕:落最终 worker argv(spawn 前的真实形态)。
@@ -389,7 +386,9 @@ pub(super) fn spawn_agents(
         }
         // One independent tmux window per worker; no GUI/display layout.
         let window = WindowName::new(agent_id_raw);
-        let spawn = if started.is_empty() && contract_started.is_empty() {
+        let opens_session = started.is_empty() && contract_started.is_empty();
+        let transport_start = Instant::now();
+        let spawn = if opens_session {
             transport.spawn_first_with_env_unset(
                 session_name,
                 &window,
@@ -409,15 +408,39 @@ pub(super) fn spawn_agents(
             )
         }
         .map_err(|e| LifecycleError::Transport(e.to_string()))?;
+        let transport_spawn_ms = transport_start.elapsed().as_millis() as u64;
+        receipts.opened_session |= started.is_empty() && contract_started.is_empty();
+        receipts.panes.push(spawn.pane_id.clone());
+        let prompt_start = Instant::now();
         let _ = adapter.handle_startup_prompts(
             transport,
             &Target::Pane(spawn.pane_id.clone()),
             30,
             0.5,
         );
+        let startup_prompt_handler_ms = prompt_start.elapsed().as_millis() as u64;
+        let verify_start = Instant::now();
         if matches!(transport.liveness(&spawn.pane_id), Ok(PaneLiveness::Dead)) {
             continue;
         }
+        let pane_verify_ms = verify_start.elapsed().as_millis() as u64;
+        crate::lifecycle::restart::write_worker_spawn_timing_event(
+            workspace,
+            worker_start.elapsed().as_millis() as u64,
+            agent_id_raw,
+            raw_provider,
+            StartMode::Fresh,
+            if opens_session {
+                "new-session"
+            } else {
+                "new-window"
+            },
+            command_plan_ms,
+            transport_spawn_ms,
+            pane_verify_ms,
+            startup_prompt_handler_ms,
+            "launch",
+        );
         started.push(StartedAgent {
             agent_id,
             start_mode: StartMode::Fresh,
@@ -449,22 +472,18 @@ pub(super) fn spawn_agents(
     Ok((started, contract_started))
 }
 
+fn runtime_team_dir(workspace: &Path, team: &str) -> Option<PathBuf> {
+    let state = crate::state::projection::select_runtime_state(workspace, Some(team)).ok()?;
+    state.get("team_dir")?.as_str().filter(|s| !s.is_empty()).map(PathBuf::from)
+}
+
 /// ---
 /// purpose: 尽力还原某席位角色文档的路径
 /// returns: state 里有 team_dir 时用它下的 agents 目录，否则退到 workspace 下的当前团队目录
 /// ---
 /// 0.5.66 bypass 单源 §2.7:审计事件里角色 md 的 spec 来源路径(尽力解析,失败空串)。
 pub(crate) fn agent_id_spec_source_path(workspace: &Path, team: &str, agent_id: &str) -> String {
-    let team_dir = crate::state::projection::select_runtime_state(workspace, Some(team))
-        .ok()
-        .and_then(|state| {
-            state
-                .get("team_dir")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-        });
-    team_dir
+    runtime_team_dir(workspace, team)
         .map(|dir| dir.join("agents").join(format!("{agent_id}.md")))
         .unwrap_or_else(|| {
             workspace
