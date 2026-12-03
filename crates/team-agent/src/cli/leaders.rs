@@ -36,7 +36,12 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
         return cmd_prune(args, &dir);
     }
 
-    let mut classified = crate::leader::registry::list_validated_no_gc(args.workspace.as_deref());
+    let mut unreadable = Vec::new();
+    let mut classified = crate::leader::registry::list_with_unreadable(args.workspace.as_deref(), &mut unreadable);
+    if let Some(query) = args.query.as_ref() {
+        let query = query.to_lowercase();
+        unreadable.retain(|file| file.to_string_lossy().to_lowercase().contains(&query));
+    }
     classified.sort_by(|left, right| {
         left.0
             .workspace
@@ -62,11 +67,18 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
         })
         .collect::<Vec<_>>();
     let rows = filter_rows(rows, LeadersView::All, args.query.as_deref());
-    let hidden = rows.iter().filter(|r| r.status == "STALE").count();
+    let hidden = rows.iter().filter(|r| r.status == "STALE").count() + unreadable.len();
+    if args.view == LeadersView::Live { unreadable.clear(); }
     let rows = filter_rows(rows, args.view, None);
 
     if !args.json {
         let mut text = format_leaders_human(&rows, args.view);
+        if !unreadable.is_empty() {
+            if rows.is_empty() { text = "status\taddress\n".to_string(); }
+            for file in &unreadable {
+                text.push_str(&format!("STALE\t{} (registry_entry_unreadable)\n", file.display()));
+            }
+        }
         if args.view == LeadersView::Live && hidden > 0 {
             text.push_str(&format!("hidden {hidden} stale entries; use --stale to view or --prune to clean\n"));
         }
@@ -79,7 +91,11 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
     let ambiguous_names: Vec<_> = names.into_iter().filter_map(|(name, n)| (n > 1).then_some(name)).collect();
     Ok(CmdResult::from_json(json!({
         "schema": "team-agent.leaders.v2", "ok": true, "registry_dir": dir,
-        "leaders": rows.iter().map(row_json).collect::<Vec<_>>(),
+        "leaders": unreadable.iter().map(|file| json!({
+            "file": file.to_string_lossy(), "workspace": Value::Null, "team_key": Value::Null,
+            "pane_id": Value::Null, "provider": Value::Null, "leader_session_uuid": Value::Null,
+            "tmux_endpoint": Value::Null, "status": "STALE", "send_hint": "-", "stale_reason": "registry_entry_unreadable"
+        })).chain(rows.iter().map(row_json)).collect::<Vec<_>>(),
         "ambiguous_names": ambiguous_names,
     }), true))
 }
@@ -161,6 +177,9 @@ fn format_leaders_human(rows: &[LeaderRow], view: LeadersView) -> String {
 }
 
 fn prune_item_json(item: &RegistryPruneItem) -> Value {
+    if let Some(file) = &item.file {
+        return json!({"file":file.to_string_lossy(), "reason":item.reason});
+    }
     json!({
         "workspace": item.workspace.display().to_string(),
         "team_key": item.team_key,
@@ -191,14 +210,19 @@ fn format_prune_human(report: &RegistryPruneReport) -> String {
         out.push_str(&format!("{label}: {}\n", items.len()));
         for item in items {
             out.push_str("  ");
-            out.push_str(&item.workspace.display().to_string());
-            out.push_str(", team: ");
-            out.push_str(&item.team_key);
+            if let Some(file) = &item.file {
+                out.push_str(&file.display().to_string());
+            } else {
+                out.push_str(&item.workspace.display().to_string());
+                out.push_str(", team: ");
+                out.push_str(&item.team_key);
+            }
             out.push_str(" [");
             out.push_str(match item.reason.as_str() {
                 "LIVE" => "still live; registration retained",
                 "team_key_not_found" => "team no longer exists in the workspace",
                 "team_not_alive" => "team is stopped",
+                "registry_entry_unreadable" => "registration file cannot be read as a leader entry",
                 "registry_entry_missing" => "registration no longer exists",
                 "registry_entry_changed" | "canonical_state_changed" => {
                     "registration or team changed; cleanup refused"
