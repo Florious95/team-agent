@@ -1100,6 +1100,7 @@ pub fn quick_start_in_workspace_with_backend(
     team_id: Option<&str>,
     backend: Option<&str>,
 ) -> Result<QuickStartReport, LifecycleError> {
+    validate_requested_team_key(team_id.or(name))?;
     let workspace = explicit_quick_start_workspace(workspace);
     // Default / `tmux` literal: preserve the existing tmux path
     // BYTE-FOR-BYTE. This is the CR §Batch 2 Verification anchor:
@@ -1232,6 +1233,7 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
     transport: &dyn Transport,
     discover: &mut dyn FnMut(&str) -> Result<Vec<String>, ()>,
 ) -> Result<QuickStartReport, LifecycleError> {
+    validate_requested_team_key(team_id.or(name))?;
     // B-7 / 036b N38 三行 fail-fast — TEAM_AGENT_LEADER_PANE_ID 主动路径在 quick-start
     // 入口验活;死/缺(Dead)的 pane 必须明确报错,不可 silent bind 到 spawner /
     // owner_bind / lease / display 任一消费点。被动路径(display/seed 等)各自走
@@ -1581,6 +1583,17 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
         worker_readiness,
         team: state_team_key,
     })
+}
+
+fn validate_requested_team_key(key: Option<&str>) -> Result<(), LifecycleError> {
+    if let Some(key) = key {
+        if crate::model::paths::encode_scope_component(key).is_err()
+            || Path::new(key).file_name() != Some(std::ffi::OsStr::new(key))
+        {
+            return Err(LifecycleError::TeamSelect("invalid team key: expected one path component".into()));
+        }
+    }
+    Ok(())
 }
 
 fn preserve_quick_start_bootstrap_binding(
