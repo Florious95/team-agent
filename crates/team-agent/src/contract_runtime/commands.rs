@@ -179,6 +179,14 @@ pub fn restart(workspace: &Path, team: Option<&str>) -> Result<Option<Value>, Cl
     if !framework::only_contract(&latest.state) { return Err(error("native team changed while acquiring lifecycle ownership")); }
     let prepared = backend::prepare_restart(&latest.run_workspace, &latest.team_key, &latest.team_dir, &latest.state).map_err(error)?;
     let mut state = latest.state.clone();
+    if prepared.is_empty() {
+        let stopped_agents = state["agents"].as_object().into_iter().flat_map(|rows| rows.keys().cloned()).collect();
+        let mut receipt = crate::cli::lifecycle_port::restart_value(
+            crate::lifecycle::RestartReport::RefusedNoRestartableSeat { stopped_agents }, Some(&latest.team_key),
+        );
+        receipt["runtime"] = json!("contract");
+        return Ok(Some(receipt));
+    }
     let results = restart_prepared(&latest.run_workspace, &latest.team_key, &mut state, prepared);
     let succeeded: Vec<_> = results.iter().filter(|result| result.outcome.is_ok()).map(|result| json!({
         "agent_id":result.agent_id,"restart_mode":if result.native_launch == Operation::Fresh { "fresh" } else { "resumed" },"session_id":result.session_id,

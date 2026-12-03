@@ -270,15 +270,37 @@ fn r2_lifecycle_lock_exists_precondition() {
 
     let rebuild = read_src("lifecycle/restart/rebuild.rs");
     assert_public_operation(&rebuild, "restart");
-    let drop_idx = rebuild.find("drop(lifecycle_lock);").unwrap();
+    // H4-4: a whole-team restart takes each seat's own lock (operation `restart`, a named
+    // agent) at the physical phase; a team-level `agent_id: None` call locks nothing.
+    let restart_lock_calls: Vec<&str> = rebuild
+        .match_indices("acquire_seat_lifecycle_lock(LifecycleLockRequest {")
+        .map(|(idx, _)| {
+            let call = &rebuild[idx..];
+            &call[..call.find("})").unwrap_or(call.len())]
+        })
+        .filter(|call| call.contains("operation: \"restart\""))
+        .collect();
+    assert!(
+        !restart_lock_calls.is_empty()
+            && restart_lock_calls
+                .iter()
+                .all(|call| call.contains("agent_id: Some(") && !call.contains("agent_id: None")),
+        "restart must take per-seat lifecycle locks (agent_id: Some(..)), never a team-level agent_id: None lock: {restart_lock_calls:?}"
+    );
+    let acquire_idx = rebuild
+        .find("seat_locks.push(acquire_seat_lifecycle_lock(")
+        .expect("restart must collect its per-seat lifecycle locks");
+    let drop_idx = rebuild
+        .find("drop(seat_locks);")
+        .expect("restart must release its per-seat lifecycle locks");
     let readiness_idx = rebuild.find("wait_restart_readiness_or_timeout(").unwrap();
     // M3 excision: restart no longer starts a coordinator between the two (the former anchor);
-    // the lock must still be released before the readiness wait.
+    // the seat locks must still be released before the readiness wait.
     assert!(
-        rebuild.contains("let lifecycle_lock = acquire_seat_lifecycle_lock")
+        acquire_idx < drop_idx
             && drop_idx < readiness_idx
             && !rebuild.contains("start_coordinator_for_workspace("),
-        "restart must release lifecycle lock before the readiness wait and must not start a coordinator"
+        "restart must release its seat lifecycle locks before the readiness wait and must not start a coordinator"
     );
 }
 
