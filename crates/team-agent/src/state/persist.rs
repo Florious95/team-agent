@@ -1948,6 +1948,53 @@ fn migrate_team_key_to_match_active_team(state: &mut Value) -> bool {
     true
 }
 
+/// Undo a provisional launch under the same lock as all state writers. If
+/// siblings changed in the meantime, remove only the failed team's delta.
+pub(crate) fn rollback_new_team(workspace: &Path, team: &str, previous: Option<&[u8]>) -> Result<(), StateError> {
+    let path = runtime_state_path(workspace);
+    let _lock = RuntimeLock::acquire(workspace, "state-save", 2.0)?;
+    let current = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if Some(current.as_slice()) == previous { return Ok(()); }
+    let mut latest: Value = serde_json::from_slice(&current)?;
+    let before: Value = previous.map(serde_json::from_slice).transpose()?.unwrap_or_else(|| json!({}));
+    let Some(teams) = latest["teams"].as_object_mut() else { return Ok(()) };
+    if let Some(original) = before["teams"].get(team) {
+        teams.insert(team.to_owned(), original.clone());
+    } else {
+        teams.remove(team);
+    }
+    let teams = teams.clone();
+    let active = latest["active_team_key"].as_str().unwrap_or("");
+    if active == team && before["teams"].as_object().cloned().unwrap_or_default() == teams {
+        // No sibling update: restore even the previous serialization.
+        if let Some(bytes) = previous {
+            let tmp = unique_tmp(&path, "rollback");
+            std::fs::write(&tmp, bytes)?;
+            let result = atomic_replace(&tmp, &path);
+            let _ = std::fs::remove_file(tmp);
+            result?;
+            cache_set(&path, &before);
+        } else {
+            std::fs::remove_file(&path)?;
+            if let Ok(mut cache) = RECENT_DOCUMENTS.lock() { cache.retain(|(p, _)| p != &path); }
+        }
+    } else {
+        if active == team {
+            latest = before;
+            latest["teams"] = Value::Object(teams);
+            if let Some(active) = latest["active_team_key"].as_str().filter(|k| latest["teams"][*k].is_object()) {
+                latest = crate::state::projection::project_top_level_view(&latest, active);
+            }
+        }
+        write_state_under_lock(workspace, &path, &latest)?;
+    }
+    Ok(())
+}
+
 fn recover_runtime_projection(workspace: &Path) -> Result<Option<Value>, StateError> {
     crate::station::projection::read_workspace(workspace)
         .map_err(|message| StateError::Io(io::Error::other(message)))

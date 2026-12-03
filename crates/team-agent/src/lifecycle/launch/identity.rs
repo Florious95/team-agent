@@ -303,7 +303,7 @@ pub(super) fn quick_start_depth_guard(
             team_depth: 1,
         });
     };
-    let state = crate::state::persist::load_runtime_state(workspace)
+    let state = crate::state::persist::load_runtime_state_without_migrations(workspace)
         .unwrap_or_else(|_| serde_json::json!({}));
     let parent_key = crate::state::projection::resolve_owner_team_id(&state, &parent)
         .canonical_key()

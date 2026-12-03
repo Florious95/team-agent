@@ -17,7 +17,7 @@ use hermetic_guard::HermeticTestEnv;
 use serde_json::Value;
 use serial_test::serial;
 use team_agent::cli::{
-    cmd_quick_start, cmd_restart, QuickStartArgs, RestartArgs,
+    cmd_quick_start, cmd_restart, CmdOutput, CmdResult, ExitCode, QuickStartArgs, RestartArgs,
 };
 
 const TEAM_MD: &str = "---\nname: contract-team\nobjective: Contract fixture.\nprovider: codex\nmodel: gpt-5.5\n---\n\nContract fixture.\n";
@@ -38,6 +38,38 @@ fn invalid_fixture(env: &HermeticTestEnv, tag: &str) -> PathBuf {
     let team = fixture(env, tag);
     fs::write(team.join("agents/broken.md"), INVALID_ROLE_MD).expect("write invalid role");
     team
+}
+
+/// H1-3 (team-creation L2): a refusal raised while the new team is launched leaves
+/// nothing of it behind, so the canonical runtime spec exists only for an `ok` or
+/// `partial` creation. Either way the compiled spec never lands in the role folder.
+fn assert_runtime_spec_location(result: &CmdResult, workspace: &Path, team_key: &str, role_dir: &Path) -> Value {
+    let receipt = match &result.output {
+        CmdOutput::Json(value) => value.clone(),
+        CmdOutput::Human(text) => panic!("quick-start --json must return a JSON receipt, got {text:?}"),
+    };
+    let spec = workspace.join(".team/runtime").join(team_key).join("team.spec.yaml");
+    let refused = receipt.get("ok").and_then(Value::as_bool) == Some(false)
+        && receipt.get("status").and_then(Value::as_str) != Some("partial");
+    if refused {
+        assert_eq!(result.exit, ExitCode::Error, "refused quick-start must exit 1: receipt={receipt}");
+        assert!(
+            !spec.exists(),
+            "refused launch must leave no runtime spec at {}: receipt={receipt}",
+            spec.display()
+        );
+    } else {
+        assert!(
+            spec.is_file(),
+            "created team must keep its runtime spec at {}: receipt={receipt}",
+            spec.display()
+        );
+    }
+    assert!(
+        !role_dir.join("team.spec.yaml").exists(),
+        "quick-start must never write the spec into the role folder: receipt={receipt}"
+    );
+    receipt
 }
 
 fn run(env: &HermeticTestEnv, cwd: &Path, args: &[&str]) -> Output {
@@ -317,9 +349,9 @@ fn p4_quick_start_compiles_valid_team_and_rejects_invalid_role() {
     let env = HermeticTestEnv::enter_with_leader("compile-p4");
     let valid = fixture(&env, "valid");
     let workspace = env.workspace("runtime");
-    let _result = cmd_quick_start(&QuickStartArgs {
+    let result = cmd_quick_start(&QuickStartArgs {
         workspace: workspace.clone(),
-        agents_dir: valid,
+        agents_dir: valid.clone(),
         name: None,
         team_id: Some("contract-team".into()),
         yes: false,
@@ -328,9 +360,11 @@ fn p4_quick_start_compiles_valid_team_and_rejects_invalid_role() {
         detail: true,
     })
     .expect("quick-start returns a typed result");
-    assert!(workspace
-        .join(".team/runtime/contract-team/team.spec.yaml")
-        .exists());
+    let receipt = assert_runtime_spec_location(&result, &workspace, "contract-team", &valid);
+    assert!(
+        !receipt.to_string().contains("spec compile failed"),
+        "a valid team must compile; any refusal must come from the launch: receipt={receipt}"
+    );
 
     let invalid = invalid_fixture(&env, "invalid");
     let result = cmd_quick_start(&QuickStartArgs {
@@ -426,7 +460,7 @@ fn p4_quick_start_keeps_canonical_runtime_spec_location() {
     let env = HermeticTestEnv::enter_with_leader("compile-p4-location");
     let team = fixture(&env, "team");
     let workspace = env.workspace("runtime");
-    let _ = cmd_quick_start(&QuickStartArgs {
+    let result = cmd_quick_start(&QuickStartArgs {
         workspace: workspace.clone(),
         agents_dir: team.clone(),
         name: None,
@@ -435,11 +469,9 @@ fn p4_quick_start_keeps_canonical_runtime_spec_location() {
         backend: None,
         json: true,
         detail: true,
-    });
-    assert!(workspace
-        .join(".team/runtime/location-team/team.spec.yaml")
-        .is_file());
-    assert!(!team.join("team.spec.yaml").exists());
+    })
+    .expect("quick-start returns a typed result");
+    assert_runtime_spec_location(&result, &workspace, "location-team", &team);
 }
 
 #[test]

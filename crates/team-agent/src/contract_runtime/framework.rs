@@ -148,7 +148,8 @@ pub fn start_role(
         if directory.canonicalize()? != selected.team_dir.canonicalize()? {
             return Err(error("native role source changed while acquiring lifecycle ownership".into()));
         }
-        start_configured(&selected.run_workspace, &selected.team_dir, &selected.team_key, seat)
+        start_new_seat(&selected.run_workspace, &selected.team_dir, &selected.team_key, seat)
+            .map(|()| Value::Null)
     }).map_err(|e| crate::lifecycle::LifecycleError::Provider(e.to_string()))?;
     if result.is_none() {
         return Err(crate::lifecycle::LifecycleError::Provider("native startup scope/seat is not addressable; no legacy fallback".into()));

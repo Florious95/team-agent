@@ -1247,6 +1247,7 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
         )));
     }
     crate::lifecycle::launch::run_pi_catalog_preflight(agents_dir, discover)?;
+    let mut fresh_contract_root = None;
     #[cfg(unix)]
     {
         let input = crate::cli::QuickStartArgs {
@@ -1271,6 +1272,8 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
         {
             crate::contract_runtime::backend::preflight(&config)
                 .map_err(|error| LifecycleError::Provider(error.to_string()))?;
+            let root = crate::contract_runtime::backend::root_for(workspace, &config.scope);
+            if !root.exists() { fresh_contract_root = Some(root); }
         }
     }
     let workspace = workspace.to_path_buf();
@@ -1298,7 +1301,7 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
     let state_path = crate::state::persist::runtime_state_path(&workspace);
     let mut leader_bootstrap = None;
     if state_path.exists() {
-        let state = crate::state::persist::load_runtime_state(&workspace)
+        let state = crate::state::persist::load_runtime_state_without_migrations(&workspace)
             .map_err(|e| LifecycleError::StatePersist(e.to_string()))?;
         if requested_team
             .as_deref()
@@ -1413,8 +1416,22 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
     }
     // E5 spec 迁移:spec 写到 .team/runtime/<team_key>/(中间产物,绝不落用户目录 agents_dir)。
     // Bug2:原子写(tmp+rename),避免半截 spec。
+    if transport_has_session(transport, &session_name) {
+        return Err(LifecycleError::SessionConflict(format!(
+            "tmux session already exists: {}", session_name.as_str()
+        )));
+    }
+    for agent in spec_agent_values(&spec) {
+        if !agent_is_paused(agent) && agent.get("profile").is_some() {
+            crate::lifecycle::profile_launch::preflight_role_profile(
+                &workspace, agent, &agents_dir.join("profiles"),
+            )?;
+        }
+    }
+
     let spec_path = crate::model::paths::runtime_spec_path(&workspace, &state_team_key);
-    write_spec_atomic(&spec_path, &spec)?;
+    let attempt = super::attempt::NewTeamAttempt::capture(&workspace, &state_team_key, &spec, &spec_path, fresh_contract_root)?;
+    let spec_write = write_spec_atomic(&spec_path, &spec);
     let resolved_spec_path =
         std::fs::canonicalize(&spec_path).unwrap_or_else(|_| spec_path.clone());
     let scoped_endpoint = caller_tmux_endpoint(transport);
@@ -1457,13 +1474,11 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
     // to "unknown" in the payload) — Phase 2 refactor will thread
     // ResolvedTransport.source through the launch signature.
     annotate_runtime_transport(&mut state, transport, &workspace, None);
-    save_launched_team_state_for_key(&workspace, &state, Some(&state_team_key), None)?;
-    annotate_persisted_team_depth(
-        &workspace,
-        &state_team_key,
-        team_depth.parent_team_key.as_deref(),
-        team_depth.team_depth,
-    )?;
+    // Native seats need an addressable seed during launch. It is provisional
+    // until every spawn and its session ownership check succeeds.
+    let launch_result = spec_write.and_then(|()| save_launched_team_state_for_key(
+        &workspace, &state, Some(&state_team_key), None,
+    ));
     // FIX (rt-host-a real-machine finding): dry_run=false so launch_with_transport calls spawn_agents
     // and really creates the tmux session + worker windows (was hardcoded true → never spawned, which
     // also starved the coordinator: no session → first tick TmuxSessionMissing → run_daemon loop exits).
@@ -1472,8 +1487,16 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
     // `readiness_wait` / `completed` fire monotonically after the inner
     // launch_with_transport's own `compile_spec` / `spawn_all` events.
     let quick_start_phase_timer = crate::lifecycle::restart::RestartPhaseTimer::start();
-    let mut launch =
-        launch_with_transport_in_workspace(&workspace, &spec_path, false, yes, true, transport)?;
+    let mut launch = match launch_result.and_then(|()| {
+        attempt.execute_attempt(&workspace, &spec_path, transport)
+    }) {
+        Ok(report) => report,
+        Err(error) => {
+            attempt.rollback(&workspace, &state_team_key, &session_name, transport)
+                .map_err(|rollback| LifecycleError::StatePersist(format!("{error}; rollback: {rollback}")))?;
+            return Err(error);
+        }
+    };
     let coordinator_state = "not_required";
     let completion = (|| -> Result<(), LifecycleError> {
         annotate_persisted_team_depth(

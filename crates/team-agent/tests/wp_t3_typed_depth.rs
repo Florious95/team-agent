@@ -1,9 +1,13 @@
 #![cfg(unix)]
 
+#[path = "support/hermetic.rs"]
+mod hermetic_guard;
+
+use hermetic_guard::HermeticTestEnv;
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
@@ -11,14 +15,14 @@ use std::time::{Duration, UNIX_EPOCH};
 const PARENT: &str = "team-bug084";
 const RICH: &str = include_str!("fixtures/wp_t3/state-rich.canonical.json");
 
-// Nothing is forwarded to the host. CreateTeam annotates the child before asking
-// whether the new worker session exists; claim that session to stop before spawn.
+// Nothing is forwarded to the host. Read-only commands only; depth is probed by
+// `LiveStart` below on a start that is not refused (a refused start leaves
+// state.json byte-identical, so it can no longer carry the depth annotation).
 const TMUX: &str = r#"#!/bin/sh
 case "$1" in -L|-S) shift 2;; esac
 case "$*" in
  'display-message -p -t %7 -F #{pane_current_command}') echo claude;;
  'list-panes -a -F #{pane_id}__TA_FIELD__'*) printf '%%7__TA_FIELD__caller__TA_FIELD__0__TA_FIELD__leader__TA_FIELD__0__TA_FIELD__tty__TA_FIELD__claude__TA_FIELD__1__TA_FIELD__%s__TA_FIELD__1__TA_FIELD__0__TA_FIELD__1__TA_FIELD__\n' "$PWD";;
- 'has-session -t team-'*'-child') exit 0;;
  *) printf '%s\n' "$*" >> "$BAD_TMUX"; exit 64;;
 esac
 "#;
@@ -99,58 +103,6 @@ impl Case {
         out
     }
 
-    fn start(&self, before: &Value, expected: u64) -> Value {
-        assert!(before["teams"].get("child").is_none());
-        fs::write(&self.state, serde_json::to_vec(before).unwrap()).unwrap();
-        let roles = self.ws.join("roles");
-        fs::create_dir_all(roles.join("agents")).unwrap();
-        fs::write(
-            roles.join("TEAM.md"),
-            "---\nname: child\n---\nChild team.\n",
-        )
-        .unwrap();
-        fs::write(
-            roles.join("agents/w.md"),
-            "---\nprovider: fake\n---\nA worker.\n",
-        )
-        .unwrap();
-        let out = self.checked_output(
-            self.cli("start")
-                .args(["--team", "child", "--from"])
-                .arg(roles)
-                .env("TEAM_AGENT_OWNER_TEAM_ID", PARENT)
-                .env("TEAM_AGENT_WORKSPACE", &self.ws)
-                .env("TMUX_PANE", "%7")
-                .env("TMUX", format!("{},1,0", self.tmp.join("s").display())),
-        );
-        let after: Value = serde_json::from_slice(&fs::read(&self.state).unwrap()).unwrap();
-        let child = &after["teams"]["child"];
-        let msg = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            !out.status.success() && msg.contains("tmux session already exists: "),
-            "start did not reach session conflict: {msg}"
-        );
-        let session = child["session_name"]
-            .as_str()
-            .expect("missing new child/session");
-        assert!(
-            msg.contains(&format!("tmux session already exists: {session}")),
-            "{msg}"
-        );
-        assert_eq!(child["parent_team_key"], PARENT);
-        assert_eq!(
-            child["team_depth"].as_u64(),
-            Some(expected),
-            "input depth {:?}",
-            before["teams"][PARENT].get("team_depth")
-        );
-        after
-    }
-
     fn registry_entry(&self) {
         let entry = team_agent::leader::registry::build_entry(
             &self.ws,
@@ -167,6 +119,120 @@ impl Case {
     }
 }
 
+/// Depth probe on a start that SUCCEEDS: the shipped binary creates team
+/// `child` from a teammate context of `PARENT` (owner team id + workspace in
+/// the environment), with an exact-owned fixture caller pane on a private tmux
+/// server and fake-provider roles, then the persisted node is read back.
+struct LiveStart {
+    env: HermeticTestEnv,
+    ws: PathBuf,
+}
+
+impl LiveStart {
+    fn new(tag: &str) -> Self {
+        let env = HermeticTestEnv::for_subprocess_with_leader(tag);
+        let ws = env.workspace(tag);
+        Self { env, ws }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.ws.join(".team/runtime/state.json")
+    }
+
+    fn start(&self, before: &Value, expected: u64) -> Value {
+        assert!(before["teams"].get("child").is_none());
+        fs::create_dir_all(self.state().parent().unwrap()).unwrap();
+        fs::write(self.state(), serde_json::to_vec(before).unwrap()).unwrap();
+        let roles = self.ws.join("roles");
+        fs::create_dir_all(roles.join("agents")).unwrap();
+        fs::write(
+            roles.join("TEAM.md"),
+            "---\nname: child\nprovider: fake\n---\nChild team.\n",
+        )
+        .unwrap();
+        fs::write(
+            roles.join("agents/w.md"),
+            "---\nname: w\nrole: w\nprovider: fake\nmodel: fake\nauth_mode: subscription\ndangerously_skip_permissions: false\ntools:\n  - mcp_team\n---\n\nA worker.\n",
+        )
+        .unwrap();
+        let ws = self.ws.to_str().unwrap();
+        let roles_arg = roles.to_str().unwrap();
+        let out = self.env.run_cli_env(
+            &self.ws,
+            &[
+                "start",
+                "--team",
+                "child",
+                "--from",
+                roles_arg,
+                "--workspace",
+                ws,
+                "--json",
+            ],
+            &[
+                ("TEAM_AGENT_OWNER_TEAM_ID", PARENT),
+                ("TEAM_AGENT_WORKSPACE", ws),
+            ],
+        );
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+            panic!(
+                "start --json must emit JSON; stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        let created = value["steps"].as_array().is_some_and(|steps| {
+            steps.iter().any(|step| {
+                step["action"] == "quick_start"
+                    && step["ok"] == true
+                    && step["receipt"]["worker_readiness"]["all_workers_spawned"] == true
+            })
+        });
+        assert!(
+            created,
+            "setup: the child start must succeed so depth is probed on a start that is not refused; \
+             receipt={value}"
+        );
+        let after: Value = serde_json::from_slice(&fs::read(self.state()).unwrap()).unwrap();
+        let child = &after["teams"]["child"];
+        assert_eq!(child["parent_team_key"], PARENT, "child={child}");
+        assert_eq!(
+            child["team_depth"].as_u64(),
+            Some(expected),
+            "input depth {:?}; child={child}",
+            before["teams"][PARENT].get("team_depth")
+        );
+        after
+    }
+}
+
+impl Drop for LiveStart {
+    fn drop(&mut self) {
+        // Only the team this test created: its recorded endpoint on the
+        // hermetic tmux root. The fixture caller is cleaned by HermeticTestEnv.
+        let Ok(raw) = fs::read(self.state()) else {
+            return;
+        };
+        let Ok(state) = serde_json::from_slice::<Value>(&raw) else {
+            return;
+        };
+        let child = &state["teams"]["child"];
+        let mut sockets: Vec<String> = ["tmux_endpoint", "tmux_socket"]
+            .iter()
+            .filter_map(|key| child[*key].as_str().map(str::to_string))
+            .collect();
+        sockets.sort();
+        sockets.dedup();
+        for socket in sockets {
+            if Path::new(&socket).exists() {
+                let _ = Command::new("tmux")
+                    .args(["-S", &socket, "kill-server"])
+                    .output();
+            }
+        }
+    }
+}
+
 fn with_depth(depth: Option<Value>) -> Value {
     let mut state = json!({"active_team_key":"other", "team_depth":77, "teams":{PARENT:{"team_key":PARENT}, "other":{"team_depth":45}}});
     if let Some(d) = depth {
@@ -178,20 +244,24 @@ fn with_depth(depth: Option<Value>) -> Value {
 #[test]
 fn child_adds_one_to_selected_parent_depth() {
     for (parent, child) in [(1, 2), (2, 3), (5, 6)] {
-        Case::new().start(&with_depth(Some(json!(parent))), child);
+        LiveStart::new(&format!("t3-depth-{parent}"))
+            .start(&with_depth(Some(json!(parent))), child);
     }
 }
 
 #[test]
 fn only_unsigned_integer_parent_depth_overrides_default() {
-    for depth in [
+    for (i, depth) in [
         None,
         Some(Value::Null),
         Some(json!("5")),
         Some(json!(-5)),
         Some(json!(2.0)),
-    ] {
-        Case::new().start(&with_depth(depth), 2);
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        LiveStart::new(&format!("t3-default-{i}")).start(&with_depth(depth), 2);
     }
 }
 
@@ -266,8 +336,12 @@ fn assert_order(before: &Value, after: &Value, new_keys: &[&str]) {
 }
 
 fn rich(c: &Case) -> Value {
+    rich_at(&c.ws)
+}
+
+fn rich_at(ws: &Path) -> Value {
     // Replace the fixture's path prefix with JSON-escaped fixture-local input.
-    let quoted = serde_json::to_string(&c.ws).unwrap();
+    let quoted = serde_json::to_string(ws).unwrap();
     let mut before: Value =
         serde_json::from_str(&RICH.replace("/tmp/team-bug084", &quoted[1..quoted.len() - 1]))
             .unwrap();
@@ -286,8 +360,8 @@ fn assert_extension(old: &Value, new: &Value, key: &str, allowed: &[&str]) {
 
 #[test]
 fn child_start_preserves_ordered_parent_extension() {
-    let c = Case::new();
-    let before = rich(&c);
+    let c = LiveStart::new("t3-rich-parent");
+    let before = rich_at(&c.ws);
     let after = c.start(&before, 2);
     assert_extension(
         &before["teams"][PARENT],

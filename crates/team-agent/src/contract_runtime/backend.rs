@@ -1600,6 +1600,21 @@ pub(crate) fn fresh_recovery_allowed(binding: &Binding) -> bool {
     true
 }
 
+/// Only a new scope from this launch may be discarded, and only when
+/// every physical and durable operation has stopped.
+pub(crate) fn discard_refused_launch(workspace: &Path, team: &str, root: &Path) -> Result<(), BackendError> {
+    let directory = std::fs::File::open(root)?;
+    directory.try_lock().map_err(|_| BackendError::Fence { reason: "scope_busy" })?;
+    let backend = Backend::open_readonly(workspace, team)?;
+    if root_for(&backend.binding.workspace.path, &backend.binding.scope) != root
+        || !quiescent_authority(&backend.store)?
+    {
+        return Err(BackendError::Fence { reason: "refused_launch_still_active" });
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 fn quiescent_authority(store: &ProjectionStore) -> Result<bool, BackendError> {
     if !store.unfinished()?.is_empty() { return Ok(false); }
     for seat in store.seats()? {

@@ -123,6 +123,7 @@ mod pi_session_delivery_red;
 mod quick_start_worker_readiness_red;
 mod realmachine_clusters_1_6_red;
 mod realmachine_residual_g1_g4_red;
+mod refused_start_leaves_nothing_red;
 mod restart;
 mod restart_build_before_destroy_0540_contract;
 mod restart_liveness_red;

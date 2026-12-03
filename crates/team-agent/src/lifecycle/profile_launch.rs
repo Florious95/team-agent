@@ -83,7 +83,12 @@ pub(crate) fn prepare_provider_profile_launch_with_profile_dir(
     if let Some(retired) = agent.get("provider").and_then(YamlValue::as_str).filter(|provider| crate::provider::wire::is_retired_provider(provider)) {
         return Err(LifecycleError::Provider(crate::provider::wire::retired_provider_error(retired).into()));
     }
-    let input = AgentProfileInput {
+    let input = yaml_profile_input(agent_id, agent, profile_dir);
+    prepare_profile_launch(workspace, input, mcp_config)
+}
+
+fn yaml_profile_input(agent_id: &str, agent: &YamlValue, profile_dir: Option<&Path>) -> AgentProfileInput {
+    AgentProfileInput {
         id: agent
             .get("id")
             .and_then(YamlValue::as_str)
@@ -120,8 +125,11 @@ pub(crate) fn prepare_provider_profile_launch_with_profile_dir(
             .and_then(YamlValue::as_str)
             .filter(|value| !value.is_empty())
             .map(str::to_string),
-    };
-    prepare_profile_launch(workspace, input, mcp_config)
+    }
+}
+
+pub(super) fn preflight_role_profile(workspace: &Path, agent: &YamlValue, dir: &Path) -> Result<(), LifecycleError> {
+    load_role_profile(workspace, &yaml_profile_input("", agent, Some(dir))).map(|_| ())
 }
 
 /// ---
@@ -179,22 +187,29 @@ pub(crate) fn prepare_provider_profile_launch_from_json(
     prepare_profile_launch(workspace, input, mcp_config)
 }
 
+fn load_role_profile(workspace: &Path, agent: &AgentProfileInput) -> Result<Option<ProfileValues>, LifecycleError> {
+    let Some(profile) = agent.profile.as_deref() else {
+        return Ok(None);
+    };
+    let Some(path) = find_profile_file(workspace, profile, agent.profile_dir.as_deref()) else {
+        if agent.provider == Provider::Pi && agent.auth_mode == AuthMode::Subscription {
+            return Ok(None);
+        }
+        return Err(profile_not_found(profile));
+    };
+    let loaded = read_profile_file(path)?;
+    validate_profile(agent, profile, &loaded)?;
+    Ok(Some(loaded))
+}
+
 fn prepare_profile_launch(
     workspace: &Path,
     agent: AgentProfileInput,
     mcp_config: Option<&McpConfig>,
 ) -> Result<ProviderProfileLaunch, LifecycleError> {
-    let Some(profile) = agent.profile.as_deref() else {
+    let Some(loaded) = load_role_profile(workspace, &agent)? else {
         return Ok(ProviderProfileLaunch::default());
     };
-    let Some(path) = find_profile_file(workspace, profile, agent.profile_dir.as_deref()) else {
-        if agent.provider == Provider::Pi && agent.auth_mode == AuthMode::Subscription {
-            return Ok(ProviderProfileLaunch::default());
-        }
-        return Err(profile_not_found(profile));
-    };
-    let loaded = read_profile_file(path)?;
-    validate_profile(&agent, profile, &loaded)?;
 
     let mut env_overlay = provider_env_exports(agent.provider, agent.auth_mode, &loaded.values);
     let mut env_unset = provider_env_unsets(agent.provider, agent.auth_mode);
