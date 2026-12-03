@@ -4,7 +4,7 @@
 //! contract: L2 `the gate script runs every named governance check on each change to main,
 //! prints PASS or FAIL with a reason for each, and exits nonzero when any check fails`.
 //! boundary: runs the real script read-only against this repository tree; `cargo` is a
-//! stub on PATH that records its argv, so no nested build runs. Whether each named case
+//! stub on PATH that records its argv and prints a libtest summary, so no nested build runs. Whether each named case
 //! passes is the gate job's business, not this file's.
 
 #![cfg(unix)]
@@ -34,6 +34,16 @@ const EXPECTED_ITEMS: &[&str] = &[
 const PLANTED_TARGET: &str = "t7s2_split_excision_red";
 const PLANTED_ITEM: &str = "t7-cli-split";
 const PLANTED_MESSAGE: &str = "stub cargo: planted failure";
+
+/// What the stub does for the planted target. Every other call behaves like a green
+/// libtest run of one case, because the gate may (and should) read cargo's summary.
+#[derive(Clone, Copy)]
+enum Plant {
+    /// The selected case fails: libtest's FAILED summary and exit 101.
+    Fails,
+    /// Cargo exits 0 but runs no case (the selection matched only an ignored case).
+    RunsNothing,
+}
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -65,7 +75,7 @@ fn crate_root() -> PathBuf {
 /// Run the real gate with a recording `cargo` stub first on PATH. The gate's own
 /// cargo wrapper empties the environment, so the stub's log path and planted target
 /// are written into the stub itself rather than passed as variables.
-fn run_gate(planted_target: Option<&str>) -> GateRun {
+fn run_gate(plant: Option<(&str, Plant)>) -> GateRun {
     let base = std::env::var_os("TEAM_AGENT_TEST_TMP")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -82,22 +92,33 @@ fn run_gate(planted_target: Option<&str>) -> GateRun {
         std::fs::create_dir_all(dir).expect("create gate contract dir");
     }
     let log = root.join("cargo-calls.log");
+    let (planted, mode) = match plant {
+        Some((target, Plant::Fails)) => (target, "fails"),
+        Some((target, Plant::RunsNothing)) => (target, "runs-nothing"),
+        None => ("", ""),
+    };
     let stub = format!(
         "#!/bin/sh\n\
          printf '%s\\037' \"$@\" >> '{log}'\n\
          printf '\\n' >> '{log}'\n\
          planted='{planted}'\n\
+         mode='{mode}'\n\
          prev=''\n\
          for arg in \"$@\"; do\n\
            if [ -n \"$planted\" ] && [ \"$prev\" = '--test' ] && [ \"$arg\" = \"$planted\" ]; then\n\
-             echo '{message} for '\"$planted\" >&2\n\
-             exit 101\n\
+             if [ \"$mode\" = fails ]; then\n\
+               echo '{message} for '\"$planted\" >&2\n\
+               printf '\\nrunning 1 test\\ntest stub_case ... FAILED\\n\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n'\n\
+               exit 101\n\
+             fi\n\
+             printf '\\nrunning 1 test\\ntest stub_case ... ignored\\n\\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n'\n\
+             exit 0\n\
            fi\n\
            prev=\"$arg\"\n\
          done\n\
+         printf '\\nrunning 1 test\\ntest stub_case ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n'\n\
          exit 0\n",
         log = log.display(),
-        planted = planted_target.unwrap_or(""),
         message = PLANTED_MESSAGE,
     );
     let stub_path = bin.join("cargo");
@@ -434,7 +455,7 @@ fn with_every_case_green_the_gate_passes_the_tree_and_counts_each_item() {
 
 #[test]
 fn a_planted_case_failure_fails_only_its_item_with_a_reason_and_every_item_still_runs() {
-    let run = run_gate(Some(PLANTED_TARGET));
+    let run = run_gate(Some((PLANTED_TARGET, Plant::Fails)));
     let items = item_lines(&run.stdout);
     let mut problems = Vec::new();
     if item_names(&items) != EXPECTED_ITEMS {
@@ -471,6 +492,33 @@ fn a_planted_case_failure_fails_only_its_item_with_a_reason_and_every_item_still
             last_line(&run.stdout),
             run.exit
         ));
+    }
+    assert!(problems.is_empty(), "gate.sh contract:\n{}\n\n{}", problems.join("\n"), transcript(&run));
+}
+
+#[test]
+fn a_selection_that_runs_no_case_fails_its_item_with_a_reason() {
+    let run = run_gate(Some((PLANTED_TARGET, Plant::RunsNothing)));
+    let items = item_lines(&run.stdout);
+    let mut problems = Vec::new();
+    match items.iter().find(|item| item.name == PLANTED_ITEM) {
+        Some(item) if !item.passed && !item.reasons.is_empty() => {}
+        Some(item) if item.passed => problems.push(format!(
+            "`{PLANTED_ITEM}` passed although cargo ran no case for `{PLANTED_TARGET}` (clause: a cargo-backed \
+             item cannot pass without running its case)"
+        )),
+        Some(_) => problems.push(format!("`{PLANTED_ITEM}` failed without a reason line")),
+        None => problems.push(format!("`{PLANTED_ITEM}` did not run")),
+    }
+    if item_names(&items) != EXPECTED_ITEMS {
+        problems.push(format!(
+            "items ran as {:?}; every item must still run, in order: {:?}",
+            item_names(&items),
+            EXPECTED_ITEMS
+        ));
+    }
+    if run.exit != Some(1) {
+        problems.push(format!("exit {:?}; a failed item must make the gate exit 1", run.exit));
     }
     assert!(problems.is_empty(), "gate.sh contract:\n{}\n\n{}", problems.join("\n"), transcript(&run));
 }
