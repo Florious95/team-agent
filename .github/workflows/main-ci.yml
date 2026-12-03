@@ -1,0 +1,86 @@
+name: Main CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: '1.95.0'
+
+jobs:
+  workspace:
+    runs-on: ubuntu-24.04
+    env:
+      RUST_TEST_THREADS: '1'
+      TERM: xterm-256color
+      TMPDIR: /tmp
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Prepare workspace fixtures
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          if ! command -v tmux || ! command -v strace || ! command -v python3; then
+            sudo apt-get update
+            sudo apt-get install -y tmux strace python3
+          fi
+          # A real launcher keeps the public name python3 after canonicalization.
+          bin="$(mktemp -d /tmp/ta-ci.XXXXXXXX)/bin"
+          mkdir -m 700 "$bin"
+          printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v python3)" > "$bin/python3"
+          chmod 700 "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Install cargo-nextest
+        env:
+          NEXTEST_VERSION: '0.9.152'
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          archive="$RUNNER_TEMP/cargo-nextest.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${NEXTEST_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+      - name: Prepare CLI and same-boot history for PID reuse fixtures
+        run: |
+          cargo test --workspace --locked --no-run
+          cargo build --release --bin team-agent --locked
+          python3 - <<'PY'
+          import pathlib, time
+          uptime = pathlib.Path('/proc/uptime')
+          time.sleep(max(0, 300.01 - float(uptime.read_text().split()[0])))
+          assert float(uptime.read_text().split()[0]) > 300
+          PY
+      - name: Run parallel tier
+        id: parallel_tests
+        run: cargo nextest run --workspace --locked --profile ci
+      - name: Run exclusive serial tier
+        if: ${{ !cancelled() && steps.parallel_tests.conclusion != 'skipped' }}
+        run: cargo nextest run --workspace --locked --profile ci-exclusive
+
+  contract:
+    runs-on: macos-15
+    env:
+      CONTRACT_OLD_SCOPE: fixture-old-scope
+      TEAM_AGENT_K2_FOREIGN_PROBE: fixture-foreign-team
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Prepare contract fixtures
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          if ! command -v tmux; then brew install tmux; fi
+          echo "CONTRACT_TMUX=$(command -v tmux)" >> "$GITHUB_ENV"
+      - name: Run all contract targets
+        run: cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --all-targets
+      - name: Include the gated host_native cases
+        run: cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --test host_native -- --include-ignored --skip native_terminal_fixture

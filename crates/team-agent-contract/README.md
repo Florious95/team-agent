@@ -63,12 +63,12 @@ K2 Host/IO/executor 与 K3 store/lifecycle/MCP 已合入本分支；接线及原
 Cargo/rustc/rustfmt/clippy 仅在 Grok Bot 或授权 CI 执行（Rust 1.95）。首次在该环境生成并提交本包 lockfile；后续使用 `--locked`：
 
 ```sh
-# 准备者只在 Grok / 授权 CI 核定这些绝对路径；受控 fixture 不是 Kiro。
+# 准备者只在 Grok / 授权 CI 核定 tmux 绝对路径；受控 fixture 不是 Kiro。
 export CONTRACT_TMUX="$(command -v tmux)"
-export CONTRACT_PYTHON="$(python3 -c 'import os,sys; print(os.path.realpath(sys.executable))')"
 export CONTRACT_OLD_SCOPE=fixture-old-scope
 export TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team
 cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --all-targets
+cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --test host_native -- --include-ignored --skip native_terminal_fixture
 cargo clippy --manifest-path crates/team-agent-contract/Cargo.toml --locked --all-targets -- -D warnings
 cargo fmt --manifest-path crates/team-agent-contract/Cargo.toml --check
 ```
