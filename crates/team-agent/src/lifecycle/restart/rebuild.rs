@@ -938,7 +938,7 @@ fn restart_with_selected_team_and_transport(
         // WORKING row. Best-effort: DB failure must not fail the restart loop.
     }
     // END_B5_RESTART_ISOLATION_LOOP
-    let successful_targets =
+    let mut successful_targets =
         same_role_cohort_targets_from_decisions(&state, spec_workspace, &successful_agents);
     let actual_spawn_panes = actual_successful_restart_spawn_panes(
         transport,
@@ -950,6 +950,33 @@ fn restart_with_selected_team_and_transport(
         cleanup_actual_restart_spawns(transport, &actual_spawn_panes);
         return Err(LifecycleError::RequirementUnmet(error));
     }
+    // A remain-on-exit pane or wrapper shell can still be addressable after the
+    // provider has died. Check the bound replacements before retiring originals.
+    for target in &successful_targets {
+        let Some(pane) = actual_spawn_panes.iter().find(|pane|
+            Some(pane.pane_id.as_str()) == target.expected_pane_id.as_deref()
+        ) else { continue };
+        let readiness_error = match transport.provider_exit_status(&pane.pane_id) {
+            Ok(Some(code)) => Some(format!("provider exited with status {code}")),
+            Err(error) => Some(error.to_string()),
+            Ok(None) => match transport.pane_is_dead(&pane.pane_id) {
+                Ok(Some(true)) => Some("provider pane exited".to_string()),
+                Err(error) => Some(error.to_string()),
+                _ => None,
+            },
+        };
+        if let Some(error) = readiness_error {
+            transport.kill_pane(&pane.pane_id)
+                .map_err(|e| LifecycleError::Transport(e.to_string()))?;
+            let index = successful_agents.iter().position(|agent| agent.agent_id.as_str() == target.agent_id)
+                .expect("cohort target comes from successful agents");
+            let decision = successful_agents.remove(index);
+            mark_agent_restart_failed(&mut state, &decision, &error);
+            write_restart_agent_failed_event(&selected.run_workspace, &decision, "readiness", &error)?;
+            failed_agents.push(restart_failed_agent(&decision, "readiness", error));
+        }
+    }
+    successful_targets.retain(|target| successful_agents.iter().any(|a| a.agent_id.as_str() == target.agent_id));
     if live_worker_session_deferred_teardown {
         let successful_agent_ids = successful_agents
             .iter()
@@ -1023,6 +1050,24 @@ fn restart_with_selected_team_and_transport(
                     {
                         team_entry.insert("agents".to_string(), snapshot.clone());
                     }
+                }
+            }
+        } else {
+            // A failed replacement did not retire its original. Keep the live
+            // original's pane, carrier identity and saved session together.
+            for failure in &failed_agents {
+                let id = failure.agent_id.as_str();
+                if let Some(row) = snapshot.get(id).filter(|row| {
+                    row["pane_id"].as_str().is_some_and(|pane|
+                        transport.liveness(&PaneId::new(pane))
+                            .is_ok_and(|l| l == crate::transport::PaneLiveness::Live))
+                }) {
+                    let failed = &mut state["agents"][id];
+                    let failed_at = failed["restart_failed_at"].clone();
+                    *failed = row.clone();
+                    failed["status"] = serde_json::json!("failed");
+                    failed["restart_error"] = serde_json::json!(failure.error);
+                    failed["restart_failed_at"] = failed_at;
                 }
             }
         }
@@ -3653,7 +3698,8 @@ fn collect_live_agents_from_state(state: &serde_json::Value) -> Vec<String> {
                 .and_then(serde_json::Value::as_str)
                 .filter(|s| !s.is_empty())?;
             let _ = pane_id;
-            (status == "running").then(|| agent_id.clone())
+            (status == "running" || crate::lifecycle::seat_observation::retained_restart_pane(agent))
+                .then(|| agent_id.clone())
         })
         .collect();
     live.sort();

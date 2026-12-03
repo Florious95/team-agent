@@ -899,15 +899,7 @@ pub fn start(request: &StartRequest, dry_run: bool) -> Result<Value, LifecycleEr
                     )));
                 }
                 if let Some(live) = super::seat_observation::live_station_row(current, request.agent.as_str(), &current.state["agents"][request.agent.as_str()])? {
-                    let mut repaired = current.clone();
-                    repaired.state["agents"][request.agent.as_str()] = live;
-                    crate::station::projection::publish(&current.run_workspace, &mut repaired.state, &current.team_key,
-                        &[request.agent.as_str()]).map_err(rejected)?;
-                    crate::state::repository::StateRepository::new(&current.run_workspace)
-                        .commit(crate::state::repository::StateWriteIntent::StartAgent {
-                            team_key: &current.team_key, agent_id: request.agent.as_str(),
-                        }, |state| state["agents"][request.agent.as_str()] = repaired.state["agents"][request.agent.as_str()].clone())
-                        .map_err(rejected)?;
+                    let repaired = publish_live_row(current, request.agent.as_str(), live)?;
                     return converge(request, Some(&repaired), false);
                 }
                 converge(request, Some(current), false)
@@ -924,6 +916,18 @@ pub fn start(request: &StartRequest, dry_run: bool) -> Result<Value, LifecycleEr
             converge(request, selected, false)
         }
     }
+}
+
+fn publish_live_row(current: &SelectedTeam, id: &str, live: Value) -> Result<SelectedTeam, LifecycleError> {
+    let mut repaired = current.clone();
+    repaired.state["agents"][id] = live;
+    crate::station::projection::publish(&current.run_workspace, &mut repaired.state, &current.team_key, &[id])
+        .map_err(rejected)?;
+    StateRepository::new(&current.run_workspace)
+        .commit(StateWriteIntent::StartAgent { team_key: &current.team_key, agent_id: id },
+            |state| state["agents"][id] = repaired.state["agents"][id].clone())
+        .map_err(rejected)?;
+    Ok(repaired)
 }
 
 fn converge(
@@ -963,6 +967,11 @@ fn converge(
         result["op"] = json!(description.op);
         result["declaration"] = description.declaration;
         if live {
+            if !dry_run && super::seat_observation::retained_restart_pane(row) {
+                let mut running = row.clone();
+                running["status"] = json!("running");
+                publish_live_row(selected, request.agent.as_str(), running)?;
+            }
             result["status"] = json!("already_running");
             return Ok(result);
         }
