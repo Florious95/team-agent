@@ -13,8 +13,9 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::lifecycle::launch::pi_mcp::{write_pi_wrapper, PiWrapperRequest};
-use crate::provider::McpConfig;
+use crate as team_agent;
+use team_agent::lifecycle::launch::pi_mcp::{write_pi_wrapper, PiWrapperRequest};
+use team_agent::provider::McpConfig;
 
 const FIXED_NAME: &str = "team_orchestrator";
 const TOOLS: [&str; 3] = ["send_message", "report_result", "get_team_status"];
