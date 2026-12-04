@@ -78,16 +78,38 @@ fn legacy_all_stopped_team_is_not_alive_but_empty_bootstrap_remains_alive() {
 #[test]
 #[serial(env)]
 fn dead_sibling_stale_topology_does_not_block_live_team_save_but_running_still_conflicts() {
-    let running = Case::new("running-sibling-conflict");
+    // H4-7 scoped-save L2 (Phase-0 ruling): whatever authority the write carries, a scoped
+    // save of one team never rewrites another team's entry; every sibling row is taken from
+    // the lock-held file. The caller's stale `teams.current` copy is discarded, so it can
+    // neither drop nor move the running sibling's teammate and the save is not refused.
+    let running = Case::new("running-sibling-untouched");
     running.write_state(running.root_with_current(json!("alive"), "running", true));
-    let err = save_team_scoped_state(
+    let current_before = load_runtime_state(&running.workspace)
+        .unwrap()
+        .pointer("/teams/current")
+        .cloned();
+    save_team_scoped_state(
         &running.workspace,
         &running.incoming_research_without_current_topology(),
     )
-    .expect_err("RED3 guard: running sibling with mismatched topology must still SaveConflict");
+    .expect("RED3 guard: a stale copy of a running sibling must be discarded, not block the live research save");
+    let saved = load_runtime_state(&running.workspace).unwrap();
+    assert_eq!(
+        saved.pointer("/teams/current").cloned(),
+        current_before,
+        "RED3 guard: running sibling entry must stay unchanged on disk; saved={saved}"
+    );
+    assert_eq!(
+        (
+            saved.pointer("/teams/current/agents/adminweb/status").and_then(Value::as_str),
+            saved.pointer("/teams/current/agents/adminweb/pane_id").and_then(Value::as_str),
+        ),
+        (Some("running"), Some("%1003")),
+        "RED3 guard: running sibling teammate must keep its status and placement; saved={saved}"
+    );
     assert!(
-        err.to_string().contains("SaveConflict") || err.to_string().contains("save conflict"),
-        "RED3 guard: live/running topology conflicts must remain protected; err={err}"
+        saved.pointer("/teams/research/agents/standards").is_some(),
+        "RED3 guard: live research update must persist next to a running sibling; saved={saved}"
     );
 
     let stopped = Case::new("stopped-sibling-no-conflict");

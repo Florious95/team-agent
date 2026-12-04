@@ -12,10 +12,13 @@ pub struct AllowedStateSaveCall {
 }
 
 // Tracks the ALLOWED rows below (26 since Stage 3 retired the four reapply
-// callsites). HARD1 fails if this count rises above the frozen 26-row snapshot;
+// callsites; 14 since H4-7 routed the team-scoped save through one locked path
+// and its 12 direct save-family callsites vanished from
+// `save_team_scoped_state_with_merge_options`). HARD1 fails if this count rises
+// above the frozen 26-row snapshot;
 // the external-writer subset is ratcheted DOWN separately (never up) — see the
 // FROZEN_G0_ROW_KEYS extension predicate.
-pub const BASELINE_DIRECT_SAVE_COUNT: usize = 26;
+pub const BASELINE_DIRECT_SAVE_COUNT: usize = 14;
 
 macro_rules! allow {
     ($path:literal, $fn:literal, $callee:literal, $intent:literal, $phase:literal, $line:literal) => {
@@ -151,101 +154,5 @@ pub const ALLOWED_STATE_SAVE_CALLS: &[AllowedStateSaveCall] = &[
         "repository_internal",
         "repository_internal",
         716
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_team_tombstone_lifecycle_topology_authority",
-        "repository_internal",
-        "repository_internal",
-        768
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip",
-        "repository_internal",
-        "repository_internal",
-        776
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_lifecycle_topology_authority",
-        "repository_internal",
-        "repository_internal",
-        784
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip",
-        "repository_internal",
-        "repository_internal",
-        791
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_deleted_agents",
-        "repository_internal",
-        "repository_internal",
-        800
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_team_tombstoned_agents",
-        "repository_internal",
-        "repository_internal",
-        802
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip",
-        "repository_internal",
-        "repository_internal",
-        834
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_lifecycle_topology_authority",
-        "repository_internal",
-        "repository_internal",
-        842
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip",
-        "repository_internal",
-        "repository_internal",
-        849
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_deleted_agents",
-        "repository_internal",
-        "repository_internal",
-        857
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_team_tombstone_lifecycle_topology_authority",
-        "repository_internal",
-        "repository_internal",
-        865
-    ),
-    allow!(
-        "state/projection.rs",
-        "save_team_scoped_state_with_merge_options",
-        "save_runtime_state_with_team_tombstoned_agents",
-        "repository_internal",
-        "repository_internal",
-        872
     ),
 ];
