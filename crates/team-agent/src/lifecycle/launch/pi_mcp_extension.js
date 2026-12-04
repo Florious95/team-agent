@@ -345,9 +345,8 @@ export default function teamAgentMcp(pi) {
     if (stopped || !backend) throw fail(ctx, "wire-binding", new Error("No owned MCP registration"));
     if (surface === "direct" && !directBinding()) throw fail(ctx, "wire-binding", new Error("Owned MCP tools became unreachable"));
     if (surface === "proxy" && !proxyAvailable()) throw fail(ctx, "wire-binding", new Error("MCP proxy became unreachable"));
-    const examples = wanted.map((tool) => {
-      const args = tool === "send_message" ? { to: "leader", content: "..." }
-        : tool === "report_result" ? { summary: "..." } : {};
+    const examples = ["send_message", "get_team_status"].map((tool) => {
+      const args = tool === "send_message" ? { to: "leader", content: "..." } : {};
       return surface === "direct"
         ? `- ${tool}: mcp__${alias}__${tool}; arguments ${JSON.stringify(args)}`
         : `- ${tool}: mcp(${JSON.stringify({ tool: `${alias}_${tool}`, args })})`;
