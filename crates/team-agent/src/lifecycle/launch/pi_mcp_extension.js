@@ -168,10 +168,10 @@ async function installLeaderDelivery(pi) {
 
 export default function teamAgentMcp(pi) {
   const deliveryReady = installLeaderDelivery(pi);
-  // Keep full UUID entropy and all three native tool names below Pi's 64-character limit.
-  const alias = `team_${randomUUID().replaceAll("-", "")}`;
+  const alias = "team_orchestrator";
   const wanted = teamMcpDefinition.includeTools;
-  const receipt = join(teamMcpReceiptRoot, `${alias}.json`);
+  // Each load owns its receipt, but the model-facing tool names stay fixed.
+  const receipt = join(teamMcpReceiptRoot, `team_${randomUUID().replaceAll("-", "")}.json`);
   let backend, surface, registration, timer, failure, bindingReady = false, stopped = false, starting = false;
   let wireSuffix;
   let nativeOwned = false;

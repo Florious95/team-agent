@@ -144,16 +144,19 @@ fn catalog_columns_keep_exact_spaced_ids_and_reasoning_rows_only() {
 #[test]
 fn owned_extension_carries_only_this_generation_server_as_data() {
     let owner = identity();
+    // `server_key` names only this generation's owned folder; the registered server name is fixed.
     let key = server_key(&owner);
     assert!(key.starts_with("team_") && key.len() == 37);
-    assert!(format!("mcp__{key}__report_result").len() <= 64, "Pi caps a tool name at 64 characters");
     let request = adapter().mcp_resource(owner.clone(), "/owned/cwd".into()).unwrap();
     assert_eq!((request.kind, request.path.relative()), (ResourceKind::McpConfig, Path::new(&format!("pi/{key}/team-agent-mcp.ts"))));
     let text = String::from_utf8(request.contents).unwrap();
     let (first, module) = text.split_once('\n').unwrap();
     let server: serde_json::Value = serde_json::from_str(first.strip_prefix("const teamMcp = ").unwrap().strip_suffix(';').unwrap()).unwrap();
-    assert_eq!(server, serde_json::json!({ "key": key, "command": "/fake/candidate", "args": ["contract-mcp", "a b/中文"],
+    assert_eq!(server["key"], serde_json::json!("team_orchestrator"),
+        "the extension registers the fixed Team server name team_orchestrator, not the per-generation folder key {key}");
+    assert_eq!(server, serde_json::json!({ "key": "team_orchestrator", "command": "/fake/candidate", "args": ["contract-mcp", "a b/中文"],
         "env": { "OWNED_VALUE": "quoted \"text\"\nnext" }, "tools": ["send_message", "report_result", "get_team_status"] }));
+    assert!("mcp__team_orchestrator__report_result".len() <= 64, "Pi caps a tool name at 64 characters");
     assert!(module.contains("export default function teamAgentMcp(pi)"));
     assert!(module.contains("pi.registerMcpServer(key"));
     for forbidden in ["writeFileSync", "renameSync", "randomUUID", "settings.json", "mcp.json"] {
@@ -161,6 +164,29 @@ fn owned_extension_carries_only_this_generation_server_as_data() {
     }
     let mut other = owner.clone(); other.generation = Generation(2); assert_ne!(key, server_key(&other));
     other = owner; other.seat = SeatId::new("peer").unwrap(); assert_ne!(key, server_key(&other));
+}
+
+#[test]
+fn every_generation_and_seat_registers_the_same_fixed_server_name() {
+    // A restart that resumes the session runs under a new generation; its tool names must not change.
+    let first = identity();
+    let mut restarted = first.clone(); restarted.generation = Generation(2);
+    let mut peer = first.clone(); peer.seat = SeatId::new("peer").unwrap();
+    let requests = [first, restarted, peer].map(|owner| adapter().mcp_resource(owner, "/owned/cwd".into()).unwrap());
+    let data = |request: &OwnedResourceRequest| -> serde_json::Value {
+        let text = std::str::from_utf8(&request.contents).unwrap();
+        serde_json::from_str(text.split_once('\n').unwrap().0.strip_prefix("const teamMcp = ").unwrap().strip_suffix(';').unwrap()).unwrap()
+    };
+    let names: Vec<_> = requests.iter().map(|request| data(request)["key"].clone()).collect();
+    assert_eq!(names, vec![serde_json::json!("team_orchestrator"); 3],
+        "every generation and every seat registers the fixed Team server name team_orchestrator");
+    assert_eq!(requests[0].contents, requests[1].contents,
+        "a restart under a new generation loads a byte-identical extension (same name, tools and wire binding)");
+    assert_ne!(requests[0].path.relative(), requests[1].path.relative(), "each generation keeps its own owned folder");
+    assert_ne!(requests[0].path.relative(), requests[2].path.relative(), "each seat keeps its own owned folder");
+    let tools: Vec<String> = ["send_message", "report_result", "get_team_status"].iter()
+        .map(|tool| format!("mcp__{}__{tool}", names[0].as_str().unwrap())).collect();
+    assert_eq!(tools, ["mcp__team_orchestrator__send_message", "mcp__team_orchestrator__report_result", "mcp__team_orchestrator__get_team_status"]);
 }
 
 struct Runner;
