@@ -3,7 +3,7 @@
 //! contract:
 //!   provides:
 //!     - name: spawn_agents
-//!       what: 按 spec 顺序起各非 paused 席位，返回已起席位清单
+//!       what: 按 spec 顺序起各席位，返回已起席位清单
 //!     - name: agent_id_spec_source_path
 //!       what: 尽力还原某席位角色文档的路径，用于审计事件
 //!   depends:
@@ -79,9 +79,6 @@ pub(super) fn spawn_agents(
         let Some(agent_id_raw) = agent.get("id").and_then(Value::as_str) else {
             continue;
         };
-        if agent_is_paused(agent) {
-            continue;
-        }
         #[cfg(unix)]
         if agent
             .get("provider")

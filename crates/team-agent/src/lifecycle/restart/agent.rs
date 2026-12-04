@@ -9,7 +9,7 @@
 //!     - name: reset_agent
 //!       what: 必须显式丢弃会话，停席后换血再起
 //!     - name: start_agent_at_paths
-//!       what: 起席的实体实现，owner 门、暂停判定、启动模式决策与落 state
+//!       what: 起席的实体实现，owner 门、启动模式决策与落 state
 //!     - name: drain_old_pane_and_pid
 //!       what: 有界轮询等旧 pane 与旧进程消失，产出可核的证据载荷
 //!   depends:
@@ -92,7 +92,7 @@ pub(crate) fn live_agent_target(
 ///   force: 窗口已存在时也重起
 ///   open_display: 是否开显示
 ///   allow_fresh: resume 依据缺失时允许改跑全新会话
-/// returns: Running、Noop 或 Paused
+/// returns: Running 或 Noop
 /// errors: 选不到 team 返回 TeamSelect，owner 门不过返回 OwnerRefused，席位不存在返回 RequirementUnmet
 /// contract_id: lifecycle.start_agent.entry
 /// ---
@@ -134,7 +134,7 @@ pub fn start_agent(
 
 /// ---
 /// purpose: 带注入 transport 的起席入口；未指定 team 且解析失败时退回把入参 workspace 当作两个路径
-/// returns: Running、Noop 或 Paused
+/// returns: Running 或 Noop
 /// errors: 指定了 team 而解析失败时透传该错误，其余同 start_agent
 /// contract_id: lifecycle.start_agent.entry
 /// ---
@@ -185,7 +185,7 @@ pub(crate) fn start_agent_with_transport(
 /// params:
 ///   spec_workspace: spec 所在目录，用于补回席位的命令上下文
 ///   open_display: 当前实现未直接使用，仅参与自适应布局判定
-/// returns: 席位暂停时直接返回 Paused，其余按启动模式返回 Running 或 Noop
+/// returns: 按启动模式返回 Running 或 Noop
 /// errors: 读 state 失败返回 StatePersist，owner 门不过返回 OwnerRefused，席位不存在返回 RequirementUnmet
 /// ---
 #[allow(clippy::too_many_arguments)]
@@ -230,15 +230,6 @@ pub(crate) fn start_agent_at_paths_with_session(
         if let Some(row) = agent.as_object_mut() {
             row.remove(crate::lifecycle::launch::add_agent_state::FORK_PARENT_SESSION_ID);
         }
-    }
-    if raw_agent
-        .get("paused")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Ok(StartAgentOutcome::Paused {
-            agent_id: agent_id.clone(),
-        });
     }
     let session_name = state_session_name(&state);
     let window = agent_window(&agent, agent_id);
@@ -817,7 +808,7 @@ fn pane_conflicts_with_pane_id(
             if id == agent_id.as_str()
                 || matches!(
                     other.get("status").and_then(serde_json::Value::as_str),
-                    Some("stopped" | "paused" | "failed" | "removed")
+                    Some("stopped" | "failed" | "removed")
                 )
             {
                 continue;
@@ -1726,15 +1717,6 @@ fn reset_agent_at_paths(
         };
     let stop = stop_agent_at_paths(workspace, spec_workspace, agent_id, team, transport)?;
 
-    // 0.4.10+ paused agent skip: a paused agent's start path returns
-    // StartAgentOutcome::Paused (no spawn). There is no duplicate-window
-    // hazard, so the gate is a no-op for paused agents.
-    let agent_is_paused = state_before_stop
-        .get("agents")
-        .and_then(|v| v.get(agent_id.as_str()))
-        .and_then(|v| v.get("paused"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
     // 0.4.10+ reset duplicate-window fix (plan §3): HARD GATE before start.
     // After stop_agent_at_paths returns, prove the old instance is gone OR
     // refuse to spawn. The pre-fix path unconditionally proceeded to
@@ -1756,12 +1738,12 @@ fn reset_agent_at_paths(
     // CR C-5: gate is reset-specific; standalone stop-agent path keeps
     // existing "already absent is ok" behavior.
     //
-    // P0 cohort proof: every non-paused reset takes a post-stop
+    // P0 cohort proof: every reset takes a post-stop
     // same-role snapshot. Refuse only on tmux-visible residue; a
     // standalone old-pane liveness probe can be stale in mocks and
     // must not mask the later spawn ownership/window-disappeared
     // verifier.
-    if !agent_is_paused {
+    {
         let spec_for_gate = load_team_spec(spec_workspace)?;
         let gate_state = resolve_team_scoped_state_or_refuse(workspace, team)?;
         let session_name_gate = state_session_name_from_spec(&gate_state, &spec_for_gate);
@@ -1919,20 +1901,6 @@ fn reset_agent_at_paths(
         }
         StartAgentOutcome::Noop { env, .. } => Ok(ResetAgentOutcome::Reset {
             env,
-            start_mode: StartMode::Noop,
-            discarded_session_id,
-            session_id: None,
-            new_session_id: None,
-            capture_state,
-            reset_proof,
-            weak_reset_warning,
-        }),
-        StartAgentOutcome::Paused { .. } => Ok(ResetAgentOutcome::Reset {
-            env: AgentActionEnvelope {
-                agent_id: agent_id.clone(),
-                state_file: crate::state::persist::runtime_state_path(workspace),
-                coordinator_started: false,
-            },
             start_mode: StartMode::Noop,
             discarded_session_id,
             session_id: None,

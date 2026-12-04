@@ -76,11 +76,11 @@ team-agent team restart --workspace . --team project-team --json
 
 | Command | Intent and boundary |
 |---|---|
-| `start` | Create once from complete configuration; later activate the selected non-paused roster. Verified live/drift-free instances stay unchanged |
+| `start` | Create once from complete configuration; later activate the selected roster. Verified live/drift-free instances stay unchanged |
 | `start AGENT` | Create without prewritten files, adopt an existing role, resume a stopped seat, or prove a live no-op. Receipts show the resolved declaration and defaulted fields |
 | `stop [AGENT]` | Stop one agent or the selected team, retaining saved associations; team stop reports owned residuals |
 | `restart AGENT` | Preflight, confirmed stop, then start that agent; no implicit role patches or reset |
-| `team restart` | Deliberate team restart; preserve explicitly stopped/paused seats |
+| `team restart` | Deliberate team restart; preserve explicitly stopped seats |
 | `team status` / `status` | Read the concise node projection; diagnose with `doctor` |
 | `agent remove/reset/clone/fork` | Explicit operations with their original confirmation/capability gates; reset requires `--discard-session`, fork requires `--as NEW_ID` |
 

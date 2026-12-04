@@ -138,7 +138,7 @@ team-agent inbox leader --workspace . --team project-team -n 3
 team-agent stop --workspace . --team project-team --json
 ```
 
-`start AGENT` can create an ad-hoc seat without pre-existing files, or adopt its existing role document. Team creation from `--from` uses a complete source. Later team start preserves explicitly stopped/paused members and leaves verified live seats unchanged; `start AGENT` explicitly reactivates one seat. Start is not permission to repair corrupt ownership. A no-op does not synchronize role bodies, apply new launch settings or prove tool/business readiness. A queued send is not completion; wait for a natural reply/result.
+`start AGENT` can create an ad-hoc seat without pre-existing files, or adopt its existing role document. Team creation from `--from` uses a complete source. Later team start preserves explicitly stopped members and leaves verified live seats unchanged; `start AGENT` explicitly reactivates one seat. Start is not permission to repair corrupt ownership. A no-op does not synchronize role bodies, apply new launch settings or prove tool/business readiness. A queued send is not completion; wait for a natural reply/result.
 
 ## Scope and deterministic targets
 
@@ -197,7 +197,7 @@ team-agent team restart --session preserve --workspace . --team project-team
 
 New agent/team restart defaults to **auto**: proven resume when possible, otherwise only the provider's existing legal fresh path. Auto is not a guarantee of saved memory, reset permission or a fallback around native capability refusal. Preserve requests strict continuation. Start defaults to preserve for existing resumable context. Contextless seats and legacy providers without resume support start fresh and report `op=fresh`; launch timestamps and pending IDs alone do not require continuation. `start AGENT --session fresh` explicitly creates a new native session while retaining old history. Fresh and `--allow-fresh` cannot be combined. The old bare/explicit-path restart bridge retains its original preserve default and output.
 
-Single-agent restart checks scope, role/session backing and capabilities before stop; only confirmed stop allows start. On partial failure, report actual completed steps and inspect; do not blindly reset or replay. Team restart does not reactivate explicitly stopped or paused seats. Whole-team start also preserves explicit stops; use `start AGENT` for an intentional wake-up. Neither command silently unpauses.
+Single-agent restart checks scope, role/session backing and capabilities before stop; only confirmed stop allows start. On partial failure, report actual completed steps and inspect; do not blindly reset or replay. Team restart does not reactivate explicitly stopped seats. Whole-team start also preserves explicit stops; use `start AGENT` for an intentional wake-up.
 
 Managed sends never wait for peer startup or MCP handshake evidence: a live, identity-verified pane receives paste + Enter immediately. Physical delivery is not proof of business acceptance.
 

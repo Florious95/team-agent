@@ -37,14 +37,6 @@ use crate::lifecycle::lock::{acquire_seat_lifecycle_lock, LifecycleLockRequest};
 use super::*;
 
 /// ---
-/// purpose: 判断 spec 里的该 agent 是否被标为 paused
-/// returns: paused 字段确为真时 true
-/// ---
-pub(super) fn agent_is_paused(agent: &Value) -> bool {
-    matches!(agent.get("paused"), Some(Value::Bool(true)))
-}
-
-/// ---
 /// purpose: 给出 spawn 时间戳
 /// returns: 测试固定时间戳环境变量优先，否则取当前 UTC 时间的微秒精度串
 /// ---

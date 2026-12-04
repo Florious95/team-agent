@@ -375,7 +375,7 @@ fn assert_status_healthy(ws: &TestWorkspace, team: &str, step: &str) {
 fn assert_no_authority_error(out: &TaResult, step: &str) {
     let all = format!("{}{}", out.stdout, out.stderr);
     assert!(
-        out.exit_code == 0 && !all.contains("native_authority_lost") && !all.contains("no eligible nonpaused roles"),
+        out.exit_code == 0 && !all.contains("native_authority_lost") && !all.contains("no eligible"),
         "{step}: expected success without a native authority failure\n{}",
         transcript(out)
     );
@@ -471,7 +471,7 @@ fn rehome_with_allow_fresh(tag: &str, purge: Purge) {
 }
 
 /// Field deadlock: the only contract seat is explicitly stopped, so recovery refused with
-/// "no eligible nonpaused roles" before it re-homed the authority.
+/// "no eligible roles" before it re-homed the authority.
 #[test]
 fn r4_allow_fresh_rehomes_a_purged_authority_when_no_role_is_eligible() {
     rehome_with_allow_fresh("rbt-r4", Purge::Whole);
@@ -804,7 +804,7 @@ fn native_row(ws: &TestWorkspace, tag: &str, legacy: &LegacyBinding, endpoint: &
     let body = format!("{NATIVE} frozen prompt");
     let snapshot = json!({
         "id": NATIVE, "provider": "codex_tui", "source": ws.path().join("agents").join(format!("{NATIVE}.md")),
-        "role": NATIVE, "model": "first-model", "effort": null, "bypass": false, "paused": false, "body": body,
+        "role": NATIVE, "model": "first-model", "effort": null, "bypass": false, "body": body,
         "prompt": {"text": body, "sha256": Sha256::digest(body.as_bytes()).to_vec(), "sources": []},
     });
     let path = legacy.dir.join(format!("role-{NATIVE}-{NATIVE_INSTANCE}.json"));
@@ -815,7 +815,7 @@ fn native_row(ws: &TestWorkspace, tag: &str, legacy: &LegacyBinding, endpoint: &
     }
     json!({
         "agent_id": NATIVE, "provider": "codex_tui", "contract_provider": "codex_tui", "runtime_family": "contract",
-        "status": if running { "running" } else { "stopped" }, "explicit_stop": !running, "paused": false,
+        "status": if running { "running" } else { "stopped" }, "explicit_stop": !running,
         "contract_scope": legacy.scope, "contract_instance": NATIVE_INSTANCE, "generation": 1,
         "native_endpoint": endpoint, "native_pane": pane, "tmux_endpoint": endpoint, "pane_id": pane,
         "model": "first-model", "role": NATIVE, "owner_team_id": tag, "team_key": tag,

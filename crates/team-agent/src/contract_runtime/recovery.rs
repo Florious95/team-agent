@@ -190,9 +190,6 @@ fn frozen_team(
         .get("agents")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| error("native recovery requires the saved roster"))?;
-    let paused = crate::lifecycle::role_config::paused_agents(
-        &selected.run_workspace, &selected.team_dir, &selected.state,
-    ).map_err(error)?;
     let mut roles = Vec::new();
     let mut members = Vec::new();
     for (id, row) in agents {
@@ -227,18 +224,15 @@ fn frozen_team(
                     instance: InstanceId::new(instance).map_err(error)?,
                     generation: Generation(generation),
                 };
-                let mut role = backend::read_role(binding, &identity).map_err(error)?;
+                let role = backend::read_role(binding, &identity).map_err(error)?;
                 if role.provider.as_str() != provider {
                     return Err(error(
                         "frozen role provider disagrees with saved native route",
                     ));
                 }
-                role.paused |= paused.contains(id);
                 source = role.source.clone();
                 roles.push(role);
-            } else if !paused.contains(id)
-                && !crate::state::projection::agent_explicit_stop(row)
-            {
+            } else if !crate::state::projection::agent_explicit_stop(row) {
                 return Err(error(format!(
                     "no frozen native role identity for {id}; no editable role was substituted"
                 )));
@@ -367,10 +361,9 @@ pub(crate) fn restart(
         .roles
         .iter()
         .filter(|role| {
-            !role.paused
-                && agents
-                    .get(role.id.as_str())
-                    .is_some_and(|row| !crate::state::projection::agent_explicit_stop(row))
+            agents
+                .get(role.id.as_str())
+                .is_some_and(|row| !crate::state::projection::agent_explicit_stop(row))
         })
         .collect();
     if !eligible.is_empty() {
@@ -507,7 +500,6 @@ pub(crate) fn restart(
                     "contract_provider",
                     "contract_instance",
                     "generation",
-                    "paused",
                     "explicit_stop",
                 ]
                 .iter()
@@ -595,7 +587,6 @@ mod tests {
             model: "frozen-model".into(),
             effort: None,
             bypass: false,
-            paused: false,
             body: "frozen prompt".into(),
             prompt: Prompt {
                 text: "frozen prompt".into(),
@@ -611,12 +602,6 @@ mod tests {
         assert_eq!(config.roles[0].prompt.text, "frozen prompt");
         assert_eq!(config.members[0].provider, "pi_tui");
         assert_eq!(std::fs::read_to_string(&source).unwrap(), editable);
-        std::fs::write(&source, editable.replacen("---\n", "---\npaused: true\n", 1)).unwrap();
-        let paused = frozen_team(&binding, &selected).unwrap();
-        assert!(paused.roles[0].paused);
-        assert_eq!(paused.roles[0].model, "frozen-model");
-        assert_eq!(paused.roles[0].prompt.text, "frozen prompt");
-        std::fs::write(&source, editable).unwrap();
         selected.state["agents"]["worker"]["provider"] = json!("claude_tui");
         assert!(frozen_team(&binding, &selected).is_err());
         selected.state["agents"]["worker"]["provider"] = json!("pi_tui");

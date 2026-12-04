@@ -393,8 +393,7 @@ impl Directory {
 
     pub fn endpoint(&self, agent: &str) -> Result<Endpoint, String> {
         let info = self.recipient(agent)?;
-        if agent != "leader" && (info.get("paused").and_then(Value::as_bool) == Some(true)
-            || info.get("explicit_stop").and_then(Value::as_bool) == Some(true)) {
+        if agent != "leader" && info.get("explicit_stop").and_then(Value::as_bool) == Some(true) {
             return Err(format!("recipient_not_running: {agent}"));
         }
         #[cfg(unix)]

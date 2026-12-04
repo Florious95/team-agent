@@ -8,7 +8,7 @@ fn members(state: &Value) -> Option<BTreeSet<String>> {
 }
 
 // A missing roster is unknown. Only a complete, lock-merged roster authorizes
-// discarding absent members; liveness, pause status and record age do not.
+// discarding absent members; liveness, status and record age do not.
 fn scopes(state: &Value) -> Vec<(Option<String>, Option<BTreeSet<String>>)> {
     let mut root = members(state);
     if state.get("teams").is_some_and(|teams| !teams.is_object()) {

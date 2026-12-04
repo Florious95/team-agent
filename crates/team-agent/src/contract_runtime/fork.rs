@@ -123,8 +123,8 @@ fn fork_locked(
             .ok_or_else(|| error("contract team configuration is unavailable"))?;
         let role = config.roles.iter().find(|role| role.id == target_id)
             .ok_or_else(|| error("forked contract role was not configured"))?;
-        if role.paused || role.provider != parent.provider {
-            return Err(error("forked contract role is paused or changed provider; nothing was started"));
+        if role.provider != parent.provider {
+            return Err(error("forked contract role changed provider; nothing was started"));
         }
         undo.written_spec = Some(register_spec(selected, &role_path, target, &spec_path, undo.pre_spec.as_deref())?);
         let record = native_fork(workspace, team, source_id, role, &config.members).map_err(error)?;

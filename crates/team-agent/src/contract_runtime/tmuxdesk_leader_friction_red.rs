@@ -115,7 +115,6 @@ impl RecoveredWorkspace {
             model: model.into(),
             effort: None,
             bypass: false,
-            paused: false,
             body: body.clone(),
             prompt: Prompt {
                 text: body.clone(),
@@ -198,7 +197,7 @@ impl RecoveredWorkspace {
         explicit_stop: bool,
     ) -> Value {
         json!({"provider":provider,"contract_provider":provider,"runtime_family":"contract",
-            "status":status,"paused":false,"explicit_stop":explicit_stop,
+            "status":status,"explicit_stop":explicit_stop,
             "contract_scope":self.binding.scope.as_str(),"contract_instance":instance,"generation":1,
             "model":model,"owner_team_id":TEAM,"team_key":TEAM})
     }

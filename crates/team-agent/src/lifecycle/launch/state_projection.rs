@@ -3,7 +3,7 @@
 //! contract:
 //!   provides:
 //!     - name: persist_spawn_agent_state
-//!       what: 按 spawn 结果与 tmux 实况写出各席位状态，分 running/paused/spawn_failed
+//!       what: 按 spawn 结果与 tmux 实况写出各席位状态，分 running/spawn_failed
 //!     - name: save_launched_team_state_for_key
 //!       what: 把本次团队状态并入既有 state，投影后经 repository 落盘
 //!     - name: merge_workspace_team_state_with_key
@@ -47,14 +47,14 @@ use super::leader_context::{
     owner_pane_belongs_to_other_team, seed_unbound_launched_owner, unbound_launched_owner,
 };
 use super::spec_state::{has_positive_caller_leader_env, spec_agent_values};
-use super::worker_env::{agent_is_paused, spawn_timestamp_for_agent};
+use super::worker_env::spawn_timestamp_for_agent;
 
 /// ---
 /// purpose: 把本次 spawn 的结果写成 runtime state 里的各席位状态
 /// params:
 ///   started: 本次 spawn 成功返回的席位
 ///   transport: 用于查活窗口与 pane pid
-/// returns: 成功返回空值。spec 里 paused 的席位记 paused，spawn 后窗口不在的记 spawn_failed，其余记 running
+/// returns: 成功返回空值。spawn 后窗口不在的记 spawn_failed，其余记 running
 /// errors: 读或写 runtime state 失败时返回 StatePersist
 /// ---
 pub(super) fn persist_spawn_agent_state(
@@ -115,17 +115,14 @@ pub(super) fn persist_spawn_agent_state(
             continue;
         };
         #[cfg(unix)]
-        if let Some(descriptor) = agent
+        if agent
             .get("provider")
             .and_then(Value::as_str)
             .and_then(crate::contract_runtime::registry::descriptor)
+            .is_some()
         {
-            let projected = if agent_is_paused(agent) {
-                serde_json::json!({"agent_id":id,"provider":descriptor.identity.id,"runtime_family":"contract","status":"paused","paused":true,"contract_instance":null,"pane_id":null})
-            } else {
-                crate::contract_runtime::framework::project_seat(workspace, &team_id, id)
-                    .map_err(|error| LifecycleError::StatePersist(error.to_string()))?
-            };
+            let projected = crate::contract_runtime::framework::project_seat(workspace, &team_id, id)
+                .map_err(|error| LifecycleError::StatePersist(error.to_string()))?;
             agents.insert(id.to_string(), projected);
             continue;
         }
@@ -134,13 +131,6 @@ pub(super) fn persist_spawn_agent_state(
             .and_then(Value::as_str)
             .and_then(parse_provider)
             .unwrap_or(Provider::Codex);
-        if agent_is_paused(agent) {
-            let mut paused = serde_json::Map::new();
-            paused.insert("status".to_string(), serde_json::json!("paused"));
-            paused.insert("provider".to_string(), serde_json::json!(provider));
-            agents.insert(id.to_string(), serde_json::Value::Object(paused));
-            continue;
-        }
         let started_agent = started.iter().find(|agent| agent.agent_id.as_str() == id);
         let window = agent.get("window").and_then(Value::as_str).unwrap_or(id);
         if !live_started_agents.contains(id)

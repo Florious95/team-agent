@@ -47,7 +47,7 @@
     "constitution_reviewer": {
       "agent_id": "constitution_reviewer",
       "provider": "claude_code",
-      "status": "paused",
+      "status": "unknown",
       "session_name": "team-bug084",
       "window": "constitution_reviewer",
       "pane_id": "%45",
@@ -110,7 +110,7 @@
         },
         "constitution_reviewer": {
           "provider": "claude_code",
-          "status": "paused"
+          "status": "unknown"
         }
       },
       "tasks": [

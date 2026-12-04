@@ -1029,8 +1029,8 @@ fn reset_agent_stop_not_proven_grep_guard_hard_gate_wired() {
         "reset_agent_at_paths must emit reset_agent.stop_not_proven via the writer"
     );
     assert!(
-        contents.contains("if !agent_is_paused {"),
-        "gate must run after stop for every non-paused reset, including stop.stopped=true residue"
+        !contents.contains("agent_is_paused"),
+        "gate must run after stop for every reset, including stop.stopped=true residue"
     );
     assert!(
         contents.contains("list_same_role_panes") && contents.contains("is_per_agent_window"),
@@ -1166,7 +1166,7 @@ fn start_agent_emits_golden_agent_start_event_payload() {
     );
 }
 
-// restart — golden orchestration.py:507 writes ONE restart.resume_decision per non-paused worker
+// restart — golden orchestration.py:507 writes ONE restart.resume_decision per non-stopped worker
 // (7 keys, NOTE `worker_id` not `agent_id`). Rust emits no restart events.
 #[test]
 fn restart_emits_golden_resume_decision_event_payload() {
@@ -1181,7 +1181,7 @@ fn restart_emits_golden_resume_decision_event_payload() {
         .collect();
     assert!(
         !decisions.is_empty(),
-        "restart must write one `restart.resume_decision` per non-paused worker \
+        "restart must write one `restart.resume_decision` per non-stopped worker \
         (golden orchestration.py:128/507); Rust emits NO restart events. events seen: {:?}",
         names(&events)
     );

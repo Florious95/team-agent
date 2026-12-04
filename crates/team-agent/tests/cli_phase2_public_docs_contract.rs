@@ -174,11 +174,12 @@ fn restart_help_states_the_two_defaults_and_context_loss_boundary() {
         "keeps preserve",
         "--dry-run",
         "not guaranteed saved memory",
-        "explicitly stopped/paused",
+        "leaves explicitly stopped seats alone",
         "partial/unknown",
     ] {
         assert!(help.contains(phrase), "missing {phrase}: {help}");
     }
+    assert!(!help.to_ascii_lowercase().contains("paused"), "restart help still names the removed paused state: {help}");
 }
 
 #[test]

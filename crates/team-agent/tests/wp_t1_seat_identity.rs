@@ -260,25 +260,21 @@ fn legacy_live_and_descriptor_only() {
     );
 }
 #[test]
-fn paused_and_null_authority_rows() {
+fn null_authority_rows() {
     let f = Fixture::new();
     f.binding();
     f.spec();
     let _socket = UnixListener::bind(f.root.join("s")).unwrap();
     let mut r = f.native();
-    r["status"] = json!("paused");
     r.as_object_mut().unwrap().remove("contract_instance");
     // M3 can only reach the exact-scope refusal, never any physical stop.
     r["contract_scope"] = json!("not-the-bound-scope");
-    f.golden(&r, "stop", "paused-stop", 1);
-    f.golden(&r, "restart", "paused-restart", 1);
+    f.golden(&r, "stop", "scope", 1);
     r["contract_instance"] = Value::Null;
-    f.golden(&r, "stop", "paused-stop", 1);
-    r["status"] = json!("running");
+    f.golden(&r, "stop", "scope", 1);
     r["contract_scope"] = Value::Null;
     f.golden(&r, "stop", "scope", 1);
     r["contract_scope"] = json!(f.scope);
-    r["status"] = json!("paused");
     r["contract_instance"] = json!("");
     f.race(&r, &[], "handler");
     f.race(&r, &carriers()[..1], "recheck");

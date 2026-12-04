@@ -1,7 +1,7 @@
 //! P0-H4-1 (row R5, card H4#1): a whole-team restart with no restartable seat.
 //!
 //! Contract (L2 `backend:continuity/a-team-restart-rebuilds-its-roster-from-the-role-documents-and-leaves-stopped-seats-stopped`,
-//! State / Branches): no seat of the team is restartable (every seat is stopped, paused or
+//! State / Branches): no seat of the team is restartable (every seat is stopped or
 //! retired, for example right after a whole-team stop) → the restart is refused before any
 //! side effect: `ok: false`, exit 1, a `reason` saying that no seat is restartable, the stopped
 //! seats listed, and a next action naming the command that reopens them (`team-agent start`

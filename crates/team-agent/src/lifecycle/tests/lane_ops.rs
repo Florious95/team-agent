@@ -1005,32 +1005,6 @@ fn lanea_stop_window_present_kills_and_stopped_true() {
     );
 }
 
-// ── RESET #3 (reset-paused-restart-2) [RED] — reset of a PAUSED agent returns ok=true (NOT an Err) ───
-// Golden operations.py:126-140: after discard, reset re-spawns via start_agent(force,allow_fresh).
-// discard does NOT clear `paused`, so start_agent returns the refusal-shaped {ok:False,status:paused,
-// reason:agent_paused} (start.py:101) WITHOUT raising; reset embeds it as `started` and returns the
-// success envelope {ok:True, status:"running", started:{ok:False,...}, coordinator:None}. Rust maps
-// StartAgentOutcome::Paused -> Err(RequirementUnmet "agent ... is paused") (restart.rs:251-253) — a hard
-// error instead of golden's ok=true. RED: reset of a paused agent must be Ok, not Err.
-#[test]
-fn lanea_reset_paused_agent_returns_ok_not_err() {
-    let ws = lanea_ws_agents(json!({
-        "alpha": { "status": "running", "provider": "fake", "window": "alpha", "paused": true, "session_id": "sess-a" }
-    }));
-    let tx = LaneTransport::new("team-laneateam", &["alpha"]);
-    let result = reset_agent_with_transport(&ws, &aid("alpha"), true, false, None, &tx);
-    assert!(
-        result.is_ok(),
-        "golden operations.py:133-140: reset of a PAUSED agent returns the ok=true success envelope embedding \
-         started={{ok:false,status:paused,reason:agent_paused}}; Rust raises RequirementUnmet. Porter must add a \
-         ResetAgentOutcome variant carrying the paused `started` result. got {result:?}"
-    );
-    assert!(
-        !matches!(result, Ok(ResetAgentOutcome::Refused { .. })),
-        "discard_session=true was passed -> the DiscardSessionRequired refusal must NOT fire; got {result:?}"
-    );
-}
-
 // ── REMOVE #4 (remove-dynamic-agent-refused-1) [RED] — dynamic agent removable WITHOUT from_spec ─────
 // Golden agents.py:50-54: dynamic_agent = bool(agent_state.dynamic_role_file OR agent.forked_from);
 // it only refuses when `not dynamic_agent and not (from_spec and confirm)`. A dynamic/forked agent is

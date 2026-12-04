@@ -274,7 +274,7 @@ fn resume_decision_serde_names_match_python() {
 //   !resumable && interacted && allow_fresh      -> FreshStart
 //   !resumable && interacted && !allow_fresh     -> Refuse
 // Refuse 的 worker reason: 无 session_id -> "no_persisted_session_id" ; 有但不可 resume -> "session_unresumable"
-// 这是把 "每非 paused worker 发一条 resume_decision + Refuse 是唯一 atomic_refusal 触发"
+// 这是把 "每非 stopped worker 发一条 resume_decision + Refuse 是唯一 atomic_refusal 触发"
 // 从 restart() 整条 teardown 路径剥离出来的纯验证面(gate gap)。
 // ───────────────────────────────────────────────────────────────────────
 
@@ -295,11 +295,11 @@ fn classify_restart_plan_interacted_unresumable_no_allow_fresh_yields_refuse() {
     let plan = classify_restart_plan_in_temp_workspace(&state, false)
         .expect("纯验证不应 Err(资源型失败才走 LifecycleError)");
     assert!(plan.corrupt_entries.is_empty(), "valid ISO 不应判 corrupt");
-    // 恰一条决策(每非 paused worker 一条),且为 Refuse。
+    // 恰一条决策(每非 stopped worker 一条),且为 Refuse。
     assert_eq!(
         plan.decisions.len(),
         1,
-        "每非 paused worker 恰一条 resume_decision"
+        "每非 stopped worker 恰一条 resume_decision"
     );
     assert_eq!(plan.decisions[0].agent_id, aid("w1"));
     assert_eq!(plan.decisions[0].decision, ResumeDecision::Refuse);

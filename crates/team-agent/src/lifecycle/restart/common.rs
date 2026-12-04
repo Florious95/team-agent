@@ -1176,7 +1176,7 @@ pub(super) fn recover_missing_legacy_session(
         match pid.map(|pid| crate::lifecycle::carrier::observe(agent, pid).state.gone()) {
             Some(true) => (),
             None if agent.get("pane_id").and_then(serde_json::Value::as_str).is_none()
-                && matches!(agent.get("status").and_then(serde_json::Value::as_str), Some("stopped" | "paused" | "removed")) => (),
+                && matches!(agent.get("status").and_then(serde_json::Value::as_str), Some("stopped" | "removed")) => (),
             _ => return Ok(()),
         }
     }
@@ -2113,7 +2113,7 @@ pub(super) fn agent_is_running(
         .and_then(|v| v.as_str())
         .map(str::to_ascii_lowercase);
     // golden agents.py:247-252 (_is_running): True ONLY for {running,busy}; EVERY other status (including
-    // stopped/paused/failed/removed) falls through to the session_name + tmux-window-exists check.
+    // stopped/failed/removed) falls through to the session_name + tmux-window-exists check.
     if matches!(status.as_deref(), Some("running" | "busy")) {
         return true;
     }

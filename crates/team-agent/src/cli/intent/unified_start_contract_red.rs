@@ -559,39 +559,6 @@ fn failed_native_admission_leaves_the_declaration_and_row_untouched() {
 
 #[test]
 #[serial_test::serial(env)]
-fn paused_seat_refusal_names_the_admitted_way_out() {
-    let root = team(&[("one", "paused")]);
-    // The declaration is the authority: the role doc itself says paused.
-    std::fs::write(
-        root.path().join("agents/one.md"),
-        PI_ROLE.replacen("---\n", "---\npaused: true\n", 1),
-    )
-    .unwrap();
-    let error = dry_run(root.path(), true, &["one"], Observation::StoppedVerified)
-        .expect_err("start does not unpause");
-    refusal_names(&error, "start");
-}
-
-#[test]
-#[serial_test::serial(env)]
-fn stopped_seat_paused_only_in_its_role_doc_is_not_started() {
-    // Live H11 A15: `stop helper`, then the user declares `paused: true`; the row
-    // still says stopped. The declaration is the authority, so start must refuse.
-    let root = team(&[("one", "stopped")]);
-    std::fs::write(
-        root.path().join("agents/one.md"),
-        PI_ROLE.replacen("---\n", "---\npaused: true\n", 1),
-    )
-    .unwrap();
-    let before = snapshot(root.path());
-    let error = dry_run(root.path(), true, &["one"], Observation::StoppedVerified)
-        .expect_err("a seat declared paused must not start");
-    refusal_names(&error, "start");
-    assert_eq!(snapshot(root.path()), before, "refusal precedes writes");
-}
-
-#[test]
-#[serial_test::serial(env)]
 fn unknown_identity_refusal_names_an_admitted_diagnosis() {
     let root = team(&[("one", "running")]);
     let error = dry_run(root.path(), true, &["one"], Observation::Unknown)
@@ -644,37 +611,4 @@ fn help_advertises_one_seat_verb() {
     let start = help("start");
     assert!(start.contains("--session preserve|auto|fresh"), "{start}");
     assert!(start.contains("--provider") && start.contains("--session fresh"), "start help must teach in-place migration:\n{start}");
-}
-
-#[test]
-#[serial_test::serial(env)]
-fn team_restart_skips_a_running_seat_declared_paused_in_its_role_doc() {
-    // Live H11 R3 C2-07: the user declares `paused: true` on a running seat; the row
-    // still says running. The declaration is the authority: a team restart must skip
-    // that seat with reason `paused`, exactly as `start` refuses it.
-    let root = team(&[("one", "running"), ("two", "running")]);
-    std::fs::write(
-        root.path().join("agents/one.md"),
-        PI_ROLE.replacen("---\n", "---\npaused: true\n", 1),
-    )
-    .unwrap();
-    let before = snapshot(root.path());
-    let mut restart = super::super::tests::intent(Verb::Restart);
-    restart.workspace = root.path().to_owned();
-    restart.subject = Subject::Team { source: None };
-    restart.team = Some("fixture".into());
-    restart.session = SessionPolicy::Auto;
-    let plan = plan_with_observer(restart, |_, _, _| Ok(Observation::Live))
-        .unwrap_or_else(|error| panic!("the unpaused member is still restartable: {error}"));
-    assert_eq!(snapshot(root.path()), before, "planning must not write");
-    assert!(
-        plan.skipped.iter().any(|entry| entry["agent"] == "one" && entry["reason"] == "paused"),
-        "a seat declared paused is skipped with reason paused: {:?}",
-        plan.skipped
-    );
-    assert!(
-        plan.steps.iter().all(|step| step.agent() != Some("one")),
-        "no step may stop or start the paused seat: {:?}",
-        plan.steps.iter().map(|step| (step.name(), step.agent())).collect::<Vec<_>>()
-    );
 }

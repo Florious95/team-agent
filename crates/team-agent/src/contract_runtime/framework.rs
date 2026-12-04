@@ -19,13 +19,6 @@ pub fn is_contract(agent: &Value) -> bool {
         || agent.get("contract_scope").is_some()
         || agent.get("contract_instance").is_some()
 }
-/// Published paused roles without an instance never crossed native startup.
-/// A bound instance is never skipped, even if a stale row says paused.
-pub(crate) fn is_paused_unstarted(agent: &Value) -> bool {
-    is_contract(agent)
-        && agent.get("status").and_then(Value::as_str) == Some("paused")
-        && agent.get("contract_instance").is_none_or(Value::is_null)
-}
 
 pub fn has_contract(state: &Value) -> bool {
     state
@@ -367,10 +360,6 @@ pub fn stop_selected_with_budget(workspace: &Path, state: &Value, budget: std::t
             // Leave time for siblings rather than giving the first seat the entire budget.
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             let seat_budget = remaining / u32::try_from(agents.len() - index).unwrap_or(u32::MAX);
-            if is_paused_unstarted(agent) {
-                receipts.push(json!({"agent_id":id,"status":"paused","stopped":false}));
-                continue;
-            }
             let mut physical = None;
             let result = (|| -> Result<Value, BackendError> {
                 let agent_id = crate::model::ids::AgentId::new(id);
@@ -480,16 +469,14 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let state = json!({"team_key":"test","agents":{
             "a":{"provider":"cursor","runtime_family":"contract","status":"running","pane_id":"%1","tmux_endpoint":"/tmp/fixture.sock"},
-            "b":{"provider":"cursor","runtime_family":"contract","status":"running"},
-            "z":{"provider":"cursor","runtime_family":"contract","status":"paused"}
+            "b":{"provider":"cursor","runtime_family":"contract","status":"running"}
         }});
         let receipts = stop_selected_with_budget(&root, &state, std::time::Duration::from_secs(20)).unwrap();
-        assert_eq!(receipts.len(), 3);
+        assert_eq!(receipts.len(), 2);
         assert_eq!(receipts[0]["status"], "failed");
         assert!(receipts[0]["error"].as_str().is_some_and(|error| !error.is_empty()));
         assert_eq!(receipts[0]["pane_id"], "%1");
         assert_eq!(receipts[1]["status"], "failed");
-        assert_eq!(receipts[2]["status"], "paused");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

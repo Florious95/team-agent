@@ -116,7 +116,7 @@ pub enum StartMode {
     Noop,
 }
 
-/// Route B resume 决策(`orchestration.py:498-505`)。每非 paused worker 发一条
+/// Route B resume 决策(`orchestration.py:498-505`)。每非 stopped worker 发一条
 /// `restart.resume_decision`;`Refuse` 是 atomic refusal 的唯一触发。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -368,8 +368,6 @@ pub enum StartAgentOutcome {
         env: AgentActionEnvelope,
         target: String,
     },
-    /// agent paused → 不起(`start.py:101`,reason=agent_paused)。
-    Paused { agent_id: AgentId },
 }
 
 /// The legacy carrier incarnation committed by a start operation.
@@ -637,13 +635,13 @@ pub struct CorruptFirstSendAt {
 
 /// Route B 全量验证产物(`_emit_resume_decisions` + `_collect_corrupt_first_send_at`,
 /// `orchestration.py:430/467`)。restart() **先**算它(纯计算,无副作用),corrupt 非空则
-/// hard-refuse;否则按 decisions/unresumable 决定 teardown。把"每非 paused worker 发一条
+/// hard-refuse;否则按 decisions/unresumable 决定 teardown。把"每非 stopped worker 发一条
 /// `restart.resume_decision`" 与 "python type().__name__ 映射" 从 start_agent 的整条
 /// lock+spawn 路径里**分离出来**,使 Route B audit 契约可在 fixture state 上单元级断言
 /// (gate gap:restart() 只返回终态 RestartReport,缺隔离测试面)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestartPlan {
-    /// 每非 paused worker 一条决策(顺序 = restart_agents 顺序);Route B audit 契约必发。
+    /// 每非 stopped worker 一条决策(顺序 = restart_agents 顺序);Route B audit 契约必发。
     pub decisions: Vec<RestartedAgent>,
     /// first_send_at 损坏条目(决策前 hard-refuse 的依据;carry python type-name)。
     pub corrupt_entries: Vec<CorruptFirstSendAt>,

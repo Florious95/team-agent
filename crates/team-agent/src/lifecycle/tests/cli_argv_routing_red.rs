@@ -687,7 +687,7 @@ fn a07_pi_explicit_invalid_arguments_remain_rejected_under_routing() {
 
 #[test]
 #[serial(env)]
-fn a08_quick_start_first_later_paused_dry_run_and_live_noop() {
+fn a08_quick_start_first_later_dry_run_and_live_noop() {
     let f = Fixture::new("argv-quick");
     f.seed(true, json!({"copilot":["cold-route"]}));
     f.switch(None);
@@ -703,38 +703,6 @@ fn a08_quick_start_first_later_paused_dry_run_and_live_noop() {
     let dry = offline();
     assert!(launch_with_transport_in_workspace(&f.ws, &spec, true, false, true, &dry).is_ok());
     assert!(dry.spawn_records().is_empty());
-    drop(f);
-    let f = Fixture::new("argv-paused");
-    let spec = f.spec("copilot", &["worker", "mate"]);
-    f.raw("invalid schema");
-    f.switch(Some("on"));
-    // Typed paused flags, not assumptions about YAML renderer indentation.
-    use crate::model::yaml::Value as Yaml;
-    let mut paused = crate::model::yaml::loads(&fs::read_to_string(&spec).unwrap()).unwrap();
-    let Yaml::Map(top) = &mut paused else {
-        panic!("fixture spec object");
-    };
-    let Yaml::List(agents) = &mut top.iter_mut().find(|(key, _)| key == "agents").unwrap().1 else {
-        panic!("fixture agents list");
-    };
-    for agent in agents {
-        let Yaml::Map(fields) = agent else {
-            panic!("fixture agent object");
-        };
-        if let Some((_, value)) = fields.iter_mut().find(|(key, _)| key == "paused") {
-            *value = Yaml::Bool(true);
-        } else {
-            fields.push(("paused".into(), Yaml::Bool(true)));
-        }
-    }
-    fs::write(&spec, crate::model::yaml::dumps(&paused)).unwrap();
-    let paused_t = offline();
-    let result = launch_with_transport_in_workspace(&f.ws, &spec, false, false, true, &paused_t);
-    assert!(
-        result.is_ok(),
-        "paused-only must not validate opt-in routing: {result:?}"
-    );
-    assert!(paused_t.spawn_records().is_empty());
     for (_, argv) in observed_spawns {
         assert_route(&argv, &["cold-route"]);
     }

@@ -39,7 +39,7 @@ team-agent start --from "$CHILD_WORKSPACE/.team/current" \
 team-agent team status --workspace "$CHILD_WORKSPACE" --team "$CHILD_TEAM" --json
 ```
 
-Start creates a genuinely uninitialized complete team once. Later start can wake stopped non-paused members or prove a live no-op; it is not repair/reset and does not prove business readiness. Resolve unknown scope, drift, conflicting state or caller refusal instead of switching to an old creation command or deleting runtime files.
+Start creates a genuinely uninitialized complete team once. Later start can wake stopped members or prove a live no-op; it is not repair/reset and does not prove business readiness. Resolve unknown scope, drift, conflicting state or caller refusal instead of switching to an old creation command or deleting runtime files.
 
 ## Parent-child messages are two-hop
 
@@ -71,7 +71,7 @@ team-agent team restart --session preserve --workspace "$CHILD_WORKSPACE" --team
 team-agent stop --workspace "$CHILD_WORKSPACE" --team "$CHILD_TEAM" --json
 ```
 
-Use preserve when recovery must retain context; new restart otherwise defaults to auto, which can permit a legal fresh session and is not a memory guarantee. Team restart preserves explicitly stopped/paused seats; intentionally waking the roster uses team start. Unknown/partial/native unsupported outcomes are not permission to reset or fall back. Check child-owned residuals after stop; do not kill shared servers or parent resources.
+Use preserve when recovery must retain context; new restart otherwise defaults to auto, which can permit a legal fresh session and is not a memory guarantee. Team restart preserves explicitly stopped seats; intentionally waking the roster uses team start. Unknown/partial/native unsupported outcomes are not permission to reset or fall back. Check child-owned residuals after stop; do not kill shared servers or parent resources.
 
 For an intentionally clean-context worker, only after explicit approval:
 

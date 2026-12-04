@@ -67,7 +67,7 @@ team-agent send reviewer "Review this change" --workspace . --team project-team
 team-agent inbox leader --workspace . --team project-team -n 3
 ```
 
-The first `start` creates a complete configured team through the original creation path. Later team `start` keeps verified live seats unchanged and preserves explicitly stopped/paused seats; `start AGENT` reactivates the selected seat. It is not a reset. Missing configuration, ambiguous scope or unknown physical identity is a refusal, not permission to overwrite state. `--dry-run` plans without lifecycle effects; final locked admission is still deferred.
+The first `start` creates a complete configured team through the original creation path. Later team `start` keeps verified live seats unchanged and preserves explicitly stopped seats; `start AGENT` reactivates the selected seat. It is not a reset. Missing configuration, ambiguous scope or unknown physical identity is a refusal, not permission to overwrite state. `--dry-run` plans without lifecycle effects; final locked admission is still deferred.
 
 Accepted/queued send is **not** the worker's answer. Wait for a natural reply/result. `ok: true` with pending readiness is not business readiness. A live no-op does not synchronize edited role bodies or apply changed launch settings.
 
@@ -99,12 +99,12 @@ team-agent team restart --workspace . --team project-team --json
 | Intent | Rule |
 |---|---|
 | `start AGENT` | Create, adopt a role, resume a stopped seat, or prove an identical live no-op through one contract |
-| `start` | Explicitly activate the selected non-paused roster; do not use it unless that activation is authorized |
+| `start` | Explicitly activate the selected roster; do not use it unless that activation is authorized |
 | `stop AGENT` / `stop` | Retain saved session associations; whole-team stop also checks scoped residual resources |
 | `restart AGENT` / `team restart` | Default `--session auto`: resume when proven, otherwise only the original legal fresh fallback. **Auto does not guarantee preserved memory** |
 | `--session preserve` | Require available continuation evidence; refuse before stopping when continuation is known unavailable |
 
-Team start/restart preserves explicitly stopped and paused seats; use `start AGENT` when intentionally waking one seat. Paused seats are not implicitly unpaused. A same-named directory makes `restart ID` ambiguous: use `agent restart ID`. `reviewer.v2` remains an agent ID; choose a team source with `--from DIR`, `team start DIR` or an explicit path such as `./roles`.
+Team start/restart preserves explicitly stopped seats; use `start AGENT` when intentionally waking one seat. A same-named directory makes `restart ID` ambiguous: use `agent restart ID`. `reviewer.v2` remains an agent ID; choose a team source with `--from DIR`, `team start DIR` or an explicit path such as `./roles`.
 
 For strict recovery, prefer `team-agent team restart --session preserve --workspace . --team project-team`. Do not convert a refusal or partial/unknown replacement into reset, force or blind retry. Inspect `status`/`doctor` in the same scope first. Native unsupported capabilities remain refusals, never a legacy fallback.
 
