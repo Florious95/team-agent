@@ -55,10 +55,9 @@ fn send_001_delivers_to_fake_worker() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             workspace,
-            "--keep-logs",
             "--json",
         ],
     );

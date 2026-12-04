@@ -31,10 +31,9 @@ fn dirty_001_stale_pane_id_is_not_reported_delivered() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

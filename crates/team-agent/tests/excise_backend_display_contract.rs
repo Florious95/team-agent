@@ -252,12 +252,11 @@ fn R4_cleanup_matrix_mock() {
     let output = env.run_cli(
         &workspace,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             &workspace_arg,
             "--team",
             TEAM,
-            "--keep-logs",
             "--json",
         ],
     );

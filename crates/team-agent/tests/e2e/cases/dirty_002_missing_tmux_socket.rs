@@ -12,10 +12,9 @@ fn dirty_002_shutdown_runtime_is_not_present() {
     let shut = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

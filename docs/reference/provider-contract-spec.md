@@ -170,7 +170,7 @@ Hook 路由唯一化：P2→H1，P3→H2，P4→H3，P6/P8 的 native UI→H6，
 | reset | 必须显式 discard-session；停止前后检查残留，bump generation；paused 不强行 spawn |
 | native leader | 保留 native 参数入口；Pi 有专门参数准入；不可强套 worker 的 role 解析 |
 | fork | 先选明确定义的 fork 模式，再进入 §7；不是统一调用旧 `fork()` |
-| stop/remove/shutdown | 走 §8；不把停止当作删除用户会话或全局配置的许可 |
+| agent stop/remove、team stop | 走 §8；不把停止当作删除用户会话或全局配置的许可 |
 
 ## 3. 行为 → 模块 / Trait / Hook / 函数地图
 
@@ -204,7 +204,7 @@ Hook 路由唯一化：P2→H1，P3→H2，P4→H3，P6/P8 的 native UI→H6，
 | semantic activity/fault | 现有 `coordinator/tick.rs::jsonl_activity_for_agent`；`provider/classify.rs::latest_explicit_error_fact`；`messaging/activity.rs` | H5 仅解释 turn/fault，不制造业务回复；无 reader 则 Unknown/Unsupported，不是空闲 |
 | 会话归属/恢复 | 现有 `ProviderAdapter::capture_session_candidates/recover_session_id`；`provider/session_scan/`、`provider/session/` | 返回候选与置信依据，由框架按席分配；exact backing 不降为 sid-only |
 | 公开 fork | 现有 [`contract_runtime/fork.rs`](../../crates/team-agent/src/contract_runtime/fork.rs)（契约席位唯一 fork 管线）；[`lifecycle/launch/fork_agent.rs`](../../crates/team-agent/src/lifecycle/launch/fork_agent.rs) `fork_agent_with_transport`（legacy 席位一律拒绝，零按键） | 模式化准入/结果见 §7.1；旧原窗 `/fork`（`in_window_fork`）、Pi 快照新席（`avatar.rs`）与 Codex 会话文件物化（`materialize_fork_backing`）已移除；`ProviderAdapter::fork_plan` 仅剩 Copilot native plan 层 |
-| stop/reset/remove/shutdown | 现有 `lifecycle/restart/agent.rs::stop_agent_at_paths/reset_agent_at_paths`；`restart/remove.rs::remove_agent_inner`；`cli/mod.rs::lifecycle_port::shutdown_with_transport_and_state` | 复用 scoped teardown，提供 owned 资源信息，不新增按进程名清理器 |
+| agent stop/reset/remove、team stop | 现有 `lifecycle/restart/agent.rs::stop_agent_at_paths/reset_agent_at_paths`；`restart/remove.rs::remove_agent_inner`；`cli/mod.rs::lifecycle_port::shutdown_with_transport_and_state` | 复用 scoped teardown，提供 owned 资源信息，不新增按进程名清理器 |
 
 这张表是导航，不是把所有文件都列为每次接入的必改清单。例如只有 CLI launch 不代表必须增加 native leader 命令；不支持 fork 的 Provider 应接安全拒绝，不写假 fork 实现。
 
@@ -596,7 +596,7 @@ InWindowBranch 没有等价回滚机制。新契约要分辨旧 screen mark 与�
 
 ## 8. 停止、移除与资源清场
 
-**规范 C12 — owned 不等于 exclusive，失败不等于零 effects。** Provider 只声明自己创建的资源，真正 stop/reset/remove/shutdown 由共享 lifecycle 做归属和残留判断。
+**规范 C12 — owned 不等于 exclusive，失败不等于零 effects。** Provider 只声明自己创建的资源，单席 stop/reset/remove 与团队 stop 均由共享 lifecycle 做归属和残留判断。
 
 - stop 保会话 backing；reset 必须 discard-session 并检查旧实例残留；remove 只移除目标注册和可证 owned role/wrapper，不删除用户外部 role、session 历史或 HOME 设置。
 - 破坏动作前 fresh 验证 endpoint + generation + owner；精确 pane/PID。基线 per-PID 路径还要求所选 scoped roots 内的 OS argv exact pair `--workspace <canonical workspace>`，加 protected caller/ancestor 等门；不是全局搜索该字符串就获授权。进程名、裸 cwd、父进程继承环境不是单独的销毁授权。
@@ -732,8 +732,8 @@ dangerously_skip_permissions: true
 
 1. `models --provider nova_cli --json`：原生目录原样可选；坏源失败；`start --from DIR` 或 `add-agent --role-file`：L1/L2 与 L3 各自留证。
 2. `send` 发唯一验收任务：等待自然 `send_message` 和一次 `report_result` 的原始 durable 结果，核 identity/归属/通知；不能只看 queued。观察窗口预先固定。
-3. scoped `shutdown --keep-logs`，再 `restart` 恢复同会话；再次自然回程；调用公开 fork 应安全拒绝。**不加 `--allow-fresh` 掩盖 resume 失败。**
-4. 再次 scoped shutdown，复验该 scope 的 owned 残留及 leader/sibling 保护；记录保留 backing/socket 的原因。
+3. `team-agent stop --workspace <workspace> --team <team>`（默认保留日志），再 `restart` 恢复同会话；再次自然回程；调用公开 fork 应安全拒绝。**不加 `--allow-fresh` 掩盖 resume 失败。**
+4. 再次执行同一 scoped `stop`，复验该 scope 的 owned 残留及 leader/sibling 保护；记录保留 backing/socket 的原因。
 
 命令参数以候选 `--help` 和公开指南为准，`nova_cli` 注册前不运行示例。实机 caller/被测模型遵守项目授权，不换更强模型、手动按键或重复发送补救来凑通过。首个意外错误停用例、保现场；修复后用干净 scope 重跑同一完整用例。没有允许的模型/平台/订阅则记录 NOT-RUN/UNKNOWN，不伪造认证。
 
@@ -758,7 +758,7 @@ dangerously_skip_permissions: true
 | T13 | same-cwd 两席、缺 backing、sid-only 假恢复 | 强归属；歧义拒绝；无授权 fresh fallback；postflight 验 session |
 | T14 | 原窗 branch / Unsupported fork | 新证据不同于旧 mark；原窗不造新 id；拒绝路径 0 keys/0 pane |
 | T15 | full snapshot 在 F0–F5 故障或 concurrent writer | source/sibling 不变；只回退 own bytes；有新 records 则 preserved |
-| T16 | stop/remove/shutdown ownership unknown、probe failure | 精确 scope；已发生 effects 照实；共享 endpoint/leader 不删；clean 有 fresh proof |
+| T16 | agent stop/remove、team stop ownership unknown、probe failure | 精确 scope；已发生 effects 照实；共享 endpoint/leader 不删；clean 有 fresh proof |
 | T17 | descriptor 漏字段、wildcard generic、Required hook 缺绑定 | 显式注册/准入失败；仅编译通过不能替 caller 覆盖；无静态虚构 maturity |
 | T18 | H3 写第二文件失败、H7 部分 stage 后失败、原文件被他者改动 | partial receipt 不丢；compare-owned-content 才回退；无 whole-workspace restore |
 | T19 | L1 Unknown 但实际本次 L3 return；旧 epoch/外部 server；只 server wrote response | 保存真实分层证据但不反推 L1；旧/伪 epoch 拒；Invoked/Responded 不升级 Returned |

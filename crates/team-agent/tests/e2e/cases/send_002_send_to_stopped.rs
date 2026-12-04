@@ -39,6 +39,6 @@ fn send_002_send_to_stopped_worker_does_not_falsely_deliver() {
 
     let _ = run_ta(
         &ws,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
 }

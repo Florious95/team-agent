@@ -29,12 +29,11 @@ fn rest_014_restart_team_selector_targets_named_team() {
         &ws,
         team_a,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws_path,
             "--team",
             team_a,
-            "--keep-logs",
             "--json",
         ],
     );
@@ -42,12 +41,11 @@ fn rest_014_restart_team_selector_targets_named_team() {
         &ws,
         team_b,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws_path,
             "--team",
             team_b,
-            "--keep-logs",
             "--json",
         ],
     );
@@ -86,24 +84,22 @@ fn rest_014_restart_team_selector_targets_named_team() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws_path,
             "--team",
             team_a,
-            "--keep-logs",
             "--json",
         ],
     );
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws_path,
             "--team",
             team_b,
-            "--keep-logs",
             "--json",
         ],
     );

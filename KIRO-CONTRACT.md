@@ -20,7 +20,7 @@ dangerously_skip_permissions: false
 Perform the assigned task. Report completion through the bound Team Agent tools.
 ```
 
-Use the normal public `start --from`, `status`, `send`, and scoped `shutdown` commands. Run `team-agent models --provider kiro --json` to inspect exact native IDs. Catalog visibility does not prove subscription access; explicit native effort flags do not assert per-model reasoning quality.
+Use the normal public `start --from`, `status`, `send`, and scoped `stop` commands. Run `team-agent models --provider kiro --json` to inspect exact native IDs. Catalog visibility does not prove subscription access; explicit native effort flags do not assert per-model reasoning quality.
 
 `doctor` includes Kiro in its provider inventory on the contract-runtime platform. `installed` only means an executable `kiro-cli` was found on PATH; auth/version/readiness remain unprobed. `team-agent kiro --help` documents the separate leader entry. `team-agent kiro [--json]` currently returns exit 1 with `reason: kiro_leader_not_admitted` (`leader_launch.v1`), without starting a process or binding a leader. This is an explicit capability refusal, not a working leader launcher.
 
@@ -45,7 +45,7 @@ Each native instance receives an exclusively created `.kiro/agents/<owned-name>.
 
 - Team-wide native configuration/model admission occurs before shared worker spawning.
 - K3 journals materialization, registration, spawn, exact current-session capture, and commit/compensation. K2 owns the private tmux target, executable/birth identity, input lane, effect journal, and scoped teardown.
-- An uncertain spawn/control retains its lifecycle lease. Shutdown then reports `NeedsRecovery`, not a database-connection failure, and preserves resources whose process effects are unproven. It never clears that lease or guesses a target merely to report successful cleanup.
+- An uncertain spawn/control retains its lifecycle lease. A team `stop` then reports `NeedsRecovery`, not a database-connection failure, and preserves resources whose process effects are unproven. It never clears that lease or guesses a target merely to report successful cleanup.
 - `/session-id` must produce one labelled UUID and the matching native resume hint. Session listings, newest files, process liveness, and arbitrary UUIDs are not session bindings.
 - Business input uses a bracketed payload with no added trailer and **one Enter**. There are no confirmation, retry, wrap-gap, or native-queue-flush keys. Multi-line paste/acceptance remains a candidate behavior to be verified against the real binary.
 - The current composer is `›`; `Thinking` / `Kiro is working` are busy observations. A vanished paste alone is not acceptance: the current token must be observed in the native transcript, with the exact message/attempt association.
@@ -72,6 +72,6 @@ Kiro-to-legacy/leader messages and results use durable forwarding intents with f
 
 ## Explicit limits
 
-The implemented public path is initial worker `start --from`, read-only `status`, durable `send`, and scoped `shutdown`. Native leader wrapping, restart/resume, mutable/add/remove worker lifecycle, clone/Fork, and automatic startup-risk consent are not admitted by this candidate. Public lifecycle guards prevent these requests from falling into the historical unknown-provider fallback. An explicit blanket bypass request is refused until its native consent sequence is admitted.
+The implemented public path is initial worker `start --from`, read-only `status`, durable `send`, and scoped `stop`. Native leader wrapping, restart/resume, mutable/add/remove worker lifecycle, clone/Fork, and automatic startup-risk consent are not admitted by this candidate. Public lifecycle guards prevent these requests from falling into the historical unknown-provider fallback. An explicit blanket bypass request is refused until its native consent sequence is admitted.
 
 No native acceptance or macOS build is implied by grammar fixtures. Release requires the exact-source Grok checks, an official macOS candidate, and independent native scenario receipts. No existing provider is migrated by this change.

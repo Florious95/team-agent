@@ -208,12 +208,11 @@ impl SupermarketCase {
         state["agents"] = state["teams"][team]["agents"].clone();
         save_runtime_state(&self.workspace, &state).expect("seed live shutdown fixture state");
         let out = self.run([
-            "shutdown",
+            "stop",
             "--workspace",
             self.ws(),
             "--team",
             team,
-            "--keep-logs",
             "--json",
         ]);
         let json = json_output(&out);
@@ -294,12 +293,11 @@ impl Drop for SupermarketCase {
         for team in [RESEARCH, CURRENT] {
             let _ = Command::new(env!("CARGO_BIN_EXE_team-agent"))
                 .args([
-                    "shutdown",
+                    "stop",
                     "--workspace",
                     path(&self.workspace),
                     "--team",
                     team,
-                    "--keep-logs",
                     "--json",
                 ])
                 .current_dir(&self.workspace)

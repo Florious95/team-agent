@@ -57,7 +57,7 @@ fn lnch_002_duplicate_quick_start_is_refused() {
 
     let _ = run_ta(
         &ws,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
 }
 

@@ -48,10 +48,9 @@ fn agent_005_remove_agent_runtime() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

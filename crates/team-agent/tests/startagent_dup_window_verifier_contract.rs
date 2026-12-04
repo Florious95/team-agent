@@ -185,10 +185,9 @@ impl DupWindowCase {
 
     fn shutdown(&self) {
         let _ = self.run_cli(&[
-            "shutdown",
+            "stop",
             "--workspace",
             self.workspace.to_str().expect("workspace utf8"),
-            "--yes",
             "--json",
         ]);
         let _ = std::process::Command::new("tmux")

@@ -34,6 +34,6 @@ fn send_007_broadcast_fanout_status() {
     }
     let _ = run_ta(
         &ws,
-        &["shutdown", "--workspace", path, "--keep-logs", "--json"],
+        &["stop", "--workspace", path, "--json"],
     );
 }

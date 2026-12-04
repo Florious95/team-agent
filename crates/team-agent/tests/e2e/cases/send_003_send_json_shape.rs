@@ -30,6 +30,6 @@ fn send_003_send_json_shape_locks_public_keys() {
     assert_physical_input(&ws, &receipt, "shape-token");
     let _ = run_ta(
         &ws,
-        &["shutdown", "--workspace", path, "--keep-logs", "--json"],
+        &["stop", "--workspace", path, "--json"],
     );
 }

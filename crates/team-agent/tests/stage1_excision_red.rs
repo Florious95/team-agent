@@ -52,6 +52,11 @@ const ADJUDICATED_RETIREMENTS: &[(&str, &str, &str)] = &[
         "depth_real_nested_cli_persists_child_depth_and_refuses_grandchild",
         "user directive 2026-11-30 removes the team nesting depth cap, so its grandchild-refusal oracle is obsolete (its parent quick-start fixture was already refused on base 8dc3e068); depth 2..6 parentage and grandchild success are covered by tests/team_nesting_depth_unbounded_red.rs",
     ),
+    (
+        "tests/shutdown_missing_state_reaps_processes_red.rs",
+        "shutdown_reaps_discovered_processes_when_state_file_is_missing",
+        "maintainer order 2026-12-03 removes the `team-agent shutdown` command; this case drove that command and expected a stateless shutdown to kill a machine-discovered session, the opposite of D6-R8 (stop with a missing state file fails closed, reaps nothing and names doctor --gate orphans), which tests/stop_missing_state_fails_closed_contract.rs (P0-H2-5) covers through `team-agent stop`",
+    ),
 ];
 
 /// Transport trait methods that only the retired inject/submit pipeline used.

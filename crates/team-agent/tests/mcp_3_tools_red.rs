@@ -683,7 +683,7 @@ fn m08_native_cli_lifecycle_commands_still_dispatch_and_preserve_source_and_scop
         }
     }
     assert!(state_agent(&workspace.read_state(), "b")["status"] == json!("running"), "other seat must remain intact");
-    let _ = run_ta(&workspace, &["shutdown", "--workspace", ws, "--keep-logs", "--json"]);
+    let _ = run_ta(&workspace, &["stop", "--workspace", ws, "--json"]);
 }
 
 #[test]

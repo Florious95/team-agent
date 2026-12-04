@@ -337,10 +337,11 @@ removed_command_test!(
 
 #[test]
 #[serial(env)]
-fn canonical_doctor_shutdown_and_reset_agent_remain_registered() {
+fn canonical_doctor_stop_and_reset_agent_remain_registered() {
+    // `shutdown` was removed by maintainer order (2026-12-03); `stop` is its canonical successor.
     let env = HermeticTestEnv::enter("excise-canonical-commands");
     let workspace = env.workspace("canonical");
-    for command in ["doctor", "shutdown", "reset-agent"] {
+    for command in ["doctor", "stop", "reset-agent"] {
         let output = env.run_cli(&workspace, &[command, "--help"]);
         assert_eq!(
             output.status.code(),
@@ -362,7 +363,7 @@ fn canonical_doctor_shutdown_and_reset_agent_remain_registered() {
             "--json",
         ],
         vec![
-            "shutdown",
+            "stop",
             "--workspace",
             workspace.to_str().unwrap(),
             "--json",

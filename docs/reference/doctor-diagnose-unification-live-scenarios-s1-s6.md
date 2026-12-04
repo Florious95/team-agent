@@ -87,11 +87,11 @@
 
 ## S5 — 正常关闭后自检
 
-**前置**：owned Team 已健康并可公开关闭；准备者说明是否保留 shutdown 日志。
+**前置**：owned Team 已健康并可公开关闭；`stop` 默认保留日志。
 
 **步骤**
 
-1. 用公开 `shutdown` 关闭指定 Team，等待终态，不在终态前运行诊断。
+1. 用 `team-agent stop --workspace <workspace> --team <team>` 关闭指定 Team，等待终态，不在终态前运行诊断。
 2. 在同目录运行 `doctor --workspace <workspace> --team <team> --json`。
 3. 用 `diagnose` 重复 JSON，并保存目录/进程残留检查结果。
 
@@ -99,7 +99,7 @@
 
 - 正常 terminal state 后 no active runtime 不生成 `session_missing`；runtime 为 `not_present` 或受支持的 stopped/archived 终态说明。
 - 两名字 rc、`ok`、issues 和 scope 一致；正常停止本身不会被说成异常失联。
-- 若 fixture 仍有真实坏 schema/其它残留，必须如实 rc1 并保留该 failure；不可把所有 shutdown 现场强行判 rc0。
+- 若 fixture 仍有真实坏 schema/其它残留，必须如实 rc1 并保留该 failure；不可把所有已停止现场强行判 rc0。
 
 **停止/取证**：正常关闭被报成 live/missing session，或诊断重启/修复了已关闭 Team 时停止。
 

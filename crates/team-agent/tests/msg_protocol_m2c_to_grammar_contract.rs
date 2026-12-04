@@ -163,10 +163,9 @@ impl GrammarCase {
 
     fn shutdown(&self) {
         let _ = self.run_cli(&[
-            "shutdown",
+            "stop",
             "--workspace",
             self.workspace_str(),
-            "--yes",
             "--json",
         ]);
         let _ = std::process::Command::new("tmux")

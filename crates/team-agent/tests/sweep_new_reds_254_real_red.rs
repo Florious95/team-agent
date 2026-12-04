@@ -50,10 +50,9 @@ fn rc6_shutdown_real_cli_fake_team_json_no_residuals_and_runner_survives() {
     );
     let shutdown = case.run_cli(
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             case.root_str().as_str(),
-            "--keep-logs",
             "--json",
         ],
         &[],

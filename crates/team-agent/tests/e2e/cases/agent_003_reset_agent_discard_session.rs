@@ -58,10 +58,9 @@ fn agent_003_reset_agent_discard_session_reports_reset() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

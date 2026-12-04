@@ -39,10 +39,9 @@ fn rest_002_restart_auto_fresh_never_captured_fake_team_partial_resume() {
         &ws,
         team_id,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

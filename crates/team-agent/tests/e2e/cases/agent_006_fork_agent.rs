@@ -55,10 +55,9 @@ fn agent_006_fork_agent_reports_success_or_explicit_refusal() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

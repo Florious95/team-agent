@@ -54,10 +54,9 @@ fn agent_002_stop_agent_stops_only_target_worker() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

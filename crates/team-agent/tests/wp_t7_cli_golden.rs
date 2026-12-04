@@ -49,7 +49,6 @@ fn g1_catalog() {
         "locate",
         "inbox",
         "restart",
-        "shutdown",
         "add-agent",
         "start-agent",
         "stop-agent",
@@ -107,7 +106,7 @@ fn g2_unknown() {
 #[test]
 fn g3_retired() {
     let mut g = group("retired");
-    for name in ["quick-start", "coordinator", "attach-leader", "takeover"] {
+    for name in ["quick-start", "coordinator", "attach-leader", "takeover", "shutdown"] {
         for tail in [
             &[][..],
             &["--help"],
@@ -119,9 +118,13 @@ fn g3_retired() {
             argv.extend_from_slice(tail);
             g.check(&Sandbox::new(), &argv);
         }
-        if matches!(name, "quick-start" | "coordinator") {
+        if matches!(name, "quick-start" | "coordinator" | "shutdown") {
             g.check(&Sandbox::new(), &[name, "--team", "--json"]);
             g.check(&Sandbox::new(), &[name, "--", "--json"]);
+        }
+        if name == "shutdown" {
+            // The former compatibility flag is refused with the name, never parsed.
+            g.check(&Sandbox::new(), &[name, "--workspace", ".", "--team", "t", "--keep-logs", "--json"]);
         }
     }
     g.finish();

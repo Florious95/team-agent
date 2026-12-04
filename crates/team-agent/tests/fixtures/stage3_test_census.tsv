@@ -295,7 +295,9 @@ candidates_alive_filter_and_order	1	1	P
 canonical_add_agent_then_restart_keeps_dynamic_helper_alive	1	1	P	
 canonical_cursor_does_not_reclassify_legacy_names	1	1	P	
 canonical_doctor_reads_a_workspace_and_not_an_unknown_command	1	1	P	
-canonical_doctor_shutdown_and_reset_agent_remain_registered	1	1	P	
+# P0-EXC-SHUTDOWN (2026-12-03): `shutdown` is removed; this registration check is renamed canonical_doctor_stop_and_reset_agent_remain_registered and checks `stop`.
+canonical_doctor_shutdown_and_reset_agent_remain_registered	0	0	P	
+canonical_doctor_stop_and_reset_agent_remain_registered	1	1	P	
 canonical_help_and_invalid_flags_do_not_create_runtime	1	1	P	
 canonical_pending_capture_preserves_legacy_missing_boundary	1	1	P	
 canonical_projection_empty_roster_does_not_resurrect_root_rows	1	1	P	
@@ -2599,7 +2601,8 @@ shut_001_clean_shutdown_kills_worker_session	1	1	P
 shut_002_false_green_guard	1	1	P	
 shut_003_shutdown_is_idempotent	1	1	P	
 shut_004_shutdown_cleans_coordinator_sidecar	1	1	P	
-shutdown_args_builder_refuses_on_multi_alive_team	1	1	P	
+# P0-EXC-SHUTDOWN (2026-12-03): retired with the removed `shutdown` argument builder; its multi-alive-team refusal has no `stop` counterpart at Base (held for ruling).
+shutdown_args_builder_refuses_on_multi_alive_team	0	0	P	
 shutdown_cleanup_transport_does_not_read_leader_receiver_socket	1	1	P	
 shutdown_entrypoint_uses_stored_tmux_endpoint_for_legacy_live_runtime	1	1	P	
 shutdown_error_exposes_the_durable_operation_failure_not_metadata	1	1	P	
@@ -2611,7 +2614,8 @@ shutdown_missing_topology_marker_defaults_to_managed_cleanup	1	1	P
 shutdown_outcome_late_or_postcheck_gone_is_ok_with_lsof_diagnostic	1	1	P	
 shutdown_outcome_ps_table_degraded_still_partial_after_coordinator_gone	1	1	P	
 shutdown_real_tmux_list_targets_populates_pane_pid	1	0	P	
-shutdown_reaps_discovered_processes_when_state_file_is_missing	1	0	P	
+# P0-EXC-SHUTDOWN (2026-12-03): retired with the removed `shutdown` command (opposite of D6-R8); see stop_missing_state_fails_closed_contract.rs.
+shutdown_reaps_discovered_processes_when_state_file_is_missing	0	0	P	
 shutdown_reaps_pane_pid_process_tree_before_reporting_session_killed	1	0	P	
 shutdown_reaps_provider_process_by_pgid_or_workspace_when_ppid_escaped	1	0	P	
 shutdown_reaps_workspace_mcp_process_not_descended_from_pane_pid	1	0	P	

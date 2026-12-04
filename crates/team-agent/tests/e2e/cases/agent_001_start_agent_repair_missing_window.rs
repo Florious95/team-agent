@@ -72,10 +72,9 @@ fn agent_001_start_agent_repairs_missing_window() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );
@@ -141,10 +140,9 @@ fn agent_001_force_never_leaves_duplicate_same_role_panes() {
     let _ = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );

@@ -33,6 +33,6 @@ fn send_008_watch_result_missing_worker_window_blocks_before_watch() {
 
     let _ = run_ta(
         &ws,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
 }

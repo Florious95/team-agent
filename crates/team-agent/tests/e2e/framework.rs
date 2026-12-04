@@ -2326,6 +2326,13 @@ pub fn worker_session_name(ws: &TestWorkspace, team_id: &str) -> String {
     )
 }
 
+/// `team-agent stop --json` without an agent runs the team shutdown as its single
+/// step; this is that step's receipt (`status`, `session_killed`, residuals, ...).
+/// A refusal before the step (no receipt) is returned unchanged.
+pub fn stop_receipt(envelope: &Value) -> Value {
+    envelope.pointer("/steps/0/receipt").cloned().unwrap_or_else(|| envelope.clone())
+}
+
 /// Teardown before `seed_crashed_workers_for_restart`. The fixture's
 /// `remain-on-exit` leaves a dead pane with an empty `pane_current_path` once
 /// shutdown kills the fake worker, and shutdown cannot prove ownership of such
@@ -2367,7 +2374,7 @@ pub fn park_team_panes_and_shutdown(ws: &TestWorkspace, team_id: &str, shutdown_
         );
     }
     let out = run_ta(ws, shutdown_args);
-    let receipt = out.json();
+    let receipt = stop_receipt(&out.json());
     assert!(
         receipt["ok"] == true && receipt["session_closed"] == true,
         "crash fixture shutdown must close {session} verified: exit={} stdout={} stderr={}",

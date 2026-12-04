@@ -162,6 +162,12 @@ fn signal_audits(ws: &Path, caller: &str) -> Vec<BTreeSet<u32>> {
         .collect()
 }
 
+/// `team-agent stop --json` without an agent runs the team shutdown as its single
+/// step; its receipt carries the shutdown fields (`status`, `phase`, residuals).
+fn stop_receipt(envelope: Value) -> Value {
+    envelope.pointer("/steps/0/receipt").cloned().unwrap_or(envelope)
+}
+
 fn text(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
@@ -534,7 +540,7 @@ impl Drop for Team {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.root.join("fail-table"));
         let _ = std::fs::remove_file(self.root.join("hang-parents"));
-        let _ = run_bounded(self.command(&["shutdown", "--json"]), "teardown shutdown", Duration::from_secs(60));
+        let _ = run_bounded(self.command(&["stop", "--json"]), "teardown shutdown", Duration::from_secs(60));
         let _ = Command::new(&self.tmux).arg("-S").arg(&self.caller_socket).arg("kill-server").output();
         if let Some(mut reaper) = self.reaper.take() {
             drop(reaper.stdin.take());
@@ -553,8 +559,9 @@ fn e1_shutdown_reaps_owned_carrier_trees_and_spares_foreign_processes() {
     let mut foreign = team.foreign_workspace_process("e1");
     let foreign_pid = foreign.id();
 
-    let (code, out) = team.json(&["shutdown", "--json"]);
-    assert!(code == Some(0) && out["ok"] == true && out["status"] == "ok", "shutdown must close the owned team: {out}");
+    let (code, out) = team.json(&["stop", "--json"]);
+    let out = stop_receipt(out);
+    assert!(code == Some(0) && out["ok"] == true && out["status"] == "ok", "stop must close the owned team: {out}");
     let survivors = survivors_after(&trees, Duration::from_secs(3));
     assert!(survivors.is_empty(), "owned carrier-tree processes survived shutdown: {survivors:?} (tree {trees:?}) out={out}");
     assert!(child_alive(&mut foreign), "a same-workspace process outside every carrier tree must survive: pid {foreign_pid}");
@@ -563,7 +570,7 @@ fn e1_shutdown_reaps_owned_carrier_trees_and_spares_foreign_processes() {
         assert!(targets.is_subset(&trees) && !targets.contains(&foreign_pid), "audit targets {targets:?} ⊄ owned trees {trees:?}");
     }
 
-    let (code, again) = team.json(&["shutdown", "--json"]);
+    let (code, again) = team.json(&["stop", "--json"]);
     assert!(code == Some(0) && again["ok"] == true, "second shutdown is idempotent: {again}");
     assert!(child_alive(&mut foreign), "idempotent shutdown still spares the foreign process");
 }
@@ -595,7 +602,7 @@ fn e2_single_seat_stop_restart_then_scoped_shutdown() {
     let trees = team.carrier_trees(&["w1", "w2"]);
 
     let name = team.name.clone();
-    let (code, out) = team.json(&["shutdown", "--team", &name, "--json"]);
+    let (code, out) = team.json(&["stop", "--team", &name, "--json"]);
     assert!(code == Some(0) && out["ok"] == true, "scoped shutdown of the only team: {out}");
     let survivors = survivors_after(&trees, Duration::from_secs(3));
     assert!(survivors.is_empty(), "scoped shutdown leaves no owned carrier process: {survivors:?}");
@@ -620,7 +627,7 @@ fn e3_reused_pid_on_a_running_row_is_never_signalled() {
         row.insert("pane_birth_identity".into(), Value::from(foreign_birth.clone()));
     });
 
-    let (_code, out) = team.json(&["shutdown", "--json"]);
+    let (_code, out) = team.json(&["stop", "--json"]);
     std::thread::sleep(Duration::from_millis(300));
     assert!(child_alive(&mut sentinel), "a live process that reused the recorded pane_pid must never be signalled: out={out}");
     for targets in signal_audits(&team.root, "shutdown.process_tree") {
@@ -686,7 +693,7 @@ fn e5_shutdown_retires_a_verified_legacy_writer_before_acting() {
     let trees = team.carrier_trees(&["w1"]);
 
     let name = team.name.clone();
-    let (code, out) = team.json(&["shutdown", "--team", &name, "--json"]);
+    let (code, out) = team.json(&["stop", "--team", &name, "--json"]);
     assert!(code == Some(0) && out["ok"] == true, "shutdown with a verified legacy writer present: {out}");
     assert!(wait_child_exit(&mut impostor, Duration::from_secs(2)), "shutdown retires the verified legacy writer: {out}");
     assert!(pid_alive(child), "the writer's unproven child survives");
@@ -731,7 +738,8 @@ fn e6_doctor_orphan_matrix_kills_only_provable_orphans() {
 fn e7a_failed_shutdown_table_degrades_without_signalling() {
     let team = Team::new("e7a", &["w1"]);
     std::fs::write(team.root.join("fail-table"), "").unwrap();
-    let (_code, out) = team.json(&["shutdown", "--json"]);
+    let (_code, out) = team.json(&["stop", "--json"]);
+    let out = stop_receipt(out);
     assert_eq!(out["status"], "partial", "a failed process-table probe is partial, never a clean empty table: {out}");
     assert_eq!(out["phase"], "os_probe", "{out}");
     assert_eq!(out["ok"], false, "{out}");

@@ -65,12 +65,11 @@ fn restart_clears_stale_working_activity_and_health_after_shutdown_keep_logs() {
     case.seed_running_state_with_stale_activity();
 
     let shutdown = case.run_ta(&[
-        "shutdown",
+        "stop",
         "--workspace",
         case.workspace_str(),
         "--team",
         TEAM,
-        "--keep-logs",
         "--json",
     ]);
     assert!(

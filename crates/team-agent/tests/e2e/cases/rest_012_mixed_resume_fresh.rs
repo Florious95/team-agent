@@ -17,7 +17,7 @@ fn rest_012_restart_mixed_never_captured_auto_fresh_partial_resume() {
     park_team_panes_and_shutdown(
         &ws,
         team_id,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
 
     ws.seed_crashed_workers_for_restart(team_id, &["a", "b"]);

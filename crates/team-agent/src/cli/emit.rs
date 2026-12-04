@@ -109,7 +109,6 @@ pub fn run(argv: &[String], cwd: &Path) -> ExitCode {
             DispatchKind::Migrate => Some(PreparedCommand::Migrate),
             DispatchKind::Schedule => Some(PreparedCommand::Schedule),
             DispatchKind::Status => Some(PreparedCommand::Status),
-            DispatchKind::Shutdown => Some(PreparedCommand::Shutdown),
             DispatchKind::Restart => Some(PreparedCommand::Restart),
             DispatchKind::StopAgent => Some(PreparedCommand::StopAgent),
             DispatchKind::ResetAgent => Some(PreparedCommand::ResetAgent),
@@ -330,6 +329,7 @@ pub(crate) fn __test_dispatch(
 
 fn dispatch(command: &str, _args: &[String], _cwd: &Path) -> Result<ExitCode, CliError> {
     let message = match command {
+        "shutdown" => "'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]".into(),
         "quick-start" => "'quick-start' is retired; use team-agent start --from TEAMDIR [--workspace WORKSPACE] [--team TEAM]".into(),
         "coordinator" => "'coordinator' is retired; use 'team-agent schedule' for timed work.".into(),
         "attach-leader" | "takeover" => format!("{command} is retired; use team-agent claim-leader from the intended leader terminal (--confirm to replace a live leader)"),
@@ -405,7 +405,6 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
         Schedule => super::schedule::run(args, cwd).map(emit_result),
         Status => cmd_status_for_team(&status_args(args, cwd), parse_args(args).team.as_deref())
             .map(emit_diagnostic),
-        Shutdown => cmd_shutdown(&shutdown_args(args, cwd)?).map(emit_result),
         Restart => cmd_restart(&restart_args(args, cwd)?).map(emit_result),
         StopAgent => cmd_stop_agent(&stop_agent_args(args, cwd)?).map(emit_result),
         ResetAgent => cmd_reset_agent(&reset_agent_args(args, cwd)?).map(emit_result),
@@ -549,8 +548,6 @@ pub(super) fn command_help(command: Option<&str>) -> String {
             "team-agent models --provider pi\nteam-agent models --provider pi --search luna\nteam-agent models --provider cursor --json", "Use the exact returned model in a role file or team-agent start AGENT --model MODEL; stop a running seat before changing its settings."),
         "restart" => ("restart AGENT and team restart default to --session auto; bare/explicit-path restart keeps preserve.\n--session preserve requires continuation evidence; auto permits only the original legal fresh fallback, not guaranteed saved memory.\n--dry-run plans without lifecycle effects. --allow-fresh is the legacy authorized opt-in; --session-converge-deadline is in seconds.",
             "team-agent restart worker --dry-run --json\nteam-agent restart worker --session preserve --workspace . --dry-run --json", "Use team-agent team restart for deliberate team recovery; choose --session preserve when context must be retained. Team restart leaves explicitly stopped/paused seats alone; team-agent start intentionally activates the non-paused roster. Inspect partial/unknown outcomes with status/doctor, never blind reset or retry."),
-        "shutdown" => ("Compatibility bridge: stop only the selected workspace/team. Logs are retained by default; --keep-logs remains compatible.\n--json reports scope, degradation and owned residuals. Success does not mean other teams were shut down.",
-            "team-agent shutdown --workspace .\nteam-agent shutdown --workspace . --team help-demo --json", "Prefer team-agent stop --workspace . --team KEY --json. Verify this team's owned residuals are empty; use team-agent start for authorized later activation. Do not clean up other teams or shared servers."),
         "stop-agent" => ("Compatibility single-agent stop; configuration and saved session associations are retained, not removed.",
             "team-agent stop-agent worker\nteam-agent stop-agent worker --workspace . --team help-demo --json", "Prefer team-agent stop worker. Verify the stopped result; intentionally wake with team-agent start worker, then check status before sending new work."),
         "reset-agent" => ("Explicit reset requires --discard-session. Stops the old process, clears the saved association and attempts fresh startup. Paused agents stay paused; not all native history is deleted.",
@@ -791,6 +788,7 @@ fn emit_parser_usage(command: &str, args: &[String], error: &CliError) -> ExitCo
         "takeover" | "attach-leader" => "claim-leader",
         "coordinator" => "schedule",
         "quick-start" => "start",
+        "shutdown" => "stop",
         "remove-agent" => "agent remove",
         "reset-agent" => "agent reset",
         "clone-agent" => "agent clone",
@@ -972,7 +970,6 @@ struct ParsedArgs {
     confirm_human: bool,
     detail: bool,
     summary: bool,
-    keep_logs: bool,
     allow_fresh: bool,
     session_converge_deadline_ms: Option<u64>,
     force: bool,
@@ -1071,7 +1068,6 @@ fn parse_args(args: &[String]) -> ParsedArgs {
             "--confirm-human" => parsed.confirm_human = true,
             "--detail" => parsed.detail = true,
             "--summary" => parsed.summary = true,
-            "--keep-logs" => parsed.keep_logs = true,
             "--allow-fresh" => parsed.allow_fresh = true,
             "--session-converge-deadline" => {
                 parsed.session_converge_deadline_ms =
@@ -1583,18 +1579,6 @@ fn attach_app_server_leader_args(
             .thread_id
             .filter(|thread_id| !thread_id.is_empty())
             .ok_or_else(|| CliError::Usage("missing --thread-id".to_string()))?,
-        json: parsed.json,
-    })
-}
-
-fn shutdown_args(args: &[String], cwd: &Path) -> Result<ShutdownArgs, CliError> {
-    let parsed = parse_args(args);
-    let workspace = workspace(&parsed, cwd);
-    refuse_if_multi_alive_team_missing_scope("shutdown", &workspace, parsed.team.as_deref())?;
-    Ok(ShutdownArgs {
-        workspace,
-        team: parsed.team,
-        keep_logs: parsed.keep_logs,
         json: parsed.json,
     })
 }
@@ -2269,7 +2253,6 @@ mod tests {
             DispatchKind::Inbox,
             DispatchKind::Locate,
             DispatchKind::Restart,
-            DispatchKind::Shutdown,
             DispatchKind::AddAgent,
             DispatchKind::StartAgent,
             DispatchKind::StopAgent,
@@ -2457,10 +2440,6 @@ mod tests {
             (
                 "status",
                 &["--workspace", "--team", "--summary", "--json", "--detail"][..],
-            ),
-            (
-                "shutdown",
-                &["--workspace", "--team", "--keep-logs", "--json"][..],
             ),
             (
                 "restart",
@@ -2820,18 +2799,6 @@ mod tests {
         assert!(
             refuse_if_multi_alive_team_missing_scope("stuck-cancel", &ws, None).is_ok(),
             "single-alive-team workspace must not trigger the ambiguity refusal"
-        );
-    }
-
-    #[test]
-    fn shutdown_args_builder_refuses_on_multi_alive_team() {
-        let ws = tmp_workspace();
-        seed_two_alive_teams_in(&ws);
-        let argv = cli_argv(&["--workspace", &ws.to_string_lossy()]);
-        let err = shutdown_args(&argv, &ws).expect_err("must refuse");
-        assert!(
-            err.to_string().contains("multiple alive teams"),
-            "shutdown args builder must surface the refusal; got: {err}"
         );
     }
 

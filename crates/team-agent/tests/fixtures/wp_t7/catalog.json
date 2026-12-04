@@ -109,15 +109,6 @@
   },
   {
     "argv": [
-      "shutdown",
-      "--help"
-    ],
-    "code": 0,
-    "stdout": "Purpose:\nCompatibility: shut down the selected team; prefer stop.\nUsage: team-agent shutdown [--workspace WORKSPACE] [--team TEAM] [--keep-logs] [--json]\n\nOptions:\nCompatibility bridge: stop only the selected workspace/team. Logs are retained by default; --keep-logs remains compatible.\n--json reports scope, degradation and owned residuals. Success does not mean other teams were shut down.\nUse --json for structured output. --workspace selects the project; supported commands use --team to select the team.\nExamples:\nteam-agent shutdown --workspace .\nteam-agent shutdown --workspace . --team help-demo --json\n\nNext Action:\nPrefer team-agent stop --workspace . --team KEY --json. Verify this team's owned residuals are empty; use team-agent start for authorized later activation. Do not clean up other teams or shared servers.\n",
-    "stderr": ""
-  },
-  {
-    "argv": [
       "add-agent",
       "--help"
     ],

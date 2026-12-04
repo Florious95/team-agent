@@ -248,7 +248,7 @@ fn rfs_never_captured_no_session_worker_auto_freshes_without_allow_fresh() {
     park_team_panes_and_shutdown(
         &ws,
         team_id,
-        &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+        &["stop", "--workspace", ws_path, "--json"],
     );
     ws.seed_crashed_workers_for_restart(team_id, &["a"]);
     seed_never_captured_no_session(&ws, "a");
@@ -293,7 +293,7 @@ fn rfs_no_session_with_any_context_marker_still_refuses_without_allow_fresh() {
         park_team_panes_and_shutdown(
             &ws,
             &team_id,
-            &["shutdown", "--workspace", ws_path, "--keep-logs", "--json"],
+            &["stop", "--workspace", ws_path, "--json"],
         );
         ws.seed_crashed_workers_for_restart(&team_id, &["a"]);
         seed_never_captured_no_session(&ws, "a");

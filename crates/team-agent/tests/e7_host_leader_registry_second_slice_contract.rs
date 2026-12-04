@@ -178,14 +178,14 @@ fn e7_shutdown_unregisters_matching_registry_entry_only_after_canonical_success(
     );
 
     let output = case.run_cli(vec![
-        "shutdown".into(),
+        "stop".into(),
         "--workspace".into(),
         case.workspace_arg(),
         "--team".into(),
         "alpha".into(),
         "--json".into(),
     ]);
-    let body = json_output(&output, "shutdown --team alpha --json");
+    let body = json_output(&output, "stop --team alpha --json");
     assert_json_ok(
         &output,
         &body,

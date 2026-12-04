@@ -226,5 +226,86 @@
     "code": 2,
     "stdout": "{\"ok\": false, \"error\": \"usage error: takeover is retired; use team-agent claim-leader from the intended leader terminal (--confirm to replace a live leader)\", \"action\": \"Use team-agent claim-leader --help to correct the command arguments.\", \"log\": \"\"}\n",
     "stderr": ""
+  },
+  {
+    "argv": [
+      "shutdown"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: 'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]\nUse team-agent stop --help.\n"
+  },
+  {
+    "argv": [
+      "shutdown",
+      "--help"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: 'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]\nUse team-agent stop --help.\n"
+  },
+  {
+    "argv": [
+      "shutdown",
+      "--json"
+    ],
+    "code": 2,
+    "stdout": "{\"ok\": false, \"error\": \"usage error: 'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]\", \"action\": \"Use team-agent stop --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "shutdown",
+      "--workspace",
+      "./missing"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: 'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]\nUse team-agent stop --help.\n"
+  },
+  {
+    "argv": [
+      "shutdown",
+      "--json",
+      "--workspace",
+      "./missing"
+    ],
+    "code": 2,
+    "stdout": "{\"ok\": false, \"error\": \"usage error: 'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]\", \"action\": \"Use team-agent stop --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "shutdown",
+      "--team",
+      "--json"
+    ],
+    "code": 2,
+    "stdout": "{\"ok\": false, \"error\": \"usage error: 'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]\", \"action\": \"Use team-agent stop --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "shutdown",
+      "--",
+      "--json"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "error: usage error: 'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]\nUse team-agent stop --help.\n"
+  },
+  {
+    "argv": [
+      "shutdown",
+      "--workspace",
+      ".",
+      "--team",
+      "t",
+      "--keep-logs",
+      "--json"
+    ],
+    "code": 2,
+    "stdout": "{\"ok\": false, \"error\": \"usage error: 'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]\", \"action\": \"Use team-agent stop --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stderr": ""
   }
 ]

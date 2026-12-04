@@ -94,10 +94,9 @@ fn lnch_001_quick_start_basic() {
     let cleanup = run_ta(
         &ws,
         &[
-            "shutdown",
+            "stop",
             "--workspace",
             ws.path().to_str().unwrap(),
-            "--keep-logs",
             "--json",
         ],
     );
