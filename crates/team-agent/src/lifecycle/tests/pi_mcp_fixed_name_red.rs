@@ -222,6 +222,12 @@ fn assert_identical_wire(seat: &str, loads: &[Value], needles: &[String]) {
             prompts[0]
         );
     }
+    // Only the prefix is fixed: the binding still names send_message and get_team_status only.
+    assert!(
+        prompts.iter().all(|prompt| !prompt.contains("report_result")),
+        "{seat}: the Team MCP wire binding names send_message and get_team_status only and never report_result: {:?}",
+        prompts[0]
+    );
 }
 
 #[test]
