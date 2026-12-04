@@ -168,10 +168,10 @@ async function installLeaderDelivery(pi) {
 
 export default function teamAgentMcp(pi) {
   const deliveryReady = installLeaderDelivery(pi);
-  // Keep full UUID entropy and all three native tool names below Pi's 64-character limit.
-  const alias = `team_${randomUUID().replaceAll("-", "")}`;
+  const alias = "team_orchestrator";
   const wanted = teamMcpDefinition.includeTools;
-  const receipt = join(teamMcpReceiptRoot, `${alias}.json`);
+  // Each load owns its receipt, but the model-facing tool names stay fixed.
+  const receipt = join(teamMcpReceiptRoot, `team_${randomUUID().replaceAll("-", "")}.json`);
   let backend, surface, registration, timer, failure, bindingReady = false, stopped = false, starting = false;
   let wireSuffix;
   let nativeOwned = false;
@@ -345,8 +345,9 @@ export default function teamAgentMcp(pi) {
     if (stopped || !backend) throw fail(ctx, "wire-binding", new Error("No owned MCP registration"));
     if (surface === "direct" && !directBinding()) throw fail(ctx, "wire-binding", new Error("Owned MCP tools became unreachable"));
     if (surface === "proxy" && !proxyAvailable()) throw fail(ctx, "wire-binding", new Error("MCP proxy became unreachable"));
-    const examples = ["send_message", "get_team_status"].map((tool) => {
-      const args = tool === "send_message" ? { to: "leader", content: "..." } : {};
+    const examples = wanted.map((tool) => {
+      const args = tool === "send_message" ? { to: "leader", content: "..." }
+        : tool === "report_result" ? { summary: "..." } : {};
       return surface === "direct"
         ? `- ${tool}: mcp__${alias}__${tool}; arguments ${JSON.stringify(args)}`
         : `- ${tool}: mcp(${JSON.stringify({ tool: `${alias}_${tool}`, args })})`;
