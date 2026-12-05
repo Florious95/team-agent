@@ -695,6 +695,8 @@ fn fix_a6_tools_non_list_is_transparent() {
 
 // ── A7 system_prompt inline ──
 
+/// Census-protected name; re-ruled 2026-12-05 (prompt-slim): an empty body no longer falls
+/// back to the role. The inline prompt stays empty, so the worker prompt is the core alone.
 #[test]
 fn fix_a7_empty_body_inline_falls_back_to_role() {
     let role = "---\nname: w\nrole: Reviewer Role\nprovider: codex\nauth_mode: subscription\ndangerously_skip_permissions: false\ntools:\n  - mcp_team\n---\n";
@@ -702,7 +704,8 @@ fn fix_a7_empty_body_inline_falls_back_to_role() {
     let spec = compile_team(&team).unwrap();
     assert_eq!(
         str_path(agent0(&spec), &["system_prompt", "inline"]),
-        "Reviewer Role"
+        "",
+        "team-folder compile L2 State/Branches: the prompt is the trimmed body and an empty body stays empty"
     );
 }
 

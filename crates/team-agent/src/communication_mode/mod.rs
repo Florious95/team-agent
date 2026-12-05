@@ -8,20 +8,6 @@ pub enum CommunicationMode {
     Orchestrated,
 }
 
-const LEADER_CENTRIC_RUNTIME_CONTRACT: &str = r#"# Team Agent communication contract: leader_centric
-
-- Progress, blockers, questions: {send_message}(to='leader', content='...')
-
-Respond through Team Agent MCP tools only to actionable requests or questions; writing in your terminal does not deliver it.
-
-"#;
-
-const ORCHESTRATED_RUNTIME_CONTRACT: &str = r#"# Team Agent communication contract: orchestrated
-
-- Send progress only through the declared channel for the assigned task.
-- Respond to task-related messages through Team Agent MCP tools.
-- A pure ACK, unrelated status, or non-task message does not require a response."#;
-
 impl CommunicationMode {
     pub const ALL: &[Self] = &[Self::LeaderCentric, Self::Orchestrated];
 
@@ -39,13 +25,27 @@ impl CommunicationMode {
             .find(|mode| mode.as_str() == value)
     }
 
-    pub fn runtime_contract(self, send_message: &str) -> String {
-        match self {
+    pub fn runtime_contract(self, send: &str) -> String {
+        // Both team operations share the provider's MCP namespace.
+        let prefix = send.strip_suffix("send_message").unwrap_or("");
+        let route = match self {
             Self::LeaderCentric => {
-                LEADER_CENTRIC_RUNTIME_CONTRACT.replace("{send_message}", send_message)
+                format!("{send}(to='leader', content='...') (peers: to='<agent_id>' or '*'; optional: {prefix}get_team_status())")
             }
-            Self::Orchestrated => ORCHESTRATED_RUNTIME_CONTRACT.to_string(),
-        }
+            Self::Orchestrated => {
+                format!("{send}(content='...') on the task's declared channel (optional: {prefix}get_team_status())")
+            }
+        };
+        format!("Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {route}.")
+    }
+
+    pub(crate) fn worker_prompt_core(self, id: &str, role: &str, send: &str) -> String {
+        let reporting = self.runtime_contract(send);
+        format!(
+            "You are Team Agent worker `{id}` (role `{role}`), a teammate in a persistent team, not a disposable sub-agent; teammates see and review your work. \
+             {reporting} \
+             Reply only to actionable requests or task messages, never to pure ACKs, and go silent only after reporting."
+        )
     }
 }
 

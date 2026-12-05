@@ -474,3 +474,37 @@ fn legacy_role_named_leader_cannot_shadow_the_framework_route_of_a_contract_team
     ));
     assert!(!args.workspace.join(".team").exists());
 }
+
+#[test]
+fn an_empty_contract_role_body_is_accepted_and_a_nul_body_is_still_refused() {
+    // Routes L2 (ruling 2026-12-05, Option A): a contract role body must be free of
+    // NUL and may be empty, so a seat started by name without --prompt is admitted.
+    let (_sandbox, args) = fixture();
+    let header = "---\nprovider: claude_tui\nmodel: claude-haiku-5-5\ndangerously_skip_permissions: true\n---\n";
+    std::fs::write(args.agents_dir.join("agents/worker.md"), header).unwrap();
+    let config = match read_team(&args) {
+        Ok(Some(config)) => config,
+        Ok(None) => panic!("routes L2: a claude_tui role must route to the contract runtime"),
+        Err(error) => panic!(
+            "routes L2: a contract role body may be empty (ruling 2026-12-05); got refusal {error}"
+        ),
+    };
+    assert_eq!(config.roles.len(), 1);
+    assert!(
+        config.roles[0].body.trim().is_empty(),
+        "routes L2: the empty body is kept empty, never replaced by generated text"
+    );
+    assert!(
+        config.roles[0].prompt.text.contains(header),
+        "contract-role L2: the Role layer still holds the role document whole"
+    );
+    std::fs::write(
+        args.agents_dir.join("agents/worker.md"),
+        format!("{header}Role body with a \0 byte\n"),
+    )
+    .unwrap();
+    assert!(
+        matches!(read_team(&args), Err(ConfigError::Invalid { field: "role body", .. })),
+        "routes L2: a NUL in the body is still refused as `role body`"
+    );
+}
