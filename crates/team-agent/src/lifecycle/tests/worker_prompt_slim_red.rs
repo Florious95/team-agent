@@ -15,14 +15,16 @@ mod hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
-use crate::communication_mode::CommunicationMode;
-use crate::contract_runtime::prompt::{assemble, Source};
-use crate::lifecycle::role_config::RoleConfigPatch;
-use crate::lifecycle::seat_start::{resolve, StartRequest};
-use crate::lifecycle::worker_command_context::{compile_worker_system_prompt, WorkerCommandAgent};
-use crate::model::enums::Provider;
-use crate::model::ids::AgentId;
 use serial_test::serial;
+use team_agent::communication_mode::CommunicationMode;
+use team_agent::contract_runtime::prompt::{assemble, Source};
+use team_agent::lifecycle::role_config::RoleConfigPatch;
+use team_agent::lifecycle::seat_start::{resolve, StartRequest};
+use team_agent::lifecycle::worker_command_context::{
+    compile_worker_system_prompt, WorkerCommandAgent,
+};
+use team_agent::model::enums::Provider;
+use team_agent::model::ids::AgentId;
 
 const S1_TAIL: &str =
     "a teammate in a persistent team, not a disposable sub-agent; teammates see and review your work.";
