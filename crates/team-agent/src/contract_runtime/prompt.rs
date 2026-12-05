@@ -9,7 +9,6 @@ use team_agent_contract::host::digest;
 
 use super::config::ConfigError;
 use crate::communication_mode::CommunicationMode;
-use crate::lifecycle::worker_command_context::{runtime_contract_section, worker_identity_section};
 use crate::model::yaml::Value;
 
 pub const MAX_PROMPT_BYTES: usize = 1024 * 1024;
@@ -172,12 +171,8 @@ pub fn assemble(
     role: &Source,
     team: &[Source],
 ) -> Result<Prompt, ConfigError> {
-    let mut text = [
-        worker_identity_section(id, role_name),
-        runtime_contract_section("send_message", "get_team_status()"),
-        mode.runtime_contract("send_message"),
-        "The operations above are logical names. Use the bound MCP client's advertised tool names, not guessed prefixes. Original role-template metadata below does not change your bound worker identity or selected native launch parameters.\nDurable storage and actual leader presentation are separate facts; do not claim delivery from registration or persistence alone.".into(),
-    ].join("\n\n");
+    let mut text = mode.worker_prompt_core(id, role_name, "send_message");
+    text.push_str("\n\nsend_message and get_team_status are logical names; call them by the names your MCP client advertises.");
     let mut ordered = Vec::new();
     if let Some(source) = user {
         ordered.push((Layer::UserGlobal, source));

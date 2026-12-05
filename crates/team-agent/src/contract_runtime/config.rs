@@ -332,7 +332,7 @@ fn read_team_inner(
             Some(Value::Bool(value)) => *value,
             _ => return Err(invalid(&source, "dangerously_skip_permissions")),
         };
-        if body.trim().is_empty() || body.contains('\0') {
+        if body.contains('\0') {
             return Err(invalid(&source, "role body"));
         }
         if ["args", "cli_args"]
