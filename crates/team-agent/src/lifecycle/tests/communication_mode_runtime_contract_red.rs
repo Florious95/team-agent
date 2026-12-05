@@ -37,10 +37,10 @@ fn s1(id: &str) -> String {
 fn s2(mode: CommunicationMode) -> String {
     match mode {
         CommunicationMode::LeaderCentric => format!(
-            "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {SEND}(to='leader') (peers: to='<agent_id>' or '*'; optional: {STATUS}())."
+            "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {SEND}(to='leader', content='...') (peers: to='<agent_id>' or '*'; optional: {STATUS}())."
         ),
         CommunicationMode::Orchestrated => format!(
-            "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {SEND} on the task's declared channel (optional: {STATUS}())."
+            "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {SEND}(content='...') on the task's declared channel (optional: {STATUS}())."
         ),
     }
 }
@@ -142,7 +142,7 @@ fn t06_selected_templates_project_the_two_signed_communication_boundaries() {
     for marker in [
         "Terminal output is never delivered",
         "before ending any actionable task or when blocked, report the outcome with",
-        "team_orchestrator.send_message(to='leader')",
+        "team_orchestrator.send_message(to='leader', content='...')",
         "(peers: to='<agent_id>' or '*'; optional: team_orchestrator.get_team_status())",
         S3,
     ] {
@@ -155,7 +155,7 @@ fn t06_selected_templates_project_the_two_signed_communication_boundaries() {
     let orchestrated = prompt(CommunicationMode::Orchestrated);
     for marker in [
         "Terminal output is never delivered",
-        "report the outcome with team_orchestrator.send_message on the task's declared channel (optional: team_orchestrator.get_team_status())",
+        "report the outcome with team_orchestrator.send_message(content='...') on the task's declared channel (optional: team_orchestrator.get_team_status())",
         S3,
     ] {
         assert!(

@@ -61,10 +61,10 @@ fn names(provider: Provider) -> (&'static str, &'static str) {
 fn core_with(id: &str, role: &str, (send, status): (&str, &str), mode: CommunicationMode) -> String {
     let s2 = match mode {
         CommunicationMode::LeaderCentric => format!(
-            "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {send}(to='leader') (peers: to='<agent_id>' or '*'; optional: {status}())."
+            "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {send}(to='leader', content='...') (peers: to='<agent_id>' or '*'; optional: {status}())."
         ),
         CommunicationMode::Orchestrated => format!(
-            "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {send} on the task's declared channel (optional: {status}())."
+            "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {send}(content='...') on the task's declared channel (optional: {status}())."
         ),
     };
     format!("You are Team Agent worker `{id}` (role `{role}`), {S1_TAIL} {s2} {S3}")

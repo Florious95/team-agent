@@ -162,7 +162,7 @@ fn d6_compiled_system_prompt_first_section_is_identity() {
 in a persistent team, not a disposable sub-agent; teammates see and review your work.";
     let core = format!(
         "{identity} Terminal output is never delivered: before ending any actionable task or when \
-blocked, report the outcome with team_orchestrator.send_message(to='leader') (peers: \
+blocked, report the outcome with team_orchestrator.send_message(to='leader', content='...') (peers: \
 to='<agent_id>' or '*'; optional: team_orchestrator.get_team_status()). Reply only to actionable \
 requests or task messages, never to pure ACKs, and go silent only after reporting."
     );

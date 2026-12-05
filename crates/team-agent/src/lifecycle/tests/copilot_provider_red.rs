@@ -337,7 +337,7 @@ id); got {dir:?}"
         let core = "You are Team Agent worker `worker_a` (role `Copilot Worker`), a teammate in \
 a persistent team, not a disposable sub-agent; teammates see and review your work. Terminal output \
 is never delivered: before ending any actionable task or when blocked, report the outcome with \
-team_orchestrator.send_message(to='leader') (peers: to='<agent_id>' or '*'; optional: \
+team_orchestrator.send_message(to='leader', content='...') (peers: to='<agent_id>' or '*'; optional: \
 team_orchestrator.get_team_status()). Reply only to actionable requests or task messages, never to \
 pure ACKs, and go silent only after reporting.";
         if !agents_md.starts_with(&format!("{core}\n\n")) {

@@ -80,8 +80,8 @@ fn fixed_contract_prompts_use_send_message_in_all_communication_modes() {
     let notice = "send_message and get_team_status are logical names; call them by the names your MCP client advertises.";
     for mode in CommunicationMode::ALL.iter().copied() {
         let s2 = match mode {
-            CommunicationMode::LeaderCentric => "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with send_message(to='leader') (peers: to='<agent_id>' or '*'; optional: get_team_status()).",
-            CommunicationMode::Orchestrated => "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with send_message on the task's declared channel (optional: get_team_status()).",
+            CommunicationMode::LeaderCentric => "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with send_message(to='leader', content='...') (peers: to='<agent_id>' or '*'; optional: get_team_status()).",
+            CommunicationMode::Orchestrated => "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with send_message(content='...') on the task's declared channel (optional: get_team_status()).",
         };
         let prompt = assemble("worker", "developer", mode, None, None, &role, &[]).unwrap();
         assert!(!prompt.text.contains("report_result"), "contract-role L2: never report_result");
