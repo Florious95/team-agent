@@ -27,22 +27,19 @@ impl PiAdapter {
     pub fn hooks(&self) -> ProviderHooks<'_> { ProviderHooks { catalog: HookBinding::Bound(self), plan: HookBinding::Bound(self), materialize: HookBinding::Bound(self), session: HookBinding::Bound(self), semantic: HookBinding::Bound(self), interaction: HookBinding::Bound(self), fork: HookBinding::Bound(self) } }
     /// The owned Pi extension: this generation's stdio server as JSON data,
     /// then the fixed registration module. Nothing else is interpolated.
-    fn mcp_contents(&self, owner: &InstanceIdentity) -> Result<Vec<u8>, ContractError> {
+    fn mcp_contents(&self) -> Result<Vec<u8>, ContractError> {
         let command = self.mcp.executable.to_str().ok_or(ContractError::Invalid("Pi MCP path UTF-8"))?;
-        let server = serde_json::json!({ "key": server_key(owner), "command": command, "args": self.mcp.arguments, "env": self.mcp.environment, "tools": TOOLS });
+        let server = serde_json::json!({ "key": "team_orchestrator", "command": command, "args": self.mcp.arguments, "env": self.mcp.environment, "tools": TOOLS });
         Ok(format!("const teamMcp = {server};\n{}", include_str!("pi/team_mcp.js")).into_bytes())
     }
     pub fn mcp_resource(&self, owner: InstanceIdentity, cwd: PathBuf) -> Result<OwnedResourceRequest, ContractError> {
-        let contents = self.mcp_contents(&owner)?;
+        let contents = self.mcp_contents()?;
         let relative = PathBuf::from("pi").join(server_key(&owner)).join(MCP_FILE);
         Ok(OwnedResourceRequest { owner, path: OwnedPath::new(cwd, relative)?, kind: ResourceKind::McpConfig, contents })
     }
 }
 fn failure(error: ContractError, resources: Vec<OwnedResourceReceipt>) -> PartialFailure { PartialFailure { error, receipt: MaterializeReceipt { resources } } }
-/// Stable, generation-specific namespace. A collision cannot substitute a
-/// helper: the root still requires this exact instance's owned-process T3a and
-/// same live connection call/write evidence before allowing ordinary input.
-/// `mcp__team_<32 hex>__report_result` stays under Pi's 64-character tool name.
+/// Generation-specific key for owned files and connection records, not the registered MCP name.
 pub fn server_key(owner: &InstanceIdentity) -> String {
     let text = format!("pi-team-v1\0{}\0{}\0{}\0{}", owner.scope.as_str(), owner.seat.as_str(), owner.instance.as_str(), owner.generation.0);
     format!("team_{}", &crate::host::digest_hex(crate::host::digest(text.as_bytes()))[..32])
@@ -98,7 +95,7 @@ impl PlanHook for PiAdapter {
 impl MaterializeHook for PiAdapter {
     fn materialize(&self, requests: &[OwnedResourceRequest], io: &mut dyn OwnedIo) -> Result<MaterializeReceipt, PartialFailure> {
         let first = requests.first().ok_or_else(|| failure(ContractError::Invalid("Pi owned resources"), vec![]))?;
-        let expected = self.mcp_contents(&first.owner).map_err(|error| failure(error, vec![]))?;
+        let expected = self.mcp_contents().map_err(|error| failure(error, vec![]))?;
         let relative = PathBuf::from("pi").join(server_key(&first.owner));
         if requests.len() != 2 || requests[0].kind != ResourceKind::McpConfig || requests[0].path.relative() != relative.join(MCP_FILE) || requests[0].contents != expected
             || requests[1].kind != ResourceKind::Prompt || requests[1].path.relative() != relative.join(PROMPT_FILE)

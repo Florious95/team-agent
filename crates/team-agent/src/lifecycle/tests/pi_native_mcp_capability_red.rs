@@ -207,12 +207,16 @@ esac
         1,
         "one owned native server registration is expected"
     );
-    let expected_runtime_tools = BTreeSet::from(REQUIRED_TOOLS.map(|tool| {
-        format!(
-            "mcp__{}__{tool}",
-            registrations[0]["name"].as_str().unwrap()
-        )
-    }));
+    let alias = registrations[0]["name"]
+        .as_str()
+        .expect("native registration name");
+    assert_eq!(
+        alias, "team_orchestrator",
+        "a Pi seat registers its Team server under the fixed name team_orchestrator, never a per-load name"
+    );
+    // The fixed Team server name, never one derived from whatever was registered.
+    let expected_runtime_tools =
+        BTreeSet::from(REQUIRED_TOOLS.map(|tool| format!("mcp__team_orchestrator__{tool}")));
     let runtime_tools = native_receipt["activeTools"]
         .as_array()
         .expect("native Pi consumer exposes active tools")
@@ -240,19 +244,6 @@ esac
     assert!(wire_prompt.contains("Use send_message exclusively for communication"));
     assert!(!wire_prompt.contains("report_result"));
     let registration = &registrations[0];
-    let alias = registration["name"]
-        .as_str()
-        .expect("native registration name");
-    let alias_id = alias
-        .strip_prefix("team_")
-        .expect("native server alias must be Team-owned");
-    assert_eq!(
-        alias_id.len(),
-        32,
-        "Team alias retains UUID entropy: {alias:?}"
-    );
-    assert!(alias_id.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    assert!(!alias.contains('-') && !alias.contains('/'));
     let native_config = &registration["config"];
     assert_eq!(native_config["command"], json!(candidate.to_string_lossy()));
     assert_eq!(native_config["args"], json!(args));
