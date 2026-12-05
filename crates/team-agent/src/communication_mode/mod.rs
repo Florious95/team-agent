@@ -30,10 +30,10 @@ impl CommunicationMode {
         let prefix = send.strip_suffix("send_message").unwrap_or("");
         let route = match self {
             Self::LeaderCentric => {
-                format!("{send}(to='leader') (peers: to='<agent_id>' or '*'; optional: {prefix}get_team_status())")
+                format!("{send}(to='leader', content='...') (peers: to='<agent_id>' or '*'; optional: {prefix}get_team_status())")
             }
             Self::Orchestrated => {
-                format!("{send} on the task's declared channel (optional: {prefix}get_team_status())")
+                format!("{send}(content='...') on the task's declared channel (optional: {prefix}get_team_status())")
             }
         };
         format!("Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {route}.")
