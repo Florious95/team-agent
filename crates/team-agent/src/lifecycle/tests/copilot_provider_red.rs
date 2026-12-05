@@ -207,7 +207,10 @@ team_orchestrator or @<.team/runtime/mcp/team/worker_a.json>; got {value:?}"
     }
     if argv
         .iter()
-        .any(|arg| arg.contains("Team Agent Teammate Runtime Contract"))
+        .any(|arg| {
+            arg.contains("Team Agent Teammate Runtime Contract")
+                || arg.contains("not a disposable sub-agent; teammates see and review your work")
+        })
     {
         failures.push("C-1-5/B2: the system prompt must not be smuggled into the argv".to_string());
     }
@@ -330,24 +333,32 @@ id); got {dir:?}"
     if agents_md.is_empty() {
         failures.push(format!("C-1-1: per-worker AGENTS.md must exist in {dir:?}"));
     } else {
-        let identity = "You are Team Agent worker `worker_a` with role `Copilot Worker`. \
-When asked about your role or identity, answer with this Team Agent worker identity first, \
-not only the generic provider product identity.";
-        if !agents_md.starts_with(identity) {
+        // Spawned-teammate L2 (ruling 2026-12-05): three-sentence core, then the body.
+        let core = "You are Team Agent worker `worker_a` (role `Copilot Worker`), a teammate in \
+a persistent team, not a disposable sub-agent; teammates see and review your work. Terminal output \
+is never delivered: before ending any actionable task or when blocked, report the outcome with \
+team_orchestrator.send_message(to='leader') (peers: to='<agent_id>' or '*'; optional: \
+team_orchestrator.get_team_status()). Reply only to actionable requests or task messages, never to \
+pure ACKs, and go silent only after reporting.";
+        if !agents_md.starts_with(&format!("{core}\n\n")) {
             failures.push(format!(
-                "C-1-1 + B2/D6 lock: AGENTS.md must BE compile_worker_system_prompt output \
-with the identity section FIRST; head={:?}",
-                agents_md.chars().take(160).collect::<String>()
+                "C-1-1 + spawned-teammate L2: AGENTS.md must BE compile_worker_system_prompt \
+output, opening with the exact three-sentence teammate core and one blank line; head={:?}",
+                agents_md.chars().take(520).collect::<String>()
             ));
         }
-        for marker in [
+        if !agents_md.contains("COPILOT ROLE BODY SENTINEL") {
+            failures.push("C-1-1: AGENTS.md is missing the role body".to_string());
+        }
+        for retired in [
             "# Team Agent Teammate Runtime Contract",
-            "COPILOT ROLE BODY SENTINEL",
-            "exclusively for findings, progress, questions, and completion updates",
+            "# Team Agent communication contract",
+            "When asked about your role or identity",
+            "report_result",
         ] {
-            if !agents_md.contains(marker) {
+            if agents_md.contains(retired) {
                 failures.push(format!(
-                    "C-1-1: AGENTS.md is missing the compiled prompt section marker {marker:?}"
+                    "spawned-teammate L2 Boundary: AGENTS.md still carries retired text {retired:?}"
                 ));
             }
         }
@@ -413,7 +424,7 @@ fn copilot_prompt_omits_removed_permission_note() {
     );
     let agents_md = std::fs::read_to_string(Path::new(&dir).join("AGENTS.md"))
         .expect("per-worker Copilot AGENTS.md must be readable");
-    let identity = "You are Team Agent worker `worker_a` with role `Copilot Worker`.";
+    let identity = "You are Team Agent worker `worker_a` (role `Copilot Worker`), a teammate in a persistent team";
     assert!(
         agents_md.starts_with(identity) && agents_md.contains("COPILOT ROLE BODY SENTINEL"),
         "C-2-1: compiled Copilot prompt must include its identity and role body; content={agents_md:?}"

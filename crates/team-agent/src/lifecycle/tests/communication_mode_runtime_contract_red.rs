@@ -1,9 +1,9 @@
-//! 0.5.61 communication-mode runtime-contract assembly RED.
+//! Communication-mode runtime-contract assembly RED (prompt-slim, ruling 2026-12-05).
 //!
 //! The observation boundary is the real quick-start command plan captured by a
-//! transport. The test consumes `CommunicationMode::ALL`; it does not copy the
-//! product templates. Only stable section ids and requirement-level semantic
-//! markers are asserted.
+//! transport (Copilot workers carry the prompt in their per-worker AGENTS.md).
+//! Each official mode must yield exactly the three-sentence teammate core of the
+//! spawned-teammate prompt contract, with its own sentence 2, then the role body.
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
@@ -21,7 +21,39 @@ use team_agent::communication_mode::CommunicationMode;
 use team_agent::lifecycle::quick_start_with_transport_in_workspace;
 use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
+/// Retired mode heading; the slim prompt carries no Markdown headings at all.
 const CONTRACT_HEADING_PREFIX: &str = "# Team Agent communication contract: ";
+const SEND: &str = "team_orchestrator.send_message";
+const STATUS: &str = "team_orchestrator.get_team_status";
+const ROLE: &str = "Communication Worker";
+const S3: &str = "Reply only to actionable requests or task messages, never to pure ACKs, and go silent only after reporting.";
+
+fn s1(id: &str) -> String {
+    format!(
+        "You are Team Agent worker `{id}` (role `{ROLE}`), a teammate in a persistent team, not a disposable sub-agent; teammates see and review your work."
+    )
+}
+
+fn s2(mode: CommunicationMode) -> String {
+    match mode {
+        CommunicationMode::LeaderCentric => format!(
+            "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {SEND}(to='leader') (peers: to='<agent_id>' or '*'; optional: {STATUS}())."
+        ),
+        CommunicationMode::Orchestrated => format!(
+            "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {SEND} on the task's declared channel (optional: {STATUS}())."
+        ),
+    }
+}
+
+fn core(id: &str, mode: CommunicationMode) -> String {
+    format!("{} {} {S3}", s1(id), s2(mode))
+}
+
+fn body_after_core<'a>(prompt: &'a str, id: &str, mode: CommunicationMode) -> Option<&'a str> {
+    prompt
+        .strip_prefix(&format!("{}\n\n", core(id, mode)))
+        .map(str::trim)
+}
 
 #[test]
 #[serial_test::serial(env)]
@@ -53,28 +85,29 @@ fn t06_each_official_mode_selects_one_runtime_contract_in_real_spawn_prompt() {
             .find(|spawn| spawn.window.as_str().contains(id))
             .unwrap_or_else(|| panic!("T06/{id}: no spawn recorded for product-catalog mode"));
         let prompt = spawn_prompt(spawn);
-        let own_heading = format!("{CONTRACT_HEADING_PREFIX}{id}");
-        assert!(
-            prompt.contains(&own_heading),
-            "T06/{id}: assembled launch prompt lacks the selected official contract section; expected structural heading {own_heading:?}; prompt={prompt:?}"
+        let worker = format!("worker_{id}");
+        let sentinel = format!("ROLE BODY SENTINEL {id}");
+        assert_eq!(
+            body_after_core(&prompt, &worker, mode),
+            Some(sentinel.as_str()),
+            "T06/{id}: spawned-teammate L2 State/Branches: the assembled launch prompt must be exactly the three-sentence teammate core for mode {id}, one blank line, then the role body; prompt={prompt:?}"
         );
         for other in CommunicationMode::ALL
             .iter()
             .copied()
             .filter(|other| *other != mode)
         {
-            let other_heading = format!("{CONTRACT_HEADING_PREFIX}{}", other.as_str());
             assert!(
-                !prompt.contains(&other_heading),
-                "T06/{id}: assembled prompt contains mutually exclusive contract {other_heading:?}"
+                !prompt.contains(&s2(other)),
+                "T06/{id}: the prompt carries the other mode's sentence 2 ({}); prompt={prompt:?}",
+                other.as_str()
             );
         }
         assert!(
-            prompt.contains(&format!("ROLE BODY SENTINEL {id}"))
-                && prompt.contains("Team Agent Teammate Runtime Contract")
-                && prompt.contains("send_message exclusively for findings")
+            !prompt.contains(CONTRACT_HEADING_PREFIX)
+                && !prompt.contains("# Team Agent Teammate Runtime Contract")
                 && !prompt.contains("report_result"),
-            "T06/{id}: mode selection must preserve persona body and the send_message-only communication contract"
+            "T06/{id}: spawned-teammate L2 Boundary: no headings and never report_result; prompt={prompt:?}"
         );
     }
 }
@@ -107,27 +140,27 @@ fn t06_selected_templates_project_the_two_signed_communication_boundaries() {
 
     let leader = prompt(CommunicationMode::LeaderCentric);
     for marker in [
-        "Progress",
-        "blocker",
-        "question",
-        "actionable requests or questions",
-        "Do not reply to pure ACKs, greetings, or unchanged status notices",
+        "Terminal output is never delivered",
+        "before ending any actionable task or when blocked, report the outcome with",
+        "team_orchestrator.send_message(to='leader')",
+        "(peers: to='<agent_id>' or '*'; optional: team_orchestrator.get_team_status())",
+        S3,
     ] {
         assert!(
             leader.contains(marker),
-            "T06/leader_centric: official template must retain {marker:?} guidance; prompt={leader:?}"
+            "T06/leader_centric: spawned-teammate L2 sentence 2/3 must carry {marker:?}; prompt={leader:?}"
         );
     }
 
     let orchestrated = prompt(CommunicationMode::Orchestrated);
     for marker in [
-        "declared channel",
-        "Respond to task-related messages through Team Agent MCP tools.",
-        "A pure ACK, unrelated status, or non-task message does not require a response.",
+        "Terminal output is never delivered",
+        "report the outcome with team_orchestrator.send_message on the task's declared channel (optional: team_orchestrator.get_team_status())",
+        S3,
     ] {
         assert!(
             orchestrated.contains(marker),
-            "T06/orchestrated: official template must state the on-demand channel/response boundary via {marker:?}; prompt={orchestrated:?}"
+            "T06/orchestrated: spawned-teammate L2 sentence 2/3 must carry {marker:?}; prompt={orchestrated:?}"
         );
     }
 }
@@ -160,14 +193,11 @@ fn t07_final_spawn_prompt_does_not_leak_leader_centric_obligations_into_orchestr
         .map(spawn_prompt)
         .expect("T07/orchestrated: missing recorded spawn");
 
-    for required in [
-        "All communication must go through Team Agent MCP tools.",
-        "Do not reply to pure ACKs, greetings, or unchanged status notices",
-        "send_message exclusively for findings",
-    ] {
+    let orchestrated_worker = format!("worker_{}", CommunicationMode::Orchestrated.as_str());
+    for required in [s1(&orchestrated_worker), S3.to_string()] {
         assert!(
-            orchestrated.contains(required),
-            "T07/orchestrated positive control: removing unconditional duties must preserve common MCP, silence, and send_message obligations; missing {required:?}; prompt={orchestrated:?}"
+            orchestrated.contains(&required),
+            "T07/orchestrated positive control: the shared sentences 1 and 3 must stay; missing {required:?}; prompt={orchestrated:?}"
         );
     }
 
@@ -187,18 +217,14 @@ fn t07_final_spawn_prompt_does_not_leak_leader_centric_obligations_into_orchestr
         .first()
         .map(spawn_prompt)
         .expect("T07/leader_centric positive control: missing recorded default spawn");
-    for required in [
-        "Progress, blockers, questions:",
-        "actionable requests or questions",
-        "Do not reply to pure ACKs, greetings, or unchanged status notices",
-    ] {
-        assert!(
-            default_prompt.contains(required),
-            "T07/leader_centric positive control: omitted mode must retain {required:?}; prompt={default_prompt:?}"
-        );
-    }
+    assert_eq!(
+        body_after_core(&default_prompt, "worker_default", CommunicationMode::LeaderCentric),
+        Some("ROLE BODY SENTINEL default"),
+        "T07/leader_centric positive control: an omitted mode must give exactly the leader_centric core then the body; prompt={default_prompt:?}"
+    );
 
     let leaked = [
+        "to='leader'",
         "Progress, blockers, questions:",
         "When you receive a message from the leader or a teammate, you MUST respond",
     ]
@@ -207,7 +233,7 @@ fn t07_final_spawn_prompt_does_not_leak_leader_centric_obligations_into_orchestr
     .collect::<Vec<_>>();
     assert!(
         leaked.is_empty(),
-        "T07/orchestrated: assembled final prompt leaks unconditional leader_centric obligations {leaked:?}; prompt={orchestrated:?}"
+        "T07/orchestrated: spawned-teammate L2 Boundary: an orchestrated prompt never names to='leader' nor any leader_centric duty; leaked {leaked:?}; prompt={orchestrated:?}"
     );
 }
 

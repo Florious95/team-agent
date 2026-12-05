@@ -117,9 +117,9 @@ fn d5_fresh_launch_spawn_cwd_and_state_use_workspace() {
     );
 }
 
-/// D6: prompt.py:39 — chunks = [identity, TEAMMATE_SYSTEM_PROMPT, ...]: the compiled system
-/// prompt must START with the worker identity line (live Python worker argv confirms this),
-/// with the shared runtime contract section second.
+/// D6 (re-ruled 2026-12-05, prompt-slim): the compiled system prompt STARTS with sentence 1
+/// of the three-sentence teammate core (it keeps the identity marker "You are Team Agent worker
+/// `<id>`"), and the role body follows the core after one blank line.
 #[test]
 #[serial(env)]
 fn d6_compiled_system_prompt_first_section_is_identity() {
@@ -158,21 +158,27 @@ fn d6_compiled_system_prompt_first_section_is_identity() {
     let prompt = std::fs::read_to_string(Path::new(instructions_dir).join("AGENTS.md"))
         .expect("copilot per-worker AGENTS.md must hold the compiled system prompt");
 
-    let identity = "You are Team Agent worker `worker_a` with role `Prompt Order Worker`. \
-When asked about your role or identity, answer with this Team Agent worker identity first, \
-not only the generic provider product identity.";
+    let identity = "You are Team Agent worker `worker_a` (role `Prompt Order Worker`), a teammate \
+in a persistent team, not a disposable sub-agent; teammates see and review your work.";
+    let core = format!(
+        "{identity} Terminal output is never delivered: before ending any actionable task or when \
+blocked, report the outcome with team_orchestrator.send_message(to='leader') (peers: \
+to='<agent_id>' or '*'; optional: team_orchestrator.get_team_status()). Reply only to actionable \
+requests or task messages, never to pure ACKs, and go silent only after reporting."
+    );
     assert!(
         prompt.starts_with(identity),
-        "D6: compiled system prompt must START with the identity section (Python prompt.py:39 \
-chunks=[identity, TEAMMATE_SYSTEM_PROMPT, ...]; live ps confirms identity-first); got head={:?}",
+        "D6: spawned-teammate L2: the compiled system prompt must START with sentence 1 of the \
+teammate core; got head={:?}",
         prompt.chars().take(220).collect::<String>()
     );
-    let contract_idx = prompt
-        .find("# Team Agent Teammate Runtime Contract")
-        .expect("prompt must contain the shared runtime contract section");
-    assert!(
-        contract_idx >= identity.len(),
-        "D6: the runtime contract section must come AFTER the identity section; contract_idx={contract_idx}"
+    assert_eq!(
+        prompt
+            .strip_prefix(&format!("{core}\n\n"))
+            .map(str::trim),
+        Some("ROLE BODY SENTINEL for prompt ordering."),
+        "D6: spawned-teammate L2: the prompt is the three-sentence core, one blank line, then the \
+role body; prompt={prompt:?}"
     );
 }
 

@@ -68,16 +68,31 @@ fn all_four_layers_retain_whole_documents_and_exact_hash_ranges() {
 
 #[test]
 fn fixed_contract_prompts_use_send_message_in_all_communication_modes() {
+    // Contract-role L2 (ruling 2026-12-05): the three-sentence teammate core with the
+    // logical names, one blank line, the advertised-names notice, then the layers.
+    use team_agent::communication_mode::CommunicationMode;
     let role = Source {
         path: "role.md".into(),
         contents: "Ordinary teammate instructions.".into(),
     };
-    for mode in team_agent::communication_mode::CommunicationMode::ALL.iter().copied() {
+    let s1 = "You are Team Agent worker `worker` (role `developer`), a teammate in a persistent team, not a disposable sub-agent; teammates see and review your work.";
+    let s3 = "Reply only to actionable requests or task messages, never to pure ACKs, and go silent only after reporting.";
+    let notice = "send_message and get_team_status are logical names; call them by the names your MCP client advertises.";
+    for mode in CommunicationMode::ALL.iter().copied() {
+        let s2 = match mode {
+            CommunicationMode::LeaderCentric => "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with send_message(to='leader') (peers: to='<agent_id>' or '*'; optional: get_team_status()).",
+            CommunicationMode::Orchestrated => "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with send_message on the task's declared channel (optional: get_team_status()).",
+        };
         let prompt = assemble("worker", "developer", mode, None, None, &role, &[]).unwrap();
-        assert!(!prompt.text.contains("report_result"));
-        assert!(prompt.text.contains(
-            "Use send_message exclusively for findings, progress, questions, and completion updates."
-        ));
+        assert!(!prompt.text.contains("report_result"), "contract-role L2: never report_result");
+        assert_eq!(
+            prompt.text,
+            format!(
+                "{s1} {s2} {s3}\n\n{notice}\n\n# Team Agent instruction layer: Role\n\nOrdinary teammate instructions."
+            ),
+            "contract-role L2 State/Branches ({}): the fixed text is exactly the core and the notice, followed by the instruction layers",
+            mode.as_str()
+        );
     }
 }
 
