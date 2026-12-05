@@ -10,6 +10,11 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../../../tests/support/hermetic.rs"]
+mod hermetic_guard;
+#[allow(dead_code)]
+fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
+
 use crate::communication_mode::CommunicationMode;
 use crate::contract_runtime::prompt::{assemble, Source};
 use crate::lifecycle::role_config::RoleConfigPatch;
@@ -17,8 +22,7 @@ use crate::lifecycle::seat_start::{resolve, StartRequest};
 use crate::lifecycle::worker_command_context::{compile_worker_system_prompt, WorkerCommandAgent};
 use crate::model::enums::Provider;
 use crate::model::ids::AgentId;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use serial_test::serial;
 
 const S1_TAIL: &str =
     "a teammate in a persistent team, not a disposable sub-agent; teammates see and review your work.";
@@ -75,21 +79,6 @@ fn legacy_prompt(agent: serde_json::Value, provider: Provider) -> String {
         .unwrap()
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let base = std::env::var_os("TEAM_AGENT_TEST_TMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join(format!(
-        "worker-prompt-slim-{tag}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn role_body(text: &str) -> &str {
     text.strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n").map(|(_, body)| body))
@@ -97,8 +86,10 @@ fn role_body(text: &str) -> &str {
 }
 
 #[test]
+#[serial(env)]
 fn legacy_prompt_is_exactly_the_core_then_the_body_for_every_mode_and_provider() {
-    let dir = scratch("body-file");
+    let hermetic = hermetic_guard::HermeticTestEnv::enter("worker-prompt-slim-body-file");
+    let dir = hermetic.workspace("body-file");
     let file = dir.join("role.md");
     std::fs::write(&file, "File body line.").unwrap();
     for provider in PROVIDERS {
@@ -263,9 +254,11 @@ fn fresh_and_restart_compile_the_same_prompt_bytes() {
 }
 
 #[test]
+#[serial(env)]
 fn a_name_only_seat_start_writes_no_generated_body_for_legacy_or_contract() {
+    let hermetic = hermetic_guard::HermeticTestEnv::enter("worker-prompt-slim-name-only");
     for provider in ["claude", "claude_tui"] {
-        let workspace = scratch(&format!("name-only-{provider}"));
+        let workspace = hermetic.workspace(&format!("name-only-{provider}"));
         let request = StartRequest {
             workspace: workspace.clone(),
             team: None,
@@ -338,6 +331,5 @@ fn a_name_only_seat_start_writes_no_generated_body_for_legacy_or_contract() {
                 "spawned-teammate L2 Boundary: a contract name-only seat's prompt is the core, the notice and its instruction layers"
             );
         }
-        let _ = std::fs::remove_dir_all(&workspace);
     }
 }

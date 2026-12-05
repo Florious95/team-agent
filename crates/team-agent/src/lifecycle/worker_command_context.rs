@@ -286,8 +286,9 @@ mod tests {
         WorkerCommandAgent::from_json(&json, None, provider).unwrap()
     }
 
+    // Census-protected name (stage3_test_census.tsv); body re-ruled 2026-12-05 (prompt-slim).
     #[test]
-    fn system_prompt_is_the_three_sentence_core_then_the_role_body() {
+    fn system_prompt_uses_identity_then_runtime_contract_python_order() {
         let prompt = compile_worker_system_prompt(&agent(
             serde_json::json!({
                 "id": "coder",
@@ -331,8 +332,9 @@ mod tests {
         }
     }
 
+    // Census-protected name (stage3_test_census.tsv); body re-ruled 2026-12-05 (prompt-slim).
     #[test]
-    fn every_provider_and_mode_gets_exactly_its_core_and_no_retired_text() {
+    fn all_provider_mode_prompts_share_silence_contract_without_unconditional_replies() {
         for provider in [
             Provider::Claude,
             Provider::ClaudeCode,
