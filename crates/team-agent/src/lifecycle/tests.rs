@@ -146,3 +146,4 @@ mod test_isolation_escape_contract;
 mod upgrade_compat_0211_red;
 mod verify_rs031_window_consistency_red;
 mod worker_spawn_env_red;
+mod worker_prompt_slim_red;

@@ -241,41 +241,71 @@ fn role_body(agent: &WorkerCommandAgent) -> Result<String, LifecycleError> {
 
 #[cfg(test)]
 mod tests {
+    //! Spawned-teammate prompt contract (wiki L2 "a spawned teammate receives its
+    //! identity and communication contract as its system prompt", ruling 2026-12-05):
+    //! the prompt opens with exactly three sentences joined by single spaces, then
+    //! the role body after one blank line. Expected bytes are written out here.
     use super::*;
 
+    const S1_TAIL: &str =
+        "a teammate in a persistent team, not a disposable sub-agent; teammates see and review your work.";
+    const S3: &str = "Reply only to actionable requests or task messages, never to pure ACKs, and go silent only after reporting.";
+
+    fn names(provider: Provider) -> (&'static str, &'static str) {
+        match provider {
+            Provider::Claude | Provider::ClaudeCode => (
+                "mcp__team_orchestrator__send_message",
+                "mcp__team_orchestrator__get_team_status",
+            ),
+            Provider::Grok => (
+                "team_orchestrator__send_message",
+                "team_orchestrator__get_team_status",
+            ),
+            Provider::Pi => ("send_message", "get_team_status"),
+            Provider::Codex | Provider::Copilot | Provider::GeminiCli | Provider::Fake => (
+                "team_orchestrator.send_message",
+                "team_orchestrator.get_team_status",
+            ),
+        }
+    }
+
+    fn core(id: &str, role: &str, provider: Provider, mode: CommunicationMode) -> String {
+        let (send, status) = names(provider);
+        let s2 = match mode {
+            CommunicationMode::LeaderCentric => format!(
+                "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {send}(to='leader', content='...') (peers: to='<agent_id>' or '*'; optional: {status}())."
+            ),
+            CommunicationMode::Orchestrated => format!(
+                "Terminal output is never delivered: before ending any actionable task or when blocked, report the outcome with {send}(content='...') on the task's declared channel (optional: {status}())."
+            ),
+        };
+        format!("You are Team Agent worker `{id}` (role `{role}`), {S1_TAIL} {s2} {S3}")
+    }
+
+    fn agent(json: serde_json::Value, provider: Provider) -> WorkerCommandAgent {
+        WorkerCommandAgent::from_json(&json, None, provider).unwrap()
+    }
+
+    // Census-protected name (stage3_test_census.tsv); body re-ruled 2026-12-05 (prompt-slim).
     #[test]
     fn system_prompt_uses_identity_then_runtime_contract_python_order() {
-        // #264 D6: Python truth source (prompt.py:39, live ps confirmed) builds
-        // chunks = [identity, TEAMMATE_SYSTEM_PROMPT, role_body].
-        // The previous assertion locked the inverted contract-first order with no
-        // Python evidence; this is the corrected golden.
-        // 0.3.5 union (copilot v2 C-1 / B2 MUST-4 行为层守): identity 必须 FIRST —
-        // 空白上下文问"你是谁"的第一行答案必须先答 Team Agent worker 身份;
-        // Copilot 适配的 C-1-3 行为层要求与其它 provider 同步。
-        let agent = WorkerCommandAgent {
-            id: Some("coder".to_string()),
-            provider: Provider::Codex,
-            role: Some("Runtime Developer".to_string()),
-            system_prompt_inline: Some("Implement the assigned slice.".to_string()),
-            system_prompt_file: None,
-            communication_mode: CommunicationMode::default(),
-        };
-        let prompt = compile_worker_system_prompt(&agent).unwrap();
-        assert!(
-            prompt.starts_with("You are Team Agent worker `coder` with role `Runtime Developer`."),
-            "compiled prompt must start with the identity section (Python prompt.py:39); head={:?}",
-            prompt.chars().take(120).collect::<String>()
+        let prompt = compile_worker_system_prompt(&agent(
+            serde_json::json!({
+                "id": "coder",
+                "role": "Runtime Developer",
+                "system_prompt": {"inline": "Implement the assigned slice."},
+            }),
+            Provider::Codex,
+        ))
+        .unwrap();
+        let expected = format!(
+            "{}\n\nImplement the assigned slice.",
+            core("coder", "Runtime Developer", Provider::Codex, CommunicationMode::LeaderCentric)
         );
-        let identity = prompt.find("worker `coder`").unwrap();
-        let runtime = prompt
-            .find(RUNTIME_CONTRACT_SECTION.lines().next().unwrap_or(""))
-            .unwrap();
-        let role = prompt.find("Implement the assigned slice.").unwrap();
-        assert!(identity < runtime && runtime < role);
-        assert!(!prompt.contains("report_result"));
-        let slowdown_phrase = format!("500/{}", 500 + 29);
-        assert!(prompt.contains(&slowdown_phrase));
-        assert!(prompt.contains("Runtime Developer"));
+        assert_eq!(
+            prompt, expected,
+            "spawned-teammate L2 State/Branches: the prompt is the three-sentence teammate core, one blank line, then the role body"
+        );
     }
 
     #[test]
@@ -288,16 +318,21 @@ mod tests {
             "id: worker\noutput_contract:\n  format: result_envelope_v1\n",
         )
         .unwrap();
+        let expected = core("worker", "developer", Provider::Codex, CommunicationMode::LeaderCentric);
         for agent in [
             WorkerCommandAgent::from_json(&json, None, Provider::Codex).unwrap(),
             WorkerCommandAgent::from_yaml(&yaml, None, Provider::Codex).unwrap(),
         ] {
             let prompt = compile_worker_system_prompt(&agent).unwrap();
-            assert!(!prompt.contains("report_result"));
-            assert!(prompt.contains("send_message"));
+            assert!(!prompt.contains("report_result"), "spawned-teammate L2 Boundary: never report_result");
+            assert_eq!(
+                prompt, expected,
+                "spawned-teammate L2: an empty body adds nothing, so the prompt is the core alone; output metadata adds no text"
+            );
         }
     }
 
+    // Census-protected name (stage3_test_census.tsv); body re-ruled 2026-12-05 (prompt-slim).
     #[test]
     fn all_provider_mode_prompts_share_silence_contract_without_unconditional_replies() {
         for provider in [
@@ -311,44 +346,47 @@ mod tests {
             Provider::Fake,
         ] {
             for mode in CommunicationMode::ALL.iter().copied() {
-                let agent = WorkerCommandAgent {
-                    id: Some("worker".to_string()),
+                let prompt = compile_worker_system_prompt(&agent(
+                    serde_json::json!({
+                        "id": "worker",
+                        "role": "developer",
+                        "communication_mode": mode.as_str(),
+                        "system_prompt": {"inline": "worker body"},
+                    }),
                     provider,
-                    role: Some("developer".to_string()),
-                    system_prompt_inline: Some("worker body".to_string()),
-                    system_prompt_file: None,
-                    communication_mode: mode,
-                };
-                let prompt = compile_worker_system_prompt(&agent).unwrap();
-                assert!(!prompt.contains("report_result"));
-                let send = mcp_tool_name(provider, "team_orchestrator", "send_message");
-                assert!(prompt.contains(&format!(
-                    "Use {send} exclusively for findings, progress, questions, and completion updates."
-                )));
-                assert!(prompt.contains(
-                    "Do not reply to pure ACKs, greetings, or unchanged status notices (such as \"paused\" or \"waiting\"); after reporting a blocker once or completing a task, remain silent until a new actionable instruction arrives."
-                ));
-                assert!(prompt.contains("When your leader requests it, you are authorized to start and stop your OWN descendant sub-teams"));
-                assert!(prompt.contains("team-agent start AGENT --team <NAME>"));
-                assert!(prompt.contains("team-agent stop --team <NAME>"));
-                assert!(prompt.contains("does not authorize stopping your own seat, your parent team, or unrelated teams"));
-                assert!(!prompt.contains("Lifecycle management remains on the separately authorized operator CLI"));
-                assert!(!prompt.contains("Silence and resumption (mandatory)"));
-                assert!(!prompt.contains(
-                    "When you receive a message from the leader or a teammate, you MUST respond"
-                ));
+                ))
+                .unwrap();
+                assert_eq!(
+                    prompt,
+                    format!("{}\n\nworker body", core("worker", "developer", provider, mode)),
+                    "spawned-teammate L2: exact core for {provider:?}/{}",
+                    mode.as_str()
+                );
+                for retired in [
+                    "# ",
+                    "## ",
+                    "When asked about your role or identity",
+                    "descendant sub-teams",
+                    "team-agent start AGENT --team",
+                    "schema_version",
+                    "500/529",
+                    "report_result",
+                ] {
+                    assert!(
+                        !prompt.contains(retired),
+                        "spawned-teammate L2 Boundary: no heading or retired fixed text {retired:?} for {provider:?}/{}",
+                        mode.as_str()
+                    );
+                }
                 match mode {
-                    CommunicationMode::LeaderCentric => {
-                        assert!(prompt.contains(
-                            "Respond through Team Agent MCP tools only to actionable requests or questions; writing in your terminal does not deliver it."
-                        ));
-                    }
-                    CommunicationMode::Orchestrated => {
-                        assert!(prompt.contains(
-                            "Respond to task-related messages through Team Agent MCP tools."
-                        ));
-                        assert!(prompt.contains("A pure ACK, unrelated status, or non-task message does not require a response."));
-                    }
+                    CommunicationMode::LeaderCentric => assert!(
+                        !prompt.contains("declared channel"),
+                        "spawned-teammate L2 Boundary: a leader_centric prompt never names a declared channel"
+                    ),
+                    CommunicationMode::Orchestrated => assert!(
+                        !prompt.contains("to='leader'"),
+                        "spawned-teammate L2 Boundary: an orchestrated prompt never names to='leader'"
+                    ),
                 }
             }
         }

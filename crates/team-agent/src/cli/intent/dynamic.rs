@@ -73,7 +73,11 @@ mod tests {
         );
         runtime::recheck(&plan, &plan.steps[0], false).unwrap();
         assert!(meta.get("model").is_none());
-        assert!(body.contains("worker-1"));
+        // Re-ruled 2026-12-05 (prompt-slim): a name-only start generates no default body.
+        assert!(
+            body.trim().is_empty() && !role.contains("Follow the leader's instructions"),
+            "spawned-teammate L2 Boundary: a seat started by name with no --prompt keeps an empty body; role={role:?}"
+        );
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
