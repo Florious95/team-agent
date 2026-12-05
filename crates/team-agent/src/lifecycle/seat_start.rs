@@ -113,7 +113,6 @@ pub fn resolve(
         .transpose()?
         .unwrap_or_default();
     let (mut meta, body) = role_config::role_parts(&original)?;
-    let body = body.to_owned();
     if let Yaml::Map(fields) = &meta {
         let mut names = std::collections::BTreeSet::new();
         for (name, value) in fields {
@@ -202,13 +201,6 @@ pub fn resolve(
     }
     if patch.effort.is_none() && meta.get("effort").is_none() {
         defaulted.push("effort");
-    }
-    if patch.prompt.is_none() && body.trim().is_empty() {
-        let prompt = format!(
-            "You are agent {}. Follow the leader's instructions.",
-            request.agent
-        );
-        patch.prompt = Some(prompt);
     }
     let text = role_config::patched_role(&original, &request.agent, &patch, source.is_none())?;
     let team_meta = if directory.join("TEAM.md").try_exists().map_err(rejected)? {

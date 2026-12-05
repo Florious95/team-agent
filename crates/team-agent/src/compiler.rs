@@ -560,7 +560,7 @@ fn compile_role_parts(
             role_path.display(),
         )));
     }
-    let prompt_inline = non_empty_trimmed(&body).unwrap_or_else(|| role.clone());
+    let prompt_inline = non_empty_trimmed(&body).unwrap_or_default();
     let mut agent_items = vec![
         ("id", Value::Str(id.clone())),
         ("role", Value::Str(role.clone())),

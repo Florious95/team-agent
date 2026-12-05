@@ -20,25 +20,6 @@ use crate::communication_mode::CommunicationMode;
 use crate::lifecycle::types::LifecycleError;
 use crate::model::enums::Provider;
 
-const RUNTIME_CONTRACT_SECTION: &str = r#"# Team Agent Teammate Runtime Contract
-
-You are a Team Agent teammate; leader cannot see terminal output.
-All communication must go through Team Agent MCP tools.
-
-## Communication:
-
-- Teammate: {send_message}(to='<agent_id>', content='...')
-- Broadcast: {send_message}(to='*', content='...')
-- Optional roster/status: {get_team_status} — use only when useful; it is not a communication or completion prerequisite.
-
-Use {send_message} exclusively for findings, progress, questions, and completion updates. Lifecycle management uses the operator CLI. When your leader requests it, you are authorized to start and stop your OWN descendant sub-teams from your terminal: `team-agent start AGENT --team <NAME>` and `team-agent stop --team <NAME>`. This does not authorize stopping your own seat, your parent team, or unrelated teams; those require separate authorization.
-
-## Rules:
-
-- Do not pass sender, task_id, or schema_version — MCP fills them.
-- Do not reply to pure ACKs, greetings, or unchanged status notices (such as "paused" or "waiting"); after reporting a blocker once or completing a task, remain silent until a new actionable instruction arrives.
-- On 500/529/rate limits, retry only after 1-2 minutes."#;
-
 pub(crate) struct WorkerCommandAgent {
     id: Option<String>,
     provider: Provider,
@@ -148,28 +129,17 @@ impl WorkerCommandAgent {
 pub(crate) fn compile_worker_system_prompt(
     agent: &WorkerCommandAgent,
 ) -> Result<String, LifecycleError> {
-    // Python prompt.py:39 — chunks = [identity, TEAMMATE_SYSTEM_PROMPT, ...]: the worker
-    // identity line anchors the very first section (live Python worker argv confirms).
-    // C-1 cr verdict / B2 灵魂件 — identity 必须 FIRST(MUST-4 行为层守:空白上下文问
-    // "你是谁"必须先答 Team Agent worker 身份)。runtime contract 跟后。
-    let send_message = mcp_tool_name(agent.provider, "team_orchestrator", "send_message");
-    let get_team_status = format!(
-        "{}()",
-        mcp_tool_name(agent.provider, "team_orchestrator", "get_team_status")
+    let mut prompt = agent.communication_mode.worker_prompt_core(
+        agent.id.as_deref().unwrap_or("unknown"),
+        agent.role.as_deref().unwrap_or("developer"),
+        &mcp_tool_name(agent.provider, "team_orchestrator", "send_message"),
     );
-    let runtime_contract = runtime_contract_section(&send_message, &get_team_status);
-    let communication_contract = agent.communication_mode.runtime_contract(&send_message);
-    let chunks = [
-        identity_section(agent),
-        runtime_contract,
-        communication_contract,
-        role_body(agent)?,
-    ];
-    Ok(chunks
-        .into_iter()
-        .filter(|chunk| !chunk.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n"))
+    let body = role_body(agent)?;
+    if !body.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(&body);
+    }
+    Ok(prompt)
 }
 
 pub(crate) fn compile_pi_leader_system_prompt() -> String {
@@ -197,31 +167,12 @@ fn mcp_tool_name(provider: Provider, server: &str, tool: &str) -> String {
     }
 }
 
-pub(crate) fn runtime_contract_section(send_message: &str, get_team_status: &str) -> String {
-    RUNTIME_CONTRACT_SECTION
-        .replace("{send_message}", send_message)
-        .replace("{get_team_status}", get_team_status)
-}
-
 fn communication_mode(value: Option<&str>) -> Result<CommunicationMode, LifecycleError> {
     let Some(value) = value else {
         return Ok(CommunicationMode::default());
     };
     CommunicationMode::parse(value)
         .ok_or_else(|| LifecycleError::Compile(format!("unknown communication_mode {value:?}")))
-}
-
-fn identity_section(agent: &WorkerCommandAgent) -> String {
-    worker_identity_section(
-        agent.id.as_deref().unwrap_or("unknown"),
-        agent.role.as_deref().unwrap_or("developer"),
-    )
-}
-
-pub(crate) fn worker_identity_section(id: &str, role: &str) -> String {
-    format!(
-        "You are Team Agent worker `{id}` with role `{role}`. When asked about your role or identity, answer with this Team Agent worker identity first, not only the generic provider product identity."
-    )
 }
 
 fn role_body(agent: &WorkerCommandAgent) -> Result<String, LifecycleError> {
