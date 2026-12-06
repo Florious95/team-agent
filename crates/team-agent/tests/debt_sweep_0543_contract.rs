@@ -72,12 +72,11 @@ fn long_tmpdir_still_yields_unique_short_real_tmux_sockets() {
     );
 }
 
-#[ignore = "red-by-design: pending contract, tracked in private backlog"]
 #[test]
 fn real_tmux_gate_fixtures_use_the_short_socket_helper() {
     for relative in [
-        "crates/team-agent/tests/restart_build_before_destroy_0540_contract.rs",
-        "crates/team-agent/tests/acceptance_b_batch_red.rs",
+        "crates/team-agent/src/lifecycle/tests/restart_build_before_destroy_0540_contract.rs",
+        "crates/team-agent/src/lifecycle/tests/acceptance_b_batch_red.rs",
     ] {
         let source = read_repo(relative);
         assert!(
