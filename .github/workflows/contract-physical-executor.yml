@@ -154,8 +154,8 @@ jobs:
         run: |
           set -eo pipefail
           cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked \
-            --test codex_naming_red --test physical_lifecycle --test physical_startup_timeout_red \
-            -- --include-ignored --skip native_terminal_fixture --nocapture 2>&1 | tee contract-evidence/tmux-gated.log
+            --test codex_naming_red --test physical_lifecycle --test physical_startup_timeout_red --test proc_guard_lifecycle \
+            -- --include-ignored --skip native_terminal_fixture --skip proc_guard_child --nocapture 2>&1 | tee contract-evidence/tmux-gated.log
       - name: Clippy
         shell: bash
         run: |
