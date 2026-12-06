@@ -40,7 +40,7 @@ const SUB: &str = "sub";
 #[test]
 #[ignore = "real-machine: restart/rebind lifecycle gate"]
 #[serial(env)]
-fn restart_resume_spawns_worker_with_team_dir_cwd_matching_launch() {
+fn restart_resume_spawns_worker_in_the_cwd_launch_used() {
     let case = HotfixCase::new("restart-cwd");
     case.write_team(CURRENT, "greeter", Provider::Copilot);
     case.seed_restart_state(CURRENT, "greeter", "sess-current", "handled");
@@ -51,13 +51,16 @@ fn restart_resume_spawns_worker_with_team_dir_cwd_matching_launch() {
     restart_with_transport(&case.team_dir(CURRENT), false, Some(CURRENT), &transport)
         .expect("restart should resume the worker");
 
+    // First launch spawns workers in the run workspace (the cwd it records as `spawn_cwd`), and
+    // the seeded provider session records that same cwd; the restart is invoked from the team dir.
     let spawn = transport.single_spawn();
     assert_eq!(
         spawn.cwd,
-        case.team_dir(CURRENT),
-        "RC0: restart/resume must spawn the worker in the same team directory cwd used by first launch. \
-         Passing the run workspace root makes the resumed provider see cwd != session cwd \
-         (Codex showed a 'Choose working directory to resume this session' prompt). spawn={spawn:?}"
+        case.workspace,
+        "RC0: restart/resume must spawn the worker in the same cwd first launch used, not the \
+         directory restart was invoked from; a different cwd makes the resumed provider see \
+         cwd != session cwd (Codex showed a 'Choose working directory to resume this session' \
+         prompt). spawn={spawn:?}"
     );
 }
 
@@ -263,7 +266,7 @@ impl HotfixCase {
             "spec_path": team_dir.join("team.spec.yaml").to_string_lossy(),
             "session_name": format!("team-{team}"),
             "agents": {
-                agent_id: restart_agent(agent_id, team, &team_dir, session_id, startup_prompts)
+                agent_id: restart_agent(agent_id, team, &self.workspace, session_id, startup_prompts)
             },
             "tasks": [],
             "teams": {
@@ -273,7 +276,7 @@ impl HotfixCase {
                     "spec_path": team_dir.join("team.spec.yaml").to_string_lossy(),
                     "session_name": format!("team-{team}"),
                     "agents": {
-                        agent_id: restart_agent(agent_id, team, &team_dir, session_id, startup_prompts)
+                        agent_id: restart_agent(agent_id, team, &self.workspace, session_id, startup_prompts)
                     },
                     "tasks": []
                 }
@@ -385,7 +388,7 @@ impl HotfixCase {
 fn restart_agent(
     agent_id: &str,
     team: &str,
-    team_dir: &Path,
+    spawn_cwd: &Path,
     session_id: &str,
     startup_prompts: &str,
 ) -> Value {
@@ -399,7 +402,7 @@ fn restart_agent(
         "owner_team_id": team,
         "session_id": session_id,
         "first_send_at": "2026-06-07T01:00:00+00:00",
-        "spawn_cwd": team_dir.to_string_lossy(),
+        "spawn_cwd": spawn_cwd.to_string_lossy(),
         "startup_prompts": startup_prompts,
         "startup_prompt_status": startup_prompts
     })
@@ -607,6 +610,18 @@ impl RecordingTransport {
             .iter()
             .find(|pane| pane.pane_id == pane_id)
             .and_then(|pane| pane.pane_pid);
+        // A spawned pane exists afterwards: its session exists, and the pane is listed live in
+        // its window, so the P0 spawn-identity and readiness checks observe what a real tmux
+        // server would report.
+        state.session_present = true;
+        if !state.targets.iter().any(|pane| pane.pane_id == pane_id) {
+            let pane = pane_info(pane_id.as_str(), session.as_str(), window.as_str(), None);
+            state.targets.push(pane);
+            state.liveness.insert(pane_id.as_str().to_string(), PaneLiveness::Live);
+        }
+        if !state.windows.contains(window) {
+            state.windows.push(window.clone());
+        }
         state.spawns.push(RecordedSpawn {
             argv: argv.to_vec(),
             cwd: cwd.to_path_buf(),

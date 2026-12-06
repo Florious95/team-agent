@@ -108,7 +108,9 @@ fn g2_restart_replaces_or_reuses_existing_team_current_session_in_all_real_machi
     ] {
         let fixture = seed_restart_fixture(context);
         let transport = DuplicateSessionTrapTransport::new_existing("team-current");
-        let result = restart_with_transport(&fixture.root, false, None, &transport);
+        // The fake provider cannot resume, so restart refuses without --allow-fresh before it
+        // touches tmux (resume atomicity); allow fresh to reach the session handling under test.
+        let result = restart_with_transport(&fixture.root, true, None, &transport);
 
         if result.is_err() {
             failures.push(format!(
@@ -131,7 +133,7 @@ fn g2_restart_replaces_or_reuses_existing_team_current_session_in_all_real_machi
             .is_some_and(|(has, spawn)| has < spawn);
         if !(kill_before_first || reused_existing) {
             failures.push(format!(
-                "{context:?}: restart must either kill the old session before rebuilding or detect/reuse it before spawning; calls={calls:?}"
+                "{context:?}: restart must either kill the old session before rebuilding or detect/reuse it before spawning; result={result:?}; calls={calls:?}"
             ));
         }
         if transport.active_session_count("team-current") != 1 {
@@ -453,6 +455,8 @@ fn clear_coordinator_markers(workspace: &Path) {
 struct DuplicateSessionTrapTransport {
     sessions: Mutex<HashSet<String>>,
     windows: Mutex<HashSet<String>>,
+    /// Panes this double spawned; listed so the P0 spawn-identity check sees them.
+    panes: Mutex<Vec<PaneInfo>>,
     calls: Mutex<Vec<&'static str>>,
 }
 
@@ -465,6 +469,7 @@ impl DuplicateSessionTrapTransport {
         Self {
             sessions: Mutex::new(sessions),
             windows: Mutex::new(windows),
+            panes: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -500,8 +505,22 @@ impl DuplicateSessionTrapTransport {
             .lock()
             .unwrap()
             .insert(window.as_str().to_string());
+        let pane_id = PaneId::new(format!("%{kind}-{}", window.as_str()));
+        self.panes.lock().unwrap().push(PaneInfo {
+            pane_id: pane_id.clone(),
+            session: session.clone(),
+            window_index: Some(0),
+            window_name: Some(window.clone()),
+            pane_index: Some(0),
+            tty: None,
+            current_command: Some("fake".to_string()),
+            current_path: None,
+            active: true,
+            pane_pid: None,
+            leader_env: BTreeMap::new(),
+        });
         SpawnResult {
-            pane_id: PaneId::new(format!("%{kind}-{}", window.as_str())),
+            pane_id,
             session: session.clone(),
             window: window.clone(),
             child_pid: None,
@@ -582,7 +601,8 @@ impl Transport for DuplicateSessionTrapTransport {
 
     fn list_targets(&self) -> Result<Vec<PaneInfo>, TransportError> {
         self.record("list_targets");
-        Ok(Vec::new())
+        let sessions = self.sessions.lock().unwrap().clone();
+        Ok(self.panes.lock().unwrap().iter().filter(|pane| sessions.contains(pane.session.as_str())).cloned().collect())
     }
 
     fn has_session(&self, session: &SessionName) -> Result<bool, TransportError> {
@@ -611,8 +631,25 @@ impl Transport for DuplicateSessionTrapTransport {
 
     fn kill_window(&self, target: &Target) -> Result<(), TransportError> {
         self.record("kill_window");
-        if let Target::SessionWindow { window, .. } = target {
-            self.windows.lock().unwrap().remove(window.as_str());
+        let mut panes = self.panes.lock().unwrap();
+        match target {
+            Target::SessionWindow { session, window } => {
+                self.windows.lock().unwrap().remove(window.as_str());
+                panes.retain(|pane| {
+                    pane.session != *session || pane.window_name.as_ref() != Some(window)
+                });
+            }
+            Target::Pane(pane_id) => {
+                // Killing a window's only pane closes that window too.
+                if let Some(killed) = panes.iter().position(|pane| pane.pane_id == *pane_id) {
+                    let killed = panes.remove(killed);
+                    if let Some(window) = killed.window_name.filter(|window| {
+                        !panes.iter().any(|pane| pane.window_name.as_ref() == Some(window))
+                    }) {
+                        self.windows.lock().unwrap().remove(window.as_str());
+                    }
+                }
+            }
         }
         Ok(())
     }
