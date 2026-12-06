@@ -331,17 +331,33 @@ fn install_skill_dry_run_explicit_dest_single_target() {
 }
 
 #[test]
-#[ignore = "REAL-MACHINE-E2E: real copytree + stale diff removal (fixes dirs_exist_ok=True residue)"]
 fn install_skill_real_copy_removes_stale_files() {
     // 修 commands.py:480 dirs_exist_ok 残留:Rust 拷前清旧 SKILL,记录 removed_stale.
-    let opts = skill_opts(
-        SkillTarget::Codex,
-        Some(PathBuf::from("/tmp/ta-skill-real")),
-        false,
-    );
+    // Hermetic fixture: a private source tree and an explicit dest that holds a file
+    // left by an older skill release (no shared /tmp path, no repo-relative source).
+    let base = std::env::temp_dir().join(format!("ta-skill-real-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let source = base.join("src-skill");
+    std::fs::create_dir_all(&source).unwrap();
+    let body = b"---\nname: team-agent\n---\nfresh release\n";
+    std::fs::write(source.join("SKILL.md"), body).unwrap();
+    let dest = base.join("dest").join("team-agent");
+    std::fs::create_dir_all(dest.join("references")).unwrap();
+    let stale = dest.join("references").join("retired-guide.md");
+    std::fs::write(&stale, b"left by an older release").unwrap();
+
+    let opts = SkillInstallOptions {
+        target: SkillTarget::Codex,
+        dest: Some(dest.clone()),
+        dry_run: false,
+        source,
+    };
     let outcomes = install_skill(&opts).expect("real install-skill");
     assert!(!outcomes[0].dry_run);
-    // 真路径下若有旧残留,removed_stale 非空 (具体值依 fixture).
+    assert!(!stale.exists(), "a real install must not leave files of an older release behind");
+    assert_eq!(outcomes[0].removed_stale, vec![stale], "removed_stale records the stale file");
+    assert_eq!(std::fs::read(dest.join("SKILL.md")).unwrap(), body, "the source is copied");
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 // ───────────────────────────────────────────────────────────────────────
