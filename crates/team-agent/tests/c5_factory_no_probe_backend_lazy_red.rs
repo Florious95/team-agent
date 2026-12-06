@@ -50,20 +50,9 @@ fn strip_comments(src: &str) -> String {
     out
 }
 
-#[test]
-fn factory_build_conpty_does_not_call_named_pipe_client_connect() {
-    // The primary CR C-5 lock: `build_conpty` in `transport_factory.rs`
-    // must NOT call `NamedPipeClient::connect`. `connect` is a
-    // backend concern, not a factory concern.
-    let factory = read_src("transport_factory.rs");
-    let code = strip_comments(&factory);
-    assert!(
-        !code.contains("NamedPipeClient::connect"),
-        "CR C-5 violation: `transport_factory` must not call \
-         `NamedPipeClient::connect`. connect belongs to the backend's \
-         lazy-connect path (leader msg_a89b5a03bbf0)."
-    );
-}
+// P3-lite C32 (2026-12-05): the factory-side `NamedPipeClient::connect` source check is
+// retired; `transport_factory_guards::c5_grep_guard_no_side_effects_in_factory` forbids
+// any `NamedPipeClient` in the factory's non-test body.
 
 #[test]
 fn backend_exposes_pipe_hint_constructor() {
