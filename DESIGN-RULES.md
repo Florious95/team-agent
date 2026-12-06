@@ -119,8 +119,8 @@ worktree-specific so compiled contracts cannot retain another worktree's
   facade.
 - **Negative example:** a second facade reads raw state without migration.
 - **Probe:** `scripts/gate.sh` item `raw-read-scanner` runs
-  `raw_read_facade_is_the_single_non_migrating_read_ingress`. The HARD3
-  enumeration case is ignored and is not run by the gate while ignored.
+  `hard3_runtime_state_surface_files_are_enumerated`, the HARD3 enumeration
+  of runtime `state.json` surface files.
 
 ## Composite source guards
 
