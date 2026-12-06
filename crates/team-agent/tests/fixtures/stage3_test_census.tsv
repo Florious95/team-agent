@@ -2099,7 +2099,9 @@ real_events_jsonl_fixture_round_trips_byte_identical	1	1	P
 real_machine_fault_invisibility_gate_is_declared	1	1	P	
 real_native_managed_launcher_empty_array_shape_is_fresh_and_unchanged	1	1	P	
 real_spec_yaml_roundtrip_matches_python_golden	1	1	P	
-real_tmux_claude_launcher_creates_workspace_socket_leader_pane_attachable_by_attach_leader	1	0	P	
+# P3-lite A13 (2026-12-05): LE15 rewrite to the current launcher contract (per-launch session suffix, receipt attach command; attach-leader is retired); the case runs against stub tmux, so the real-tmux name is dropped.
+real_tmux_claude_launcher_creates_workspace_socket_leader_pane_attachable_by_attach_leader	0	0	P	
+claude_launcher_creates_its_leader_session_on_the_workspace_socket_and_prints_its_attach_command	1	0	P	
 real_tmux_gate_fixtures_use_the_short_socket_helper	1	0	P	
 real_tmux_restart_failure_keeps_original_session_windows_and_panes_injectable	1	1	P	
 real_tmux_restart_names_first_resume_agent_when_first_resume_exits_before_second_spawn	1	0	P	
