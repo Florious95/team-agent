@@ -10,7 +10,7 @@ use crate::framework::*;
 use serde_json::Value;
 
 #[test]
-fn shut_004_shutdown_cleans_coordinator_sidecar() {
+fn shut_004_stop_leaves_no_owned_residue() {
     let team_id = "shut004";
     let ws = TestWorkspace::new(team_id).with_fake_spec(&["a"]);
     let qs = quick_start_fake(&ws, team_id);

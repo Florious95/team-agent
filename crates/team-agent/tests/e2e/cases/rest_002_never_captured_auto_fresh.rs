@@ -1,4 +1,4 @@
-//! E2E-REST-002 / E2E-REST-010 Restart Unresumable With Missing Backing Store.
+//! E2E-REST-002 / E2E-REST-010 Restart auto-freshes a never-captured fake team.
 //!
 //! 0.4.7 partial-resume note: the original injection-based fixture wrote
 //! agent fields to the top-level `/agents` view, but `project_top_level_view`

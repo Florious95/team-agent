@@ -7,7 +7,7 @@
 use crate::framework::*;
 
 #[test]
-fn rest_012_restart_mixed_never_captured_auto_fresh_partial_resume() {
+fn rest_012_restart_auto_freshes_two_never_captured_workers() {
     let team_id = "rest012";
     let ws = TestWorkspace::new(team_id).with_fake_spec(&["a", "b"]);
     let qs = quick_start_fake(&ws, team_id);
