@@ -708,6 +708,9 @@ fn classify_restart_plan_produces_corrupt_entries_with_python_type_names() {
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
+// Siblings swap process-wide TMUX/HOME/TMPDIR under `serial(env)`; this case reads
+// them through quick-start, so it joins that key (threaded `cargo test` only).
+#[serial_test::serial(env)]
 fn quick_start_empty_dir_returns_typed_report_not_error_path_only() {
     let ws = temp_ws();
     // The team directory's parent is the run workspace, so the empty team directory sits
@@ -726,9 +729,14 @@ fn quick_start_empty_dir_returns_typed_report_not_error_path_only() {
         }
         other => panic!("an empty directory must be refused at compile (missing TEAM.md); got {other:?}"),
     }
+    let written: Vec<_> = [ws.join(".team"), agents_dir.join(".team")]
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
+        .collect();
     assert!(
         !ws.join(".team").exists() && !agents_dir.join(".team").exists(),
-        "a quick-start refused at compile must write no runtime state in its workspace"
+        "a quick-start refused at compile must write no runtime state in its workspace; found {written:?}"
     );
 }
 
