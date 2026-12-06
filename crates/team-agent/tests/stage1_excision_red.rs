@@ -48,6 +48,11 @@ const RETAINED_AFTER_REVIEW: &[(&str, &str, &str)] = &[
 /// Each entry is `(file, test, reason)`. Silent deletion is not accepted.
 const ADJUDICATED_RETIREMENTS: &[(&str, &str, &str)] = &[
     (
+        "tests/shipgate_033_final_red.rs",
+        "tit16_scoped_child_shutdown_reaps_only_child_and_parent_still_delivers",
+        "P3-lite B1 (leader ruling 2026-12-05, HYG-DEAD #17): ignored; it asserted a live coordinator process and a `coordinator` verb, both retired; scoped child stop is covered by the P0 team-stop contract",
+    ),
+    (
         "tests/sweep_new_reds_254_real_red.rs",
         "depth_real_nested_cli_persists_child_depth_and_refuses_grandchild",
         "user directive 2026-11-30 removes the team nesting depth cap, so its grandchild-refusal oracle is obsolete (its parent quick-start fixture was already refused on base 8dc3e068); depth 2..6 parentage and grandchild success are covered by tests/team_nesting_depth_unbounded_red.rs",
