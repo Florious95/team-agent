@@ -57,7 +57,9 @@ export CONTRACT_TMUX="$(command -v tmux)"
 export CONTRACT_OLD_SCOPE=fixture-old-scope
 export TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team
 cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --all-targets -- --nocapture
-cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --test host_native -- --include-ignored --skip native_terminal_fixture --nocapture
+cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --test host_native \
+  --test codex_naming_red --test physical_lifecycle --test physical_startup_timeout_red \
+  -- --include-ignored --skip native_terminal_fixture --nocapture
 cargo clippy --manifest-path crates/team-agent-contract/Cargo.toml --locked --all-targets -- -D warnings
 cargo fmt --manifest-path crates/team-agent-contract/Cargo.toml --check
 ```
