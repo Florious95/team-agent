@@ -26,8 +26,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(unix)]
 #[path = "support/proc_guard.rs"]
 mod proc_guard;
-#[path = "support/cli_surface.rs"]
-mod cli_surface;
 #[cfg(unix)]
 use proc_guard::FixtureGroup;
 
@@ -88,82 +86,9 @@ batched TERM->grace->KILL rework must remove the serial per-root sleep chain \
     assert_shutdown_signals(&ws, &_children.iter().map(|child| child.id()).collect::<Vec<_>>());
 }
 
-/// C-①-3/4 + `single_snapshot_consumers_dont_call_ps_independently` (static): the
-/// shutdown table consumers must take the snapshot as a parameter instead of
-/// re-fetching `ps` themselves. Today `reap_process_tree` walks via
-/// `process_parent_pairs()` (a second full-table ps per root) and `process_pgids`
-/// re-fetches `process_table()`.
-#[test]
-fn perf6_grep_snapshot_consumers_take_table_param() {
-    // T6 Slice 2: the shutdown reaper cluster moves to lifecycle/reaper/; scan both.
-    let mut src = cli_mod_source();
-    for rel in ["mod.rs", "protection.rs", "sample.rs"] {
-        if let Ok(text) = std::fs::read_to_string(format!("{}/src/lifecycle/reaper/{rel}", env!("CARGO_MANIFEST_DIR"))) {
-            src.push('\n');
-            src.push_str(&text);
-        }
-    }
-    let mut failures = Vec::new();
-    let pgids = fn_body(&src, "fn process_pgids");
-    if pgids.contains("process_table()") {
-        failures.push(
-            "C-①-4: process_pgids re-fetches process_table() instead of taking the entry snapshot"
-                .to_string(),
-        );
-    }
-    let tree = fn_body(&src, "fn process_tree_pids");
-    if tree.contains("process_parent_pairs()") {
-        failures.push(
-            "C-①-3: process_tree_pids re-fetches process_parent_pairs() per root — the parent \
-pairs must derive from the single entry snapshot (the function is a subset of process_table)"
-                .to_string(),
-        );
-    }
-    assert!(
-        failures.is_empty(),
-        "PERF-6 single-snapshot grep contract failed:\n{}",
-        failures.join("\n")
-    );
-}
-
-/// Verdict `term_kill_sequence_preserved` (GREEN lock): the reap path must keep the
-/// TERM -> grace -> KILL escalation order (Gap 37); KILL must never become first-line.
-///
-/// 0.5.x Windows portability Batch 3: the shutdown path now routes
-/// through `crate::platform::process::terminate_pid` with
-/// `SignalKind::TerminateGraceful` (was `libc::SIGTERM`) followed by
-/// `SignalKind::TerminateForce` (was `libc::SIGKILL`). This test
-/// accepts BOTH marker shapes so it catches both a legacy revert AND
-/// a Batch 3 escalation-order break.
-#[test]
-fn perf6_grep_term_before_kill_sequence() {
-    // T6 Slice 2 (DEV-PLAN §2.5): the escalation moves into the single executor
-    // `platform::reaper::terminate_pinned`; before the split it lives in
-    // cli/mod.rs `reap_process_tree`. Either location must keep TERM before KILL.
-    let executor = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/platform/reaper.rs"))
-        .map(|src| fn_body(&src, "fn terminate_pinned"))
-        .unwrap_or_default();
-    let reap = if executor.is_empty() {
-        fn_body(&cli_mod_source(), "fn reap_process_tree")
-    } else {
-        executor
-    };
-    // Prefer the new SignalKind markers (Batch 3+), fall back to
-    // legacy libc::SIGTERM/SIGKILL for pre-Batch-3 code.
-    let term_pos = reap
-        .find("SignalKind::TerminateGraceful")
-        .or_else(|| reap.find("SIGTERM"));
-    let kill_pos = reap
-        .find("SignalKind::TerminateForce")
-        .or_else(|| reap.find("SIGKILL"));
-    assert!(
-        matches!((term_pos, kill_pos), (Some(t), Some(k)) if t < k),
-        "Gap 37 lock: reap_process_tree must send graceful termination \
-         (SignalKind::TerminateGraceful or SIGTERM) BEFORE force \
-         (SignalKind::TerminateForce or SIGKILL); escalation, not \
-         first-line kill; term={term_pos:?} kill={kill_pos:?}"
-    );
-}
+// P3-lite C30 (2026-12-05): the two source-text cases are retired. TERM -> grace -> KILL
+// order is pinned behaviourally by the grace-window and mixed fast/slow cases below; the
+// single-snapshot grep was vacuous (its markers no longer exist in the source).
 
 /// C-②-6 (GREEN lock `slow_cleanup_process_survives_grace_window`): a process that
 /// exits gracefully ~100ms after SIGTERM must finish inside the >=150ms grace window
@@ -443,27 +368,6 @@ fn wait_until(timeout_ms: u64, mut check: impl FnMut() -> bool) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-}
-
-/// T7 Slice 2 (GM10): the shutdown port moves from inline `cli/mod.rs` to
-/// `cli/lifecycle_port{.rs,/}`; this is the split-tolerant surface (always
-/// including cli/mod.rs).
-fn cli_mod_source() -> String {
-    cli_surface::port_surface("lifecycle_port")
-}
-
-/// Crude single-function extractor: from the `fn name` line to the next top-level
-/// `    fn ` at the same indentation (good enough for grep-guard scoping).
-fn fn_body(src: &str, marker: &str) -> String {
-    let Some(start) = src.find(marker) else {
-        return String::new();
-    };
-    let rest = &src[start..];
-    let end = rest[marker.len()..]
-        .find("\n    fn ")
-        .map(|offset| offset + marker.len())
-        .unwrap_or(rest.len());
-    rest[..end].to_string()
 }
 
 fn tmp_ws(tag: &str) -> PathBuf {
