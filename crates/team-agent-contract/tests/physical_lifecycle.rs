@@ -156,7 +156,11 @@ fn s6_shared_stop_case(case: &str) {
     impl Drop for ChildGuard {
         fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
     }
-    let parent = PathBuf::from("/tmp").canonicalize().unwrap().join(format!("ta-s6-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    // The s6 cases run on parallel threads; `pid + nanos` alone can repeat across
+    // threads (coarse clock), so a per-process sequence keeps each parent unique.
+    static NEXT_PARENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = NEXT_PARENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let parent = PathBuf::from("/tmp").canonicalize().unwrap().join(format!("ta-s6-{}-{sequence}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir(&parent).unwrap();
     let sandbox = Sandbox { root: parent.join("owned"), parent };
     let mut store = sandbox.store();
