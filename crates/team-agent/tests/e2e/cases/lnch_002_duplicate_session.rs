@@ -1,4 +1,4 @@
-//! E2E-LNCH-002 Quick-start refuses duplicate team-id in the same workspace.
+//! E2E-LNCH-002 A duplicate quick-start of a live team is an already_running no-op.
 //!
 //! Invariants:
 //! - First quick-start launches successfully.
@@ -9,7 +9,7 @@
 use crate::framework::*;
 
 #[test]
-fn lnch_002_duplicate_quick_start_is_refused() {
+fn lnch_002_duplicate_quick_start_is_an_already_running_no_op() {
     let team_id = "lnch002";
     let ws = TestWorkspace::new(team_id).with_fake_spec(&["a"]);
     let ws_path = ws.path().to_str().unwrap();
