@@ -164,8 +164,6 @@ impl Drop for EnvGuardMsg {
 }
 
 mod basic;
-mod e23;
 mod leader_channel;
 mod runtime;
-mod spine;
 mod wave2;

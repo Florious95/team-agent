@@ -5,7 +5,6 @@
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
 
-use std::fs;
 
 #[test]
 fn cli_help_names_and_examples_short_recipient_and_explicit_scope() {
@@ -32,27 +31,6 @@ fn cli_help_names_and_examples_short_recipient_and_explicit_scope() {
         "public send must include a scoped short-name example: {help}"
     );
 }
-
-#[test]
-fn installed_skill_names_and_examples_both_logical_to_forms() {
-    let skill = fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../skills/team-agent/SKILL.md"
-    ))
-    .expect("read installed Team Agent skill source");
-    for text in [
-        "in-team short name",
-        "<workspace>::<team>/<agent>",
-        "team-agent send reviewer",
-    ] {
-        assert!(
-            skill.contains(text),
-            "Team Agent SKILL send contract must document both co-equal logical TO forms; missing {text:?}"
-        );
-    }
-}
-
-
 
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}

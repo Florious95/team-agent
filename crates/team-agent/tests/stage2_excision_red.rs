@@ -56,7 +56,13 @@ const RETAINED_AFTER_REVIEW: &[(&str, &str, &str)] = &[
 
 /// Protected cases whose retirement a reviewer has explicitly approved:
 /// `(file, test, reason)`. Silent deletion is not accepted.
-const ADJUDICATED_RETIREMENTS: &[(&str, &str, &str)] = &[];
+const ADJUDICATED_RETIREMENTS: &[(&str, &str, &str)] = &[
+    (
+        "src/leader/tests/terminal_and_replay_vs_rerender_invariants_red.rs",
+        "restart_never_marks_delivered_as_accepted",
+        "P3-lite B1 (leader ruling 2026-12-05, HYG-DEAD #14): it walked src/ for a SQL literal of the retired SQLite message store; no SQL store exists, so the case could not fail",
+    ),
+];
 
 /// Files that hold nothing but inventoried P3/P4 items (and their own tests).
 const DEAD_FILES: &[&str] = &[

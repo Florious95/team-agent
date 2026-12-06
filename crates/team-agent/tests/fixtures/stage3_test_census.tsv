@@ -77,7 +77,8 @@ a3_redirected_stdin_tty_cannot_impersonate_the_controlling_tty	1	1	R	tests/leade
 a4_format_status_agent_branch_returns_agent_detail	1	1	P	
 a4_status_detail_returns_full_payload	1	1	P	
 a5_missing_leader_receiver_must_not_report_attached	1	1	P	
-a7_send_must_not_fabricate_message_id	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD #5 retired with tests/med_a7_mcp_tools_red.rs; M-A7 (an mcp_ id planted in the send_message reply) survived and no production path emits mcp_ ids any more.
+a7_send_must_not_fabricate_message_id	0	0	P	
 a_failed_dynamic_start_does_not_poison_the_retry	1	1	P	
 absent_source_is_one_original_create_not_restart_or_probe	1	1	P	
 accepted_pending_creation_keeps_original_receipt_and_actual_canonical_team	1	1	P	
@@ -564,7 +565,8 @@ coordinator_ensure_shim_api_shape_present	1	1	P
 coordinator_is_retired_before_help_arguments_or_workspace_access	1	1	P	
 coordinator_observations_keep_legacy_identity_and_shape	0	0	X	src/state/repository/tests.rs
 coordinator_owns_shim_spawn_not_quick_start	1	1	P	
-coordinator_pending_scan_does_not_own_pane_recovery	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+coordinator_pending_scan_does_not_own_pane_recovery	0	0	P	
 coordinator_reconnect_api_shape_present	1	1	P	
 coordinator_stale_save_must_not_overwrite_equal_epoch_receiver_refresh	1	1	P	
 copied_job_cannot_escape_its_recorded_scope	1	1	P	
@@ -769,7 +771,8 @@ e13_quickstart_human_includes_attach_commands	1	1	P
 e13_quickstart_human_summary_only_when_no_attach	1	1	P	
 e1_stale_detection_must_not_write_lifecycle_agent_status	1	1	P	
 e1_status_json_exposes_structured_stale_reason_from_physical_liveness	1	1	P	
-e23_no_parallel_direct_inject_or_fake_worker_mirror	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+e23_no_parallel_direct_inject_or_fake_worker_mirror	0	0	P	
 e27_reset_agent_uses_attached_explicit_state_socket_for_stop_and_spawn	1	1	P	
 e27_stop_agent_expands_short_state_socket_name	1	1	P	
 e27_stop_agent_uses_attached_explicit_state_socket	1	1	P	
@@ -917,7 +920,8 @@ exec_provider_leader_startup_prompt_handler_reuses_copilot_adapter	1	1	P
 exec_provider_mode_returns_exec_current_pane	0	0	X	src/layout/manager.rs
 exec_provider_non_prefixed_receiver_produces_fresh_quick_start_bootstrap	1	1	P	
 exec_provider_preserves_existing_workers_and_never_clears_runtime_markers	1	1	P	
-executed_command_exit_code_evidence_is_classified_by_exit_code	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+executed_command_exit_code_evidence_is_classified_by_exit_code	0	0	P	
 execution_failure_does_not_abort_an_admitted_sibling	1	1	P	
 existing_empty_team_diagnose_still_claims	1	1	P	
 existing_handbook_mirrors_and_new_coverage_promises_are_synchronized	1	1	P	
@@ -958,7 +962,8 @@ explicit_mailbox_needs_no_leader_endpoint_and_does_not_attempt_delivery	1	1	P
 explicit_mcp_prompt_extracts_tool	1	1	P	
 explicit_mcp_prompt_preserves_custom_server_name	1	1	P	
 explicit_non_attached_status_still_refuses_before_liveness	1	1	P	
-explicit_not_run_and_existing_pass_fail_aliases_remain_distinct	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+explicit_not_run_and_existing_pass_fail_aliases_remain_distinct	0	0	P	
 explicit_re_add_clears_tombstone_and_creates_exactly_one_seat	1	1	P	
 explicit_shared_endpoint_is_not_replaced_by_workspace_hash	1	1	P	
 explicit_shutdown_status_is_non_alive_selector_guard	1	1	P	
@@ -1198,7 +1203,8 @@ install_skill_dry_run_target_all_fans_out_to_all_providers	1	1	P
 install_skill_invalid_target_is_usage_error	1	1	P	
 install_skill_missing_source_is_usage_error	1	1	P	
 install_skill_real_copy_removes_stale_files	1	0	P	
-installed_skill_names_and_examples_both_logical_to_forms	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+installed_skill_names_and_examples_both_logical_to_forms	0	0	P	
 interrupted_one_shot_is_not_replayed_past_m1_dedupe_window	1	1	P	
 interrupted_recurrence_skips_the_ambiguous_occurrence	1	1	P	
 invalid_add_and_start_parameter_syntax_rejects_before_any_mutation	1	1	P	
@@ -1699,7 +1705,8 @@ orphan_reservations_do_not_make_the_operation_window_unbounded	0	0	X	tests/stati
 os_error_name_returns_stable_wire_string_on_unix	0	0	X	src/platform/errors.rs
 os_purged_transport_root_is_not_misdiagnosed_as_legacy_migration	1	1	P	
 os_user_and_fingerprint	1	1	P	
-outcome_module_forbids_error_string_sniffing	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+outcome_module_forbids_error_string_sniffing	0	0	P	
 output_contract_metadata_does_not_add_completion_instructions	1	1	P	
 overlay_window_name_first_group_is_overview	0	0	X	src/layout/overlay.rs
 overlay_window_name_second_group_appends_two	0	0	X	src/layout/overlay.rs
@@ -1778,7 +1785,8 @@ p9_default_doctor_is_read_only	1	1	P
 p9_normal_owned_team_is_not_a_noop_and_second_shutdown_is_idempotent	1	1	P	
 packaging_doctor_gate_uses_workspace_scope	1	1	P	
 packaging_dry_run_enters_the_same_serial_home_boundary_as_real_copy	1	1	P	
-pane_available_recovery_does_not_touch_leader_rows	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+pane_available_recovery_does_not_touch_leader_rows	0	0	P	
 pane_binding_nonce_rotates_per_explicit_claim	1	1	P	
 pane_dead_observation_requires_native_boolean_receipt	1	1	P	
 pane_env_carries_id_owner_and_auth	1	1	P	
@@ -1816,7 +1824,8 @@ payload_help_is_not_control_and_compatibility_flags_do_not_delete_literals	1	1	P
 pending_capture_state_stays_pending_until_a_trigger_expires	1	1	P	
 pending_context_fork_dead_arm_is_gone	1	1	P	
 pending_context_fork_keeps_typed_state_until_trigger_grace_expires	1	1	P	
-pending_fork_finalize_shell_is_gone_and_capture_falls_through	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+pending_fork_finalize_shell_is_gone_and_capture_falls_through	0	0	P	
 pending_receiver_is_not_a_live_channel	1	1	P	
 pending_seat_has_bounded_grace_then_typed_failure	1	1	P	
 pending_tool_load_is_not_reported_as_failed_team_creation	1	1	P	
@@ -2371,7 +2380,8 @@ restart_help_states_the_two_defaults_and_context_loss_boundary	1	1	P
 restart_json_includes_harness_reminder	1	1	P	
 restart_missing_spec_error_value_keeps_recovery_action	1	1	P	
 restart_missing_team_spec_does_not_point_to_add_agent	1	1	P	
-restart_never_marks_delivered_as_accepted	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+restart_never_marks_delivered_as_accepted	0	0	P	
 restart_node_directory_phase1_migration_refuses_without_mutating_state	1	1	P	
 restart_on_unowned_workspace_does_not_restart	1	1	P	
 restart_partial_failure_clears_stale_receiver_and_does_not_claim_running_without_pane	1	0	P	
@@ -2870,7 +2880,8 @@ t2_remove_agent_role_file_delete_is_rollback_guarded	1	1	P
 t3_normalize_missing_or_empty_status_is_success_parity_lock	1	1	P	
 t3_normalize_missing_summary_defaults_to_completed_python_parity	1	1	P	
 t3_normalize_unrecognized_nonempty_status_is_partial_not_success	1	1	P	
-t3_packaging_install_update_doctor_status_not_constant_ok	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+t3_packaging_install_update_doctor_status_not_constant_ok	0	0	P	
 t3_schema_diagnosis_layering_must_not_hide_real_fake_green	1	1	R	src/lifecycle/tests/harvest2_a_batch_red.rs
 t3_tmux_pane_id_not_fabricated_as_percent_zero	1	1	P	
 t3_unknown_business_status_is_preserved_without_normalized_event	1	1	P	
@@ -2919,7 +2930,8 @@ text_leaves_non_env_assignments_and_plain_urls_unchanged	1	1	P
 text_masks_quoted_assignments_and_url_userinfo_idempotently	1	1	P	
 text_queries_and_native_rendering_switches_keep_literal_boundaries	1	1	P	
 timeout_keeps_five_second_budget_and_reaps_the_owned_child	1	1	P	
-tit16_scoped_child_shutdown_reaps_only_child_and_parent_still_delivers	1	0	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+tit16_scoped_child_shutdown_reaps_only_child_and_parent_still_delivers	0	0	P	
 tit_claim_child_leader_survives_live_tick_projection_race	1	0	P	
 tit_fake_worker_auto_report_keeps_selected_team_when_active_sibling_differs	1	0	P	
 tmux_control_filter_uses_env_keys_not_substring_in_inherited_values	1	1	P	
@@ -3003,7 +3015,8 @@ unknown_provider_string_is_rejected	1	1	P
 unknown_required_feature_is_never_executed	1	1	P	
 unknown_required_features_fail_before_native_effects	0	0	X	tests/station_lifecycle_dev.rs
 unknown_string_returns_none	1	1	P	
-unknown_structured_test_schema_is_rejected_instead_of_becoming_not_run	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+unknown_structured_test_schema_is_rejected_instead_of_becoming_not_run	0	0	P	
 unknown_subcommand_uses_d_o_error_exit1_with_argparse_diagnostic	1	1	P	
 unknown_team_retains_history_until_observation_but_never_authorizes_reuse	1	1	P	
 unknown_wire_values_remain_fail_closed	1	1	P	
@@ -3036,7 +3049,8 @@ vacant_non_live_roster_preserve_is_allow_list_only	1	1	P
 vacant_roster_preserve_cannot_resurrect_live_topology	1	1	P	
 valid_team_spec_passes	1	1	P	
 verified_all_live_is_noop_but_known_drift_and_unknown_refuse	1	1	P	
-verified_emit_sites_all_guarded_by_baseline_mutation	1	1	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+verified_emit_sites_all_guarded_by_baseline_mutation	0	0	P	
 verified_provider_contracts_do_not_teach_dotted_tool_names	1	1	P	
 version_current_equals_cargo_pkg_version	1	1	P	
 version_current_is_not_a_hand_copied_python_drift_literal	1	1	P	
@@ -3048,7 +3062,8 @@ virtual_role_change_is_readonly_and_binds_new_instruction_digest	1	1	P
 virtual_role_override_cannot_match_a_different_source	1	1	P	
 visible_command_count_stays_within_g0_limit	1	1	P	
 wait_refuses_immediately_without_fifo_database_or_state_change	1	1	P	
-watcher_recovery_scoped_by_incident_id	1	0	P	
+# P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
+watcher_recovery_scoped_by_incident_id	0	0	P	
 wezterm_list_targets_forward_registration_real_machine	1	0	P	
 windows_terminate_graceful_returns_force_only_with_reason_when_downgraded	1	1	P	
 wleak_diagnose_exposes_stale_worker_pane_binding	1	1	P	

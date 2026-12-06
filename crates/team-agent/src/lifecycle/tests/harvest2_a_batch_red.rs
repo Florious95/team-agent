@@ -313,26 +313,6 @@ fn t3_tmux_pane_id_not_fabricated_as_percent_zero() {
     );
 }
 
-/// T3-6 (packaging install/update): install/update must not return a CONSTANT
-/// DoctorStatus::Ok with no real doctor check behind it (false green — nothing was
-/// verified). Source grep guard (the audited defect is the literal constant).
-#[test]
-fn t3_packaging_install_update_doctor_status_not_constant_ok() {
-    let src = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/packaging/install.rs"
-    ))
-    .unwrap();
-    // The install/update bodies must not hardcode `doctor: DoctorStatus::Ok` without a
-    // real check; assert the literal constant assignment is gone.
-    assert!(
-        !src.contains("doctor: DoctorStatus::Ok,"),
-        "T3-6: install/update must not hardcode doctor: DoctorStatus::Ok (no real doctor \
-check behind it = false green); it must reflect an actual doctor result"
-    );
-}
-
-
 // ───────────────────────────────── T5 · thread leak ─────────────────────────────────
 
 // ───────────────────────────────────── helpers ─────────────────────────────────────
