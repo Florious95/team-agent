@@ -1074,10 +1074,10 @@ fn remove_preserves_external_role_source_for_both_flag_forms() {
 // A-28 was: default remove must preserve registered managed markdown.
 // ledger.seat-supply-prereq overturned that for files under
 // `.team/dynamic-role-files/` (framework materialization, not user asset).
-// Keep the test name; flip the assertion. External --role-file is covered
+// The name now states the deletion. External --role-file is covered
 // by `remove_preserves_external_role_source_for_both_flag_forms`.
 #[test]
-fn remove_agent_preserves_registered_role_markdown_by_default() {
+fn remove_agent_deletes_the_managed_role_copy_by_default() {
     let ws = lanea_ws_agents(json!({
         "alpha": {
             "status": "stopped",
