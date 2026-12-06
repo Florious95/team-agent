@@ -237,13 +237,20 @@ batch3_all_five_migration_sites_route_through_factory	1	1	P
 batch3_c4_compact_status_guard_still_green_after_migration	1	1	P	
 batch3_read_only_factory_for_conpty_state_returns_conpty_backend_not_tmux	1	1	P	
 batch3_read_only_factory_for_tmux_state_returns_tmux_backend_byte_equivalent	1	1	P	
-batch5_endpoint_helper_stays_tmux_channel_helper	1	1	P	
-batch5_kill_decision_stays_local_and_endpoint_cleanup_is_fail_closed	1	1	P	
-batch5_residual_check_short_circuits_tmux_probes_for_conpty_transport	1	1	P	
-batch5_shutdown_workspace_branch_routes_through_factory	1	1	P	
-batch6_c4_compact_status_guard_still_green	1	1	P	
-batch6_factory_gains_tmux_socket_name_helper	1	1	P	
-batch6_leader_and_orphans_reference_factory_tmux_helpers	1	1	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #12 retired with tests/shutdown_and_annotation_batch5_6.rs (source-text only).
+batch5_endpoint_helper_stays_tmux_channel_helper	0	0	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #12 retired with tests/shutdown_and_annotation_batch5_6.rs (source-text only).
+batch5_kill_decision_stays_local_and_endpoint_cleanup_is_fail_closed	0	0	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #12 retired with tests/shutdown_and_annotation_batch5_6.rs (source-text only).
+batch5_residual_check_short_circuits_tmux_probes_for_conpty_transport	0	0	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #12 retired with tests/shutdown_and_annotation_batch5_6.rs (source-text only).
+batch5_shutdown_workspace_branch_routes_through_factory	0	0	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #12 retired with tests/shutdown_and_annotation_batch5_6.rs (source-text only).
+batch6_c4_compact_status_guard_still_green	0	0	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #12 retired with tests/shutdown_and_annotation_batch5_6.rs (source-text only).
+batch6_factory_gains_tmux_socket_name_helper	0	0	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #12 retired with tests/shutdown_and_annotation_batch5_6.rs (source-text only).
+batch6_leader_and_orphans_reference_factory_tmux_helpers	0	0	P	
 batch_start_accepts_only_its_exact_scoped_leader_claim	1	1	P	
 batch_start_does_not_adopt_an_unrelated_owner_change_as_recovery	1	1	P	
 best_name_convenience	0	0	X	src/model/name_similarity.rs
@@ -1836,7 +1843,8 @@ pending_context_fork_keeps_typed_state_until_trigger_grace_expires	1	1	P
 # P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.
 pending_fork_finalize_shell_is_gone_and_capture_falls_through	0	0	P	
 pending_receiver_is_not_a_live_channel	1	1	P	
-pending_seat_has_bounded_grace_then_typed_failure	1	1	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #10 retired with tests/fork_agent_five_shapes_red.rs (source-text only).
+pending_seat_has_bounded_grace_then_typed_failure	0	0	P	
 pending_tool_load_is_not_reported_as_failed_team_creation	1	1	P	
 pending_tool_load_success_output_explains_bound_send_without_doctor	1	1	P	
 per_column_table_info_managed_tables	1	1	P	
@@ -2544,7 +2552,8 @@ scan_expected_session_id_miss_refuses_to_pick_leader_sibling	1	1	P
 scan_finds_per_seat_keys_in_env_table_only	1	1	P	
 scan_no_spawned_at_keeps_both_siblings_ambiguous	1	1	P	
 scan_spawn_time_window_disambiguates_two_siblings	1	1	P	
-scanner_canaries_independent_of_product_state	1	1	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #10 retired with tests/fork_agent_five_shapes_red.rs (source-text only).
+scanner_canaries_independent_of_product_state	0	0	P	
 scope_encoding_is_injective_and_rejects_traversal	1	1	P	
 scope_refusal_event_is_safe_and_targeted	1	1	P	
 scoped_claim_persists_convergence_to_restart_selected_state	1	1	P	
@@ -2691,12 +2700,15 @@ single_workspace_register_stays_attached	1	1	P
 skill_and_references_preserve_choices_scope_and_recovery_guards	1	1	P	
 skill_teaches_in_place_migration_and_visible_defaults	1	1	P	
 skill_teaches_only_admitted_canonical_commands	1	1	P	
-slow_start_produces_typed_pending_not_immediate_rollback	1	1	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #10 retired with tests/fork_agent_five_shapes_red.rs (source-text only).
+slow_start_produces_typed_pending_not_immediate_rollback	0	0	P	
 snapshot_failure_and_endpoint_results_are_not_shared	1	1	P	
 socket_missing_hint_is_suppressed_only_for_selected_leader_env_transport	1	1	P	
 socket_name_resolution_uses_native_tmpdir_without_foreign_root_fallback	1	1	P	
-source_existence_uses_state_not_spec	1	1	P	
-source_rollout_cannot_masquerade_as_new_backing	1	1	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #10 retired with tests/fork_agent_five_shapes_red.rs (source-text only).
+source_existence_uses_state_not_spec	0	0	P	
+# P3-lite B2 (2026-12-05): HYG-DEAD #10 retired with tests/fork_agent_five_shapes_red.rs (source-text only).
+source_rollout_cannot_masquerade_as_new_backing	0	0	P	
 source_team_directory_is_its_own_workspace	1	1	P	
 source_under_dot_team_uses_project_workspace	1	1	P	
 spared_parent_keeps_manager_registration_running	1	1	P	
