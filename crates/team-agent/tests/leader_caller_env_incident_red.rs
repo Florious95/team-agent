@@ -12,6 +12,10 @@
 //!     TEAM_AGENT_WORKSPACE or other TEAM_AGENT_* is ever inherited from the host
 //!   - the Leader pane is a native `pi`-named stub (no provider, no model)
 //!   - every tmux server/root is test-owned and removed on Drop
+//!   - fixture-side tmux queries drop TMUX and TMUX_TMPDIR, so they reach the same
+//!     default socket directory as the env_clear() server and CLI children; an
+//!     inherited TMUX_TMPDIR (an isolated test runner sets one) would aim them at
+//!     another server
 //! transcripts: $TA_RED_TRANSCRIPT_DIR/<RT-id>.log (default: temp_dir/ta-red-transcripts)
 //! ---
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -71,7 +75,7 @@ struct LeaderFixture {
 impl Drop for LeaderFixture {
     fn drop(&mut self) {
         let _ = Command::new("tmux").args(["-L", &self.socket_name, "kill-server"])
-            .env_remove("TMUX").output();
+            .env_remove("TMUX").env_remove("TMUX_TMPDIR").output();
         if !self.socket_path.is_empty() {
             let _ = std::fs::remove_file(&self.socket_path);
         }
@@ -124,7 +128,7 @@ impl LeaderFixture {
         assert!(started.status.success(), "PRECONDITION: fixture tmux failed: {started:?}");
         let socket_path = String::from_utf8_lossy(
             &Command::new("tmux").args(["-L", &socket_name, "display-message", "-p", "#{socket_path}"])
-                .env_remove("TMUX").output().unwrap().stdout,
+                .env_remove("TMUX").env_remove("TMUX_TMPDIR").output().unwrap().stdout,
         ).trim().to_string();
         let fixture = Self { root, workspace, home, socket_name, socket_path };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -138,7 +142,7 @@ impl LeaderFixture {
     fn pane_command(&self) -> String {
         String::from_utf8_lossy(
             &Command::new("tmux").args(["-L", &self.socket_name, "display-message", "-p", "-t", "%0", "#{pane_current_command}"])
-                .env_remove("TMUX").output().unwrap().stdout,
+                .env_remove("TMUX").env_remove("TMUX_TMPDIR").output().unwrap().stdout,
         ).trim().to_string()
     }
 
@@ -260,7 +264,7 @@ fn rt7_start_refusal_surfaces_blocker_and_remediation_without_unknown_effects() 
 
     let workspace_socket = format!("ta-{}", team_agent::tmux_backend::workspace_short_hash_pub(&fx.workspace));
     let workspace_socket_live = Command::new("tmux").args(["-L", &workspace_socket, "list-sessions"])
-        .env_remove("TMUX").output().is_ok_and(|o| o.status.success());
+        .env_remove("TMUX").env_remove("TMUX_TMPDIR").output().is_ok_and(|o| o.status.success());
 
     let mut failures = Vec::new();
     if !human_text.contains("invalid_caller_tuple") {
