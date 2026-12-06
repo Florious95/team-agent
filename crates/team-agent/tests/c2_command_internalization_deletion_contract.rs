@@ -346,18 +346,13 @@ fn red6_repair_state_daily_path_removed_and_schema_hint_points_to_doctor() {
 
 #[test]
 fn red7_g0_visible_command_metric_is_hard_fail() {
-    let case = Case::new("red7-g0");
-    let help = stdout(&case.run_ta(&["--help"]));
-    let visible = visible_default_commands(&help);
+    // The visible-set equality itself is asserted by
+    // `governance_g0_metrics::visible_command_count_stays_within_g0_limit` (same
+    // `human_catalog` helpers, same binary); this case keeps only the source check
+    // that the G0 metric stays a hard assert_eq gate (HYG-DUP #33, P3-lite C33).
     let source = read_repo_file("crates/team-agent/tests/governance_g0_metrics.rs");
     let mut failures = Vec::new();
 
-    let expected = exact_visible_contract(&help);
-    if visible != expected {
-        failures.push(format!(
-            "visible command set must equal the exact published contract; visible={visible:?} expected={expected:?}"
-        ));
-    }
     for forbidden in [
         "report_only=true",
         "report-only",
