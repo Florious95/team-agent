@@ -182,7 +182,7 @@ fn a22_managed_start_attach_failure_persists_diagnostics_and_preserves_existing_
 
 #[test]
 #[serial(env)]
-fn a22b_managed_attach_failure_preserves_binding_after_selected_session_disappears() {
+fn a22b_managed_attach_failure_retries_once_then_leaves_an_exited_paneless_receiver() {
     let env = HermeticTestEnv::enter("a22b-attach-recovery");
     let workspace = env.workspace("workspace");
     let backend = TmuxBackend::for_workspace(&workspace);
@@ -329,7 +329,13 @@ exec \"$real\" -L \"$socket\" \"$@\"
     );
 
     let targets = std::fs::read_to_string(&attach_log)
-        .expect("attach shim must record both targets")
+        .unwrap_or_else(|error| {
+            panic!(
+                "attach shim must record both targets: {error}; launcher stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
         .lines()
         .filter_map(|line| line.strip_prefix("target="))
         .map(str::to_string)

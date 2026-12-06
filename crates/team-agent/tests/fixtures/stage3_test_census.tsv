@@ -59,7 +59,9 @@ a22_external_attach_session_name_remains_stable	1	1	P
 a22_launch_session_inception_never_reuses_a_sibling	1	1	P	
 a22_launch_session_without_candidate_gets_nonce	1	1	P	
 a22_managed_start_attach_failure_persists_diagnostics_and_preserves_existing_session	1	1	P	
-a22b_managed_attach_failure_preserves_binding_after_selected_session_disappears	1	1	P	
+# P3-lite B5 (2026-12-05): LE18 rename; the case asserts a single retry and an exited, pane-less receiver, not a preserved binding.
+a22b_managed_attach_failure_preserves_binding_after_selected_session_disappears	0	0	P	
+a22b_managed_attach_failure_retries_once_then_leaves_an_exited_paneless_receiver	1	1	P	
 a2_complete_matching_tuple_allows_direct_provider_path	1	1	P	
 a2_redirected_stdin_does_not_hide_a_matching_controlling_tty	1	1	P	
 a2_verified_ambient_authority_is_observed_once_and_then_reused	1	1	P	
