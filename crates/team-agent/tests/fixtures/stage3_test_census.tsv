@@ -997,7 +997,8 @@ f1_legacy_fields_are_silently_tolerated_by_public_add_and_worker_replies	1	1	P
 f20_provider_capability_and_public_onboarding_contract_are_explicit	1	1	P	
 f2_dynamic_add_plain_text_role_uses_provider_native_safe_defaults	1	1	P	
 f2_first_compile_plain_text_role_uses_provider_native_safe_defaults	1	1	P	
-factory_build_conpty_does_not_call_named_pipe_client_connect	1	1	P	
+# P3-lite C32 (2026-12-05): HYG-DUP #32 retired; transport_factory_guards::c5_grep_guard_no_side_effects_in_factory keeps the factory free of NamedPipeClient.
+factory_build_conpty_does_not_call_named_pipe_client_connect	0	0	P	
 failed_canonical_readback_removes_new_registry_bytes_and_preserves_dual_state_bytes	1	1	P	
 failed_inject_before_physical_submit_does_not_arm_current_turn_or_cross_to_stale_fallback	1	1	P	
 failed_legacy_cohort_does_not_skip_native_resume_or_hide_its_result	1	1	P	
