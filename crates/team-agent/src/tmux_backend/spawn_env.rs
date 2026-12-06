@@ -233,7 +233,11 @@ mod tests {
     fn selects_only_roots_with_a_trusted_directory_chain() -> std::io::Result<()> {
         use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
         let uid = unsafe { libc::geteuid() };
-        let base = std::env::temp_dir().canonicalize()?.join(format!(
+        // The base needs a trusted chain from `/`. `temp_dir()` can sit under a
+        // group-writable ancestor (for example a shared volume), which
+        // `checked_root` rightly refuses, so build under the production
+        // fallback `/tmp` (sticky, therefore accepted) instead.
+        let base = Path::new("/tmp").canonicalize()?.join(format!(
             "ta-root-test-{}",
             crate::station::seat_store::random_instance().map_err(std::io::Error::other)?
         ));
