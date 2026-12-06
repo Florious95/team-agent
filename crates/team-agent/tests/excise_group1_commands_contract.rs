@@ -134,6 +134,14 @@ fn invocation_variants(command: &str, workspace: &Path) -> Vec<(String, Vec<Stri
             "--team".to_string(),
             "team-a".to_string(),
         ],
+        // The retired result-ingestion verb, with its explicit result file: the
+        // workspace snapshot then also proves the named file is left untouched.
+        "collect" => vec![
+            "--workspace".to_string(),
+            workspace.clone(),
+            "--result-file".to_string(),
+            format!("{workspace}/keep.txt"),
+        ],
         _ => unreachable!("unlisted command {command}"),
     };
 
@@ -334,6 +342,7 @@ removed_command_test!(
     acknowledge_idle_is_rejected_without_side_effects,
     "acknowledge-idle"
 );
+removed_command_test!(collect_is_rejected_without_side_effects, "collect");
 
 #[test]
 #[serial(env)]
