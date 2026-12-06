@@ -95,3 +95,8 @@ jobs:
         run: cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --all-targets
       - name: Include the gated host_native cases
         run: cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --test host_native -- --include-ignored --skip native_terminal_fixture
+      - name: Include the gated tmux cases
+        run: |
+          cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked \
+            --test codex_naming_red --test physical_lifecycle --test physical_startup_timeout_red \
+            -- --include-ignored --skip native_terminal_fixture
