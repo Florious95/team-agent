@@ -131,6 +131,9 @@ fn cli_error_logs(workspace: &Path) -> Vec<PathBuf> {
 /// the decisive `not a terminal` / `server exited` raw diagnostic is discarded
 /// (locate §2, §5 Confirmed #3).
 #[test]
+// HermeticTestEnv swaps process-wide HOME/TMUX_TMPDIR; serialize with every
+// other env-mutating test under threaded `cargo test` (nextest is per process).
+#[serial_test::serial(env)]
 fn c1_launcher_failure_persists_bounded_redacted_child_stderr() {
     let env = HermeticTestEnv::enter("launcher-c1");
     let ws = env.workspace("ws");
@@ -206,6 +209,9 @@ fn c1_launcher_failure_persists_bounded_redacted_child_stderr() {
 /// socket. This is the A-20 failure shape, with an extra assertion that the
 /// newly-created leader resource does not leak.
 #[test]
+// HermeticTestEnv swaps process-wide HOME/TMUX_TMPDIR; serialize with every
+// other env-mutating test under threaded `cargo test` (nextest is per process).
+#[serial_test::serial(env)]
 fn a20_launcher_failure_preserves_existing_team_and_cleans_own_session() {
     let env = HermeticTestEnv::enter("launcher-a20");
     let ws = env.workspace("ws");
