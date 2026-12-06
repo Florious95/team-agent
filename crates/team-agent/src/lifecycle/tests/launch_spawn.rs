@@ -329,7 +329,9 @@ fn existing_runtime_empty_top_level_agents_still_emits_bob() {
 #[serial(env)]
 fn quick_start_teamdir_under_dot_team_uses_project_workspace_for_status_and_collect() {
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-dot-team-workspace");
-    let workspace = temp_ws();
+    // Physical fixture root: under a symlinked TMPDIR (macOS /var -> /private/var)
+    // the raw temp path differs from the path the product reports (P3L-F9).
+    let workspace = temp_ws().canonicalize().unwrap();
     seed_healthy_coordinator(&workspace);
     let team = workspace.join(".team").join("current");
     std::fs::create_dir_all(team.join("agents")).unwrap();
@@ -1848,7 +1850,9 @@ fn restart_runtime_spec_spawns_from_run_workspace_not_runtime_dir() {
     // test, or the developer's own tmux, never claims this fixture team.
     let _tmux_pane = EnvVarGuard::unset("TMUX_PANE");
     let _tmux = EnvVarGuard::unset("TMUX");
-    let workspace = temp_ws();
+    // Physical fixture root: under a symlinked TMPDIR the raw temp path differs
+    // from the spawn cwd the product records (P3L-F9).
+    let workspace = temp_ws().canonicalize().unwrap();
     std::fs::create_dir_all(workspace.join("agents")).unwrap();
     std::fs::write(
         workspace.join("TEAM.md"),
