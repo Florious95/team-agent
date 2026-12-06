@@ -2,19 +2,19 @@
 //!
 //! Architecture: T1 §1 storage layers, T5 §1 runtime tree, T7 §2 quick-start.
 //!
-//! Black-box invariants:
-//! - `ok == true` in JSON
+//! Black-box invariants (the documented argv prints the human receipt):
+//! - exit 0; the receipt reads `start <team key>: pending` (workers spawned, tool
+//!   load unverified) and `Leader: bound.`
 //! - `.team/runtime/<team>/team.spec.yaml` exists
 //! - `.team/runtime/state.json` exists
 //! - state.active_team_key == team_id
-//! - state.session_name == "team-<team_id>"
+//! - state.session_name == "team-<workspace short hash>-<team_id>"
 //! - state.tmux_endpoint and state.tmux_socket populated
 //! - state.agents.<id> exists for every spec agent.
 
 use crate::framework::*;
 use serde_json::Value;
 
-#[ignore = "flaky under parallel suite, tracked"]
 #[test]
 fn lnch_001_quick_start_basic() {
     let ws = TestWorkspace::new("lnch001").with_fake_spec(&["a"]);
@@ -31,18 +31,15 @@ fn lnch_001_quick_start_basic() {
     // D1: `quick-start` is retired; the handbook form is `start --from .team/current`.
     let mut out = run_ta(&ws, &["start", "--from", ".team/current"]);
     let mut twin_observation = TwinObservation::from_manifest();
-    // Diagnostics if it fails — quick-start can degrade for non-bug reasons
-    // (no tmux, sandbox), but in our test env it should succeed.
+    // P0 start receipt: a new team whose workers spawned reports `pending` (worker
+    // tool load unverified) with the leader bound, never an unbound leader.
     if std::env::var("TEAM_AGENT_COVERAGE_NEGATIVE_TWIN").as_deref() == Ok("quick-start-status") {
-        out.stdout = out.stdout.replacen(
-            "status: leader_receiver_unbound",
-            "negative_twin_removed",
-            1,
-        );
+        out.stdout = out.stdout.replacen("Leader: bound.", "negative_twin_removed", 1);
     }
     assert!(twin_observation.observe(
-        out.stdout.contains("status: leader_receiver_unbound")
-            && out.stdout.contains("\"all_workers_spawned\": true")),
+        out.exit_code == 0
+            && out.stdout.contains(": pending\n")
+            && out.stdout.contains("Leader: bound.")),
         "quick-start did not launch the team. exit={} stdout={} stderr={}",
         out.exit_code,
         out.stdout,
@@ -55,24 +52,26 @@ fn lnch_001_quick_start_basic() {
         .expect("active_team_key must be a string");
     assert_ne!(team_id, "current");
     assert_ne!(team_id, ".team/current");
+    assert!(
+        out.stdout.starts_with(&format!("start {team_id}: pending")),
+        "the start receipt must name the canonical team key: {}",
+        out.stdout
+    );
     let spec_path = ws
         .path()
         .join(".team/runtime")
         .join(team_id)
         .join("team.spec.yaml");
     assert_file_exists(&spec_path);
+    // The human receipt does not print the session; the runtime state records it.
+    let mut session_name = state["session_name"].as_str().unwrap_or_default().to_string();
     if std::env::var("TEAM_AGENT_COVERAGE_NEGATIVE_TWIN").as_deref()
         == Ok("quick-start-session-name")
     {
-        out.stdout = out
-            .stdout
-            .replacen("session_name: ", "negative_twin_removed", 1);
+        session_name = "negative_twin_removed".to_string();
     }
-    assert!(twin_observation.observe(
-        out.stdout
-            .contains(&format!("session_name: {}", worker_session_name(&ws, team_id)))),
-        "public output must expose the canonical session name: {}",
-        out.stdout
+    assert!(twin_observation.observe(session_name == worker_session_name(&ws, team_id)),
+        "the new team's session must carry the canonical name derived from its team key: {state}"
     );
 
     // state.json written and shape correct
