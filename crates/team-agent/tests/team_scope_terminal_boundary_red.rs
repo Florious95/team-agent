@@ -6,7 +6,8 @@
 //! every consumer (status/send/lifecycle). This contract pins the semantic
 //! boundary so the terminal edge cannot silently widen:
 //!
-//!   1. A terminal team is NOT a default alive candidate.
+//!   1. A terminal team is NOT a default alive candidate (pinned by the inline
+//!      `state::projection::tests::candidates_alive_filter_and_order`; P3-lite C17).
 //!   2. A terminal team is reachable ONLY by its explicit exact canonical key;
 //!      an invalid/non-active alias (including `current` when it does not
 //!      resolve to that team) is refused, never widened into the terminal team.
@@ -18,7 +19,7 @@
 use serde_json::json;
 use std::path::Path;
 use team_agent::state::persist::save_runtime_state;
-use team_agent::state::projection::{resolve_runtime_team_scope, team_state_candidates};
+use team_agent::state::projection::resolve_runtime_team_scope;
 
 /// active `alpha` (alive) + `oldshut` (an explicit shutdown/terminal team that
 /// still has a teams entry).
@@ -45,24 +46,6 @@ fn fresh(tag: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     seed(&dir);
     dir
-}
-
-#[test]
-fn terminal_team_is_not_a_default_alive_candidate() {
-    let ws = fresh("cand");
-    let state = team_agent::state::persist::load_runtime_state(&ws).unwrap();
-    let candidates = team_state_candidates(&state);
-    let _ = std::fs::remove_dir_all(&ws);
-    assert!(
-        !candidates.contains_key("oldshut"),
-        "a shutdown/terminal team must not be a default alive candidate; candidates={:?}",
-        candidates.keys().collect::<Vec<_>>()
-    );
-    assert!(
-        candidates.contains_key("alpha"),
-        "the alive team must remain a candidate; candidates={:?}",
-        candidates.keys().collect::<Vec<_>>()
-    );
 }
 
 #[test]
