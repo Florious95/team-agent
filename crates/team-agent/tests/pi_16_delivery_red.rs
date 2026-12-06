@@ -466,9 +466,10 @@ impl Rig {
         .unwrap();
         let pi_tree_before = tree(&home.join(".pi"), &[agent.join("sessions")]);
         let path_env = format!(
-            "{}:{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+            "{}:{}:{}",
             pi.parent().unwrap().display(),
-            bin.display()
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
         );
         let outer = format!("tapi16-{}", unique());
         let user = std::env::var("USER").unwrap_or_else(|_| "user".into());

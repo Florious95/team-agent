@@ -1,28 +1,12 @@
-//! U1 波2 contracts (RED-first → GREEN after fix).
+//! U1 wave-2 contracts: what remains is the U1-A projection regression guard.
 //!
-//! Wave-2 covers the U1-B and U1-C hardening gaps the wave-1 7-acute audit
-//! identified, while retaining U1-A fail-closed regression guards:
-//!
-//!   * U1-B — `transport.list_targets().unwrap_or_default()` SWALLOWED server
-//!     jitter (`Err` ≡ subprocess fork failed) as an empty vec. With the cache
-//!     codepath at :513-516 (`if live_targets.is_empty() && !known_dead { reuse }`)
-//!     a true jitter Err would reuse a never-validated cached_pane → injects
-//!     into a possibly-dead pane. The wave-2 fix DEFERs (degraded outcome,
-//!     `target_resolved` status) on Err and only treats Ok(empty) as authoritative
-//!     evidence that the session has no panes.
-//!   * U1-C — The delivery peek SITE at `delivery.rs:960` read `CaptureRange::Full`,
-//!     so the WHOLE scrollback (including answered-trust residue that scrolled off
-//!     screens ago) was classified — keeping a `Do you trust …` + `› 1.` glyph tail
-//!     alive forever and parking idle codex panes in `queued_until_trust`. Wave-2
-//!     narrows the peek to `Tail(80)`: a LIVE trust modal Codex pins to the visible
-//!     region (still answered), but residual scrolled-off modals no longer match.
-//!     **Recognizer recency** (the codex actionable-shape early-return at
-//!     `startup_prompt.rs:86`) is NOT changed in wave-2 — the rfind-position recency
-//!     model claude/copilot use is invalidated on Codex by CR-063 pre-render
-//!     (Update box + banner + `› Find…` input prompt pre-render BELOW a LIVE trust
-//!     modal — real-machine fixture `SUBROOT_FULL_TRUST_PANE_AFTER_QUICKSTART`
-//!     proves it). The narrower "scrollback residue idle-pane" problem needs a
-//!     Codex-specific shape (not rfind), tracked as U1-C-1 follow-up.
+//! Wave-2 also covered U1-B (a `list_targets` error is server jitter, not an
+//! empty pane list) and U1-C (the legacy delivery engine's pre-inject peek read
+//! the whole scrollback instead of a tail). Those cases were excised together
+//! with the retired delivery engine (`35400d7cd`, `c6991f537`); the peek site
+//! they pinned no longer exists, so this header no longer cites its lines. The
+//! Codex trust-prompt recognizer lives in `provider/startup_prompt.rs`
+//! (`has_actionable_trust_shape`) and is guarded by its own tests.
 
 use super::*;
 use crate::transport::test_support::OfflineTransport;
@@ -49,36 +33,11 @@ fn pane_info_w(pane_id: &str, session: &str, window: &str) -> PaneInfo {
 // ═════════════════════════════════════════════════════════════════════════════
 
 
-// ═════════════════════════════════════════════════════════════════════════════
-// U1-B — list_targets Err is server jitter, NOT empty
-// ═════════════════════════════════════════════════════════════════════════════
-
-
-
-// ═════════════════════════════════════════════════════════════════════════════
-// U1-C — delivery peek site narrows Full → Tail(80)
-//
-// NOTE on scope vs the wave-2 brief: the brief also called for an rfind-recency
-// guard inside `has_actionable_trust_shape` mirroring claude/copilot. The
-// real-machine fixture `SUBROOT_FULL_TRUST_PANE_AFTER_QUICKSTART` (CR-063 pre-
-// render: Update box + banner + `› Find…` input prompt all rendered BELOW a
-// LIVE trust modal in the SAME capture) proves rfind-position recency does NOT
-// transfer to codex — banner-position > trust-position is a routine pre-render
-// artefact, not a "trust is stale" signal. That sub-item is deferred to a
-// follow-up (U1-C-1) that needs a codex-specific shape, not rfind. Wave-2
-// keeps the narrower, defensible fix: delivery's pre-inject peek uses Tail(80)
-// instead of Full, so scrolled-off answered-trust residue can no longer trick
-// the gate into parking idle codex panes forever. A LIVE trust modal is pinned
-// by codex to the visible region, so it still gets answered.
-// ═════════════════════════════════════════════════════════════════════════════
-
-
-
 /// **Regression guard**: when NEITHER the team entry NOR the root state has
 /// `session_name`, projection must still produce a `session_name` key with
 /// JSON null (Python `setdefault(null)` contract — keeps the existing
 /// `project_top_level_view_does_not_fall_to_toplevel_owner_when_teams_exist`
-/// behaviour intact at `state/projection.rs:706`).
+/// behaviour intact; see that test in `state/projection.rs`).
 #[test]
 fn u1_a_project_top_level_view_inserts_null_session_name_when_neither_root_nor_entry_has_it() {
     let state = serde_json::json!({
