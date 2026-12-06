@@ -2101,7 +2101,8 @@ r7_pi_provider_authority_is_not_model_namespace_authority	1	1	P
 r7b_fork_policy_under_restricted_leader_ancestry_is_disabled	1	1	P	
 r8_copilot_fork_is_no_longer_capability_refused	1	1	P	
 r8_legacy_ignored_and_protected_provider_contracts_remain_intact	1	1	P	
-raw_read_facade_is_the_single_non_migrating_read_ingress	1	1	P	
+# P3-lite A18 (2026-12-05): HYG-DEAD #7 retired with tests/s1a_read_route_guard.rs (a symbol-name text check); gate item raw-read-scanner runs HARD3.
+raw_read_facade_is_the_single_non_migrating_read_ingress	0	0	P	
 raw_send_needs_no_snapshot_and_preserves_bracketed_multiline_payload	1	1	P	
 rb07_probe_failure_diagnostic_is_iteration_bound	1	1	P	
 rc3_after_claim_child_worker_result_reaches_child_leader	1	0	P	

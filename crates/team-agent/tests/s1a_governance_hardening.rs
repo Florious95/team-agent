@@ -6,7 +6,7 @@
 //! 2. scanner anti-alias: renaming or importing the direct-save family
 //!    outside the state authority goes red;
 //! 3. raw-read enumeration: any NEW file mentioning the runtime state.json
-//!    surface goes red until classified here.
+//!    surface goes red until classified here, and so does a stale entry.
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -76,38 +76,41 @@ const AUTHORITY_PATHS: &[&str] = &[
 /// Every non-test src file that today references the runtime `state.json`
 /// surface. A new file mentioning it must be classified here first.
 const STATE_JSON_SURFACE_FILES: &[&str] = &[
-    "cli/diagnose.rs",
-    "cli/mod.rs",
+    // P3-lite A18 (2026-12-05): the ten files below that carry a reason were classified at
+    // 813a5dfa; none writes the runtime state.json outside the state authority. Entries for
+    // files that were deleted or no longer mention state.json were dropped.
+    "cli/adapters.rs",       // cfg(test) fixtures only; no production I/O
+    "cli/doctor_probe.rs",   // read-only existence probe of the runtime/legacy state paths
+    "cli/grok_slot.rs",      // read-only: reports unreadable runtime state as unjudgeable
     "cli/named_address.rs",
+    "cli/triage.rs",         // cfg(test) fixture path string only
     "conpty/backend.rs",
+    "contract_runtime/phase1_recovery_red.rs", // cfg(all(test, unix)) module; temp-workspace fixtures
+    "contract_runtime/tmuxdesk_leader_friction_red.rs", // cfg(all(test, unix)) module; temp-workspace fixtures
     "coordinator/conpty_shim.rs",
-    "coordinator/steps/abnormal.rs",
-    "coordinator/tick.rs",
+    "direct_delivery.rs",    // read-only raw snapshot (runtime path, legacy fallback); writes only in cfg(test)
     "layout/runtime_sessions.rs",
-    "layout/tmux_endpoint.rs",
     "leader/lease.rs",
     "leader/mod.rs",
-    "leader/rediscover/tests.rs",
+    "leader/start.rs",       // module doc and a cfg(test) assertion message; no I/O
     "leader/types.rs",
     "lib.rs",
     "lifecycle/helpers.rs",
-    "lifecycle/launch.rs",
     "lifecycle/launch/quick_start.rs",
+    "lifecycle/launch/readiness.rs", // doc comment only
     "lifecycle/launch/spec_state.rs",
     "lifecycle/restart/preflight.rs",
     "lifecycle/restart/rebuild.rs",
     "lifecycle/restart/remove.rs",
     "lifecycle/types.rs",
-    "packaging/install.rs",
     "packaging/mod.rs",
-    "packaging/tests.rs",
     "provider/adapter.rs",
     "state/mod.rs",
     "state/owner_gate.rs",
     "state/ownership.rs",
-    "state/paths.rs",
     "state/persist.rs",
     "state/projection.rs",
+    "station/projection.rs", // doc comments only
 ];
 
 fn src_root() -> PathBuf {
@@ -218,7 +221,6 @@ fn hard2_direct_save_family_cannot_be_aliased_or_imported_outside_authority() {
     );
 }
 
-#[ignore = "red-by-design: pending contract, tracked in private backlog"]
 #[test]
 fn hard3_runtime_state_surface_files_are_enumerated() {
     let mut files = Vec::new();
@@ -232,6 +234,13 @@ fn hard3_runtime_state_surface_files_are_enumerated() {
         if source.contains("state.json") && !allowed.contains(rel.as_str()) {
             failures.push(format!(
                 "{rel}: new reference to the runtime state.json surface; classify it in STATE_JSON_SURFACE_FILES only after verifier review"
+            ));
+        }
+    }
+    for rel in &allowed {
+        if !files.iter().any(|(path, source)| path == rel && source.contains("state.json")) {
+            failures.push(format!(
+                "{rel}: stale STATE_JSON_SURFACE_FILES entry (file gone or no longer mentions state.json); drop it"
             ));
         }
     }
