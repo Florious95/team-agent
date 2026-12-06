@@ -98,5 +98,5 @@ jobs:
       - name: Include the gated tmux cases
         run: |
           cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked \
-            --test codex_naming_red --test physical_lifecycle --test physical_startup_timeout_red \
-            -- --include-ignored --skip native_terminal_fixture
+            --test codex_naming_red --test physical_lifecycle --test physical_startup_timeout_red --test proc_guard_lifecycle \
+            -- --include-ignored --skip native_terminal_fixture --skip proc_guard_child
