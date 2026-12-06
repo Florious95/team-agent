@@ -2895,7 +2895,8 @@ teams_projection_wins_over_top_level_when_both_present	1	1	P
 temp_output_create_new_requires_atomic_discriminator	1	1	P	
 temp_workspace_guard_cleans_after_panic_unwind	1	1	P	
 terminal_active_team_key_does_not_widen_topology_authority_to_bare_id	1	1	P	
-terminal_team_is_not_a_default_alive_candidate	1	1	P	
+# P3-lite C17 (2026-12-05): HYG-DUP #17 retired (D5 LOO unique 0); the inline candidates_alive_filter_and_order keeps the terminal/alive filter.
+terminal_team_is_not_a_default_alive_candidate	0	0	P	
 terminal_team_reachable_only_by_exact_key_not_by_widened_alias	1	1	P	
 terminate_pid_returns_already_gone_for_impossible_pid	1	1	P	
 test_all_7_triggers_use_compiled_default_bypass	1	1	P	
