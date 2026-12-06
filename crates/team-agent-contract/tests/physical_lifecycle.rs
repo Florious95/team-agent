@@ -276,6 +276,7 @@ fn native_terminal_fixture() {
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); the contract CI jobs set it and run with --include-ignored --skip native_terminal_fixture"]
 fn real_tmux_target_is_journaled_reopened_fenced_delivered_and_stopped_by_shared_lifecycle() {
     let tmux = PathBuf::from(std::env::var_os("CONTRACT_TMUX").expect("prepared absolute tmux"));
     let nonce = SystemTime::now()

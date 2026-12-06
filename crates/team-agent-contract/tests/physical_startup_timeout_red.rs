@@ -130,12 +130,14 @@ fn assert_blackbox(started: &OperationRecord, directory: &std::path::Path, surfa
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); the contract CI jobs set it and run with --include-ignored --skip native_terminal_fixture"]
 fn blank_startup_timeout_persists_capture_and_reports_last_surface_blank() {
     let (started, directory, _owned_root) = stalled_startup("stall-blank");
     assert_blackbox(&started, &directory, "blank", None);
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); the contract CI jobs set it and run with --include-ignored --skip native_terminal_fixture"]
 fn non_composer_startup_timeout_reports_the_specific_surface() {
     let (started, directory, _owned_root) = stalled_startup("stall-text");
     assert_blackbox(&started, &directory, "ShellOrUnknown", Some("BOOTING|-"));
