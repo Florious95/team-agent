@@ -78,7 +78,7 @@ mod cases {
     mod rec_002_doctor_checks;
     mod rec_003_diagnose_output;
     mod rest_001_refuses_stale_session;
-    mod rest_002_backing_store_missing;
+    mod rest_002_never_captured_auto_fresh;
     mod rest_012_mixed_resume_fresh;
     mod rest_013_allow_fresh_flag;
     mod rest_014_multi_team_selector;

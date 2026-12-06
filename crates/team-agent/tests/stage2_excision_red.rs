@@ -404,7 +404,7 @@ const SURVIVORS: &[(&str, &str, &str)] = &[
     ("tests/sweep_new_reds_254_real_red.rs", "rc6_shutdown_real_cli_fake_team_json_no_residuals_and_runner_survives", "P3 semantic: REPOINT (drop live-coordinator fixture)"),
     ("tests/sweep_new_reds_254_real_red.rs", "rc3_claim_child_leader_persists_under_live_coordinator_tick", "P3 semantic: REPOINT (drop live-coordinator fixture)"),
     ("tests/sweep_new_reds_254_real_red.rs", "tit_claim_child_leader_survives_live_tick_projection_race", "P3 semantic: REPOINT (drop live-coordinator fixture)"),
-    ("tests/e2e/cases/shut_004_cleans_coordinator.rs", "shut_004_shutdown_cleans_coordinator_sidecar", "P3 semantic: KEEP"),
+    ("tests/e2e/cases/shut_004_cleans_coordinator.rs", "shut_004_stop_leaves_no_owned_residue", "P3 semantic: KEEP"),
     ("src/leader/tests/lease_api.rs", "write_lease_dual_state_persists_canonical_root_only_no_legacy_side_effect", "handoff-protected"),
     ("src/leader/tests/lease_claim.rs", "claim_lease_no_incident_vacant_acquire_advances_epoch_and_writes_canonical_only", "handoff-protected"),
     ("src/leader/tests/terminal_and_replay_vs_rerender_invariants_red.rs", "restart_never_marks_delivered_as_accepted", "handoff-protected"),

@@ -2276,7 +2276,9 @@ remove_agent_complete_input_refuses_multi_alive_team_before_agent_validation	1	1
 remove_agent_deletes_unrecorded_default_managed_role	1	1	P	
 remove_agent_emits_golden_lifecycle_event_payloads	1	1	P	
 remove_agent_from_spec_refusal_is_not_success_envelope	1	1	P	
-remove_agent_preserves_registered_role_markdown_by_default	1	1	P	
+# P3-lite B4 (2026-12-05): R11 rename; the case asserts the managed copy under .team/dynamic-role-files/ is deleted.
+remove_agent_preserves_registered_role_markdown_by_default	0	0	P	
+remove_agent_deletes_the_managed_role_copy_by_default	1	1	P	
 remove_agent_running_refusal_is_not_success_envelope	1	1	P	
 remove_agent_spec_running_refusal_lists_all_required_flags_once	1	1	P	
 remove_agent_via_team_subpath_applies_to_canonical_live_roster	1	0	P	
@@ -2364,7 +2366,9 @@ resolve_transport_windows_conpty_completes_fast_when_no_shim	1	1	P
 respawn_refreshes_startup_probe_epoch_inputs	1	1	P	
 rest_001_refuses_leader_prefixed_worker_session	1	1	P	
 rest_002_restart_auto_fresh_never_captured_fake_team_partial_resume	1	1	P	
-rest_012_restart_mixed_never_captured_auto_fresh_partial_resume	1	1	P	
+# P3-lite B4 (2026-12-05): R7 rename; both workers are never-captured and auto-fresh (not a mixed resume/fresh fixture).
+rest_012_restart_mixed_never_captured_auto_fresh_partial_resume	0	0	P	
+rest_012_restart_auto_freshes_two_never_captured_workers	1	1	P	
 rest_013_restart_allow_fresh_succeeds_for_fake_team	1	1	P	
 rest_014_restart_team_selector_targets_named_team	1	1	P	
 restart_after_convergence_uses_physical_spawn_on_selected_endpoint	1	1	P	
@@ -2644,7 +2648,9 @@ short_mcp_prompt_extracts_bare_tool	1	1	P
 shut_001_clean_shutdown_kills_worker_session	1	1	P	
 shut_002_false_green_guard	1	1	P	
 shut_003_shutdown_is_idempotent	1	1	P	
-shut_004_shutdown_cleans_coordinator_sidecar	1	1	P	
+# P3-lite B4 (2026-12-05): R7 rename; the coordinator is retired and the case asserts that stop leaves no owned residue.
+shut_004_shutdown_cleans_coordinator_sidecar	0	0	P	
+shut_004_stop_leaves_no_owned_residue	1	1	P	
 # P0-EXC-SHUTDOWN (2026-12-03): retired with the removed `shutdown` argument builder; its multi-alive-team refusal has no `stop` counterpart at Base (held for ruling).
 shutdown_args_builder_refuses_on_multi_alive_team	0	0	P	
 shutdown_cleanup_transport_does_not_read_leader_receiver_socket	1	1	P	
