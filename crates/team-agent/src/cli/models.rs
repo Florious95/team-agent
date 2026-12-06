@@ -735,11 +735,15 @@ esac"#));
         let receipt = native_timeout_receipt();
         assert!(!receipt.exists());
         let started = Instant::now();
+        // The success path runs under the production catalog budget (10 s, as
+        // `provider::model_catalog::CATALOG_TIMEOUT`): a 1 s budget expired under
+        // parallel load before the fixture finished (P3L-F7). The timeout path
+        // keeps its own short budget below.
         let (result, observation) =
             crate::lifecycle::launch::pi_mcp::with_pi_catalog_test_observation(
                 &receipt,
                 None,
-                || run_catalog(&path, Duration::from_secs(1), 1024),
+                || run_catalog(&path, Duration::from_secs(10), 1024),
             );
         let elapsed = started.elapsed();
         let fixture_observation = safe_runner_fixture_observation(&path);
