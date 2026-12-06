@@ -6,8 +6,10 @@
 //! #235 reclaim-neutral delivery contracts.
 //!
 //! User-visible contract: delivery/report/retry paths never claim or take over a leader
-//! receiver. Ownership changes only through explicit `claim-leader` / `takeover`, and
-//! those explicit commands are unconditional for any live caller pane.
+//! receiver. Ownership changes only through explicit `claim-leader` (with `--confirm` to
+//! replace a live owner), from a live leader-shaped caller pane on its native tmux endpoint:
+//! the P0 claim contract refuses a caller with no attributable provider as
+//! `caller_not_leader_shaped`, and a claim without the absolute socket in `TMUX`.
 //!
 //! Mac mini / subscription follow-up, not enforced here:
 //! - subleader resume -> explicit `claim-leader --team child` -> child dispatch succeeds;
@@ -156,7 +158,7 @@ fn transport_retry_reclaim_neutral_injection_and_pending_paths_do_not_write_owne
 #[ignore = "real-machine: live tmux/MCP-sim reclaim-neutral gate"]
 #[serial(env)]
 #[file_serial(tmux)]
-fn explicit_claim_unconditional_live_caller_claims_vacant_or_dead_and_requeues_same_message_id() {
+fn explicit_claim_unconditional_live_caller_claims_vacant_or_dead_and_keeps_same_message_id() {
     let case = TmuxCase::new("explicit-claim");
     seed_state(&case.workspace, None, 0, &[("worker_a", "codex")]);
     let out = report_fixture_result(&case.workspace, &result_envelope("res_claim_requeue"));
@@ -165,14 +167,17 @@ fn explicit_claim_unconditional_live_caller_claims_vacant_or_dead_and_requeues_s
     let before = leader_inbox(&case.workspace);
     assert_eq!(before.len(), 1);
     assert_eq!(before[0]["message_id"], out["message_id"]);
-    let caller = case.spawn_plain_pane("ordinary-shell-caller");
-    let _env = EnvGuard::set(&[("TMUX_PANE", caller.as_str())]);
+    let caller = case.spawn_leader_shaped_pane("leader-shaped-caller");
+    let tmux = case.native_tmux_env(&caller);
+    let _env = EnvGuard::set(&[("TMUX_PANE", caller.as_str()), ("TMUX", tmux.as_str())]);
     let result = team_agent::leader::claim_leader(&case.workspace, Some("team-a"), false)
         .expect("explicit claim must return a typed result");
     let state = runtime_state(&case.workspace);
     assert!(result.ok, "explicit live-caller claim must succeed: {result:?} state={state}");
-    assert_eq!(binding_snapshot(&state).pane.as_deref(), Some(caller.as_str()));
-    assert_eq!(binding_snapshot(&state).epoch, Some(1), "explicit claim must advance the epoch");
+    // A `--team` claim binds the canonical team row.
+    let binding = team_binding_snapshot(&case.workspace, "team-a");
+    assert_eq!(binding.receiver_pane.as_deref(), Some(caller.as_str()), "state={state}");
+    assert_eq!(binding.owner_epoch, Some(1), "explicit claim must advance the epoch");
     let after = leader_inbox(&case.workspace);
     assert_eq!(after, before, "explicit binding must preserve the same durable record without requeue duplication or invented acceptance");
 }
@@ -190,30 +195,32 @@ fn explicit_takeover_live_owner_unconditional_replaces_live_owner_without_split_
         6,
         &[("worker_a", "codex")],
     );
-    let caller = case.spawn_plain_pane("ordinary-takeover-caller");
-    let _env = EnvGuard::set(&[("TMUX_PANE", caller.as_str())]);
+    let caller = case.spawn_leader_shaped_pane("leader-shaped-takeover-caller");
+    let tmux = case.native_tmux_env(&caller);
+    let _env = EnvGuard::set(&[("TMUX_PANE", caller.as_str()), ("TMUX", tmux.as_str())]);
 
     let out = team_agent::cli::leader_port::claim_leader(&case.workspace, Some("team-a"), true)
         .expect("takeover command should return JSON");
     let state = runtime_state(&case.workspace);
-    let binding = binding_snapshot(&state);
+    // A `--team` takeover binds the canonical team row.
+    let binding = team_binding_snapshot(&case.workspace, "team-a");
 
     assert!(
         out.get("ok").and_then(Value::as_bool) == Some(true),
         "explicit takeover --team T is unconditional even when the old owner is live; out={out} state={state}"
     );
     assert_eq!(
-        binding.pane.as_deref(),
+        binding.receiver_pane.as_deref(),
         Some(caller.as_str()),
         "takeover must leave exactly one active receiver: the caller pane"
     );
     assert_eq!(
-        binding.epoch,
+        binding.owner_epoch,
         Some(7),
         "takeover must advance owner_epoch monotonically from the old live owner"
     );
     assert_ne!(
-        binding.pane.as_deref(),
+        binding.receiver_pane.as_deref(),
         Some(old.as_str()),
         "old live owner must be unbound after explicit takeover"
     );
@@ -734,6 +741,17 @@ impl TmuxCase {
         )
     }
 
+    /// The caller pane's native `TMUX` tuple; an explicit claim requires its absolute socket.
+    fn native_tmux_env(&self, pane: &str) -> String {
+        let argv = TmuxBackend::argv_for_workspace(&self.workspace, &[
+            "tmux".into(), "display-message".into(), "-p".into(), "-t".into(), pane.into(),
+            "#{socket_path},#{pid},0".into(),
+        ]);
+        let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+        assert!(out.status.success(), "read native caller tuple: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
     fn spawn_plain_pane(&self, window: &str) -> String {
         self.spawn_pane(window, vec!["/bin/sleep".to_string(), "120".to_string()])
     }
@@ -778,6 +796,8 @@ impl TmuxCase {
 
 fn set_agent_pane(workspace: &Path, agent_id: &str, pane_id: &str) {
     let mut state = runtime_state(workspace);
+    // Delivery reads the canonical team row; the top-level view is a projection of it.
+    state["teams"]["team-a"]["agents"][agent_id]["pane_id"] = json!(pane_id);
     state["agents"][agent_id]["pane_id"] = json!(pane_id);
     team_agent::state::persist::save_runtime_state(workspace, &state).unwrap();
 }

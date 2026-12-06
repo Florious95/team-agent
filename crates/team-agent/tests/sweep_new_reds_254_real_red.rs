@@ -28,7 +28,7 @@ fn bin() -> &'static str {
 }
 
 #[test]
-#[ignore = "real-machine: needs real tmux/coordinator/binary"]
+#[ignore = "real-machine: needs real tmux, the binary and a provider-attributable caller pane (LE25: the nested quick-start fixture is rotten, not confirmable here)"]
 #[file_serial(tmux)]
 fn rc6_shutdown_real_cli_fake_team_json_no_residuals_and_runner_survives() {
     let case = RealCase::new("rc6-shutdown");
@@ -93,7 +93,7 @@ fn rc6_shutdown_real_cli_fake_team_json_no_residuals_and_runner_survives() {
 }
 
 #[test]
-#[ignore = "real-machine: needs real tmux/coordinator/binary"]
+#[ignore = "real-machine: needs real tmux and the team-agent binary"]
 #[file_serial(tmux)]
 #[serial_test::serial(env)]
 fn depth_independent_domain_teams_remain_roots_with_leader_named_workers() {
@@ -133,7 +133,7 @@ fn depth_independent_domain_teams_remain_roots_with_leader_named_workers() {
 }
 
 #[test]
-#[ignore = "real-machine: needs real tmux/coordinator/binary"]
+#[ignore = "real-machine: needs real tmux, the binary and a provider-attributable caller pane (LE25: the nested quick-start fixture is rotten, not confirmable here)"]
 #[file_serial(tmux)]
 fn rc3_unclaimed_child_leader_requires_claim_without_sentinel() {
     let case = nested_case("rc3-unclaimed");
@@ -169,7 +169,7 @@ fn rc3_unclaimed_child_leader_requires_claim_without_sentinel() {
 }
 
 #[test]
-#[ignore = "real-machine: needs real tmux/coordinator/binary"]
+#[ignore = "real-machine: needs real tmux, the binary and a provider-attributable caller pane (LE25: the nested quick-start fixture is rotten, not confirmable here)"]
 #[file_serial(tmux)]
 fn rc3_claim_child_leader_persists_under_live_coordinator_tick() {
     let case = nested_case("rc3-claim-live");
@@ -206,7 +206,7 @@ fn rc3_claim_child_leader_persists_under_live_coordinator_tick() {
 }
 
 #[test]
-#[ignore = "real-machine: needs real tmux/coordinator/binary"]
+#[ignore = "real-machine: needs real tmux, the binary and a provider-attributable caller pane (LE25: the nested quick-start fixture is rotten, not confirmable here)"]
 #[file_serial(tmux)]
 fn rc3_after_claim_child_worker_result_reaches_child_leader() {
     let case = nested_case("rc3-result");
@@ -263,7 +263,7 @@ fn rc3_after_claim_child_worker_result_reaches_child_leader() {
 }
 
 #[test]
-#[ignore = "real-machine: needs real tmux/coordinator/binary"]
+#[ignore = "real-machine: needs real tmux, the binary and a provider-attributable caller pane (LE25: the nested quick-start fixture is rotten, not confirmable here)"]
 #[file_serial(tmux)]
 fn tit_fake_worker_auto_report_keeps_selected_team_when_active_sibling_differs() {
     let case = RealCase::new("tit-owner-leak");
@@ -328,7 +328,7 @@ fn tit_fake_worker_auto_report_keeps_selected_team_when_active_sibling_differs()
 }
 
 #[test]
-#[ignore = "real-machine: needs real tmux/coordinator/binary"]
+#[ignore = "real-machine: needs real tmux, the binary and a provider-attributable caller pane (LE25: the nested quick-start fixture is rotten, not confirmable here)"]
 #[file_serial(tmux)]
 fn tit_claim_child_leader_survives_live_tick_projection_race() {
     let case = nested_case("tit-claim-race");

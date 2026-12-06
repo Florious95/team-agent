@@ -140,7 +140,7 @@ const SURVIVORS: &[(&str, &str, &str)] = &[
     ("tests/leader_launcher_ambient_pane_authority_red.rs", "b3_each_public_surface_recovery_action_closes_its_original_refusal", "omitted-root"),
     ("tests/reclaim_neutral_red.rs", "send_path_reclaim_neutral_cli_broadcast_fanout_and_mcp_do_not_claim", "P2 B-review"),
     ("tests/reclaim_neutral_red.rs", "transport_retry_reclaim_neutral_injection_and_pending_paths_do_not_write_owner", "P2 B-review"),
-    ("tests/reclaim_neutral_red.rs", "explicit_claim_unconditional_live_caller_claims_vacant_or_dead_and_requeues_same_message_id", "P2 B-review"),
+    ("tests/reclaim_neutral_red.rs", "explicit_claim_unconditional_live_caller_claims_vacant_or_dead_and_keeps_same_message_id", "P2 B-review"),
     ("tests/reclaim_neutral_red.rs", "dead_leader_send_does_not_autofix_and_tells_user_to_claim_or_takeover", "P2 B-review"),
     ("tests/reclaim_neutral_red.rs", "send_owner_gate_retreat_cases_do_not_auto_bind_or_open_cross_team_access", "P2 B-review"),
     ("tests/shipgate_033_final_red.rs", "tit16_scoped_child_shutdown_reaps_only_child_and_parent_still_delivers", "P2 B-review"),
