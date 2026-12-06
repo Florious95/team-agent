@@ -847,29 +847,14 @@ impl TaResult {
 }
 
 /// Locate the freshly-built `team-agent` binary that Cargo produces for this
-/// test. Cargo sets `CARGO_BIN_EXE_team-agent` for integration tests of the
-/// owning crate, which is the recommended modern API.
+/// test. Cargo fixes `CARGO_BIN_EXE_team-agent` at compile time for integration
+/// tests of the owning crate; a runtime value (set by nextest) takes precedence.
+/// There is no fallback to a sibling `target/debug` binary: a proof must run the
+/// binary built for this test, never one left by another build.
 pub(crate) fn ta_binary() -> PathBuf {
     let env_path = std::env::var_os("CARGO_BIN_EXE_team-agent")
         .map(PathBuf::from)
-        .or_else(|| {
-            // Fallback for unusual invocations: derive from the test binary's
-            // path (target/debug/deps/e2e-XXXX → target/debug/team-agent).
-            std::env::current_exe().ok().and_then(|exe| {
-                let deps = exe.parent()?;
-                let debug = deps.parent()?;
-                let candidate = debug.join("team-agent");
-                if candidate.exists() {
-                    Some(candidate)
-                } else {
-                    None
-                }
-            })
-        })
-        .expect(
-            "team-agent binary not found; ensure tests are invoked via `cargo test` so \
-             CARGO_BIN_EXE_team-agent is set",
-        );
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_team-agent")));
     if !env_path.is_file() {
         panic!(
             "team-agent binary at {} is not a file (build it via cargo build first)",

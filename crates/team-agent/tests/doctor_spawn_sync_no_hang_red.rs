@@ -48,7 +48,7 @@ const {{ spawnSync }} = require('node:child_process');
 const result = spawnSync({bin:?}, ['doctor', '--json'], {{
   cwd: {cwd:?},
   env: {{
-    PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
+    PATH: {path:?},
     HOME: {home:?},
     TMPDIR: {tmp:?},
     LANG: 'C'
@@ -65,6 +65,7 @@ process.stdout.write(JSON.stringify({{
 }}));
 "#,
         bin = bin(),
+        path = std::env::var("PATH").unwrap_or_default(),
         cwd = cwd.to_string_lossy(),
         home = home.to_string_lossy(),
         tmp = std::env::temp_dir().to_string_lossy(),
