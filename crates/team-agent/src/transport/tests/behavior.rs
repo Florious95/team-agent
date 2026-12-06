@@ -15,7 +15,7 @@ fn pane_field_variants_distinct() {
 }
 
 #[test]
-fn query_pane_width_returns_numeric_string() {
+fn query_pane_mode_uses_the_bare_pane_mode_format_argv() {
     // Retain the current PaneMode argv assertion; the PaneWidth API is retired.
     // PaneMode 用裸格式参数(无 -F),pane_mode 直传(tmux_io.py:403)。
     assert_eq!(
