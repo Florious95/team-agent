@@ -1821,8 +1821,9 @@ pending_tool_load_is_not_reported_as_failed_team_creation	1	1	P
 pending_tool_load_success_output_explains_bound_send_without_doctor	1	1	P	
 per_column_table_info_managed_tables	1	1	P	
 perf6_grace_window_slow_cleanup_not_killed	1	1	P	
-perf6_grep_snapshot_consumers_take_table_param	1	1	P	
-perf6_grep_term_before_kill_sequence	1	1	P	
+# P3-lite C30 (2026-12-05): HYG-DUP #30 and the vacuous snapshot grep retired; grace/mixed cases keep TERM before KILL.
+perf6_grep_snapshot_consumers_take_table_param	0	0	P	
+perf6_grep_term_before_kill_sequence	0	0	P	
 perf6_mixed_fast_slow_kill_semantics	1	1	P	
 perf6_shutdown_ps_fork_budget_le_4	1	1	P	
 perf6_shutdown_wallclock_low_load_under_5s	1	1	P	
