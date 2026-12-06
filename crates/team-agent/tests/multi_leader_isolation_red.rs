@@ -68,6 +68,9 @@ static SEQ: AtomicUsize = AtomicUsize::new(0);
 const FAKE: &[&str] = &["--provider", "fake", "--model", "fake", "--bypass", "false"];
 const NOT_LIVE_PHRASE: &str = "stored in inbox only — NOT delivered live";
 const LEADER_UP: Duration = Duration::from_secs(45);
+/// The launcher spawns the provider before its claim and team row land in state
+/// (observed up to ~1.4 s later); `launch_in` settles on that record for this long.
+const CLAIM_SETTLE: Duration = Duration::from_secs(10);
 const CLI_LIMIT: Duration = Duration::from_secs(150);
 const SETTLE: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(150);
@@ -353,7 +356,19 @@ impl Rig {
         let pane = env.get("TMUX_PANE").cloned().unwrap_or_default();
         let socket = env.get("TMUX").and_then(|t| t.split(',').next()).unwrap_or_default().to_string();
         assert!(!pane.is_empty() && !socket.is_empty(), "leader provider must run inside a tmux pane: {env:?}");
-        Leader { provider: provider.into(), pid, pane, socket, env, argv }
+        let leader = Leader { provider: provider.into(), pid, pane, socket, env, argv };
+        // Settle on the leader's own claim (its team row naming its pane) so every case
+        // starts from the launched topology, not from the launch race. This is not an
+        // assertion: a claim that never lands still fails the case's own checks.
+        let state_path = workspace.join(".team/runtime/state.json");
+        let owner_pointer = format!("/teams/{}/team_owner/pane_id", leader.team());
+        wait_until(&format!("{provider} leader {window} claim settled"), CLAIM_SETTLE, || {
+            fs::read_to_string(&state_path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .is_some_and(|state| state.pointer(&owner_pointer).and_then(Value::as_str) == Some(leader.pane.as_str()))
+        });
+        leader
     }
 
     fn dual_pi(&self) -> (Leader, Leader) {
