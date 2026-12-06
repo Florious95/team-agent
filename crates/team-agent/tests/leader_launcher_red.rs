@@ -573,9 +573,9 @@ fn claude_code_is_not_a_public_leader_launcher_command() {
 }
 
 #[test]
-#[ignore = "real-machine: launches a fake provider inside real workspace-socket tmux"]
+#[ignore = "gated: runs the public launcher binary with stub tmux and claude on PATH"]
 #[file_serial(tmux)]
-fn real_tmux_claude_launcher_creates_workspace_socket_leader_pane_attachable_by_attach_leader() {
+fn claude_launcher_creates_its_leader_session_on_the_workspace_socket_and_prints_its_attach_command() {
     let workspace = tmp_dir("real-tmux");
     let backend = TmuxBackend::for_workspace(&workspace);
     backend.kill_server();
@@ -583,7 +583,9 @@ fn real_tmux_claude_launcher_creates_workspace_socket_leader_pane_attachable_by_
         workspace: workspace.clone(),
     };
     let fake = FakeLauncherTools::new(&workspace);
-    let session = leader_session_name(Provider::ClaudeCode, &workspace);
+    let base = leader_session_name(Provider::ClaudeCode, &workspace);
+    // The workspace socket name (`tmux -L <name>`); the attach command names its full path.
+    let endpoint = backend.tmux_endpoint().expect("workspace tmux endpoint");
 
     let out = Command::new(bin())
         .arg("claude")
@@ -599,57 +601,45 @@ fn real_tmux_claude_launcher_creates_workspace_socket_leader_pane_attachable_by_
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .output()
-        .expect("run team-agent claude real tmux launcher");
+        .expect("run team-agent claude launcher");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
+    let tmux_log = read_to_string(&fake.tmux_log);
 
     assert!(
         out.status.success(),
-        "non-tty managed launcher should detach cleanly after creating the workspace-socket leader session; \
+        "non-tty managed launcher should detach cleanly after creating its leader session; \
          code={:?} stdout={stdout:?} stderr={stderr:?}",
         out.status.code()
     );
-    wait_until(Duration::from_secs(5), || {
-        backend.has_session(&session).unwrap_or(false)
-    });
+    let field = |key: &str| {
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("launcher receipt must carry `{key}`; stdout={stdout:?}"))
+    };
+    // The managed launcher suffixes the workspace-keyed base name with this launch's
+    // session uuid, so each launch gets a fresh session (leader/start.rs).
+    let session = field("session_name: ");
     assert!(
-        backend.has_session(&session).unwrap_or(false),
-        "leader launcher must create session {} on the workspace socket, not the default tmux server. \
-         stdout={stdout:?} stderr={stderr:?}",
-        session.as_str()
+        session.starts_with(&format!("{}-", base.as_str())),
+        "leader session must extend the workspace-keyed base {}; session={session}",
+        base.as_str()
     );
-
-    let panes = backend.list_targets().expect("list workspace tmux panes");
-    let pane = panes
-        .iter()
-        .find(|pane| pane.session.as_str() == session.as_str())
-        .map(|pane| &pane.pane_id)
-        .unwrap_or_else(|| {
-            panic!("leader pane must be visible on workspace socket; panes={panes:?}")
-        });
-
-    let attach = Command::new(bin())
-        .args([
-            "attach-leader",
-            "--workspace",
-            workspace.to_str().unwrap(),
-            "--pane",
-            pane.as_str(),
-            "--provider",
-            "claude",
-            "--confirm",
-            "--json",
-        ])
-        .output()
-        .expect("attach launched leader pane");
-    let attach_stdout = String::from_utf8_lossy(&attach.stdout);
-    let attach_stderr = String::from_utf8_lossy(&attach.stderr);
-    let attach_json = serde_json::from_slice::<Value>(&attach.stdout).unwrap_or(Value::Null);
     assert!(
-        attach.status.success() && attach_json["ok"] == json!(true),
-        "attach-leader must resolve the launcher-created pane through the same workspace socket; \
-         pane={} attach_stdout={attach_stdout:?} attach_stderr={attach_stderr:?}",
-        pane.as_str()
+        tmux_log.lines().any(|line| line.starts_with(&format!("-L {endpoint} "))
+            && line.contains("new-session")
+            && line.contains(&session)),
+        "leader session must be created on the workspace socket {endpoint}, not the default server; \
+         tmux_log={tmux_log:?}"
+    );
+    // attach-leader is retired: the receipt's attach command is the public way back in.
+    let attach = field("leader_attach_command: ");
+    assert!(
+        attach.starts_with("tmux -S /")
+            && attach.ends_with(&format!("/{endpoint} attach -t {session}:claude_code")),
+        "the receipt must attach through the workspace socket to the launched session; attach={attach:?}"
     );
 }
 
