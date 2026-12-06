@@ -42,6 +42,9 @@ fn doctor_json_spawn_sync_self_check_does_not_hang_on_clean_cwd_with_fifo() {
     let fifo = cwd.join("installer-doctor-must-not-block-on-this-fifo");
     make_fifo(&fifo);
 
+    // The budget is the installer's own doctor budget (npm/install.mjs DOCTOR_TIMEOUT_MS =
+    // 5000): a hang still times out, while CPU load on a shared runner no longer trips a
+    // tighter proxy (900 ms timed out at Base under load, P3L-F5).
     let script = format!(
         r#"
 const {{ spawnSync }} = require('node:child_process');
@@ -54,7 +57,7 @@ const result = spawnSync({bin:?}, ['doctor', '--json'], {{
     LANG: 'C'
   }},
   encoding: 'utf8',
-  timeout: 900
+  timeout: 5000
 }});
 process.stdout.write(JSON.stringify({{
   status: result.status,
