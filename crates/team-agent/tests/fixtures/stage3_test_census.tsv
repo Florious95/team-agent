@@ -252,10 +252,11 @@ breal_provider_missing_window_disappeared_fails_closed	1	1	P
 breal_reset_rehydrates_role_context_from_compiled_spec	1	1	P	
 breal_restart_rehydrates_role_context_from_compiled_spec	1	1	P	
 breal_spawn_ownership_mismatch_fails_without_state_pollution	1	1	P	
-bug1_quick_start_child_preserves_runtime_teams_and_status_bindings	2	0	P	
-bug2_full_parent_child_sequence_keeps_owner_writeback_team_scoped	2	0	P	
-bug2_owner_binding_is_team_scoped_for_claim_projection_quick_start_and_parent_start_agent	2	0	P	
-bug2_owner_gate_is_target_team_and_target_role_scoped_for_subleader_dual_identity	2	0	P	
+# P3-lite NEST (2026-12-05): HYG-DUP #12/#36 consolidated; the leader copy (provider codex, legacy worker runtime excised) is retired, the lifecycle copy (fake) keeps one occurrence.
+bug1_quick_start_child_preserves_runtime_teams_and_status_bindings	1	0	P	
+bug2_full_parent_child_sequence_keeps_owner_writeback_team_scoped	1	0	P	
+bug2_owner_binding_is_team_scoped_for_claim_projection_quick_start_and_parent_start_agent	1	0	P	
+bug2_owner_gate_is_target_team_and_target_role_scoped_for_subleader_dual_identity	1	0	P	
 bug_a_stop_agent_team_dir_input_kills_existing_window_real_machine	1	0	P	
 bug_a_team_dir_lifecycle_socket_matches_daemon_run_workspace_socket	1	1	R	src/lifecycle/tests/agent_ops.rs
 build_command_includes_model_and_system_prompt	1	1	P	

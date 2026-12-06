@@ -40,7 +40,7 @@ use team_agent::state::persist::{load_runtime_state, save_runtime_state};
 use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
 #[test]
-#[ignore = "real-machine: nested quick-start/start-agent lifecycle gate"]
+#[ignore = "real-machine (D10): quick-start preflight needs a live provider caller pane; the transport double cannot supply one (P3-lite NEST)"]
 #[serial]
 fn bug1_quick_start_child_preserves_runtime_teams_and_status_bindings() {
     let root = tmp_dir("bug1-state");
@@ -66,7 +66,7 @@ fn bug1_quick_start_child_preserves_runtime_teams_and_status_bindings() {
         "parent",
     );
 
-    quick_start_with_transport(&child, None, true, Some("child"), &transport)
+    let child_report = quick_start_with_transport(&child, None, true, Some("child"), &transport)
         .expect("Bug 1 trigger: child quick-start should run without a real provider");
     let after_child = load_runtime_state(&root).expect("state after child quick-start");
     let child_failures = missing_team_binding_failures(&after_child, &["parent", "child"]);
@@ -80,13 +80,12 @@ fn bug1_quick_start_child_preserves_runtime_teams_and_status_bindings() {
     failures.extend(status_failures);
     assert!(
         failures.is_empty(),
-        "Bug 1 contract: quick-start must upsert launched parent/child teams into state.teams and status --json must expose every allowed team owner/receiver. Nesting beyond depth 2 (no depth cap) is covered by tests/team_nesting_depth_unbounded_red.rs.\nstate_after_child={after_child}\nstatus={status}\nfailures:\n{}",
+        "Bug 1 contract: quick-start must upsert launched parent/child teams into state.teams and status --json must expose every allowed team owner/receiver. Nesting beyond depth 2 (no depth cap) is covered by tests/team_nesting_depth_unbounded_red.rs.\nchild_report={child_report:?}\nstate_after_child={after_child}\nstatus={status}\nfailures:\n{}",
         failures.join("\n")
     );
 }
 
 #[test]
-#[ignore = "real-machine: nested quick-start/start-agent lifecycle gate"]
 #[serial]
 fn bug2_owner_gate_is_target_team_and_target_role_scoped_for_subleader_dual_identity() {
     let mut failures = Vec::new();
@@ -147,12 +146,10 @@ fn bug2_owner_gate_is_target_team_and_target_role_scoped_for_subleader_dual_iden
             "child_worker",
             Operation::Reset,
         ),
-        OwnerGateCase::negative(
-            "send --team child --to child_worker",
-            "child",
-            "child_worker",
-            Operation::Send,
-        ),
+        // `send --team child` is not listed: the child owner here (%4) is not a live pane, and
+        // the current contract stores such a send without binding (dead-owner retreat). Both
+        // halves live in reclaim_neutral_red: assert_l1_send_to_child_live_owner_is_refused and
+        // assert_l1_send_to_child_dead_owner_retreats_without_binding (P3-lite NEST).
     ] {
         if let Err(err) = run_owner_gate_case(case) {
             failures.push(err);
@@ -171,7 +168,6 @@ fn bug2_owner_gate_is_target_team_and_target_role_scoped_for_subleader_dual_iden
 }
 
 #[test]
-#[ignore = "real-machine: nested quick-start/start-agent lifecycle gate"]
 #[serial]
 fn bug2_owner_binding_is_team_scoped_for_claim_projection_quick_start_and_parent_start_agent() {
     let mut failures = Vec::new();
@@ -197,7 +193,7 @@ fn bug2_owner_binding_is_team_scoped_for_claim_projection_quick_start_and_parent
 }
 
 #[test]
-#[ignore = "real-machine: nested quick-start/start-agent lifecycle gate"]
+#[ignore = "real-machine (D10): quick-start preflight needs a live provider caller pane; the transport double cannot supply one (P3-lite NEST)"]
 #[serial]
 fn bug2_full_parent_child_sequence_keeps_owner_writeback_team_scoped() {
     let mut failures = Vec::new();
@@ -605,7 +601,8 @@ fn assert_parent_start_agent_ignores_child_owner_projection() -> Result<(), Stri
     save_runtime_state(&root, &state).map_err(|e| e.to_string())?;
 
     let transport = RecordingTransport::new()
-        .with_session_present(true)
+        .with_session_owner("team-parent", &root, "parent")
+        .with_session_owner("team-child", &root, "child")
         .with_windows(vec![WindowName::new("subleader_w")]);
     let _pane = EnvGuard::set("TMUX_PANE", "%2");
     let _uuid = EnvGuard::set("TEAM_AGENT_LEADER_SESSION_UUID", "uuid-child");
@@ -647,7 +644,8 @@ fn run_full_parent_child_owner_writeback_sequence(
     let child = team_dir(&root, "child", &[("child_worker", "Child worker")]);
     let quick_start_transport = RecordingTransport::new();
     let start_transport = RecordingTransport::new()
-        .with_session_present(true)
+        .with_session_owner("team-parent", &root, "parent")
+        .with_session_owner("team-child", &root, "child")
         .with_windows(vec![
             WindowName::new("subleader_w"),
             WindowName::new("child_worker"),
@@ -661,8 +659,9 @@ fn run_full_parent_child_owner_writeback_sequence(
         };
         let _leader_pane = EnvGuard::remove("TEAM_AGENT_LEADER_PANE_ID");
         let _uuid = EnvGuard::remove("TEAM_AGENT_LEADER_SESSION_UUID");
-        quick_start_with_transport(&parent, None, true, Some("parent"), &quick_start_transport)
+        let report = quick_start_with_transport(&parent, None, true, Some("parent"), &quick_start_transport)
             .map_err(|e| format!("{label}: parent quick-start failed: {e}"))?;
+        eprintln!("{label}: parent quick-start report={report:?}");
     }
     let after_parent = load_runtime_state(&root).map_err(|e| e.to_string())?;
     failures.extend(empty_owner_failures(
@@ -834,13 +833,15 @@ impl ScopeFixture {
             "child",
         );
         Self {
-            root,
+            // The seeded sessions were created by this workspace, so they carry its owner markers.
             transport: RecordingTransport::new()
-                .with_session_present(true)
+                .with_session_owner("team-parent", &root, "parent")
+                .with_session_owner("team-child", &root, "child")
                 .with_windows(vec![
                     WindowName::new("subleader_w"),
                     WindowName::new("child_worker"),
                 ]),
+            root,
         }
     }
 }
@@ -1125,8 +1126,12 @@ struct RecordedSpawn {
 #[derive(Debug, Default)]
 struct RecordingTransport {
     spawns: Mutex<Vec<RecordedSpawn>>,
-    session_present: bool,
     windows: Vec<WindowName>,
+    /// Panes this double spawned, listed (and their windows) as a real server would.
+    panes: Mutex<Vec<PaneInfo>>,
+    /// Session owner markers of the live sessions: seeded for pre-existing sessions, written
+    /// after a spawn. A session exists while it has a marker or a spawned pane.
+    owners: Mutex<BTreeMap<String, team_agent::transport::SessionOwner>>,
 }
 
 impl RecordingTransport {
@@ -1134,8 +1139,15 @@ impl RecordingTransport {
         Self::default()
     }
 
-    fn with_session_present(mut self, present: bool) -> Self {
-        self.session_present = present;
+    fn with_session_owner(self, session: &str, workspace: &Path, team: &str) -> Self {
+        self.owners.lock().unwrap().insert(
+            session.to_string(),
+            team_agent::transport::SessionOwner {
+                workspace: workspace.to_string_lossy().to_string(),
+                team: team.to_string(),
+                generation: String::new(),
+            },
+        );
         self
     }
 
@@ -1156,8 +1168,22 @@ impl RecordingTransport {
             session: session.as_str().to_string(),
             window: window.as_str().to_string(),
         });
+        let pane_id = PaneId::new(format!("%{}", spawns.len()));
+        self.panes.lock().unwrap().push(PaneInfo {
+            pane_id: pane_id.clone(),
+            session: session.clone(),
+            window_index: Some(0),
+            window_name: Some(window.clone()),
+            pane_index: Some(0),
+            tty: None,
+            current_command: Some("fake".to_string()),
+            current_path: None,
+            active: true,
+            pane_pid: None,
+            leader_env: BTreeMap::new(),
+        });
         SpawnResult {
-            pane_id: PaneId::new(format!("%{}", spawns.len())),
+            pane_id,
             session: session.clone(),
             window: window.clone(),
             child_pid: None,
@@ -1217,15 +1243,47 @@ impl Transport for RecordingTransport {
     }
 
     fn list_targets(&self) -> Result<Vec<PaneInfo>, TransportError> {
-        Ok(Vec::new())
+        Ok(self.panes.lock().unwrap().clone())
     }
 
-    fn has_session(&self, _session: &SessionName) -> Result<bool, TransportError> {
-        Ok(self.session_present)
+    fn set_session_owner_with_generation(
+        &self,
+        session: &SessionName,
+        workspace: &Path,
+        team: &str,
+        generation: &str,
+    ) -> Result<(), TransportError> {
+        self.owners.lock().unwrap().insert(
+            session.as_str().to_string(),
+            team_agent::transport::SessionOwner {
+                workspace: workspace.to_string_lossy().to_string(),
+                team: team.to_string(),
+                generation: generation.to_string(),
+            },
+        );
+        Ok(())
+    }
+
+    fn session_owner(
+        &self,
+        session: &SessionName,
+    ) -> Result<Option<team_agent::transport::SessionOwner>, TransportError> {
+        Ok(self.owners.lock().unwrap().get(session.as_str()).cloned())
+    }
+
+    fn has_session(&self, session: &SessionName) -> Result<bool, TransportError> {
+        Ok(self.owners.lock().unwrap().contains_key(session.as_str())
+            || self.panes.lock().unwrap().iter().any(|pane| pane.session == *session))
     }
 
     fn list_windows(&self, _session: &SessionName) -> Result<Vec<WindowName>, TransportError> {
-        Ok(self.windows.clone())
+        let mut windows = self.windows.clone();
+        for pane in self.panes.lock().unwrap().iter() {
+            if let Some(window) = pane.window_name.as_ref().filter(|w| !windows.contains(w)) {
+                windows.push(window.clone());
+            }
+        }
+        Ok(windows)
     }
 
 
