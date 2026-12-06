@@ -145,16 +145,19 @@ fn case(label: &str, seat: &str, workspace: &str, new_session: bool) {
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); the contract CI jobs set it and run with --include-ignored --skip native_terminal_fixture"]
 fn shared_new_window_seat_at_workspace_root_is_named_after_seat() {
     case("existing-session/new-window/workspace-root-cwd", "topic_scout", "my-workspace", false);
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); the contract CI jobs set it and run with --include-ignored --skip native_terminal_fixture"]
 fn shared_new_session_first_window_is_named_after_seat() {
     case("new-team-session/first-window/workspace-root-cwd", "topic_scout", "my-workspace", true);
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); the contract CI jobs set it and run with --include-ignored --skip native_terminal_fixture"]
 fn shared_new_window_cjk_workspace_root_is_named_after_seat() {
     case("existing-session/new-window/cjk-workspace", "douyin_publisher", "opus做视频", false);
 }
