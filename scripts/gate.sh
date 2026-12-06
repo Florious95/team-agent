@@ -168,8 +168,8 @@ check_t7_cli_split() {
 }
 
 check_raw_read_surface() {
-  cargo_test --test s1a_read_route_guard \
-    raw_read_facade_is_the_single_non_migrating_read_ingress -- --exact
+  cargo_test --test s1a_governance_hardening \
+    hard3_runtime_state_surface_files_are_enumerated -- --exact
 }
 
 check_source_guards() {
