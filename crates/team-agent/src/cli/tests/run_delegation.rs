@@ -236,7 +236,11 @@ fn cli_quick_start_invalid_spec_surfaces_real_compile_error() {
 // -> RED. OS-safe (restart errors on the missing spec before any spawn).
 #[test]
 fn cli_restart_missing_spec_surfaces_real_teamselect() {
-    let ws = deleg_uniq_dir("restart"); // no team.spec.yaml
+    // The workspace is a child of a fresh unique directory, so its parent provably
+    // holds no `.team`: workspace resolution lifts a folder whose parent has one to
+    // that parent, and a stray `$TMPDIR/.team` would select foreign teams (P3L-F10).
+    let ws = deleg_uniq_dir("restart").join("ws"); // no team.spec.yaml
+    std::fs::create_dir_all(&ws).unwrap();
     let args = RestartArgs {
         workspace: ws,
         team: None,
