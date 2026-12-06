@@ -942,7 +942,9 @@ exited_child_keeps_pane_alive_but_refuses_physical_delivery	1	1	P
 exited_child_with_inherited_stdout_keeps_output_timeout_observation	1	1	P	
 explicit_bypass_overrides_role_file_in_both_directions	1	1	P	
 explicit_claim_generates_nonce_only_when_live_nonce_is_missing	1	1	P	
-explicit_claim_unconditional_live_caller_claims_vacant_or_dead_and_requeues_same_message_id	1	0	P	
+# P3-lite A11 (2026-12-05): LE7 rename; the claim keeps the same durable record (no requeue).
+explicit_claim_unconditional_live_caller_claims_vacant_or_dead_and_requeues_same_message_id	0	0	P	
+explicit_claim_unconditional_live_caller_claims_vacant_or_dead_and_keeps_same_message_id	1	0	P	
 explicit_conpty_with_team_key_resolves_to_conpty	1	1	P	
 explicit_conpty_without_team_key_refuses_no_silent_fallback	1	1	P	
 explicit_cross_workspace_mailbox_is_lossless_and_does_not_replay_on_attach	1	1	P	
