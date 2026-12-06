@@ -2388,7 +2388,9 @@ restart_required_missing_keeps_null_session_with_last_result_at	1	1	P
 restart_required_missing_skips_never_captured_workers	1	1	P	
 restart_research_preserves_shutdown_current_tombstone	1	1	P	
 restart_resets_startup_prompt_state_for_respawn	1	0	P	
-restart_resume_spawns_worker_with_team_dir_cwd_matching_launch	1	0	P	
+# P3-lite A15 (2026-12-05): GR8 rename; first launch and restart both spawn in the run workspace, not the team dir.
+restart_resume_spawns_worker_with_team_dir_cwd_matching_launch	0	0	P	
+restart_resume_spawns_worker_in_the_cwd_launch_used	1	0	P	
 restart_runtime_spec_spawns_from_run_workspace_not_runtime_dir	1	1	P	
 restart_session_convergence_deadline_is_configurable_and_bounded	1	1	P	
 restart_skips_stopped_mirror_and_stopped_native_store_before_resume_discovery	1	1	P	
