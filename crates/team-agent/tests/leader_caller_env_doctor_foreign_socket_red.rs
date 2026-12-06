@@ -10,6 +10,10 @@
 //!   - every tmux server and CLI child runs with `env_clear()` plus an explicit
 //!     per-test HOME; TMUX/TMUX_PANE point only at test-owned panes; no
 //!     TEAM_AGENT_WORKSPACE or other TEAM_AGENT_* is ever inherited from the host
+//!   - fixture-side tmux queries drop TMUX and TMUX_TMPDIR, so they reach the same
+//!     default socket directory as the env_clear() servers and CLI children; an
+//!     inherited TMUX_TMPDIR (an isolated test runner sets one) would aim them at
+//!     another server
 //! transcripts: $TA_RED_TRANSCRIPT_DIR/RT-9.log (default: temp_dir/ta-red-transcripts)
 //! ---
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -40,7 +44,7 @@ impl Drop for Owned {
     fn drop(&mut self) {
         for name in &self.sockets {
             let path = socket_path(name);
-            let _ = Command::new("tmux").args(["-L", name, "kill-server"]).env_remove("TMUX").output();
+            let _ = Command::new("tmux").args(["-L", name, "kill-server"]).env_remove("TMUX").env_remove("TMUX_TMPDIR").output();
             if !path.is_empty() {
                 let _ = std::fs::remove_file(path);
             }
@@ -51,7 +55,7 @@ impl Drop for Owned {
 
 fn socket_path(name: &str) -> String {
     let out = Command::new("tmux").args(["-L", name, "display-message", "-p", "#{socket_path}"])
-        .env_remove("TMUX").output().unwrap();
+        .env_remove("TMUX").env_remove("TMUX_TMPDIR").output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
