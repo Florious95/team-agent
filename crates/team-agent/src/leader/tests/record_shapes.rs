@@ -1,6 +1,6 @@
 use super::*;
 
-// idle_takeover.reminder / push_failed 事件名字节锁。
+// Serialized shapes of the leader records: LeaderReceiver, TeamOwner and LeaderIdentity.
 
 // =====================================================================
 // 11. struct 构造 / 序列化形态 + key 插入序证据(纯数据,不依赖 body)
