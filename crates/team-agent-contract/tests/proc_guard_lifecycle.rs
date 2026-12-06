@@ -89,6 +89,7 @@ fn proc_guard_child() {
 }
 
 #[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); the contract CI jobs set it and run with --include-ignored --skip proc_guard_child"]
 fn sigkill_parent_closes_lifelines_and_reaps_detached_process_and_tmux() {
     let workspace = TempWorkspace::new("ta-rs", "guard-interrupt");
     let mut command = Command::new(std::env::current_exe().unwrap());
