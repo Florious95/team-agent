@@ -222,39 +222,6 @@ fn append_only_result_identity_does_not_inherit_a_legacy_current_turn() {
     assert_eq!(records[0]["envelope"]["summary"], "F0_ALPHA_A0_NAMING");
 }
 
-#[ignore = "red-by-design: pending contract, tracked in private backlog"]
-#[test]
-fn alpha_gate_keeps_a0_b0_contract_families_present_and_ci_executed() {
-    let manifest = read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
-    assert!(
-        !manifest.contains("autotests = false"),
-        "F0-4 RED4: integration contracts under crates/team-agent/tests must stay auto-discovered by cargo test; Cargo.toml must not disable autotests"
-    );
-
-    for file in [
-        "a0_current_turn_attribution_contract.rs",
-        // R-M4: result_attribution_race_contract.rs was retired with the SQLite message store.
-        "b0_legacy_snapshot_nonauthority_contract.rs",
-        "b0_reader_hideone_audit_contract.rs",
-        "f0_alpha_migration_gate_contract.rs",
-    ] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join(file);
-        assert!(
-            path.exists(),
-            "F0-4 RED4: alpha gate requires A0/B0 contract family file `{file}` to be present so it cannot be silently removed"
-        );
-    }
-
-    let workflow = read_to_string(repo_root().join(".github/workflows/publish-npm.yml"));
-    assert!(
-        workflow.contains("cargo nextest run --workspace --locked --profile ci\n")
-            && workflow.contains("cargo nextest run --workspace --locked --profile ci-exclusive\n"),
-        "F0-4 RED4: npm/release CI must run every workspace test (nextest parallel and exclusive tiers) so standalone A0/B0 integration contracts execute"
-    );
-}
-
 struct AlphaCase {
     _env: hermetic_guard::HermeticTestEnv,
     workspace: PathBuf,
@@ -490,12 +457,4 @@ fn append_source_lines(path: &Path, base: &Path, out: &mut Vec<(String, usize, S
 fn read_to_string(path: impl AsRef<Path>) -> String {
     std::fs::read_to_string(path.as_ref())
         .unwrap_or_else(|error| panic!("read {}: {error}", path.as_ref().display()))
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("repo root")
-        .to_path_buf()
 }

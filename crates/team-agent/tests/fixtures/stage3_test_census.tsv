@@ -138,7 +138,8 @@ all_paused_no_eligible_and_single_restart_never_unpauses	0	0	P
 all_provider_mode_prompts_share_silence_contract_without_unconditional_replies	1	1	P	
 all_six_actions_converge_and_replay_without_repeating_effects	0	0	X	tests/station_lifecycle_dev.rs
 allowlist_mcp_tool_auto_approved_by_runtime_prompt_step	1	0	P	
-alpha_gate_keeps_a0_b0_contract_families_present_and_ci_executed	1	0	P	
+# P3-lite A19 (2026-12-05): GR18 retired under D8; an ignored file-presence and workflow-text check (it named publish-npm.yml, while main-ci.yml now runs the workspace suite on every change).
+alpha_gate_keeps_a0_b0_contract_families_present_and_ci_executed	0	0	P	
 already_bound_explicit_claim_persists_cross_workspace_authority	1	1	P	
 already_bound_refresh_updates_observations_without_reclaiming	1	1	P	
 ambient_dual_state_registers_and_reads_back_when_workspace_socket_is_missing	1	1	P	
