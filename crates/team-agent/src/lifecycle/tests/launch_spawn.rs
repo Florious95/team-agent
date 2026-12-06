@@ -1369,7 +1369,7 @@ fn quick_start_with_transport_spawns_workers_not_dry_run() {
 
 #[test]
 #[serial(env)]
-fn quick_start_default_adaptive_groups_workers_into_layout_panes() {
+fn quick_start_default_spawns_each_worker_into_its_own_window() {
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-adaptive-layout");
     let roles = (1..=4)
         .map(|i| {

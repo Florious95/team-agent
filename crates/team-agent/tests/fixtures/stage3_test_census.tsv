@@ -1449,7 +1449,9 @@ live_guard_does_not_borrow_a_peer_pane_or_ignore_own_live_cohort	1	1	P
 live_owner_without_confirm_is_refused	1	1	P	
 liveness_is_three_state_unknown_is_not_dead	1	1	P	
 lnch_001_quick_start_basic	1	0	P	
-lnch_002_duplicate_quick_start_is_refused	1	1	P	
+# P3-lite B3 (2026-12-05): L3 (a) rename; an identical second start is the idempotent already_running no-op, not a refusal.
+lnch_002_duplicate_quick_start_is_refused	0	0	P	
+lnch_002_duplicate_quick_start_is_an_already_running_no_op	1	1	P	
 lnch_003_quick_start_refuses_missing_profile	1	1	P	
 lnch_004_display_backend_none_topology	1	1	P	
 load_does_not_rewrite_already_migrated_equivalent_legacy	1	1	P	
@@ -1983,7 +1985,9 @@ query_pane_mode_is_not_applicable_on_wezterm	1	1	P
 query_pane_width_returns_numeric_string	1	1	P	
 query_single_field_argv_and_nonzero_maps_to_none	1	1	P	
 quick_start_compiles_real_spec_to_team_spec_yaml	1	1	P	
-quick_start_default_adaptive_groups_workers_into_layout_panes	1	1	P	
+# P3-lite B3 (2026-12-05): L3 (b) rename; the case asserts one window per agent (adaptive grouping was removed); the quick_start_ prefix stays for the workflow filter.
+quick_start_default_adaptive_groups_workers_into_layout_panes	0	0	P	
+quick_start_default_spawns_each_worker_into_its_own_window	1	1	P	
 quick_start_default_receipt_is_compact_but_detail_preserves_readiness	1	1	P	
 quick_start_default_workspace_compiled_spec_uses_project_root	1	1	P	
 quick_start_empty_dir_returns_typed_report_not_error_path_only	1	1	P	
