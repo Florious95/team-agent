@@ -340,10 +340,10 @@ pub fn claim_leader(
             &format!("pane {caller} is registered as active worker {worker}; use the actual leader pane"),
             None, bound_pane(claim_state).map(PaneId::new)));
     }
-    let mut caller_target = caller_candidate.and_then(|target| {
+    let mut caller_target = caller_candidate.map(|target| {
         // Actual callers may be in inactive/background windows. A registered
         // leader can retain its known provider through a shell wrapper.
-        claim_target_from_observed_pane(&target.info).or_else(|| {
+        let provider = super::attribute_pane_provider(&target.info).or_else(|| {
             let same_binding = claim_state.pointer("/leader_receiver/pane_id").and_then(Value::as_str) == Some(caller.as_str())
                 && observed_endpoint.as_deref().is_some_and(|endpoint|
                     state_records_pane_endpoint(claim_state, &caller, endpoint));
@@ -354,16 +354,18 @@ pub fn claim_leader(
                 .is_some_and(|uuid| !uuid.is_empty());
             let retained_owner = observed_endpoint.as_deref().is_some_and(|endpoint|
                 retained_owner_session(claim_state, endpoint, &target.info).is_some());
-            (same_binding || leader_marker || retained_owner).then(|| claim_target_with_provider(&target.info, provider))
-        }).map(|mut claim_target| {
-            claim_target.endpoint.clone_from(&observed_endpoint);
-            claim_target
+            (same_binding || leader_marker || retained_owner).then_some(provider)
         })
+        // Any other live pane is a generic external CLI leader. Worker panes are
+        // fenced above and again under the lease lock, never by the binary's name.
+        .unwrap_or(super::provider_attribution::GENERIC_LEADER_PROVIDER);
+        let mut claim_target = claim_target_with_provider(&target.info, provider);
+        claim_target.endpoint.clone_from(&observed_endpoint);
+        claim_target
     });
     if caller_target.is_none() {
         let reason = if caller.is_empty() { LeaseReason::NotInTmuxPane }
-            else if caller_candidate.is_none() { LeaseReason::CallerPaneNotLive }
-            else { LeaseReason::CallerNotLeaderShaped };
+            else { LeaseReason::CallerPaneNotLive };
         emit_lease_refusal(&event_log, reason.clone(), claim_state,
             bound_pane(claim_state).as_deref(), Some(&caller), &team_id)?;
         return Ok(refused(reason, "run claim-leader from the actual leader's live tmux pane",
@@ -1679,11 +1681,6 @@ fn claim_leader_targets(workspace: &Path, state: &Value) -> Vec<ClaimLeaderTarge
     targets
 }
 
-fn claim_target_from_observed_pane(target: &PaneInfo) -> Option<LeaderClaimTarget> {
-    let provider = super::attribute_pane_provider(target)?;
-    Some(claim_target_with_provider(target, provider))
-}
-
 fn claim_target_with_provider(target: &PaneInfo, provider: Provider) -> LeaderClaimTarget {
     LeaderClaimTarget {
         provider,
@@ -2858,7 +2855,7 @@ mod tests {
     fn actual_claim_caller_does_not_require_window_focus() {
         let mut pane = grant_pane("n1");
         pane.active = false;
-        assert!(claim_target_from_observed_pane(&pane).is_some());
+        assert_eq!(crate::leader::attribute_pane_provider(&pane), Some(Provider::Codex));
         let workspace = Path::new("/tmp/grant-ws");
         let state = grant_state("/tmp/other.sock", "n1", 2, "codex");
         let targets = vec![

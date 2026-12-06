@@ -984,7 +984,7 @@ fn preflight_fresh_leader_identity(
             .ok().filter(|provider| !provider.is_empty());
         if crate::leader::owner_bind::strict_owner_bind_provider(explicit.as_deref(), &command).is_none() {
             return refusal("strict_provider", "provider_unresolved",
-                "set TEAM_AGENT_LEADER_PROVIDER or run from a provider pane; do not run claim-leader");
+                "TEAM_AGENT_LEADER_PROVIDER names no known provider; unset it or set a known provider, then retry; do not run claim-leader");
         }
     }
     // A typed caller tuple is identity evidence, not proof that its pane still
@@ -1794,6 +1794,28 @@ mod fresh_quick_start_leader_binding_tests {
         assert!(transport.spawn_records().is_empty());
     }
 
+    // Any external agent CLI in a live tmux pane passes preflight with no
+    // provider env; only a mistyped explicit provider stays unresolved.
+    #[test]
+    #[serial_test::serial(env)]
+    fn generic_external_cli_caller_passes_preflight_without_provider_env() {
+        let env = HermeticTestEnv::enter("generic-cli-preflight");
+        env.scrub_tmux();
+        env.assert_no_real_tmux();
+        let _tmux = env.with_env("TMUX", "/private/tmp/generic-cli/default,1,0");
+        let _pane = env.with_env("TMUX_PANE", "%1");
+        let transport = OfflineTransport::new()
+            .with_tmux_endpoint("/private/tmp/generic-cli/default")
+            .with_pane_current_command("%1", "antigravity")
+            .with_targets(vec![caller_target(env.workspace("caller"), None)]);
+        assert!(preflight_fresh_leader_identity(&transport).is_none());
+        let _explicit = env.with_env("TEAM_AGENT_LEADER_PROVIDER", "no-such-provider");
+        let refusal = preflight_fresh_leader_identity(&transport)
+            .expect("a mistyped explicit provider is never replaced");
+        assert_eq!(refusal.1, vec!["stage=strict_provider reason=provider_unresolved".to_string()]);
+        assert!(transport.spawn_records().is_empty());
+    }
+
     #[test]
     fn bootstrap_binding_is_preserved_without_epoch_reset_or_takeover() {
         let bootstrap = json!({
@@ -2306,8 +2328,10 @@ mod fresh_quick_start_leader_binding_tests {
             match case {
                 "missing_pane" => ops.pane = None,
                 "empty_command" => ops.command = Some("  ".to_string()),
+                // Only an explicit value naming no provider stays unresolved;
+                // an unattributed command is a generic external CLI leader.
                 "unknown_provider" => {
-                    ops.explicit_provider = None;
+                    ops.explicit_provider = Some("unknown".to_string());
                     ops.command = Some("node".to_string());
                 }
                 "existing_owner" => state["team_owner"] = json!({"pane_id": "%old"}),
@@ -2402,8 +2426,10 @@ mod fresh_quick_start_leader_binding_tests {
                 "missing_pane" => ops.pane = None,
                 "unverifiable_pane" => ops.command = None,
                 "empty_command" => ops.command = Some("  ".to_string()),
+                // An unattributed command alone now binds the generic leader;
+                // only an explicit value naming no provider is refused.
                 "unknown_provider" => {
-                    ops.explicit_provider = None;
+                    ops.explicit_provider = Some("unknown".to_string());
                     ops.command = Some("node".to_string());
                 }
                 "unknown_explicit_provider" => {
@@ -5158,10 +5184,29 @@ mod fresh_quick_start_leader_binding_tests {
         assert!(bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
         assert_eq!(ops.attached_provider, Some(crate::provider::Provider::Pi));
 
-        let workspace = runtime_workspace_with_provider(&hermetic, "unknown-shell", "pi");
+        // A live pane whose CLI has no native adapter (an external agent CLI, a
+        // shell wrapper) leads through the generic dialect without any env.
+        for command in ["antigravity", "bash"] {
+            let workspace = runtime_workspace_with_provider(&hermetic, command, "pi");
+            let transport = OfflineTransport::new()
+                .with_tmux_endpoint("/tmp/tmux.sock")
+                .with_pane_current_command("%1", command);
+            let mut ops = RecordingRuntimeOps::new(&transport);
+            assert!(bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
+            assert_eq!(ops.attach_calls, 1);
+            assert_eq!(
+                ops.attached_provider,
+                Some(crate::leader::provider_attribution::GENERIC_LEADER_PROVIDER)
+            );
+            assert_eq!(refusal_reason(&workspace), None);
+        }
+
+        // A mistyped explicit declaration is still refused, never replaced.
+        let workspace = runtime_workspace_with_provider(&hermetic, "unknown-explicit", "pi");
+        let _leader = hermetic.with_env("TEAM_AGENT_LEADER_PROVIDER", "no-such-provider");
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash");
+            .with_pane_current_command("%1", "antigravity");
         let mut ops = RecordingRuntimeOps::new(&transport);
         assert!(!bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
         assert_eq!(ops.attach_calls, 0);

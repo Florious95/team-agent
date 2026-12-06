@@ -1841,7 +1841,13 @@ fn restart_with_transport_spawns_resumable_workers_not_stub() {
 }
 
 #[test]
+#[serial(env)]
 fn restart_runtime_spec_spawns_from_run_workspace_not_runtime_dir() {
+    // Restart renews its caller's leader lease, and any live caller pane is now
+    // eligible. Hold the env lock and drop the caller so a pane from another
+    // test, or the developer's own tmux, never claims this fixture team.
+    let _tmux_pane = EnvVarGuard::unset("TMUX_PANE");
+    let _tmux = EnvVarGuard::unset("TMUX");
     let workspace = temp_ws();
     std::fs::create_dir_all(workspace.join("agents")).unwrap();
     std::fs::write(
@@ -2023,7 +2029,13 @@ fn restart_allow_fresh_does_not_force_fresh_other_agents_when_one_session_captur
 }
 
 #[test]
+#[serial(env)]
 fn restart_spawn_failure_isolated_to_partial_report() {
+    // Restart renews its caller's leader lease, and any live caller pane is now
+    // eligible. Hold the env lock and drop the caller so a pane from another
+    // test, or the developer's own tmux, never claims this fixture team.
+    let _tmux_pane = EnvVarGuard::unset("TMUX_PANE");
+    let _tmux = EnvVarGuard::unset("TMUX");
     let ws = restart_ws_two_resumable_workers();
     let transport = OfflineTransport::new().with_spawn_failure("bravo", "injected bravo failure");
 

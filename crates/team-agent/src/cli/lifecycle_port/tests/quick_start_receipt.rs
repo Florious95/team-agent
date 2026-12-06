@@ -20,7 +20,7 @@ fn quick_start_default_receipt_is_compact_but_detail_preserves_readiness() {
         "incomplete_session_capture_agents": [],
         "pending_session_agent_ids": [],
         "reason": "provider_unresolved",
-        "next_action": "set TEAM_AGENT_LEADER_PROVIDER or run from a provider pane; do not run claim-leader"
+        "next_action": "TEAM_AGENT_LEADER_PROVIDER names no known provider; unset it or set a known provider, then retry; do not run claim-leader"
     });
     let detail = json!({
         "ok": false,
@@ -28,7 +28,7 @@ fn quick_start_default_receipt_is_compact_but_detail_preserves_readiness() {
         "reason": "provider_unresolved",
         "ready": false,
         "session_name": "team-fresh",
-        "next_actions": ["set TEAM_AGENT_LEADER_PROVIDER or run from a provider pane; do not run claim-leader"],
+        "next_actions": ["TEAM_AGENT_LEADER_PROVIDER names no known provider; unset it or set a known provider, then retry; do not run claim-leader"],
         "attach_commands": ["tmux attach"],
         "send_commands": ["team-agent send worker hi"],
         "agent_ids": ["worker"],
@@ -42,7 +42,7 @@ fn quick_start_default_receipt_is_compact_but_detail_preserves_readiness() {
     assert_eq!(default["reason"], json!("provider_unresolved"));
     assert_eq!(
         default["next_actions"],
-        json!(["set TEAM_AGENT_LEADER_PROVIDER or run from a provider pane; do not run claim-leader"])
+        json!(["TEAM_AGENT_LEADER_PROVIDER names no known provider; unset it or set a known provider, then retry; do not run claim-leader"])
     );
     assert_eq!(default["attach_commands"], json!(["tmux attach"]));
     assert_eq!(
@@ -55,7 +55,7 @@ fn quick_start_default_receipt_is_compact_but_detail_preserves_readiness() {
     assert_eq!(default["readiness"]["state"], json!("leader_bind_refused"));
     assert_eq!(
         default["readiness"]["next_action"],
-        json!("set TEAM_AGENT_LEADER_PROVIDER or run from a provider pane; do not run claim-leader")
+        json!("TEAM_AGENT_LEADER_PROVIDER names no known provider; unset it or set a known provider, then retry; do not run claim-leader")
     );
     assert!(default["readiness"].get("all_spawned").is_none());
     assert!(default["readiness"].get("all_attached_receiver").is_none());
