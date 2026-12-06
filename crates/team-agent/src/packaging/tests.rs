@@ -286,15 +286,32 @@ fn install_skill_dest_with_target_all_is_invalid() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn install_skill_dry_run_single_target_reports_plan_no_side_effects() {
     // commands.py:477-478 dry_run → {ok, source, dest, dry_run:true} 不落地.
+    //
+    // P3L-F10: the destination resolves from HOME, so this case seals HOME in
+    // the same env critical section as the other HOME-reading install tests.
+    // An unsealed host HOME that already holds an installed skill makes the
+    // preview list the files the real run would remove (the documented
+    // preview), which is not what this case pins.
+    let _g = ENV_LOCK_PKG.lock().unwrap_or_else(|p| p.into_inner());
+    let home = std::env::temp_dir().join(format!(
+        "ta-p3tq-pkg-dry-{}-{}",
+        std::process::id(),
+        line!()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("create dry-run HOME");
+    let _h = HomeGuard::set(&home);
     let opts = skill_opts(SkillTarget::Codex, None, true);
     let outcomes = install_skill(&opts).expect("dry-run install-skill");
     assert_eq!(outcomes.len(), 1, "single target → 1 outcome");
     let o = &outcomes[0];
     assert_eq!(o.target, SkillTarget::Codex);
     assert!(o.dry_run, "dry_run flag preserved");
-    // dry-run 绝不清理残留 (无副作用).
+    // `removed_stale` is the preview of what the real run would remove; an
+    // empty HOME has no existing destination, so the plan removes nothing.
     assert!(o.removed_stale.is_empty(), "dry-run touches nothing");
     // dest == codex skill dir (HOME 依赖,用 dirs 解析;只断后缀稳定部分).
     assert!(
@@ -304,6 +321,7 @@ fn install_skill_dry_run_single_target_reports_plan_no_side_effects() {
         "got: {:?}",
         o.dest
     );
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
