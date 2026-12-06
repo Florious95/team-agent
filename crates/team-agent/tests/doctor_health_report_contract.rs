@@ -377,7 +377,7 @@ fn p7_issue_deduplication_does_not_collapse_distinct_failures() {
 }
 
 #[test]
-fn p8_runtime_report_contains_one_coordinator_observation() {
+fn p8_runtime_report_does_not_probe_the_retired_coordinator() {
     let fixture = Fixture::new("p8-coordinator");
     fs::create_dir_all(fixture.workspace.join(".team/runtime")).expect("create runtime directory");
     fs::write(
