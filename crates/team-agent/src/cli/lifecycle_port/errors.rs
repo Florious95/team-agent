@@ -63,7 +63,7 @@ pub(super) fn public_leader_bind_failure(
             "leader_bind_refused",
             "provider_unresolved".to_string(),
             Some(
-                "set TEAM_AGENT_LEADER_PROVIDER or run from a provider pane; do not run claim-leader"
+                "TEAM_AGENT_LEADER_PROVIDER names no known provider; unset it or set a known provider, then retry; do not run claim-leader"
                     .to_string(),
             ),
         ),

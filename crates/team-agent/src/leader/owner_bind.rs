@@ -131,28 +131,7 @@ pub fn bind_owner_from_caller_pane(
         .as_ref()
         .and_then(|info| info.current_command.clone())
         .unwrap_or_else(|| tmux_pane_current_command(workspace, &pane).unwrap_or_default());
-    let Some(provider) = bind_provider_from_env_or_pane(&caller_current_command, caller_info) else {
-        let hint = "set TEAM_AGENT_LEADER_PROVIDER or run from a provider pane; unknown commands are not Codex";
-        event_log.write(
-            LeaderEvent::OwnerBindRefused.name(),
-            json!({
-                "reason": serde_json::to_value(LeaseReason::CallerNotLeaderShaped)?,
-                "caller_pane_id": pane,
-                "caller_current_command": caller_current_command.clone(),
-                "team_id": team_id.as_str(),
-                "hint": hint,
-            }),
-        )?;
-        return Ok(OwnerBindResult {
-            ok: false,
-            owner: None,
-            caller_pane_id: PaneId::new(pane),
-            caller_current_command,
-            team_id: team_id.clone(),
-            reason: Some(LeaseReason::CallerNotLeaderShaped),
-            hint: Some(hint.to_string()),
-        });
-    };
+    let provider = bind_provider_from_env_or_pane(&caller_current_command, caller_info);
     let machine_fingerprint = std::env::var("TEAM_AGENT_MACHINE_FINGERPRINT").unwrap_or_default();
     let os_user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
@@ -217,22 +196,27 @@ fn emit_owner_bound_event(
     Ok(())
 }
 
-fn bind_provider_from_env_or_pane(command: &str, pane: Option<PaneInfo>) -> Option<Provider> {
+fn bind_provider_from_env_or_pane(command: &str, pane: Option<PaneInfo>) -> Provider {
     let env_provider = std::env::var("TEAM_AGENT_LEADER_PROVIDER")
         .ok()
         .and_then(|raw| super::helpers::parse_provider(&raw));
     env_provider
         .or_else(|| pane.as_ref().and_then(super::attribute_pane_provider))
         .or_else(|| super::attribute_command_provider(command))
+        .unwrap_or(super::provider_attribution::GENERIC_LEADER_PROVIDER)
 }
 
+/// Fresh-bind provider. A command with no native adapter is a generic external
+/// CLI leader; only an explicit value naming no provider stays unresolved, so a
+/// mistyped declaration is never silently replaced.
 pub(crate) fn strict_owner_bind_provider(
     explicit_provider: Option<&str>,
     observed_command: &str,
 ) -> Option<Provider> {
     match explicit_provider.filter(|value| !value.is_empty()) {
         Some(raw) => super::helpers::parse_provider(raw),
-        None => super::attribute_command_provider(observed_command),
+        None => Some(super::attribute_command_provider(observed_command)
+            .unwrap_or(super::provider_attribution::GENERIC_LEADER_PROVIDER)),
     }
 }
 
@@ -345,9 +329,8 @@ mod e11_provider_bind_tests {
     }
 
     #[test]
-    fn provider_independent_rejects_unknown_or_node_without_fallback() {
+    fn provider_independent_rejects_unknown_explicit_without_fallback() {
         assert_eq!(strict_owner_bind_provider(Some("unknown"), "codex"), None);
-        assert_eq!(strict_owner_bind_provider(None, "node"), None);
     }
 
     #[test]
@@ -385,13 +368,30 @@ mod claim_pi_carrier_tests {
     use super::*;
 
     #[test]
-    fn strict_provider_never_falls_back_from_unknown_explicit_or_command() {
+    fn strict_provider_never_falls_back_from_unknown_explicit() {
         assert_eq!(
             strict_owner_bind_provider(Some("pi"), "codex"),
             Some(Provider::Pi)
         );
         assert_eq!(strict_owner_bind_provider(Some("unknown"), "codex"), None);
+        assert_eq!(strict_owner_bind_provider(Some("unknown"), "antigravity"), None);
         assert_eq!(strict_owner_bind_provider(None, "pi"), Some(Provider::Pi));
-        assert_eq!(strict_owner_bind_provider(None, "node"), None);
+    }
+
+    // Any external CLI with no native adapter leads through the generic dialect;
+    // a known binary is never downgraded to it.
+    #[test]
+    fn unattributed_command_binds_generic_external_cli_leader() {
+        use crate::leader::provider_attribution::GENERIC_LEADER_PROVIDER;
+        for command in ["antigravity", "agy", "node", "bash", "zsh", "totally-unknown"] {
+            assert_eq!(
+                strict_owner_bind_provider(None, command),
+                Some(GENERIC_LEADER_PROVIDER),
+                "{command}"
+            );
+            assert_eq!(strict_owner_bind_provider(Some(""), command), Some(GENERIC_LEADER_PROVIDER));
+        }
+        assert_eq!(strict_owner_bind_provider(None, "codex"), Some(Provider::Codex));
+        assert_eq!(crate::provider::wire::provider_wire(GENERIC_LEADER_PROVIDER), "claude");
     }
 }

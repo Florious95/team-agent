@@ -23,6 +23,13 @@ const COMMAND_GRAMMAR_PROVIDER_COMMANDS: &[(&str, Provider)] = &[
     ("pi.exe", Provider::Pi),
 ];
 
+/// Leader-only fallback for a live tmux pane whose CLI has no native adapter
+/// (any external agent CLI). It selects the input dialect only: buffered paste,
+/// a short floor, one Enter. It is exactly what `TEAM_AGENT_LEADER_PROVIDER=claude`
+/// parses to, and is never evidence for worker spawn, session capture or resume.
+/// The real command stays in the receiver's `pane_current_command`.
+pub(crate) const GENERIC_LEADER_PROVIDER: Provider = Provider::Claude;
+
 pub(crate) fn attribute_pane_provider(pane: &PaneInfo) -> Option<Provider> {
     attribute_pane_provider_with_process(pane, provider_from_pid_env, provider_from_pid_argv)
 }
