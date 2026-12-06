@@ -766,7 +766,7 @@ dangerously_skip_permissions: true
 | T21 | 确认序列重放、generic retry 吞确认、slot budget 分别超限 | `1+C+R+W+ΣQ` 与实际计数一致；每次 retry 一键；任何 unknown 不切换到另一加键策略 |
 | T22 | CarrierReport planned=used、launch-only 当 round-trip、lazy-MCP gate 自锁 | Specified/Materialized/NativeObserved 分开；必要输入未携带则拒绝完整模式；有限 bootstrap 不伪 Ready |
 
-可复用导航：`tests/provider_effort_mapping_contract.rs`、`tests/model_fuzzy_lookup_red.rs`、`tests/provider_submit_verification_red.rs`、`tests/inject_exits_copy_mode_before_submit.rs`、`tests/fork_agent_five_shapes_red.rs`、`tests/mcp_3_tools_red.rs`（均相对 `crates/team-agent/`）。新增原生协议 fixtures 应进入对应 Provider 测试模块，不读取真实 credential/profile/session 内容来制造公开 fixture。
+可复用导航：`tests/provider_effort_mapping_contract.rs`、`tests/model_fuzzy_lookup_red.rs`、`tests/provider_submit_verification_red.rs`、`tests/inject_exits_copy_mode_before_submit.rs`、`tests/mcp_3_tools_red.rs`（均相对 `crates/team-agent/`）。新增原生协议 fixtures 应进入对应 Provider 测试模块，不读取真实 credential/profile/session 内容来制造公开 fixture。
 
 ### 必选清单
 
