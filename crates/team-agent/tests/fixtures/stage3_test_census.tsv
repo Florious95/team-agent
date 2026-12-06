@@ -1769,7 +1769,9 @@ p7_issue_deduplication_does_not_collapse_distinct_failures	1	1	P
 p7_missing_or_unbound_coordinator_metadata_is_fail_closed	1	1	P	
 p7a_compatible_api_claude_provider_root_is_capturable_inside_team_runtime	1	1	P	
 p7b_non_provider_session_team_files_stay_excluded_for_all_provider_families	1	1	P	
-p8_runtime_report_contains_one_coordinator_observation	1	1	P	
+# P3-lite B7 (2026-12-05): D14(a) rename (P0-W2 leftover); the case asserts zero coordinator observations and no probe of the stale pid.
+p8_runtime_report_contains_one_coordinator_observation	0	0	P	
+p8_runtime_report_does_not_probe_the_retired_coordinator	1	1	P	
 p8_scoped_sibling_and_generation_are_preserved	1	1	P	
 p8_terminal_capture_state_stops_repeat_scanning	1	1	P	
 p9_default_doctor_is_read_only	1	1	P	
