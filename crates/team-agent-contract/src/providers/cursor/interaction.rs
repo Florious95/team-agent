@@ -106,6 +106,11 @@ fn composer_view(text: &str) -> Option<ComposerView<'_>> {
     let input = std::iter::once(first).chain(continuation.iter().copied()).collect::<Vec<_>>().join("\n");
     Some(ComposerView { start, rows, input, footer, busy, empty })
 }
+/// Read only the current editable input. Never admit a busy composer.
+pub fn composer_status(text: &str) -> Option<(bool, String)> {
+    let view = composer_view(text)?;
+    Some((view.busy, if view.empty { String::new() } else { view.input.trim().to_owned() }))
+}
 fn surface(text: &str) -> InputSurface {
     // Resumed history can push the initial version banner into scrollback.
     // Require the measured current composer/footer grammar, not that old banner.

@@ -33,6 +33,7 @@ pub(crate) enum Delivery {
 // Keep the order in which diagnostics were observed on the original wire.
 pub(crate) enum Diagnostic {
     NoRetry,
+    RescueScheduled,
     SessionNotReobserved,
     ObservationWarning(String),
     Pane(String),
@@ -151,6 +152,7 @@ impl<R: ReportFields> Serialize for ReceiptWire<'_, R> {
         }
         for note in &r.diagnostics {
             match note {
+                Diagnostic::RescueScheduled => wire.serialize_entry("rescue", "scheduled")?,
                 Diagnostic::NoRetry => wire.serialize_entry("retry_allowed", &false)?,
                 Diagnostic::SessionNotReobserved => {
                     wire.serialize_entry("session_binding", "not_reobserved")?

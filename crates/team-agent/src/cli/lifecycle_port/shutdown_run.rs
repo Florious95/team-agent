@@ -59,6 +59,8 @@ pub(super) fn shutdown_with_transport_and_state(
         Some(state) => state,
         None => shutdown_state_for_team(&run_workspace, team)?,
     };
+    let _followups = crate::station::agenda::Store::stop_submits(&run_workspace,
+        &crate::state::projection::team_state_key(&state), None).map_err(CliError::Runtime)?;
     #[cfg(unix)]
     let native_receipts = if crate::contract_runtime::framework::has_contract(&state) {
         crate::contract_runtime::framework::stop_selected_with_budget(&run_workspace, &state,

@@ -67,15 +67,18 @@ fn busy(lines: &[&str], index: usize) -> bool {
 fn rows(text: &str) -> Vec<&str> { text.lines().map(str::trim_end).collect() }
 /// Read the live, idle composer, including its visible continuation rows.
 pub fn composer_text(text: &str) -> Option<String> {
+    composer_status(text).and_then(|(busy, input)| (!busy).then_some(input))
+}
+pub fn composer_status(text: &str) -> Option<(bool, String)> {
     let lines = rows(text);
     let (index, first) = composer(&lines)?;
-    if busy(&lines, index) || starting(&lines) || numbered(&first) { return None; }
+    if starting(&lines) || numbered(&first) { return None; }
     let mut input = if empty(&first) { String::new() } else { first };
     for row in lines[index + 1..].iter().take_while(|row| row.starts_with("  ")
         && !row.trim().is_empty() && !row.contains("? for shortcuts") && !row.contains("% context left")) {
         input.push_str(row.trim());
     }
-    Some(input)
+    Some((busy(&lines, index), input))
 }
 
 pub fn surface(text: &str) -> InputSurface {

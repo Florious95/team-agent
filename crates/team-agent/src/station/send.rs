@@ -344,7 +344,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
     for (key, directory, recipients) in &admitted {
         for recipient in recipients {
             let outcome = retirements[key].as_ref().map_err(Clone::clone)
-                .and_then(|_| send_one(&req, authority, directory, recipient, framing));
+                .and_then(|_| send_one(&req, authority, directory, recipient, framing, false));
             match outcome {
                 Ok(receipt) => results.push(json!(ReceiptWire(&receipt, &req))),
                 Err(error) if batch => results.push(json!({"recipient":recipient,"ok":false,"error":error})),
@@ -375,6 +375,7 @@ fn send_one(
     directory: &crate::direct_delivery::Directory,
     recipient: &str,
     framing: Framing,
+    followup_notice: bool,
 ) -> Result<SendReceipt, String> {
     // Address membership and bare dialect have already passed admission.
     let (mut source_sender, mut origin) = message_source(authority, req.workspace);
@@ -481,7 +482,10 @@ fn send_one(
     }
     // An absent sidecar is retryable only for frames written by this protocol.
     record["submission_tracking"] = json!(1);
-    let stored = crate::inbox_store::store(&directory.workspace, recipient, &record)?;
+    // A recovered failure notice has a stable ID even outside the ordinary retry window.
+    let stored = if followup_notice {
+        crate::inbox_store::store_with_window(&directory.workspace, recipient, &record, usize::MAX)?
+    } else { crate::inbox_store::store(&directory.workspace, recipient, &record)? };
     let id = stored.record["message_id"]
         .as_str()
         .ok_or("stored record has no message id")?;
@@ -538,14 +542,15 @@ fn send_one(
         result.note(Diagnostic::DeliveryError(error));
         return Ok(result);
     }
-    match directory.send_with_framing(recipient, &text, framing, || {
+    let mut followup = None;
+    match directory.send_tracked(recipient, &text, framing, || {
         if req.envelope.is_none() {
             if let Some(task) = req.task_id {
                 remember_task(directory, recipient, task, id)?;
             }
         }
         Ok(())
-    }) {
+    }, (!followup_notice && !req.mailbox).then_some(&mut followup)) {
         Ok(delivery) => {
             result.delivered(Delivery::Physical, req.envelope.is_some());
             if framing == Framing::Bare {
@@ -574,8 +579,31 @@ fn send_one(
             result.note(Diagnostic::NoRetry);
         }
         result.note(Diagnostic::SubmissionStateError(error));
+    } else if let Some(target) = followup {
+        let registered = directory.team.as_deref().ok_or("follow-up has no team".to_string())
+            .and_then(|team| super::agenda::Store::new(&directory.workspace, team))
+            .and_then(|store| store.schedule_submit(target, &text, id, &stored.reference));
+        match registered {
+            Ok(()) => result.note(Diagnostic::RescueScheduled),
+            Err(error) => result.note(Diagnostic::SubmissionStateError(error)),
+        }
     }
     Ok(result)
+}
+
+/// System notices use ordinary inbox and physical delivery, but never generate
+/// a recursive failure notice if the leader itself is unavailable or busy.
+pub(super) fn notify_followup(workspace: &Path, team: &str, id: &str, message: &str) -> Result<(), String> {
+    let directory = crate::direct_delivery::directory(workspace, Some(team))?;
+    let req = Request { workspace, team: Some(team), to: "leader", content: message,
+        message_id: Some(id), task_id: None, presentation: &PresentationRequest::default(),
+        envelope: None, mailbox: false };
+    send_one(&req, Authority::Operator { sender: "scheduler" }, &directory, "leader", Framing::Framed, true)?;
+    Ok(())
+}
+
+pub(crate) fn submission_rescue(path: &Path) -> Result<Option<Value>, String> {
+    Ok(super::seat_store::read_json(path, 4096)?.and_then(|v| v.get("rescue").cloned()))
 }
 
 #[cfg(test)]
@@ -681,17 +709,15 @@ struct Submission {
 }
 impl Submission {
     fn lock(workspace: &Path, recipient: &str, team: Option<&str>, stored: &crate::inbox_store::StoredRecord) -> Result<Self, String> {
-        let root = crate::inbox_store::root(workspace, recipient, team)?.join(".submission");
-        super::seat_store::private_dir(&root)?;
-        let key = format!("{:x}", Sha256::digest(stored.reference.token().as_bytes()));
-        let path = root.join(format!("{key}.json"));
+        let path = stored.reference.submission_path(&crate::inbox_store::root(workspace, recipient, team)?);
+        super::seat_store::private_dir(path.parent().unwrap())?;
         let mut options = std::fs::OpenOptions::new();
         options.create(true).read(true).write(true).truncate(false);
         #[cfg(unix)] {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
         }
-        let lock = options.open(root.join(format!("{key}.lock"))).map_err(|e| e.to_string())?;
+        let lock = options.open(path.with_extension("lock")).map_err(|e| e.to_string())?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             match lock.try_lock() {
