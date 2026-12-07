@@ -829,13 +829,14 @@ fn materialize_pi_plan_with_session(
         None
     };
     let candidate = candidate_from_mcp_config(request.mcp_config)?;
-    // Only Pi 1.6's stable hosts have this verified editor/session_start ordering.
-    // A resumed Pi can keep its native session UUID across distinct launches.
-    let pi_16 = chain.pi_version.strip_prefix("1.6.").is_some_and(|patch| {
-        !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit())
+    // These stable Pi releases install the editor submit handler before session_start.
+    let editor_ready_supported = chain.pi_version.rsplit_once('.').is_some_and(|(series, patch)| {
+        matches!(series, "1.6" | "1.7" | "1.8")
+            && !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit())
             && (patch == "0" || !patch.starts_with('0'))
     });
-    let pi_editor_generation = (request.agent_id != "leader" && pi_16)
+    // A resumed Pi can keep its native session UUID across distinct launches.
+    let pi_editor_generation = (request.agent_id != "leader" && editor_ready_supported)
         .then(crate::provider::adapter::next_session_token);
     let wrapper = write_pi_wrapper_for_launch(PiWrapperRequest {
         destination: &paths.wrapper,

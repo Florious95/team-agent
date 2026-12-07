@@ -1,4 +1,4 @@
-//! Cold Pi worker, first send: RED acceptance suite (physical, isolated, real Pi 1.6.1).
+//! Cold Pi worker, first send: RED acceptance suite (physical, isolated, real Pi 1.6.1, 1.7.0, 1.8.0 and 1.5.2).
 //!
 //! Incident (2026-11-26). A Pi leader ran, in one shell command:
 //!   `team-agent start <worker> --provider pi --session fresh --json && team-agent send <worker> "<task>"`
@@ -31,8 +31,29 @@
 //!      is ingested exactly once within 10 s after it returns. The first message is not ingested again.
 //!   S4 restart incarnation: the worker is started, booted and fed one message (a warm send). Then
 //!      `stop && start --session fresh && send` runs as one command, and the new Pi boots slowly as in S1. The
-//!      new message must satisfy S1.a to S1.d. Readiness seen in the previous incarnation does not count for the
+//!      new message must satisfy S1.a to S1.e. Readiness seen in the previous incarnation does not count for the
 //!      new one.
+//!
+//! Issue #529 (Pi editor readiness in the delivery contract; the #572 rescue of a message left in the editor).
+//!   Pi 1.7.x and 1.8.x install the real submit handler before `session_start`, exactly like 1.6.x (read from the
+//!   published packages), so S0, S1+S3, S2 and S4 also run against real Pi 1.7.0 and 1.8.0.
+//!   S0 to S4 additionally require, for every cold first send:
+//!      e. The send receipt carries `"rescue": "scheduled"` (the build holds the #572 rescue), and the record's rescue
+//!         conclusion, read with `team-agent inbox w1 --json` within 150 s of the command, is `not_needed`: the
+//!         message was submitted by the delivery itself, so the later follow-up finds nothing to press.
+//!         A `not_needed` while the message is no user turn and still sits in Pi's editor is reported as a false
+//!         rescue conclusion (rescue contract: `not_needed` only when the input box no longer holds the text).
+//!   S5 unverified Pi line (1.5.2, slow boot as in S1): the runtime entry publishes no `pi_editor_generation`, the
+//!      first framed send does not wait for Pi, and the message still becomes exactly one user turn and exactly
+//!      one model request within 150 s of the command, by the delivery or by the one later submit (rescue
+//!      `not_needed` or `submitted`, never `failed`, and never a false `not_needed`). No message is typed twice.
+//!      The task wraps to two editor rows and stays fully visible, so a waiting paste is positively readable.
+//!      S5 depends on the #572 rescue as much as on the #529 fix (rescue of a soft-wrapped paste).
+//!   S6 long task on an unverified Pi line (1.5.2, slow boot): the framed task wraps beyond Pi's editor height,
+//!      so Pi scrolls its top rows away under `↑ N more`. If the message waits in the editor, the rescue never
+//!      reads `not_needed`: it is `submitted` (then exactly one user turn and one model request) or
+//!      `failed(surface_unreadable)` with exactly one leader notice
+//!      `rescue failed for w1 message <id>: surface_unreadable` and no key (no user turn).
 //!
 //! Observables used: the receipts of `start --json` and `send --json` (`ok`, `stored`), the Pi transcript files
 //! (`$HOME/.pi/agent/sessions/**/*.jsonl`, user entries), the requests the in-process mock model receives, and the
@@ -41,9 +62,9 @@
 //!
 //! Run (macOS or Linux, with tmux, node and npm):
 //!   cargo test -p team-agent --test pi_worker_startup_ready_red -- --ignored --test-threads=1
-//! Inputs: `TEAM_AGENT_PI_RED_PI_1_6_1` points at a `pi` executable. Otherwise
-//! `@earendil-works/pi-coding-agent@1.6.1` is npm-installed once into `$TEAM_AGENT_PI_RED_CACHE/pi-1.6.1`
-//! (default cache `/private/tmp/ta-pi-red-cache`).
+//! Inputs: `TEAM_AGENT_PI_RED_PI_<x_y_z>` (for example `TEAM_AGENT_PI_RED_PI_1_8_0`) points at a `pi` executable
+//! of that version. Otherwise `@earendil-works/pi-coding-agent@<x.y.z>` is npm-installed once into
+//! `$TEAM_AGENT_PI_RED_CACHE/pi-<x.y.z>` (default cache `/private/tmp/ta-pi-red-cache`).
 //! Isolation: each test uses a scratch root with its own HOME (Pi config = scratch `~/.pi/agent`, mock model
 //! only), workspace, TMUX_TMPDIR and tmux servers. Every process starts from `.env_clear()` with an explicit HOME
 //! and a current directory. The leader is a bash pane with `TEAM_AGENT_LEADER_PROVIDER=pi`. A driver loop in that
@@ -63,8 +84,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use serial_test::serial;
 
-const PI_VERSION: &str = "1.6.1";
+const PI_1_6: &str = "1.6.1";
+const PI_1_7: &str = "1.7.0";
+const PI_1_8: &str = "1.8.0";
+/// A published Pi line whose startup ordering was not verified: it must not get the editor-ready wait.
+const PI_UNVERIFIED: &str = "1.5.2";
 const WORKER: &str = "w1";
+/// Rescue contract (#572): the follow-up checks about 90 s after the submit and concludes within 120 s.
+const RESCUE_CONCLUSION: Duration = Duration::from_secs(150);
 /// Live-host emulation: the incident host spent about 3.0 s between Pi session creation and model selection.
 const SLOW_BOOT_MS: u64 = 3000;
 /// The holding proxy keeps each connection this long, then answers 502.
@@ -235,6 +262,7 @@ enum Boot {
 
 struct Rig {
     name: String,
+    version: &'static str,
     root: PathBuf,
     home: PathBuf,
     ws: PathBuf,
@@ -252,8 +280,8 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(name: &str, boot: Boot) -> Rig {
-        let pi = pi_bin(PI_VERSION);
+    fn new(name: &str, boot: Boot, version: &'static str) -> Rig {
+        let pi = pi_bin(version);
         let root = scratch_base().join(format!("pwsr-{}-{}", &name[..2], unique()));
         let (home, ws, bin, cmds, tmux_tmpdir) =
             (root.join("home"), root.join("ws"), root.join("bin"), root.join("cmds"), root.join("t"));
@@ -266,7 +294,7 @@ impl Rig {
             "baseUrl": format!("http://127.0.0.1:{}/v1", mock.port), "api": "openai-completions", "apiKey": "mock-key",
             "models": [{"id": "mock-1", "name": "Mock 1", "contextWindow": 128000, "maxTokens": 4096}]}}}).to_string()).unwrap();
         std::fs::write(agent.join("settings.json"), json!({"defaultProvider": "mock", "defaultModel": "mock-1",
-            "defaultThinkingLevel": "off", "lastChangelogVersion": PI_VERSION}).to_string()).unwrap();
+            "defaultThinkingLevel": "off", "lastChangelogVersion": version}).to_string()).unwrap();
         if boot == Boot::SlowBeforeTui {
             std::fs::write(agent.join("extensions/slow-boot.js"), format!(
                 "// Scratch-only live-host emulation: extension loading takes {SLOW_BOOT_MS} ms before Pi's TUI starts.\n\
@@ -320,9 +348,9 @@ impl Rig {
             .arg(format!("bash '{}'", driver.display()))
             .status().unwrap();
         assert!(status.success(), "HARNESS: outer tmux failed to start");
-        let mut rig = Rig { name: name.into(), root, home, ws, cmds, outer_sock, tmux_tmpdir, tmux, mock, proxy_log,
+        let mut rig = Rig { name: name.into(), version, root, home, ws, cmds, outer_sock, tmux_tmpdir, tmux, mock, proxy_log,
             next_cmd: 1, t0: Instant::now(), steps: vec![], violations: vec![] };
-        rig.step("rig ready", json!({"boot": format!("{boot:?}"), "pi": pi.display().to_string(),
+        rig.step("rig ready", json!({"boot": format!("{boot:?}"), "pi_version": version, "pi": pi.display().to_string(),
             "candidate": candidate.display().to_string(), "root": rig.root.display().to_string()}));
         rig
     }
@@ -355,9 +383,19 @@ impl Rig {
         n
     }
 
+    /// A task that Pi's editor soft-wraps to two rows: with the two framing rows it stays fully visible.
+    fn medium_message(tag: &str) -> String {
+        format!("{tag} Read /tmp/nonexistent/SKILL.md and follow it strictly, then send only your compliant output \
+            back to leader via send_message.")
+    }
+
     fn send_script(&self, n: usize, tag: &str) -> String {
+        self.send_text_script(n, &Self::message(tag))
+    }
+
+    fn send_text_script(&self, n: usize, text: &str) -> String {
         let msg = self.cmds.join(format!("{n}.msg"));
-        std::fs::write(&msg, Self::message(tag)).unwrap();
+        std::fs::write(&msg, text).unwrap();
         format!("team-agent send {WORKER} \"$(cat '{}')\" --json > '{}'", msg.display(), self.cmds.join(format!("{n}.send.json")).display())
     }
 
@@ -488,7 +526,58 @@ impl Rig {
         self.step("send receipt", send);
     }
 
-    /// `start && send` as one leader-pane command, then S*.a to S*.d.
+    /// `team-agent inbox <who> --json`, read from the leader pane.
+    fn inbox_of(&mut self, who: &str) -> Vec<Value> {
+        let n = self.next_cmd;
+        let out = self.cmds.join(format!("{n}.inbox.json"));
+        let n = self.run(&format!("team-agent inbox {who} -n 200 --json > '{}'", out.display()));
+        self.wait_cmd(n, Duration::from_secs(30));
+        let inbox: Value = std::fs::read_to_string(&out).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+        inbox["messages"].as_array().cloned().unwrap_or_default()
+    }
+
+    /// The record's rescue value as `team-agent inbox w1 --json` shows it, read from the leader pane.
+    fn rescue_of(&mut self, message_id: &str) -> Option<String> {
+        self.inbox_of(WORKER).iter().find(|m| m["message_id"] == message_id)
+            .and_then(|m| m["rescue"].as_str().map(str::to_owned))
+    }
+
+    /// Poll the inbox (at most every 5 s) until the rescue leaves `scheduled`, or until 150 s after `sent`.
+    fn rescue_conclusion(&mut self, message_id: &str, sent: Instant) -> Option<String> {
+        let mut last = None;
+        while sent.elapsed() < RESCUE_CONCLUSION {
+            last = self.rescue_of(message_id);
+            if last.as_deref().is_some_and(|r| r != "scheduled") { break; }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        self.step("rescue conclusion", json!({"message_id": message_id, "rescue": last, "after_s": sent.elapsed().as_secs_f64()}));
+        last
+    }
+
+    /// Rescue contract (#572): `not_needed` only when the input box no longer holds the text. A `not_needed`
+    /// while the message is still no user turn and still sits in Pi's editor is a false conclusion.
+    fn check_rescue_truthful(&mut self, rule: &str, tag: &str, conclusion: Option<&str>) {
+        if conclusion != Some("not_needed") || self.turns_with(tag) > 0 { return; }
+        let editor = Self::editor(&self.worker_screen());
+        self.check(!editor.as_deref().is_some_and(|e| e.contains(tag)),
+            &format!("{rule} rescue contract: not_needed only when the input box no longer holds the text"),
+            format!("rescue not_needed, no user turn carries {tag}, and the editor still holds it: {editor:?}"));
+    }
+
+    /// S*.e: the delivery itself submitted the cold first send, so the later follow-up concludes `not_needed`.
+    fn assert_rescue_not_needed(&mut self, rule: &str, tag: &str, n: usize, sent: Instant) {
+        let send = self.receipt(n, "send");
+        self.check(send["rescue"] == "scheduled", &format!("{rule}.e the send receipt carries \"rescue\": \"scheduled\""),
+            json!({"rescue": send["rescue"], "delivery": send["delivery"], "delivery_error": send["delivery_error"]}));
+        let Some(id) = send["message_id"].as_str().map(str::to_owned) else { return };
+        let conclusion = self.rescue_conclusion(&id, sent);
+        self.check_rescue_truthful(&format!("{rule}.e"), tag, conclusion.as_deref());
+        self.check(conclusion.as_deref() == Some("not_needed"),
+            &format!("{rule}.e within {}s the record's rescue is not_needed (the delivery submitted it; no later press)",
+                RESCUE_CONCLUSION.as_secs()), format!("rescue: {conclusion:?}"));
+    }
+
+    /// `start && send` as one leader-pane command, then S*.a to S*.e.
     fn cold_start_and_send(&mut self, rule: &str, tag: &str, limit: Duration, prefix: &str) {
         let n = self.next_cmd;
         let script = format!("{prefix}{} && {}", self.start_script(n), self.send_script(n, tag));
@@ -501,11 +590,12 @@ impl Rig {
         let remaining = limit.saturating_sub(issued.elapsed());
         let ingested = self.wait_ingested(tag, remaining);
         self.assert_delivered_once(rule, tag, ingested, limit);
+        self.assert_rescue_not_needed(rule, tag, n, issued);
     }
 
     fn finish(mut self) {
         let receipt = json!({
-            "test": self.name, "pi_version": PI_VERSION, "steps": self.steps, "violations": self.violations,
+            "test": self.name, "pi_version": self.version, "steps": self.steps, "violations": self.violations,
             "transcript_user_entries": self.transcript_users(), "model_requests": *self.mock.log.lock().unwrap(),
             "proxy_requests": self.proxy_log.as_ref().map(|l| l.lock().unwrap().clone()),
             "final_worker_screen": self.worker_screen(),
@@ -516,8 +606,8 @@ impl Rig {
         std::fs::write(&path, serde_json::to_string_pretty(&receipt).unwrap()).unwrap();
         let violations = std::mem::take(&mut self.violations);
         if !violations.is_empty() {
-            panic!("\n[{} | Pi {PI_VERSION}] {} CONTRACT VIOLATION(S):\n  - {}\n  receipt: {}\n",
-                self.name, violations.len(), violations.join("\n  - "), path.display());
+            panic!("\n[{} | Pi {}] {} CONTRACT VIOLATION(S):\n  - {}\n  receipt: {}\n",
+                self.name, self.version, violations.len(), violations.join("\n  - "), path.display());
         }
     }
 }
@@ -551,23 +641,17 @@ fn wait_screen(rig: &Rig, what: impl Fn(&str) -> bool, timeout: Duration) -> boo
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Tests
+// Test bodies, one per rule; each runs against one Pi version.
 
-#[test]
-#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
-#[serial(pi_worker_startup_ready_red)]
-fn s0_fast_boot_guard() {
-    let mut rig = Rig::new("s0_fast_boot_guard", Boot::Fast);
+fn s0_fast_boot(name: &str, version: &'static str) {
+    let mut rig = Rig::new(name, Boot::Fast, version);
     let tag = tag("s0");
     rig.cold_start_and_send("S0", &tag, Duration::from_secs(60), "");
     rig.finish();
 }
 
-#[test]
-#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
-#[serial(pi_worker_startup_ready_red)]
-fn s1_slow_boot_before_tui_then_s3_warm_followup() {
-    let mut rig = Rig::new("s1_slow_boot_before_tui_then_s3_warm_followup", Boot::SlowBeforeTui);
+fn s1_slow_boot_then_s3(name: &str, version: &'static str) {
+    let mut rig = Rig::new(name, Boot::SlowBeforeTui, version);
     let first = tag("s1");
     rig.cold_start_and_send("S1", &first, Duration::from_secs(60), "");
     if rig.turns_with(&first) == 0 {
@@ -589,11 +673,8 @@ fn s1_slow_boot_before_tui_then_s3_warm_followup() {
     rig.finish();
 }
 
-#[test]
-#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
-#[serial(pi_worker_startup_ready_red)]
-fn s2_slow_startup_after_tui_drawn() {
-    let mut rig = Rig::new("s2_slow_startup_after_tui_drawn", Boot::SlowAfterTui);
+fn s2_slow_after_tui(name: &str, version: &'static str) {
+    let mut rig = Rig::new(name, Boot::SlowAfterTui, version);
     let tag = tag("s2");
     rig.cold_start_and_send("S2", &tag, Duration::from_secs(120), "");
     let proxied = rig.proxy_log.as_ref().map(|l| l.lock().unwrap().len()).unwrap_or(0);
@@ -601,11 +682,8 @@ fn s2_slow_startup_after_tui_drawn() {
     rig.finish();
 }
 
-#[test]
-#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
-#[serial(pi_worker_startup_ready_red)]
-fn s4_restart_incarnation_does_not_reuse_readiness() {
-    let mut rig = Rig::new("s4_restart_incarnation_does_not_reuse_readiness", Boot::SlowBeforeTui);
+fn s4_restart(name: &str, version: &'static str) {
+    let mut rig = Rig::new(name, Boot::SlowBeforeTui, version);
     // Incarnation 1: start, let it boot completely, then a warm send (independent of the fix under test).
     let n = rig.next_cmd;
     let script = rig.start_script(n);
@@ -627,5 +705,172 @@ fn s4_restart_incarnation_does_not_reuse_readiness() {
     let tag = tag("s4");
     let stop = format!("team-agent stop {WORKER} --json > '{}' && ", rig.cmds.join("stop.json").display());
     rig.cold_start_and_send("S4", &tag, Duration::from_secs(60), &stop);
+    rig.finish();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Tests: Pi 1.6.1 (the original suite)
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s0_fast_boot_guard() {
+    s0_fast_boot("s0_fast_boot_guard", PI_1_6);
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s1_slow_boot_before_tui_then_s3_warm_followup() {
+    s1_slow_boot_then_s3("s1_slow_boot_before_tui_then_s3_warm_followup", PI_1_6);
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s2_slow_startup_after_tui_drawn() {
+    s2_slow_after_tui("s2_slow_startup_after_tui_drawn", PI_1_6);
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s4_restart_incarnation_does_not_reuse_readiness() {
+    s4_restart("s4_restart_incarnation_does_not_reuse_readiness", PI_1_6);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Tests: Pi 1.7.0 and 1.8.0 (#529)
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s0_fast_boot_pi_1_7_0() {
+    s0_fast_boot("s0_fast_boot_pi_1_7_0", PI_1_7);
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s1_slow_boot_then_s3_pi_1_7_0() {
+    s1_slow_boot_then_s3("s1_slow_boot_then_s3_pi_1_7_0", PI_1_7);
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s2_slow_after_tui_pi_1_7_0() {
+    s2_slow_after_tui("s2_slow_after_tui_pi_1_7_0", PI_1_7);
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s4_restart_pi_1_7_0() {
+    s4_restart("s4_restart_pi_1_7_0", PI_1_7);
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s0_fast_boot_pi_1_8_0() {
+    s0_fast_boot("s0_fast_boot_pi_1_8_0", PI_1_8);
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s1_slow_boot_then_s3_pi_1_8_0() {
+    s1_slow_boot_then_s3("s1_slow_boot_then_s3_pi_1_8_0", PI_1_8);
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s2_slow_after_tui_pi_1_8_0() {
+    s2_slow_after_tui("s2_slow_after_tui_pi_1_8_0", PI_1_8);
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s4_restart_pi_1_8_0() {
+    s4_restart("s4_restart_pi_1_8_0", PI_1_8);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Test: an unverified Pi line gets no editor-ready wait; the one later submit still covers it (S5)
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s5_unverified_pi_line_is_not_gated_and_is_delivered_exactly_once() {
+    let mut rig = Rig::new("s5_unverified_pi_line_is_not_gated_and_is_delivered_exactly_once", Boot::SlowBeforeTui, PI_UNVERIFIED);
+    let tag = tag("s5");
+    let n = rig.next_cmd;
+    let script = format!("{} && {}", rig.start_script(n), rig.send_text_script(n, &Rig::medium_message(&tag)));
+    let n = rig.run(&script);
+    let issued = Instant::now();
+    let done = rig.wait_cmd(n, Duration::from_secs(60));
+    rig.check(done.is_some_and(|(rc, _)| rc == 0), "S5.a the command finishes (rc 0) within 60s", format!("{done:?}"));
+    rig.assert_accepted("S5", n, true);
+    let state = rig.state();
+    let team = state["teams"]["current"].as_object().map(|_| &state["teams"]["current"]).unwrap_or(&state);
+    let generation = team["agents"][WORKER]["pi_editor_generation"].clone();
+    rig.check(generation.is_null(), &format!("S5.b Pi {PI_UNVERIFIED} publishes no pi_editor_generation (unverified line)"),
+        format!("pi_editor_generation: {generation}"));
+    let send = rig.receipt(n, "send");
+    rig.check(send["delivery"] == "physical" && send["delivery_error"].is_null(),
+        "S5.c the first framed send does not wait for Pi and is typed (delivery physical, no delivery_error)",
+        json!({"delivery": send["delivery"], "delivery_error": send["delivery_error"]}));
+    let conclusion = send["message_id"].as_str().map(str::to_owned).and_then(|id| rig.rescue_conclusion(&id, issued));
+    rig.check_rescue_truthful("S5.d", &tag, conclusion.as_deref());
+    rig.check(matches!(conclusion.as_deref(), Some("not_needed" | "submitted")),
+        &format!("S5.d within {}s the rescue concludes not_needed or submitted (never failed, never left scheduled)",
+            RESCUE_CONCLUSION.as_secs()), format!("rescue: {conclusion:?}"));
+    std::thread::sleep(Duration::from_secs(3)); // model round trip after a late submit
+    let (turns, requests) = (rig.turns_with(&tag), rig.mock.requests_with(&tag));
+    rig.check(turns == 1, "S5.e exactly one user turn carries the message", format!("{turns} turns"));
+    rig.check(requests == 1, "S5.e the model receives the message exactly once", format!("{requests} requests"));
+    rig.finish();
+}
+
+#[test]
+#[ignore = "physical: real Pi + tmux; run with --ignored --test-threads=1"]
+#[serial(pi_worker_startup_ready_red)]
+fn s6_long_task_scrolled_in_the_editor_is_rescued_or_reported_never_not_needed() {
+    let mut rig = Rig::new("s6_long_task_scrolled_in_the_editor_is_rescued_or_reported_never_not_needed", Boot::SlowBeforeTui, PI_UNVERIFIED);
+    let tag = tag("s6");
+    let n = rig.next_cmd;
+    let script = format!("{} && {}", rig.start_script(n), rig.send_script(n, &tag));
+    let n = rig.run(&script);
+    let issued = Instant::now();
+    let done = rig.wait_cmd(n, Duration::from_secs(60));
+    rig.check(done.is_some_and(|(rc, _)| rc == 0), "S6.a the command finishes (rc 0) within 60s", format!("{done:?}"));
+    rig.assert_accepted("S6", n, true);
+    let send = rig.receipt(n, "send");
+    let Some(id) = send["message_id"].as_str().map(str::to_owned) else { rig.finish(); return };
+    let conclusion = rig.rescue_conclusion(&id, issued);
+    std::thread::sleep(Duration::from_secs(3)); // model round trip after a late submit
+    let (turns, requests) = (rig.turns_with(&tag), rig.mock.requests_with(&tag));
+    let notice = format!("rescue failed for {WORKER} message {id}: surface_unreadable");
+    let notices = rig.inbox_of("leader").iter().filter(|m| m.to_string().contains("rescue failed for")).count();
+    let exact = rig.inbox_of("leader").iter().filter(|m| m["content"].as_str().is_some_and(|c| c.contains(&notice))).count();
+    rig.check_rescue_truthful("S6.b", &tag, conclusion.as_deref());
+    match conclusion.as_deref() {
+        Some("submitted") | Some("not_needed") if turns > 0 => {
+            rig.check(turns == 1, "S6.c exactly one user turn carries the message", format!("{turns} turns"));
+            rig.check(requests == 1, "S6.c the model receives the message exactly once", format!("{requests} requests"));
+            rig.check(notices == 0, "S6.c a delivered message sends no rescue notice", format!("{notices} notices"));
+        }
+        Some("failed(surface_unreadable)") => {
+            rig.check(turns == 0, "S6.d failed(surface_unreadable) presses no key", format!("{turns} turns"));
+            rig.check(exact == 1 && notices == 1, &format!("S6.d exactly one leader notice `{notice}`"),
+                format!("{notices} rescue notices, {exact} exact"));
+        }
+        other => rig.check(false,
+            "S6.b a waiting long task ends submitted (one user turn) or failed(surface_unreadable) with one notice, never not_needed",
+            format!("rescue {other:?}, {turns} user turns, {notices} notices")),
+    }
     rig.finish();
 }
