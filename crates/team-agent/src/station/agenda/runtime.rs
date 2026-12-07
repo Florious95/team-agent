@@ -17,7 +17,7 @@ mod unix {
     const IDLE: Duration = Duration::from_secs(60);
     const WORKERS: usize = 4;
     use supervisor::runtime_dir as socket_dir;
-    fn socket_path(store: &Store) -> Result<PathBuf, String> {
+    pub(super) fn socket_path(store: &Store) -> Result<PathBuf, String> {
         let label = supervisor::label(store);
         let digest = label.rsplit('.').next().ok_or("invalid agenda label")?;
         Ok(socket_dir()?.join(format!("{}.sock", &digest[..32])))
@@ -99,7 +99,7 @@ mod unix {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
-    pub(super) fn run(store: Store) -> Result<(), String> {
+    pub(super) fn run(store: Store, submits: bool) -> Result<(), String> {
         let _runner = store.lock("runner")?;
         let address = socket_path(&store)?;
         match std::fs::remove_file(&address) {
@@ -120,6 +120,7 @@ mod unix {
             while let Ok((id, result)) = completed_rx.try_recv() {
                 active.remove(&id);
                 if let Err(error) = result {
+                    if submits { return Err(format!("submit ticket {id}: {error}")); }
                     eprintln!("agenda job {id}: {error}");
                     blocked.insert(id);
                 }
@@ -190,6 +191,8 @@ mod unix {
                 }
             }
             if !pending && active.is_empty() {
+                // The submit owner rechecks the queue under activation when we exit.
+                if submits { return Ok(()); }
                 let began = *idle_since.get_or_insert_with(Instant::now);
                 if began.elapsed() >= IDLE {
                     // Producers hold activation across durable publish + ACK. Do not
@@ -213,6 +216,7 @@ mod unix {
                 idle_since = None;
             }
             if !wait.ready(&socket, next.map(|d| d.max(Duration::from_millis(1))))? {
+                if submits { return Ok(()); }
                 let _activation = store.lock("activation")?;
                 if store.workspace.is_dir() && store.root.is_dir() {
                     // A replacement scope may have a new publisher. Preserve its registration;
@@ -267,7 +271,7 @@ pub fn run(workspace: &Path, team: &str) -> Result<(), String> {
     let store = Store::new(workspace, team)?;
     #[cfg(unix)]
     {
-        unix::run(store)
+        unix::run(store, false)
     }
     #[cfg(not(unix))]
     {
@@ -275,6 +279,18 @@ pub fn run(workspace: &Path, team: &str) -> Result<(), String> {
         Err("agenda runner unsupported on this platform".into())
     }
 }
+#[cfg(unix)]
+pub(super) fn remove_submit_socket(store: &Store) -> Result<(), String> {
+    match std::fs::remove_file(unix::socket_path(store)?) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn execute_submits(store: Store) -> Result<(), String> { unix::run(store, true) }
+
 pub(super) fn notify(store: &Store) -> Result<(), String> {
     #[cfg(unix)]
     {

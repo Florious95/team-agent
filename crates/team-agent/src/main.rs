@@ -5,7 +5,7 @@ fn main() -> anyhow::Result<()> {
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned());
     let command = args.next();
-    if matches!(command.as_deref(), Some("agenda-run")) {
+    if let Some(mode @ ("agenda-run" | "submit-owner" | "submit-executor")) = command.as_deref() {
         let mut workspace = None;
         let mut team = None;
         while let Some(arg) = args.next() {
@@ -14,13 +14,18 @@ fn main() -> anyhow::Result<()> {
                     workspace = args.next().map(std::path::PathBuf::from)
                 }
                 "--team" if team.is_none() => team = args.next(),
-                other => return Err(anyhow::anyhow!("unknown agenda-run argument: {other}")),
+                other => return Err(anyhow::anyhow!("unknown {mode} argument: {other}")),
             }
         }
         let workspace =
-            workspace.ok_or_else(|| anyhow::anyhow!("agenda-run requires --workspace"))?;
-        let team = team.ok_or_else(|| anyhow::anyhow!("agenda-run requires --team"))?;
-        team_agent::station::agenda::run(&workspace, &team).map_err(anyhow::Error::msg)?;
+            workspace.ok_or_else(|| anyhow::anyhow!("{mode} requires --workspace"))?;
+        let team = team.ok_or_else(|| anyhow::anyhow!("{mode} requires --team"))?;
+        use team_agent::station::agenda;
+        match mode {
+            "submit-owner" => agenda::run_submit_owner(&workspace, &team),
+            "submit-executor" => agenda::run_submit_executor(&workspace, &team),
+            _ => agenda::run(&workspace, &team),
+        }.map_err(anyhow::Error::msg)?;
         return Ok(());
     }
     #[cfg(unix)]

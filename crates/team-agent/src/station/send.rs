@@ -581,7 +581,7 @@ fn send_one(
         result.note(Diagnostic::SubmissionStateError(error));
     } else if let Some(target) = followup {
         let registered = directory.team.as_deref().ok_or("follow-up has no team".to_string())
-            .and_then(|team| super::agenda::Store::new(&directory.workspace, team))
+            .and_then(|team| super::agenda::Store::submits(&directory.workspace, team))
             .and_then(|store| store.schedule_submit(target, &text, id, &stored.reference));
         match registered {
             Ok(()) => result.note(Diagnostic::RescueScheduled),

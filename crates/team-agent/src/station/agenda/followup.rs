@@ -35,18 +35,15 @@ impl Store {
         if state["status"] == "shutdown" || state["agents"][&recipient]["explicit_stop"] == true {
             return seat_store::write_json(&path, &json!({"v":1,"phase":"physical","rescue":"failed(stopped)"}), 4096);
         }
-        {
-            let _claim = self.lock(&job.id)?;
-            self.write(&job)?;
-            seat_store::write_json(&path, &json!({"v":1,"phase":"physical","rescue":"scheduled"}), 4096)?;
-            supervisor::mark_pending(self)?;
-        }
-        // A live runner already owns the pending registration. Otherwise ask
-        // the OS supervisor to activate it, never spawn a detached CLI timer.
-        if runtime::notify(self).is_err() {
-            supervisor::activate(self)?;
-        }
-        runtime::wake(self, Some(&job.id))
+        // Holding activation closes both races: a newly spawned owner cannot
+        // observe an empty queue, and the previous owner cannot retire under us.
+        owned::activate(self)?;
+        let _claim = self.lock(&job.id)?;
+        self.write(&job)?;
+        seat_store::write_json(&path, &json!({"v":1,"phase":"physical","rescue":"scheduled"}), 4096)?;
+        // If the executor hasn't bound its socket yet, its first scan sees this job.
+        let _ = runtime::notify(self);
+        Ok(())
     }
 
     // All writers after registration hold this ticket's lock. Duplicate sends
@@ -59,7 +56,9 @@ impl Store {
         let path = ticket.reference.submission_path(&crate::inbox_store::root(&self.workspace, recipient, Some(&self.team))?);
         let mut side = seat_store::read_json(&path, 4096)?.ok_or("missing submission sidecar")?;
         if side["v"] != 1 || side["phase"] != "physical" { return Err("invalid follow-up submission".into()); }
-        if side["rescue"] == "scheduled" {
+        // A publisher can die between committing the ticket and projecting it
+        // onto the already-physical sidecar. The owned ticket remains authoritative.
+        if side["rescue"].is_null() || side["rescue"] == "scheduled" {
             let remaining = (job.due()? + Duration::seconds(30) - Utc::now()).to_std();
             let outcome = if side["will_submit"] == true { Err("interrupted") }
                 else if stopped { Err("stopped") }
@@ -89,10 +88,9 @@ impl Store {
     }
 
     pub(crate) fn stop_submits(workspace: &Path, team: &str, recipient: Option<&str>) -> Result<Lock, String> {
-        let store = Self::new(workspace, team)?;
+        let store = Self::submits(workspace, team)?;
         // Keep publication fenced until the stop caller has committed its state.
         let activation = store.lock("activation")?;
-        let mut stopped = false;
         for (id, job) in store.entries()? {
             if !is_ticket(&id) { continue; }
             let job = job?;
@@ -100,13 +98,9 @@ impl Store {
             let _claim = store.lock(&id)?;
             if let Some(mut job) = store.read(&id)? {
                 store.complete_submit(&mut job, true)?;
-                stopped = true;
             }
         }
-        if stopped && store.entries()?.is_empty() {
-            supervisor::clear_pending(&store)?;
-            supervisor::retire(&store)?;
-        }
+        if store.entries()?.is_empty() { owned::retire(&store)?; }
         Ok(activation)
     }
 }
