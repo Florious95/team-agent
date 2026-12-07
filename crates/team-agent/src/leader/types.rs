@@ -204,6 +204,22 @@ impl LeaderEvent {
 // STRUCTS — §5 单一 typed binding(LeaderReceiver / TeamOwner 不再是 ad-hoc map)
 // ===========================================================================
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAttribution {
+    Attributed,
+    GenericExternalCli,
+}
+
+impl ProviderAttribution {
+    pub(crate) fn from_observation(observed: Option<Provider>) -> (Provider, Self) {
+        match observed {
+            Some(provider) => (provider, Self::Attributed),
+            None => (super::provider_attribution::GENERIC_LEADER_PROVIDER, Self::GenericExternalCli),
+        }
+    }
+}
+
 /// `state.json["leader_receiver"]`(card §20)。投递目标 + 身份。
 /// **bug-085**:所有可选字段 `Option<T>`(半状态合法,缺字段不崩)。
 /// 字段集对齐 `__init__.py` 写入的 receiver dict(:282-296 / :861-877)。
@@ -212,6 +228,8 @@ pub struct LeaderReceiver {
     pub mode: ReceiverMode,
     pub status: ReceiverStatus,
     pub provider: Provider,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_attribution: Option<ProviderAttribution>,
     pub pane_id: PaneId,
     pub session_name: Option<SessionName>,
     pub window_index: Option<String>,
@@ -249,6 +267,8 @@ pub struct LeaderReceiver {
 pub struct TeamOwner {
     pub pane_id: PaneId,
     pub provider: Provider,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_attribution: Option<ProviderAttribution>,
     pub machine_fingerprint: String,
     pub leader_session_uuid: Option<LeaderSessionUuid>,
     pub owner_epoch: OwnerEpoch,
@@ -321,6 +341,7 @@ impl LeaderLaunchOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseResult {
     pub ok: bool,
+    pub resolved_team: Option<TeamKey>,
     pub status: LeaseStatus,
     pub receiver: Option<LeaderReceiver>,
     pub owner: Option<TeamOwner>,

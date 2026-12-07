@@ -18,7 +18,7 @@ use super::helpers::{get_path_str, get_path_u64, now_ts, parse_provider};
 use super::owner_bind::leader_identity_context;
 use super::{
     ClaimedVia, Discovery, LeaderError, LeaderReceiver, LeaseReason, LeaseResult,
-    LeaseSource, LeaseStatus, OwnerEpoch, ReceiverMode, ReceiverStatus, TeamOwner,
+    LeaseSource, LeaseStatus, OwnerEpoch, ProviderAttribution, ReceiverMode, ReceiverStatus, TeamOwner,
 };
 
 // ── leader::lease — attach / claim / takeover / autobind / readopt 统一 CAS 路径 ──
@@ -247,6 +247,19 @@ pub(crate) fn attach_leader_to_state_with_target_and_controls(
         Discovery::EnvPane,
         None,
     );
+    // A validated caller tuple or explicit provider selected by quick-start is
+    // positive evidence, even when the observed command is a shell wrapper.
+    if matches!(source, LeaseSource::QuickStart) {
+        receiver.pane_current_command = caller_target.and_then(|target| target.current_command.clone());
+        let declared = [crate::layout::worker_env::CALLER_PROVIDER_ENV, "TEAM_AGENT_LEADER_PROVIDER"].iter()
+            .any(|key| std::env::var(key).is_ok_and(|value| !value.is_empty()));
+        let command = receiver.pane_current_command.as_deref().and_then(super::attribute_command_provider);
+        receiver.provider_attribution = Some(if declared || command.is_some() {
+            ProviderAttribution::Attributed
+        } else {
+            ProviderAttribution::GenericExternalCli
+        });
+    }
     authorize_fresh_caller_receiver(
         workspace,
         &mut receiver,
@@ -258,9 +271,21 @@ pub(crate) fn attach_leader_to_state_with_target_and_controls(
     )?;
     let receiver_value = serde_json::to_value(&receiver).map_err(LeaderError::from)?;
     if has_owner {
+        if let Some(attribution) = receiver.provider_attribution {
+            let mut owner = state["team_owner"].clone();
+            if owner.is_object() {
+                owner["provider"] = json!(provider);
+                owner["provider_attribution"] = json!(attribution);
+                let key = canonical_owner_write_key(state);
+                state["team_owner"] = owner.clone();
+                crate::state::ownership::write_owner(state, &key,
+                    crate::state::ownership::OwnershipWrite::new().with_team_owner(owner));
+            }
+        }
         write_receiver_to_state(state, &receiver)?;
     } else {
-        let owner = make_owner(provider, &non_empty_pane_id, &identity, binding_epoch);
+        let mut owner = make_owner(provider, &non_empty_pane_id, &identity, binding_epoch);
+        owner.provider_attribution = receiver.provider_attribution;
         write_binding_to_state(state, &receiver, &owner)?;
     }
     if let (Some(expected_owner), Some(expected_receiver)) = (expected_owner, expected_receiver) {
@@ -313,16 +338,19 @@ pub fn claim_leader(
     let raw_state = crate::state::persist::load_runtime_state_without_migrations(workspace)?;
     let event_log = crate::event_log::EventLog::new(workspace);
     let active_team = crate::messaging::leader_receiver::active_team_key(workspace, &raw_state);
-    let requested_team = team
-        .filter(|team| !team.is_empty())
-        .or_else(|| {
-            raw_state
-                .get("active_team_key")
-                .and_then(Value::as_str)
-                .filter(|team| !team.is_empty())
-        })
-        .unwrap_or(active_team.as_str());
-    let team_id = TeamKey::new(requested_team.to_string());
+    let default_team = canonical_owner_write_key(&raw_state);
+    let requested_team = team.filter(|key| !key.is_empty()).unwrap_or(&default_team);
+    let teams = raw_state.get("teams").and_then(Value::as_object);
+    let allocate = team.filter(|key| !key.is_empty()).is_none()
+        && teams.and_then(|rows| rows.get(requested_team))
+            .and_then(|entry| entry["status"].as_str())
+            .is_some_and(crate::state::projection::team_status_is_terminal);
+    let (team_id, allocated_uuid) = if allocate {
+        let (key, uuid) = super::start::allocate_leader_identity(teams, None)?;
+        (key, Some(uuid))
+    } else {
+        (TeamKey::new(requested_team.to_owned()), None)
+    };
     let targets = claim_leader_targets(workspace, &raw_state);
     let caller_candidate =
         select_claim_authority(workspace, &raw_state, team_id.as_str(), &targets, &caller);
@@ -330,7 +358,9 @@ pub fn claim_leader(
     let observed_endpoint = caller_candidate.and_then(|candidate| {
         authoritative_observed_endpoint(workspace, &raw_state, &targets, candidate)
     });
-    let claim_state = raw_state.get("teams").and_then(|teams| teams.get(team_id.as_str())).unwrap_or(&raw_state);
+    let claim_state = if allocate { &Value::Null } else {
+        teams.and_then(|rows| rows.get(team_id.as_str())).unwrap_or(&raw_state)
+    };
     // Keep legacy worker rows visible even when a projected seat manifest is absent.
     if let Some(worker) = observed_endpoint.as_deref().zip(caller_pane_info)
         .and_then(|(endpoint, observed)| crate::topology::active_worker_on_endpoint(claim_state, endpoint, observed)) {
@@ -343,23 +373,33 @@ pub fn claim_leader(
     let mut caller_target = caller_candidate.map(|target| {
         // Actual callers may be in inactive/background windows. A registered
         // leader can retain its known provider through a shell wrapper.
-        let provider = super::attribute_pane_provider(&target.info).or_else(|| {
+        let leader_marker = target.info.leader_env.get("TEAM_AGENT_LEADER_SESSION_UUID")
+            .is_some_and(|uuid| !uuid.is_empty());
+        let (provider, attribution) = if let Some(provider) = super::attribute_pane_provider(&target.info) {
+            (provider, ProviderAttribution::Attributed)
+        } else {
             let same_binding = claim_state.pointer("/leader_receiver/pane_id").and_then(Value::as_str) == Some(caller.as_str())
                 && observed_endpoint.as_deref().is_some_and(|endpoint|
                     state_records_pane_endpoint(claim_state, &caller, endpoint));
-            let provider = claim_state.pointer("/leader_receiver/provider")
-                .or_else(|| claim_state.pointer("/team_owner/provider"))
-                .and_then(Value::as_str).and_then(crate::provider::wire::parse_provider)?;
-            let leader_marker = target.info.leader_env.get("TEAM_AGENT_LEADER_SESSION_UUID")
-                .is_some_and(|uuid| !uuid.is_empty());
             let retained_owner = observed_endpoint.as_deref().is_some_and(|endpoint|
                 retained_owner_session(claim_state, endpoint, &target.info).is_some());
-            (same_binding || leader_marker || retained_owner).then_some(provider)
-        })
-        // Any other live pane is a generic external CLI leader. Worker panes are
-        // fenced above and again under the lease lock, never by the binary's name.
-        .unwrap_or(super::provider_attribution::GENERIC_LEADER_PROVIDER);
+            let prior = [&claim_state["leader_receiver"], &claim_state["team_owner"]]
+                .into_iter().find(|record| record.get("provider").is_some())
+                .filter(|_| same_binding || leader_marker || retained_owner);
+            let provider = prior.and_then(|record| parse_provider(record["provider"].as_str()?))
+                .unwrap_or(super::GENERIC_LEADER_PROVIDER);
+            let attribution = if leader_marker || prior.is_some_and(|record| record["provider_attribution"] == "attributed") {
+                ProviderAttribution::Attributed
+            } else {
+                ProviderAttribution::GenericExternalCli
+            };
+            (provider, attribution)
+        };
         let mut claim_target = claim_target_with_provider(&target.info, provider);
+        claim_target.attribution = attribution;
+        if let Some(uuid) = &allocated_uuid {
+            claim_target.leader_session_uuid = Some(uuid.clone());
+        }
         claim_target.endpoint.clone_from(&observed_endpoint);
         claim_target
     });
@@ -402,24 +442,12 @@ pub fn claim_leader(
             target.binding_nonce = Some(nonce);
         }
     }
-    let scoped_team = if team_id.as_str() == active_team
-        || raw_state
-            .get("teams")
-            .and_then(|teams| teams.get(team_id.as_str()))
-            .is_some()
-    {
-        Some(team_id.as_str())
-    } else {
-        None
-    };
-    let scoped_team = scoped_team.filter(|team| {
-        *team == active_team
-            || raw_state
-                .get("teams")
-                .and_then(|teams| teams.get(*team))
-                .is_some()
-    });
-    let mut state = if let Some(team) = scoped_team {
+    let scoped_team = (allocate || team_id.as_str() == active_team
+        || teams.is_some_and(|rows| rows.contains_key(team_id.as_str()))).then_some(team_id.as_str());
+    let mut state = if allocate {
+        json!({"team_key": team_id, "active_team_key": team_id, "workspace": workspace,
+               "agents": {}, "teams": raw_state["teams"]})
+    } else if let Some(team) = scoped_team {
         if raw_state
             .get("teams")
             .and_then(|teams| teams.get(team))
@@ -433,7 +461,7 @@ pub fn claim_leader(
         raw_state
     };
     let liveness = AnyPaneLiveness::from_claim_targets(&targets);
-    let result = claim_lease_no_incident_with_target(
+    let mut result = claim_lease_no_incident_with_target(
         workspace,
         &mut state,
         Some(team_id.as_str()),
@@ -448,6 +476,7 @@ pub fn claim_leader(
         None,
         None,
     )?;
+    if allocate && result.ok { result.resolved_team = Some(team_id); }
     Ok(result)
 }
 
@@ -501,6 +530,7 @@ pub(crate) fn incept_launched_leader(
     });
     let mut target = LeaderClaimTarget {
         provider,
+        attribution: ProviderAttribution::Attributed,
         leader_session_uuid: Some(identity.leader_session_uuid.clone()),
         pane_info: Some(observed.clone()),
         endpoint: Some(endpoint.to_string()),
@@ -724,6 +754,7 @@ fn claim_lease_no_incident_with_target(
             if let Some(mut owner) = state.get("team_owner").cloned().filter(Value::is_object) {
                 owner["pane_id"] = json!(caller_pane.as_str());
                 owner["provider"] = json!(target.provider);
+                owner["provider_attribution"] = json!(target.attribution);
                 owner["tmux_socket"] = json!(observed_endpoint);
                 state["team_owner"] = owner.clone();
                 crate::state::ownership::write_owner(state, team_id.as_str(),
@@ -769,6 +800,7 @@ fn claim_lease_no_incident_with_target(
         }
         return Ok(LeaseResult {
             ok: true,
+            resolved_team: None,
             // This branch republishes the observed binding and registry; it is not a no-op.
             status: LeaseStatus::Claimed,
             receiver: state_receiver(state),
@@ -943,6 +975,7 @@ fn claim_lease_no_incident_with_target(
             .and_then(|target| target.pane_info.clone()),
     );
     if let Some(target) = caller_target.as_deref() {
+        receiver.provider_attribution = Some(target.attribution);
         receiver.scope_authority.clone_from(&target.scope_authority);
         receiver
             .authorized_team_workspace
@@ -952,7 +985,8 @@ fn claim_lease_no_incident_with_target(
     if let Some(endpoint) = observed_endpoint.as_ref() {
         receiver.tmux_socket = Some(endpoint.clone());
     }
-    let owner = make_owner(provider, &non_empty_caller_pane, &identity, next_epoch);
+    let mut owner = make_owner(provider, &non_empty_caller_pane, &identity, next_epoch);
+    owner.provider_attribution = receiver.provider_attribution;
     write_binding_to_state(state, &receiver, &owner)?;
     let candidate_source = if observed_endpoint.is_some() {
         Some("observed_target_endpoint")
@@ -1040,6 +1074,7 @@ fn claim_lease_no_incident_with_target(
     Ok(LeaseResult {
         ok: true,
         status: LeaseStatus::Claimed,
+        resolved_team: None,
         receiver: Some(receiver),
         owner: Some(owner),
         owner_epoch: Some(next_epoch),
@@ -1322,6 +1357,7 @@ fn convergence_persistence_refusal(
         status: LeaseStatus::Refused,
         receiver: None,
         owner: None,
+        resolved_team: None,
         owner_epoch: Some(owner_epoch),
         reason: Some(LeaseReason::OwnerEpochAdvanced),
         action: Some(
@@ -1345,6 +1381,7 @@ fn refused(
         status: LeaseStatus::Refused,
         receiver: None,
         owner: None,
+        resolved_team: None,
         owner_epoch: epoch,
         reason: Some(reason),
         action: if action.is_empty() {
@@ -1532,6 +1569,7 @@ fn prior_provider(state: &Value) -> Provider {
 
 struct LeaderClaimTarget {
     provider: Provider,
+    attribution: ProviderAttribution,
     leader_session_uuid: Option<crate::model::ids::LeaderSessionUuid>,
     pane_info: Option<PaneInfo>,
     endpoint: Option<String>,
@@ -1684,6 +1722,7 @@ fn claim_leader_targets(workspace: &Path, state: &Value) -> Vec<ClaimLeaderTarge
 fn claim_target_with_provider(target: &PaneInfo, provider: Provider) -> LeaderClaimTarget {
     LeaderClaimTarget {
         provider,
+        attribution: ProviderAttribution::Attributed,
         leader_session_uuid: target_leader_session_uuid(target),
         pane_info: Some(target.clone()),
         endpoint: None,
@@ -1937,6 +1976,7 @@ fn make_receiver(
         mode: ReceiverMode::DirectTmux,
         status: ReceiverStatus::Attached,
         provider,
+        provider_attribution: None,
         pane_id: pane.as_pane_id().clone(),
         session_name: target.as_ref().map(|t| t.session.clone()),
         window_index: target
@@ -2034,6 +2074,7 @@ fn refresh_receiver_observation(
     crate::lifecycle::carrier::record(receiver, observed.pane_pid);
     if let Some(target) = claim_target {
         receiver.insert("provider".to_string(), json!(target.provider));
+        receiver.insert("provider_attribution".to_string(), json!(target.attribution));
     }
     receiver.insert(
         "session_name".to_string(),
@@ -2123,6 +2164,7 @@ fn make_owner(
     TeamOwner {
         pane_id: pane.as_pane_id().clone(),
         provider,
+        provider_attribution: None,
         machine_fingerprint: identity.machine_fingerprint.clone(),
         leader_session_uuid: Some(identity.leader_session_uuid.clone()),
         owner_epoch: epoch,
