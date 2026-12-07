@@ -327,6 +327,11 @@ fn scoped_compact_full_detail() {
         let mut doc = doc.to_string();
         if mode != "compact" {
             doc = token(&doc, exe.to_str().unwrap(), "<TEST_EXE>");
+            doc = token(
+                &doc,
+                &format!(r#""binary_version":"{}""#, env!("CARGO_PKG_VERSION")),
+                r#""binary_version":"<PKG_VERSION>""#,
+            );
         }
         if doc.contains(f.ws.to_str().unwrap()) {
             doc = token(&doc, f.ws.to_str().unwrap(), "<WS>");
