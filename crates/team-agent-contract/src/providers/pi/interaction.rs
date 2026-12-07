@@ -44,7 +44,7 @@ fn ruler(line: &str) -> bool {
     let line = line.trim();
     line.starts_with('─') && line.chars().filter(|ch| *ch == '─').count() >= 8
 }
-struct Editor { top: usize, input: String }
+struct Editor { top: usize, bottom: usize, input: String }
 /// The editor lies between the last two rulers on screen, at most its own
 /// height apart, with the footer (built-in or an extension's) below it.
 fn editor(lines: &[&str]) -> Option<Editor> {
@@ -52,7 +52,7 @@ fn editor(lines: &[&str]) -> Option<Editor> {
     if lines[bottom + 1..].iter().all(|line| line.trim().is_empty()) { return None; }
     let top = (bottom.saturating_sub(EDITOR_ROWS + 1)..bottom).rev().find(|index| ruler(lines[*index]))?;
     let input = lines[top + 1..bottom].iter().map(|line| line.trim()).collect::<Vec<_>>().join("\n").trim().to_owned();
-    Some(Editor { top, input })
+    Some(Editor { top, bottom, input })
 }
 /// A working status sits in the top border or, for an editor that cannot
 /// embed it, in a spinner row just above. Idle has a solid leading ruler run.
@@ -71,8 +71,20 @@ pub fn composer_text(text: &str) -> Option<String> {
 }
 /// Keep the busy bit independent of whether the current draft is empty.
 pub fn composer_status(text: &str) -> Option<(bool, String)> {
+    read_composer(text, false)
+}
+/// For delayed submit, a scrolled viewport cannot prove what Enter would send.
+pub fn complete_composer_status(text: &str) -> Option<(bool, String)> {
+    read_composer(text, true)
+}
+fn read_composer(text: &str, require_complete: bool) -> Option<(bool, String)> {
     let lines = rows(text);
     let editor = editor(&lines)?;
+    let clipped = |line: &str, arrow: &str| line.split_once(arrow)
+        .and_then(|(_, tail)| tail.split_once(" more")).and_then(|(count, _)| positive(count)).is_some();
+    if require_complete && (clipped(lines[editor.top], "↑ ") || clipped(lines[editor.bottom], "↓ ")) {
+        return None;
+    }
     Some((busy(&lines, editor.top), editor.input))
 }
 
