@@ -52,6 +52,9 @@ impl RecordRef {
             self.segment, self.seq, self.offset, self.length, self.checksum
         )
     }
+    pub(crate) fn submission_path(&self, root: &Path) -> PathBuf {
+        root.join(".submission").join(format!("{:x}.json", Sha256::digest(self.token().as_bytes())))
+    }
     pub fn parse(token: &str) -> Result<Self, String> {
         let p: Vec<_> = token.split(':').collect();
         if p.len() != 6
@@ -378,6 +381,9 @@ pub fn append(workspace: &Path, recipient: &str, record: &Value) -> Result<(), S
     file.sync_data().map_err(|e| e.to_string())
 }
 pub fn store(workspace: &Path, recipient: &str, record: &Value) -> Result<StoredRecord, String> {
+    store_with_window(workspace, recipient, record, DEDUPE_WINDOW)
+}
+pub(crate) fn store_with_window(workspace: &Path, recipient: &str, record: &Value, window: usize) -> Result<StoredRecord, String> {
     if record.get("v").is_some_and(|v| v.as_u64() != Some(1)) {
         return Err("unsupported_version".into());
     }
@@ -405,7 +411,7 @@ pub fn store(workspace: &Path, recipient: &str, record: &Value) -> Result<Stored
     let paths = segments(&root)?;
     let mut last = 0;
     let mut duplicate = None;
-    scan_recent(&paths, DEDUPE_WINDOW, |existing, reference| {
+    scan_recent(&paths, window, |existing, reference| {
         last = last.max(reference.seq);
         if key(record).is_some() && key(&existing) == key(record) && existing["opaque"] != true {
             if !same_request(&existing, record) {
@@ -508,12 +514,17 @@ pub fn read(
     let mut malformed = if limit == 0 {
         0
     } else {
-        scan_recent(&paths, limit, |value, _| {
+        scan_recent(&paths, limit, |mut value, reference| {
             if value["opaque"] == true
                 || selected
                     .as_deref()
                     .is_none_or(|team| value["team"].as_str() == Some(team))
             {
+                if value["submission_tracking"] == 1 {
+                    if let Some(rescue) = crate::station::send::submission_rescue(&reference.submission_path(&root))? {
+                        value["rescue"] = rescue;
+                    }
+                }
                 messages.push_front(value);
             }
             Ok(true)

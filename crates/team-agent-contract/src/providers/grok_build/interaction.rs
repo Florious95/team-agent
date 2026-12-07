@@ -76,6 +76,14 @@ fn folded_capsule_still_owned(frame: &CaptureFrame) -> bool {
 pub fn surface(text: &str) -> InputSurface {
     let Some((index, input)) = composer(text) else { return InputSurface::ShellOrUnknown; };
     if !input.is_empty() { return InputSurface::ComposerContainsPaste; }
+    status_above_composer(text, index)
+}
+/// Inspect queue/busy status independently of any text still in the input box.
+pub fn composer_status(text: &str) -> Option<(bool, String)> {
+    let (index, input) = composer(text)?;
+    Some((status_above_composer(text, index) != InputSurface::ComposerReady, input))
+}
+fn status_above_composer(text: &str, index: usize) -> InputSurface {
     if queue_visible(text) { return InputSurface::Queued; }
     let status = text.lines().take(index - 1).map(str::trim).filter(|line| !line.is_empty()).last();
     if status.is_some_and(|line| {

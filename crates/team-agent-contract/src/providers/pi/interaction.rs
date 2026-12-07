@@ -67,9 +67,13 @@ fn busy(lines: &[&str], top: usize) -> bool {
 }
 /// Read the live, idle editor only; never transcript history or a folded paste.
 pub fn composer_text(text: &str) -> Option<String> {
+    composer_status(text).and_then(|(busy, input)| (!busy).then_some(input))
+}
+/// Keep the busy bit independent of whether the current draft is empty.
+pub fn composer_status(text: &str) -> Option<(bool, String)> {
     let lines = rows(text);
     let editor = editor(&lines)?;
-    (!busy(&lines, editor.top)).then_some(editor.input)
+    Some((busy(&lines, editor.top), editor.input))
 }
 
 pub fn surface(text: &str) -> InputSurface {
