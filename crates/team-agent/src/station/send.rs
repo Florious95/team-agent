@@ -543,7 +543,7 @@ fn send_one(
         return Ok(result);
     }
     let mut followup = None;
-    match directory.send_tracked(recipient, &text, framing, || {
+    match directory.send_with_framing(recipient, &text, framing, || {
         if req.envelope.is_none() {
             if let Some(task) = req.task_id {
                 remember_task(directory, recipient, task, id)?;
