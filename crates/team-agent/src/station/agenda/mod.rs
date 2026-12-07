@@ -2,6 +2,9 @@
 //! The runner owns only outstanding work and exits after sixty idle seconds.
 mod runtime;
 mod followup;
+mod owned;
+pub use owned::{run_submit_owner, run_submit_executor};
+pub(crate) use owned::registered_submit_runtime;
 #[cfg(unix)]
 mod wait;
 mod supervisor;
@@ -68,6 +71,12 @@ impl Store {
             root,
         })
     }
+    pub(crate) fn submits(workspace: &Path, team: &str) -> Result<Self, String> {
+        let mut store = Self::new(workspace, team)?;
+        store.root = store.workspace.join(".team/submit-followups").join(seat_store::component(team)?);
+        Ok(store)
+    }
+
     fn path(&self, id: &str) -> Result<PathBuf, String> {
         seat_store::component(id)?;
         if !id.starts_with("sched_") && !followup::is_ticket(id) {
