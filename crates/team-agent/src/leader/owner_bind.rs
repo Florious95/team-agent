@@ -14,7 +14,7 @@ use crate::transport::{PaneField, PaneId, PaneInfo, SessionName, Target, Transpo
 use super::helpers::{get_path_str, now_ts, prefix, resolve_workspace_for_hash};
 use super::{
     ClaimedVia, LeaderError, LeaderEvent, LeaderIdentity, LeaderSessionUuidSource, LeaseReason,
-    OwnerBindResult, TeamOwner,
+    OwnerBindResult, ProviderAttribution, TeamOwner,
 };
 
 /// `_leader_identity_context`(`__init__.py:192`)。派生 leader 身份上下文(override / state / derive)。
@@ -131,7 +131,9 @@ pub fn bind_owner_from_caller_pane(
         .as_ref()
         .and_then(|info| info.current_command.clone())
         .unwrap_or_else(|| tmux_pane_current_command(workspace, &pane).unwrap_or_default());
-    let provider = bind_provider_from_env_or_pane(&caller_current_command, caller_info);
+    let (provider, attribution) = ProviderAttribution::from_observation(
+        observed_owner_provider(&caller_current_command, caller_info),
+    );
     let machine_fingerprint = std::env::var("TEAM_AGENT_MACHINE_FINGERPRINT").unwrap_or_default();
     let os_user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
@@ -147,6 +149,7 @@ pub fn bind_owner_from_caller_pane(
     let owner = TeamOwner {
         pane_id: PaneId::new(pane.clone()),
         provider,
+        provider_attribution: Some(attribution),
         machine_fingerprint: machine_fingerprint.clone(),
         leader_session_uuid: Some(identity.leader_session_uuid),
         owner_epoch: OwnerEpoch::FIRST,
@@ -196,14 +199,13 @@ fn emit_owner_bound_event(
     Ok(())
 }
 
-fn bind_provider_from_env_or_pane(command: &str, pane: Option<PaneInfo>) -> Provider {
+fn observed_owner_provider(command: &str, pane: Option<PaneInfo>) -> Option<Provider> {
     let env_provider = std::env::var("TEAM_AGENT_LEADER_PROVIDER")
         .ok()
         .and_then(|raw| super::helpers::parse_provider(&raw));
     env_provider
         .or_else(|| pane.as_ref().and_then(super::attribute_pane_provider))
         .or_else(|| super::attribute_command_provider(command))
-        .unwrap_or(super::provider_attribution::GENERIC_LEADER_PROVIDER)
 }
 
 /// Fresh-bind provider. A command with no native adapter is a generic external

@@ -153,6 +153,24 @@ pub(crate) fn leader_start_plan_after_ambient_authority_check(
     )
 }
 
+pub(super) fn allocate_leader_identity(
+    teams: Option<&serde_json::Map<String, serde_json::Value>>,
+    reuse_team: Option<&str>,
+) -> Result<(crate::model::ids::TeamKey, crate::model::ids::LeaderSessionUuid), LeaderError> {
+    loop {
+        let uuid = crate::station::seat_store::random_instance().map_err(LeaderError::Start)?;
+        let team = match reuse_team {
+            Some(key) => key.to_owned(),
+            None => {
+                let key = format!("leader-{}", &uuid[..16]);
+                if teams.is_some_and(|rows| rows.contains_key(&key)) { continue; }
+                key
+            }
+        };
+        return Ok((crate::model::ids::TeamKey::new(team), crate::model::ids::LeaderSessionUuid::new(uuid)));
+    }
+}
+
 fn leader_start_plan_with_ambient_authority(
     provider: Provider,
     provider_args: &[String],
@@ -196,16 +214,8 @@ fn leader_start_plan_with_ambient_authority(
         let primary = teams.and_then(|t| t.get(first_key)).unwrap_or(raw);
         let owner_live = primary["team_owner"]["pane_id"].is_string()
             && super::lease::observed_bound_leader_live(primary)? != Some(false);
-        let (uuid, team) = loop {
-            let uuid = crate::station::seat_store::random_instance().map_err(LeaderError::Start)?;
-            if !owner_live && !first_key.starts_with("leader-") {
-                break (uuid, first_key.to_owned());
-            }
-            let team = format!("leader-{}", &uuid[..16]);
-            if !teams.is_some_and(|rows| rows.contains_key(&team)) { break (uuid, team); }
-        };
-        identity.team_id = crate::model::ids::TeamKey::new(team);
-        identity.leader_session_uuid = crate::model::ids::LeaderSessionUuid::new(uuid);
+        let reuse_team = (!owner_live && !first_key.starts_with("leader-")).then_some(first_key);
+        (identity.team_id, identity.leader_session_uuid) = allocate_leader_identity(teams, reuse_team)?;
         identity.leader_session_uuid_source = super::LeaderSessionUuidSource::Generated;
     }
     let state = Some(state);

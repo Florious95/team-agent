@@ -31,22 +31,24 @@ pub fn claim_leader(
         }
         return Ok(owner_bind_value(bind));
     }
-    let resolved_team = Some(team_id.as_str().to_string());
-    let result = crate::leader::claim_leader(workspace, resolved_team.as_deref(), confirm)
+    let explicit_team = team.filter(|key| !key.is_empty()).map(|_| team_id.as_str());
+    let result = crate::leader::claim_leader(workspace, explicit_team, confirm)
         .map_err(|e| CliError::Runtime(e.to_string()))?;
+    let resolved_team = result.resolved_team.clone().unwrap_or(team_id);
+    let resolved_team = Some(resolved_team.as_str());
     let mut value = lease_value(result);
-    insert_resolved_team(&mut value, team, resolved_team.as_deref());
-    append_team_session_ready(workspace, resolved_team.as_deref(), &mut value);
+    insert_resolved_team(&mut value, team, resolved_team);
+    append_team_session_ready(workspace, resolved_team, &mut value);
     if value.get("ok").and_then(Value::as_bool) == Some(true) {
         emit_topology_convergence_event(
             workspace,
-            resolved_team.as_deref(),
+            resolved_team,
             "claim-leader",
             &value,
         );
         register_after_binding_success(
             workspace,
-            resolved_team.as_deref(),
+            resolved_team,
             "claim-leader",
             &mut value,
         );
@@ -297,6 +299,9 @@ fn lease_value(result: crate::leader::LeaseResult) -> Value {
         "status".to_string(),
         json!(lease_status_wire(result.status)),
     );
+    if let Some(team) = result.resolved_team {
+        out.insert("resolved_team".to_string(), json!(team.as_str()));
+    }
     if let Some(reason) = result.reason {
         out.insert("reason".to_string(), json!(lease_reason_wire(reason)));
     }

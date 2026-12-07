@@ -145,7 +145,7 @@ impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<
                 return false;
             }
         };
-        let Some(caller_target) = targets
+        let Some(mut caller_target) = targets
             .into_iter()
             .find(|target| target.pane_id.as_str() == pane.as_str())
         else {
@@ -159,6 +159,9 @@ impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<
         {
             self.last_failure_reason = Some("caller_cwd_unobservable");
             return false;
+        }
+        if caller_target.current_command.is_none() {
+            caller_target.current_command = self.observe_command(pane);
         }
         let expected_owner = self
             .frozen_owner
@@ -5158,6 +5161,59 @@ mod fresh_quick_start_leader_binding_tests {
                 "invalid_caller_tuple".to_string()
             ))
         );
+    }
+
+    // quick-start L2 (HF-1, #571): the owner and receiver written by a fresh
+    // quick-start bind record how the leader's provider was decided.
+    #[test]
+    #[serial_test::serial(env)]
+    fn fresh_quick_start_bind_records_provider_attribution_on_owner_and_receiver() {
+        for (tag, command, explicit, expected) in [
+            ("generic", "antigravity", None, "generic_external_cli"),
+            ("adapted-command", "codex", None, "attributed"),
+            ("explicit-env", "bash", Some("pi"), "attributed"),
+        ] {
+            let hermetic = HermeticTestEnv::enter(&format!("qs-attribution-{tag}"));
+            let workspace = runtime_workspace_with_provider(&hermetic, tag, "pi");
+            let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
+            let _pane = hermetic.with_env("TMUX_PANE", "%1");
+            let _explicit = explicit.map(|provider| hermetic.with_env("TEAM_AGENT_LEADER_PROVIDER", provider));
+            let mut target = caller_target(workspace.clone(), Some("hf1-attribution-nonce"));
+            target.current_command = Some(command.to_string());
+            let transport = OfflineTransport::new()
+                .with_tmux_endpoint("/tmp/tmux.sock")
+                .with_pane_current_command("%1", command)
+                .with_targets(vec![target]);
+            let mut ops = RuntimeFreshQuickStartLeaderBindingOps {
+                transport: &transport,
+                last_failure_reason: None,
+                cas_conflict: false,
+                applied_grant: None,
+                registry_receipt: None,
+                frozen_owner: None,
+                frozen_receiver: None,
+                nonce_writer: None,
+            };
+            let ok = crate::transport_factory::with_leader_endpoint_transport(
+                "/tmp/tmux.sock",
+                transport.clone(),
+                || bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops),
+            )
+            .unwrap();
+            assert!(ok, "fixture: the {tag} quick-start bind succeeds: {:?}", ops.last_failure_reason);
+            let state = crate::state::persist::load_runtime_state(&workspace).unwrap();
+            for record in ["team_owner", "leader_receiver"] {
+                let value = state
+                    .pointer(&format!("/teams/fresh/{record}"))
+                    .or_else(|| state.get(record))
+                    .and_then(|value| value.get("provider_attribution"));
+                assert_eq!(
+                    value,
+                    Some(&json!(expected)),
+                    "quick-start L2 (#571): a leader bound from a `{command}` pane ({tag}) records provider_attribution {expected} in {record}"
+                );
+            }
+        }
     }
 
     #[test]
