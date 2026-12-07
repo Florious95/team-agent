@@ -22,6 +22,7 @@ exit=0
       "team_owner": {
         "pane_id": "%0",
         "provider": "fake",
+        "provider_attribution": "attributed",
         "machine_fingerprint": "t4-machine",
         "leader_session_uuid": "12345678123442348234123456789abc",
         "owner_epoch": 1,
@@ -33,6 +34,7 @@ exit=0
         "mode": "direct_tmux",
         "status": "attached",
         "provider": "fake",
+        "provider_attribution": "attributed",
         "pane_id": "%0",
         "session_name": "claim",
         "window_index": "0",

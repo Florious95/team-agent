@@ -13,6 +13,7 @@ fn leader_receiver_struct_serializes_with_python_field_names() {
         mode: ReceiverMode::DirectTmux,
         status: ReceiverStatus::Attached,
         provider: Provider::ClaudeCode,
+        provider_attribution: None,
         pane_id: PaneId::new("%648"),
         session_name: Some(SessionName::new("S")),
         window_index: Some("1".into()),
@@ -50,6 +51,7 @@ fn team_owner_struct_serializes_with_python_shape() {
     let owner = TeamOwner {
         pane_id: PaneId::new("%9"),
         provider: Provider::Codex,
+        provider_attribution: None,
         machine_fingerprint: "fp".into(),
         leader_session_uuid: Some(uuid("fp", "/ws", "u", "default")),
         owner_epoch: OwnerEpoch(1),
