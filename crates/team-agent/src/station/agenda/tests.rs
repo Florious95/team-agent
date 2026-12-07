@@ -29,7 +29,8 @@ impl Fixture {
         let now = Utc::now().to_rfc3339();
         Job {
             v: 1,
-            requires: CAPABILITIES.iter().map(|s| (*s).into()).collect(),
+            // A reminder job: exactly the reminder capability, as `create` writes it.
+            requires: vec!["agenda-reminder-v1".into()],
             id: id.into(),
             workspace: self
                 .0
