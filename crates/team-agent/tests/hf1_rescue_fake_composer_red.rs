@@ -34,13 +34,24 @@ const LATEST_LATER_SUBMIT: Duration = Duration::from_secs(125);
 const TEAM: &str = "alpha";
 const GENERATION: &str = "hf1-rescue-generation-1";
 
-/// Scripted composer. argv: root seat dialect(pi|claude|raw) swallow [prefill].
+/// Scripted composer. argv: root seat dialect(pi|claude|raw, optionally `-wrap`) swallow [prefill].
+/// A `-wrap` dialect soft-wraps the input box as the real editors do: Pi wraps at 80 columns and shows at most
+/// six rows, scrolling the top ones away under a `─── ↑ N more ───` ruler (Pi 1.7/1.8); Claude wraps at 76
+/// columns after the `❯ ` prompt and grows the box.
 /// Control file `<root>/<seat>.ctl` (one word, re-read when its content changes):
 /// `busy`, `normal`, `clear` (the user empties the box), `garble` (no editor drawn).
 const FAKE_COMPOSER: &str = r#"
 import json, os, select, signal, sys, time, tty
 signal.alarm(420)  # bounded lifetime even if the owning test never drops
+import textwrap
 root, seat, dialect, swallow = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+wrap = dialect.endswith("-wrap")
+dialect = dialect[:-5] if wrap else dialect
+def rows_of(text, width):
+    rows = []
+    for line in (text.split("\n") if text else [""]):
+        rows += (textwrap.wrap(line, width) or [""]) if wrap else [line]
+    return rows
 prefill = sys.argv[5] if len(sys.argv) > 5 else ""
 tty.setraw(0)
 os.write(1, b"\x1b[?2004h")
@@ -58,15 +69,17 @@ def render():
         lines = [" pi fake 1.8.0"] + ["  " + h for h in st["history"]] + [""]
         if st["mode"] == "busy":
             lines.append("⠋ Working... (esc to interrupt)")
-        lines.append(RULE)
-        lines += [" " + l for l in (st["input"].split("\n") if st["input"] else [""])]
+        rows = rows_of(st["input"], 80)
+        hidden = max(0, len(rows) - 6) if wrap else 0
+        lines.append(RULE if not hidden else "─" * 40 + " ↑ %d more " % hidden + "─" * 40)
+        lines += [" " + l for l in rows[hidden:]]
         lines += [RULE, " ~/fake  0.0%/200k  fake-model"]
     else:
         lines = [" ✻ Fake Claude Code"] + ["❯ " + h for h in st["history"]] + [""]
         if st["mode"] == "busy":
             lines.append("✻ Sprouting… (3s · esc to interrupt)")
         lines.append(RULE)
-        rows = st["input"].split("\n") if st["input"] else [""]
+        rows = rows_of(st["input"], 76)
         lines += ["❯ " + rows[0]] + ["  " + l for l in rows[1:]]
         lines += [RULE, "  ? for shortcuts"]
     os.write(1, ("\x1b[2J\x1b[H" + "\r\n".join(lines)).encode())
@@ -519,6 +532,75 @@ fn rescue_claude_worker_swallowed_submit_gets_exactly_one_later_enter_and_reads_
 #[test]
 fn rescue_attributed_leader_swallowed_submit_gets_exactly_one_later_enter_and_reads_submitted() {
     stuck_then_submitted("claude", true);
+}
+
+/// A realistic task: one paragraph longer than any editor row.
+const LONG_TASK: &str = "hf1 rescue wrap witness: read the release checklist in docs/release.md and follow it \
+    strictly. Your background requirement is in src/a.ts and notes/b.md. Work inside the scratch folder in \
+    read-only mode (do not edit any files). Run step 1 following the CLI playbook, apply the admission gate and \
+    scannable format strictly, and send only your compliant frontstage output back to the leader.";
+/// Wraps to two editor rows: with the two framing rows it still fits Pi's six-row box.
+const WRAPPED_TASK: &str = "hf1 rescue wrap witness: read the release checklist in docs/release.md and follow it \
+    strictly, then send only your compliant frontstage output back to the leader.";
+
+/// Rescue L2 (状态与分支): "窗格当前输入区仍显示这次粘贴的文字没有提交…→ submitted"; "输入区已不含这次的文字…→ not_needed".
+/// A message the editor soft-wraps across rows is still in the input box: never `not_needed`.
+/// `strict`: every row of the paste is visible, so the conclusion is `submitted` with exactly one later Enter.
+/// Otherwise (Pi scrolled its top rows away) a reader that cannot positively see the paste may instead conclude
+/// `failed(surface_unreadable)` with exactly one leader notice and no key.
+fn wrapped_stuck_message(dialect: &str, provider: &str, task: &str, strict: bool) {
+    let mut rig = Rig::new(&format!("wrap-{provider}-{}", task.len()));
+    let worker = rig.spawn("worker", dialect, 1, None);
+    let leader = rig.spawn("leader", "raw", 0, None);
+    rig.write_state(&[(&worker, provider)], Rig::leader_record(&leader, None, None));
+    let (receipt, elapsed) = rig.send("worker", task, &[]);
+    let sent_at = Instant::now();
+    assert_scheduled(&receipt, &format!("a {provider} worker"));
+    assert_send_did_not_wait(elapsed);
+    rig.delivered("worker", "swallowed");
+    let id = message_id(&receipt);
+    let conclusion = rig.conclusion("worker", &id, sent_at, CONCLUSION_BUDGET);
+    std::thread::sleep(Duration::from_secs(5));
+    let enters = rig.enters("worker");
+    let screen = rig.screen(&worker.pane);
+    assert_ne!(conclusion.as_deref(), Some("not_needed"),
+        "rescue L2 (状态与分支): not_needed only when the input box no longer holds the text; the {provider} editor \
+         still holds the soft-wrapped message unsubmitted; enters={enters:?}; screen=\n{screen}");
+    assert_eq!(rig.count("worker", "paste"), 1, "rescue L2 (边界约束): never re-typed");
+    assert_eq!(rig.count("worker", "escape") + rig.count("worker", "ctrl_c"), 0, "no Escape or Ctrl-C");
+    let notices = rig.leader_notices();
+    if strict || conclusion.as_deref() == Some("submitted") {
+        assert_eq!(conclusion.as_deref(), Some("submitted"),
+            "rescue L2 (状态与分支): every row of the paste is visible in the idle, unchanged {provider} input box, so it \
+             gets exactly one later submit; enters={enters:?}; screen=\n{screen}");
+        assert_eq!(enters.len(), 2, "one delivery Enter and exactly one rescue Enter: {enters:?}");
+        assert_eq!(enters[1]["action"], "submitted", "the later submit submits the waiting paste: {enters:?}");
+        assert!(enters[1]["input"].as_str().is_some_and(|input| input.contains(task)), "{enters:?}");
+        assert!(notices.is_empty(), "submitted does not notify the leader: {notices:?}");
+    } else {
+        assert_eq!(conclusion.as_deref(), Some("failed(surface_unreadable)"),
+            "rescue L2 (状态与分支): a paste the reader cannot positively see is submitted or failed(surface_unreadable), \
+             never left scheduled or not_needed; enters={enters:?}; screen=\n{screen}");
+        assert_eq!(enters.len(), 1, "failed sends no key: {enters:?}");
+        let text = format!("rescue failed for worker message {id}: surface_unreadable");
+        assert!(notices.len() == 1 && notices[0].contains(&text),
+            "rescue L2 (预期输出): exactly one leader notice `{text}`; got {notices:?}");
+    }
+}
+
+#[test]
+fn rescue_pi_message_wrapped_across_editor_rows_still_gets_its_one_later_enter() {
+    wrapped_stuck_message("pi-wrap", "pi", WRAPPED_TASK, true);
+}
+
+#[test]
+fn rescue_pi_long_message_scrolled_under_the_more_ruler_is_never_read_as_not_needed() {
+    wrapped_stuck_message("pi-wrap", "pi", LONG_TASK, false);
+}
+
+#[test]
+fn rescue_claude_message_wrapped_across_composer_rows_still_gets_its_one_later_enter() {
+    wrapped_stuck_message("claude-wrap", "claude", LONG_TASK, true);
 }
 
 /// Eligible pi worker; `prepare` changes the world after the swallowed Enter.
