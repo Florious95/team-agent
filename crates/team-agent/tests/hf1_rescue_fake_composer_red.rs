@@ -295,16 +295,20 @@ impl Rig {
         record
     }
 
+    /// The operator's CLI, isolated from the caller: a cleared environment (no TMUX,
+    /// TMUX_PANE or TEAM_AGENT_* identity), a private HOME and the workspace as cwd.
     fn cli(&self, args: &[&str], path_prefix: Option<&Path>, extra_env: &[(&str, String)]) -> (std::process::Output, Duration) {
+        let home = self.root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        let path = path_prefix.map_or(path.clone(), |prefix| format!("{}:{path}", prefix.display()));
         let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        command.env_clear().env("PATH", path).env("HOME", &home).env("TMPDIR", std::env::temp_dir())
+            .env("LANG", "en_US.UTF-8").current_dir(&self.root);
+        for key in ["USER", "TEAM_AGENT_TEST_TMP"] {
+            if let Some(value) = std::env::var_os(key) { command.env(key, value); }
+        }
         command.args(args).args(["--workspace", self.root.to_str().unwrap(), "--team", TEAM, "--json"]);
-        for key in ["TEAM_AGENT_ID", "TEAM_AGENT_AGENT_ID", "TEAM_AGENT_WORKSPACE", "TEAM_AGENT_OWNER_TEAM_ID",
-            "TEAM_AGENT_TEAM_ID", "TMUX", "TMUX_PANE"] {
-            command.env_remove(key);
-        }
-        if let Some(prefix) = path_prefix {
-            command.env("PATH", format!("{}:{}", prefix.display(), std::env::var("PATH").unwrap_or_default()));
-        }
         for (key, value) in extra_env { command.env(key, value); }
         let started = Instant::now();
         let output = command.output().expect("run team-agent");

@@ -452,14 +452,10 @@ impl Directory {
     }
 
     pub fn send(&self, agent: &str, text: &str) -> Result<Value, String> {
-        self.send_with_framing(agent, text, Framing::Framed, || Ok(()))
+        self.send_with_framing(agent, text, Framing::Framed, || Ok(()), None)
     }
 
-    pub(crate) fn send_with_framing(&self, agent: &str, text: &str, framing: Framing, submitted: impl FnOnce() -> Result<(), String>) -> Result<Value, String> {
-        self.send_tracked(agent, text, framing, submitted, None)
-    }
-
-    pub(crate) fn send_tracked(&self, agent: &str, text: &str, framing: Framing,
+    pub(crate) fn send_with_framing(&self, agent: &str, text: &str, framing: Framing,
         submitted: impl FnOnce() -> Result<(), String>, capture: Option<&mut Option<followup::Target>>,
     ) -> Result<Value, String> {
         #[cfg(unix)]
