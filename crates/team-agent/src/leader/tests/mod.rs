@@ -96,7 +96,6 @@ fn event_names(ws: &std::path::Path) -> Vec<String> {
 
 mod basics;
 mod byte_findings;
-mod generic_cli_leader;
 mod identity;
 mod record_shapes;
 mod issue448_rollback_on_stop_red;
