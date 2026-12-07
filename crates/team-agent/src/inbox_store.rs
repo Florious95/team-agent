@@ -338,7 +338,7 @@ fn key(record: &Value) -> Option<&str> {
         .or_else(|| record.get("message_id"))
         .and_then(Value::as_str)
 }
-fn referenced(root: &Path, reference: &RecordRef) -> Result<Value, String> {
+pub(crate) fn referenced(root: &Path, reference: &RecordRef) -> Result<Value, String> {
     let mut file = open(&segment_path(root, reference.segment), false)
         .map_err(|_| "idempotency_window_expired")?;
     if reference

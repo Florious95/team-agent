@@ -53,7 +53,8 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let recipient = &ticket.target.endpoint.agent;
         if recipient != &job.text { return Err("follow-up recipient mismatch".into()); }
-        let path = ticket.reference.submission_path(&crate::inbox_store::root(&self.workspace, recipient, Some(&self.team))?);
+        let root = crate::inbox_store::root(&self.workspace, recipient, Some(&self.team))?;
+        let path = ticket.reference.submission_path(&root);
         let mut side = seat_store::read_json(&path, 4096)?.ok_or("missing submission sidecar")?;
         if side["v"] != 1 || side["phase"] != "physical" { return Err("invalid follow-up submission".into()); }
         // A publisher can die between committing the ticket and projecting it
@@ -64,7 +65,14 @@ impl Store {
                 else if stopped { Err("stopped") }
                 else if let Ok(remaining) = remaining {
                     let deadline = std::time::Instant::now() + remaining.min(StdDuration::from_secs(30));
-                    let result = ticket.target.check(&self.workspace, &self.team, &ticket.fingerprint, deadline, || {
+                    // Read the exact checksummed inbox frame only if wrapping obscures the fingerprint.
+                    let original_paste = || {
+                        let record = crate::inbox_store::referenced(&root, &ticket.reference).ok()?;
+                        let origin = record["origin_workspace"].as_str().map(Path::new).zip(record["origin_team"].as_str());
+                        let sender = super::super::send::sender_label(record["sender"].as_str()?, origin, &self.workspace, Some(&self.team));
+                        Some(super::super::send::render(&sender, record["content"].as_str()?, &ticket.message_id, record["kind"] == "result"))
+                    };
+                    let result = ticket.target.check(&self.workspace, &self.team, &ticket.fingerprint, original_paste, deadline, || {
                         side["will_submit"] = json!(true);
                         seat_store::write_json(&path, &side, 4096)
                     });

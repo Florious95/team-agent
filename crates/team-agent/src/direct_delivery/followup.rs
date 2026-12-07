@@ -26,6 +26,23 @@ pub(crate) fn fingerprint(text: &str) -> String {
     format!("{:x}", Sha256::digest(visible.trim().as_bytes()))
 }
 
+// A display row may end inside a word or at whitespace the editor stripped.
+// Consume the entire paste in order; each logical newline still needs its own
+// row break. Never compare whitespace-free strings or a visible suffix.
+fn matches_wrapped_rows(input: &str, paste: &str) -> bool {
+    let mut rows = input.lines().map(str::trim);
+    for mut line in paste.trim().lines().map(str::trim) {
+        loop {
+            let Some(row) = rows.next() else { return false };
+            let Some(rest) = line.strip_prefix(row) else { return false };
+            if rest.is_empty() { break; }
+            if row.is_empty() { return false; }
+            line = rest.trim_start();
+        }
+    }
+    rows.next().is_none()
+}
+
 impl Target {
     pub(super) fn at_submit(endpoint: &Endpoint, info: &Value, identity: String, expected_pid: Option<u32>) -> Self {
         let pid = expected_pid.or_else(|| identity.split('|').nth(1)?.parse().ok()).unwrap_or(0);
@@ -35,7 +52,7 @@ impl Target {
     }
 
     pub(crate) fn check(&self, workspace: &Path, team: &str, fingerprint_expected: &str,
-        deadline: Instant, journal: impl FnOnce() -> Result<(), String>,
+        original_paste: impl FnOnce() -> Option<String>, deadline: Instant, journal: impl FnOnce() -> Result<(), String>,
     ) -> Result<&'static str, &'static str> {
         let endpoint = &self.endpoint;
         // Use the socket actually observed at delivery, not a default tmux namespace
@@ -73,7 +90,12 @@ impl Target {
             if input.starts_with("[Pasted ") || input.starts_with("[paste #") {
                 return Err(if busy { "busy" } else { "surface_unreadable" });
             }
-            return Ok("not_needed");
+            if !matches!(self.provider.as_str(), "pi" | "claude") || !input.contains('\n') {
+                return Ok("not_needed");
+            }
+            let paste = original_paste().filter(|text| fingerprint(text) == fingerprint_expected)
+                .ok_or("surface_unreadable")?;
+            if !matches_wrapped_rows(&input, &paste) { return Ok("not_needed"); }
         }
         if busy { return Err("busy"); }
         verify()?;
@@ -92,7 +114,7 @@ fn current_input(provider: &str, frame: &str) -> Option<(bool, Option<String>)> 
             if claude::interaction::surface(frame) == InputSurface::StartupRiskWarning { return None; }
             claude::interaction::inspect_legacy_composer(frame).map(|(s, text)| (s == InputSurface::Busy, text))
         }
-        "pi" => pi::interaction::composer_status(frame),
+        "pi" => pi::interaction::complete_composer_status(frame),
         "codex" => codex::interaction::composer_status(frame),
         "cursor" => cursor::interaction::composer_status(frame),
         "grok" => grok_build::interaction::composer_status(frame),
