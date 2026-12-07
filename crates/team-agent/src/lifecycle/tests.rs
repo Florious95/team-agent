@@ -115,6 +115,7 @@ mod pi_catalog_red;
 mod pi_command_red;
 mod pi_compiler_red;
 mod pi_dual_entry_red;
+mod pi_editor_generation_gate_red;
 mod pi_executable_mcp_red;
 mod pi_fork_session_inheritance_red;
 mod pi_lifecycle_doctor_red;
