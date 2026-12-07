@@ -2771,6 +2771,7 @@ mod tests {
         });
         let target = LeaderClaimTarget {
             provider: Provider::Codex,
+            attribution: ProviderAttribution::Attributed,
             leader_session_uuid: None,
             pane_info: Some(observed_pane()),
             endpoint: Some("/tmp/team-agent-live.sock".to_string()),
