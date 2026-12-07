@@ -10,6 +10,14 @@
 //! Inventory authority: the dead-code audit pinned at df796be5. Rows needing
 //! fixture relocation (db/schema.rs DDL), supported-target adjudication
 //! (ConPTY/Windows) or K4 ProviderAdapter methods (Stage 2) are out of scope.
+//!
+//! Ruling U1 = A (HF-1, 2026-12-06, Issue #572) re-introduces a later-submit
+//! safety net as NEW code under L2 `backend:delivery/a-typed-message-left-
+//! unsubmitted-in-its-recipients-input-box-gets-one-later-submit-and-is-never-retyped`
+//! (witness: `tests/hf1_rescue_fake_composer_red.rs`). It does not revive the
+//! retired surface: the K10 method list and `P1_DELETED_FILES` below are
+//! unchanged and must stay green, so the new rescue lives outside the
+//! `Transport` trait and outside the deleted files.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 #[path = "support/proc_guard.rs"]
