@@ -336,18 +336,15 @@ mod tests {
         assert_eq!(rows[0].entry.team_key, "Wiki-Team");
     }
 
+    // leaders L2 (HF-1, #571): both empty views name claim-leader, verbatim.
     #[test]
     fn empty_view_names_are_explicit() {
-        for (view, empty, next) in [
-            (LeadersView::Live, "No live leaders", Some("team-agent doctor")),
-            (LeadersView::Stale, "No stale leader registrations", None),
-            (LeadersView::All, "No registered leaders", Some("team-agent pi")),
+        for (view, expected) in [
+            (LeadersView::Live, "No live leaders. Run team-agent doctor --workspace . for the current team, or team-agent claim-leader from the leader's tmux pane.\n"),
+            (LeadersView::Stale, "No stale leader registrations.\n"),
+            (LeadersView::All, "No registered leaders. Open a leader with team-agent pi, or run team-agent claim-leader from an agent CLI's tmux pane.\n"),
         ] {
-            let out = format_leaders_human(&[], view);
-            assert!(out.contains(empty) && out.ends_with('\n'), "{out}");
-            if let Some(next) = next {
-                assert!(out.contains(next), "{out}");
-            }
+            assert_eq!(format_leaders_human(&[], view), expected, "leaders L2 (#571): empty {view:?} view text");
         }
     }
 }

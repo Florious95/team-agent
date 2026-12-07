@@ -237,6 +237,23 @@ impl Fx {
         Leader { ws: ws.to_path_buf(), team: team.to_string(), socket: socket.to_path_buf(), pane, uuid, registry }
     }
 
+    /// HF-1 (#571): a genuine live leader whose receiver record also carries
+    /// `extra` fields (copied into its registry channel, as binding hooks do).
+    fn live_leader_with(&self, tag: &str, team: &str, extra: Value) -> Leader {
+        let ws = self.workspace(tag);
+        let socket = self.server(tag);
+        let session = format!("team-agent-leader-codex-{team}-{}", next());
+        let (pane, pid) = self.pane(&socket, &session);
+        let uuid = uuid_for(&session);
+        let mut receiver = Self::receiver(Some(&socket), &pane, Some(&session), Some(pid), &uuid);
+        for (key, value) in extra.as_object().expect("extra receiver fields") {
+            receiver[key] = value.clone();
+        }
+        self.seed(&ws, team, Some(receiver.clone()), "alive");
+        let registry = self.register(&ws, team, receiver);
+        Leader { ws, team: team.to_string(), socket, pane, uuid, registry }
+    }
+
     fn live_leader(&self, tag: &str, team: &str) -> Leader {
         let ws = self.workspace(tag);
         let socket = self.server(tag);
@@ -985,4 +1002,93 @@ fn leaders_snr_r9b_every_option_in_leaders_help_is_accepted() {
         "R9b: `leaders --help` advertises options that `leaders` rejects as unknown. Accept them or remove them from the help:\n{}\n--- help ---\n{help_text}",
         rejected.join("\n")
     );
+}
+
+// ---------------------------------------------------------------------------
+// R10/R11 (HF-1, #571): rows say how the provider was decided and show the
+// pane command; empty views name claim-leader.
+// ---------------------------------------------------------------------------
+
+const ROW_FIELDS: [&str; 10] = [
+    "pane_id", "provider", "provider_attribution", "pane_current_command", "leader_session_uuid",
+    "tmux_endpoint", "workspace", "team_key", "status", "send_hint",
+];
+
+fn row_keys(row: &Value) -> BTreeSet<String> {
+    row.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default()
+}
+
+#[test]
+#[serial(env)]
+fn leaders_snr_r10_rows_carry_provider_attribution_and_pane_current_command_from_the_receiver() {
+    let fx = Fx::new("r10");
+    let attributed = fx.live_leader_with("r10-attributed", "current",
+        json!({"provider_attribution": "attributed", "pane_current_command": "node"}));
+    let generic = fx.live_leader_with("r10-generic", "current",
+        json!({"provider": "claude", "provider_attribution": "generic_external_cli", "pane_current_command": "antigravity"}));
+    // A receiver recorded before HF-1: neither field.
+    let legacy = fx.live_leader("r10-legacy", "current");
+    // A stopped team keeps its row in --all as STALE.
+    let stopped = fx.live_leader_with("r10-stopped", "current",
+        json!({"provider": "claude", "provider_attribution": "generic_external_cli", "pane_current_command": "bash"}));
+    let receiver = team_agent::state::persist::load_runtime_state(&stopped.ws).unwrap()["teams"]["current"]["leader_receiver"].clone();
+    fx.seed(&stopped.ws, "current", Some(receiver), "shutdown");
+    // An unreadable registry entry.
+    let registry_dir = fx.env.home().join(".team-agent/leaders");
+    std::fs::write(registry_dir.join("0123456789ab__broken.json"), b"{not json").unwrap();
+
+    let all = fx.json(&legacy.ws, &["leaders", "--all", "--json"]);
+    let rows = rows(&all);
+    let expected: BTreeSet<String> = ROW_FIELDS.iter().map(|k| k.to_string()).collect();
+    for (leader, attribution, command) in [
+        (&attributed, json!("attributed"), json!("node")),
+        (&generic, json!("generic_external_cli"), json!("antigravity")),
+        (&legacy, Value::Null, Value::Null),
+    ] {
+        let row = row_for(&rows, &leader.ws, &leader.team)
+            .unwrap_or_else(|| panic!("R10 fixture: {} is listed: {all:#}", leader.address()));
+        assert_eq!(row["status"], json!("LIVE"), "R10 POSITIVE CONTROL: {} is LIVE: {row:#}", leader.address());
+        assert_eq!(
+            row_keys(row), expected,
+            "leaders L2 + each-live-leader L2 (#571): a LIVE row is exactly the fixed field table {ROW_FIELDS:?} (provider_attribution and pane_current_command always present, null when the receiver record has none): {row:#}"
+        );
+        assert_eq!(
+            (&row["provider_attribution"], &row["pane_current_command"]), (&attribution, &command),
+            "leaders L2 (#571): provider_attribution and pane_current_command are copied from the receiver record of {}: {row:#}",
+            leader.address()
+        );
+    }
+    let stale = row_for(&rows, &stopped.ws, &stopped.team).expect("R10 fixture: the stopped team is listed in --all");
+    let mut stale_expected = expected.clone();
+    stale_expected.insert("stale_reason".to_string());
+    assert_eq!(
+        (row_keys(stale), &stale["provider_attribution"], &stale["pane_current_command"]),
+        (stale_expected, &json!("generic_external_cli"), &json!("bash")),
+        "leaders L2 (#571): a STALE row adds only stale_reason and keeps the receiver's provider_attribution and pane_current_command: {stale:#}"
+    );
+    let unreadable = rows.iter().find(|row| row["stale_reason"] == json!("registry_entry_unreadable"))
+        .unwrap_or_else(|| panic!("R10 fixture: the unreadable entry is listed in --all: {all:#}"));
+    assert!(
+        unreadable.get("provider_attribution") == Some(&Value::Null) && unreadable.get("pane_current_command") == Some(&Value::Null),
+        "leaders L2 (#571): an unreadable entry carries provider_attribution and pane_current_command as null: {unreadable:#}"
+    );
+}
+
+#[test]
+#[serial(env)]
+fn leaders_snr_r11_empty_views_name_claim_leader() {
+    let fx = Fx::new("r11");
+    let ws = fx.workspace("r11-empty");
+    for (args, expected) in [
+        (vec!["leaders"], "No live leaders. Run team-agent doctor --workspace . for the current team, or team-agent claim-leader from the leader's tmux pane."),
+        (vec!["leaders", "--all"], "No registered leaders. Open a leader with team-agent pi, or run team-agent claim-leader from an agent CLI's tmux pane."),
+    ] {
+        let out = fx.cli(&ws, &args);
+        assert_eq!(out.status.code(), Some(0), "R11: `{}` exits 0:\n{}", args.join(" "), text(&out));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim_end(), expected,
+            "leaders L2 (#571): the empty `{}` view prints exactly the hint that names claim-leader",
+            args.join(" ")
+        );
+    }
 }
