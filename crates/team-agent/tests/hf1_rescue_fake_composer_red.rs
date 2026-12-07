@@ -1,7 +1,8 @@
-//! HF-1 Stage A (#572, ruling U1 = A): deterministic witnesses for
-//! L2 `backend:delivery/a-typed-message-left-unsubmitted-in-its-recipients-input-box-gets-one-later-submit-and-is-never-retyped`
-//! ("the rescue L2") and the receipt clause of
-//! L2 `backend:delivery/a-message-is-typed-only-into-the-recipients-own-verified-live-pane-as-one-paste-and-one-submit`.
+//! Issue #572: deterministic witnesses for the rescue contract (a typed message
+//! left unsubmitted in its recipient's input box gets one later submit and is
+//! never retyped) and for the receipt clause of the delivery contract (a message
+//! is typed only into the recipient's own verified live pane, as one paste and
+//! one submit).
 //!
 //! Every case drives the public `team-agent send` CLI against a private tmux
 //! server whose panes run a scripted composer (`FAKE_COMPOSER`): it draws the
@@ -25,7 +26,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// "约 90 秒检查一次，最迟 120 秒内得出唯一结论" plus CLI/scheduling slack.
+/// Rescue contract (#572): one check at about 90 s and one conclusion within
+/// 120 s, plus CLI/scheduling slack.
 const CONCLUSION_BUDGET: Duration = Duration::from_secs(140);
 /// The earliest a later submit may land: the follow-up checks at about 90 s.
 const EARLIEST_LATER_SUBMIT: Duration = Duration::from_secs(60);
@@ -351,7 +353,7 @@ impl Rig {
     }
 
     /// The `rescue` value the inbox read shows for `message_id`, wherever the
-    /// record carries it (the L2 fixes the field name and values, not the nesting).
+    /// record carries it (the contract fixes the field name and values, not the nesting).
     fn rescue(&self, seat: &str, message_id: &str) -> Option<String> {
         self.inbox(seat).iter().find(|m| contains_string(m, message_id)).and_then(find_rescue)
     }
@@ -450,25 +452,25 @@ fn assert_physical(receipt: &Value) {
         "fixture: the send must be a physical success before any rescue clause applies: {receipt}");
 }
 
-/// Rescue L2 预期输出: "符合条件的发送，其回执增加 \"rescue\": \"scheduled\"".
+/// Rescue contract, expected output: "an eligible send's receipt adds \"rescue\": \"scheduled\"".
 fn assert_scheduled(receipt: &Value, who: &str) {
     assert_physical(receipt);
     assert_eq!(receipt["rescue"], "scheduled",
-        "rescue L2 (预期输出): the receipt of an eligible send to {who} must add \"rescue\": \"scheduled\" \
+        "rescue contract (expected output): the receipt of an eligible send to {who} must add \"rescue\": \"scheduled\" \
          (accepted stays null); receipt={receipt}");
-    assert!(receipt["accepted"].is_null(), "direct-delivery L2: accepted stays null with a rescue: {receipt}");
+    assert!(receipt["accepted"].is_null(), "delivery contract: accepted stays null with a rescue: {receipt}");
 }
 
-/// Rescue L2 触发与输入 / 预期输出: an ineligible send's receipt carries no `rescue`.
+/// Rescue contract, trigger and input / expected output: an ineligible send's receipt carries no `rescue`.
 fn assert_not_scheduled(receipt: &Value, why: &str) {
     assert!(receipt.get("rescue").is_none(),
-        "rescue L2 (触发与输入): {why} is not eligible, so its receipt must not carry rescue; receipt={receipt}");
+        "rescue contract (trigger and input): {why} is not eligible, so its receipt must not carry rescue; receipt={receipt}");
 }
 
-/// Rescue L2 边界约束: "发送命令从不等待它".
+/// Rescue contract, boundary rules: "the send command never waits for it".
 fn assert_send_did_not_wait(elapsed: Duration) {
     assert!(elapsed < Duration::from_secs(30),
-        "rescue L2 (边界约束): the send command must never wait for the follow-up; it took {elapsed:?}");
+        "rescue contract (boundary rules): the send command must never wait for the follow-up; it took {elapsed:?}");
 }
 
 const STUCK: &str = "hf1 rescue witness: reply with the word ready";
@@ -497,26 +499,26 @@ fn stuck_then_submitted(dialect: &str, as_leader: bool) {
     let conclusion = rig.conclusion(recipient, &id, sent_at, CONCLUSION_BUDGET);
     let enters = rig.enters(&seat.name);
     assert_eq!(conclusion.as_deref(), Some("submitted"),
-        "rescue L2 (状态与分支): the paste still unsubmitted in an idle, unchanged {dialect} input box must get \
+        "rescue contract (states and branches): the paste still unsubmitted in an idle, unchanged {dialect} input box must get \
          exactly one later submit and read rescue: submitted in the inbox; enters={enters:?}; screen=\n{}",
         rig.screen(&seat.pane));
     std::thread::sleep(Duration::from_secs(5));
     let enters = rig.enters(&seat.name);
     assert_eq!(enters.len(), 2,
-        "rescue L2 (边界约束): at most one later submit per record (one delivery Enter + one rescue Enter); {enters:?}");
+        "rescue contract (boundary rules): at most one later submit per record (one delivery Enter + one rescue Enter); {enters:?}");
     assert_eq!(enters[1]["action"], "submitted", "the later submit must submit the waiting paste: {enters:?}");
     assert!(enters[1]["input"].as_str().is_some_and(|input| input.contains(STUCK)), "{enters:?}");
     assert_eq!(rig.count(&seat.name, "paste"), 1,
-        "rescue L2 (边界约束): the rescue never re-types the text (exactly one paste)");
+        "rescue contract (boundary rules): the rescue never re-types the text (exactly one paste)");
     assert_eq!(rig.count(&seat.name, "escape") + rig.count(&seat.name, "ctrl_c"), 0,
-        "rescue L2 (状态与分支): no Escape or Ctrl-C is ever sent; events={:?}", rig.events(&seat.name));
+        "rescue contract (states and branches): no Escape or Ctrl-C is ever sent; events={:?}", rig.events(&seat.name));
     let first = enters[0]["t"].as_f64().unwrap();
     let later = Duration::from_secs_f64(enters[1]["t"].as_f64().unwrap() - first);
     assert!(later >= EARLIEST_LATER_SUBMIT && later <= LATEST_LATER_SUBMIT,
-        "rescue L2 (状态与分支): the follow-up checks about 90 s after the submit and concludes within 120 s; \
+        "rescue contract (states and branches): the follow-up checks about 90 s after the submit and concludes within 120 s; \
          the later submit landed {later:?} after the first");
     assert!(rig.leader_notices().is_empty(),
-        "rescue L2 (状态与分支): submitted does not notify the leader; notices={:?}", rig.leader_notices());
+        "rescue contract (states and branches): submitted does not notify the leader; notices={:?}", rig.leader_notices());
 }
 
 #[test]
@@ -543,7 +545,8 @@ const LONG_TASK: &str = "hf1 rescue wrap witness: read the release checklist in 
 const WRAPPED_TASK: &str = "hf1 rescue wrap witness: read the release checklist in docs/release.md and follow it \
     strictly, then send only your compliant frontstage output back to the leader.";
 
-/// Rescue L2 (状态与分支): "窗格当前输入区仍显示这次粘贴的文字没有提交…→ submitted"; "输入区已不含这次的文字…→ not_needed".
+/// Rescue contract (states and branches): "the input box still shows this paste unsubmitted … → submitted";
+/// "the input box no longer holds this text … → not_needed".
 /// A message the editor soft-wraps across rows is still in the input box: never `not_needed`.
 /// `strict`: every row of the paste is visible, so the conclusion is `submitted` with exactly one later Enter.
 /// Otherwise (Pi scrolled its top rows away) a reader that cannot positively see the paste may instead conclude
@@ -564,14 +567,14 @@ fn wrapped_stuck_message(dialect: &str, provider: &str, task: &str, strict: bool
     let enters = rig.enters("worker");
     let screen = rig.screen(&worker.pane);
     assert_ne!(conclusion.as_deref(), Some("not_needed"),
-        "rescue L2 (状态与分支): not_needed only when the input box no longer holds the text; the {provider} editor \
+        "rescue contract (states and branches): not_needed only when the input box no longer holds the text; the {provider} editor \
          still holds the soft-wrapped message unsubmitted; enters={enters:?}; screen=\n{screen}");
-    assert_eq!(rig.count("worker", "paste"), 1, "rescue L2 (边界约束): never re-typed");
+    assert_eq!(rig.count("worker", "paste"), 1, "rescue contract (boundary rules): never re-typed");
     assert_eq!(rig.count("worker", "escape") + rig.count("worker", "ctrl_c"), 0, "no Escape or Ctrl-C");
     let notices = rig.leader_notices();
     if strict || conclusion.as_deref() == Some("submitted") {
         assert_eq!(conclusion.as_deref(), Some("submitted"),
-            "rescue L2 (状态与分支): every row of the paste is visible in the idle, unchanged {provider} input box, so it \
+            "rescue contract (states and branches): every row of the paste is visible in the idle, unchanged {provider} input box, so it \
              gets exactly one later submit; enters={enters:?}; screen=\n{screen}");
         assert_eq!(enters.len(), 2, "one delivery Enter and exactly one rescue Enter: {enters:?}");
         assert_eq!(enters[1]["action"], "submitted", "the later submit submits the waiting paste: {enters:?}");
@@ -579,12 +582,12 @@ fn wrapped_stuck_message(dialect: &str, provider: &str, task: &str, strict: bool
         assert!(notices.is_empty(), "submitted does not notify the leader: {notices:?}");
     } else {
         assert_eq!(conclusion.as_deref(), Some("failed(surface_unreadable)"),
-            "rescue L2 (状态与分支): a paste the reader cannot positively see is submitted or failed(surface_unreadable), \
+            "rescue contract (states and branches): a paste the reader cannot positively see is submitted or failed(surface_unreadable), \
              never left scheduled or not_needed; enters={enters:?}; screen=\n{screen}");
         assert_eq!(enters.len(), 1, "failed sends no key: {enters:?}");
         let text = format!("rescue failed for worker message {id}: surface_unreadable");
         assert!(notices.len() == 1 && notices[0].contains(&text),
-            "rescue L2 (预期输出): exactly one leader notice `{text}`; got {notices:?}");
+            "rescue contract (expected output): exactly one leader notice `{text}`; got {notices:?}");
     }
 }
 
@@ -619,21 +622,21 @@ fn stuck_then(tag: &str, dialect: &str, swallow: u32, expected: &str, prepare: i
     let id = message_id(&receipt);
     let conclusion = rig.conclusion("worker", &id, sent_at, CONCLUSION_BUDGET);
     assert_eq!(conclusion.as_deref(), Some(expected),
-        "rescue L2 (状态与分支): case {tag} must conclude {expected} within 120 s; events={:?}", rig.events("worker"));
+        "rescue contract (states and branches): case {tag} must conclude {expected} within 120 s; events={:?}", rig.events("worker"));
     std::thread::sleep(Duration::from_secs(5));
     let enters = rig.enters("worker");
     assert_eq!(enters.len(), 1,
-        "rescue L2 (状态与分支): {expected} sends no key at all; enters={enters:?}");
-    assert_eq!(rig.count("worker", "paste"), 1, "rescue L2 (边界约束): never re-typed");
+        "rescue contract (states and branches): {expected} sends no key at all; enters={enters:?}");
+    assert_eq!(rig.count("worker", "paste"), 1, "rescue contract (boundary rules): never re-typed");
     assert_eq!(rig.count("worker", "escape") + rig.count("worker", "ctrl_c"), 0, "no Escape or Ctrl-C");
     let notices = rig.leader_notices();
     if let Some(reason) = expected.strip_prefix("failed(").and_then(|rest| rest.strip_suffix(')')) {
         let text = format!("rescue failed for worker message {id}: {reason}");
         assert_eq!(notices.len(), 1,
-            "rescue L2 (状态与分支/预期输出): failed({reason}) sends exactly one leader notice; notices={notices:?}");
-        assert!(notices[0].contains(&text), "rescue L2 (预期输出): the notice text is `{text}`; got {notices:?}");
+            "rescue contract (states and branches / expected output): failed({reason}) sends exactly one leader notice; notices={notices:?}");
+        assert!(notices[0].contains(&text), "rescue contract (expected output): the notice text is `{text}`; got {notices:?}");
     } else {
-        assert!(notices.is_empty(), "rescue L2: {expected} does not notify the leader; notices={notices:?}");
+        assert!(notices.is_empty(), "rescue contract: {expected} does not notify the leader; notices={notices:?}");
     }
 }
 
@@ -694,13 +697,13 @@ fn rescue_changed_carrier_reads_failed_carrier_changed_and_never_keys_the_new_pr
     let id = message_id(&receipt);
     let conclusion = rig.conclusion("worker", &id, sent_at, CONCLUSION_BUDGET);
     assert_eq!(conclusion.as_deref(), Some("failed(carrier_changed)"),
-        "rescue L2 (状态与分支): a changed carrier process (pid + birth) concludes failed(carrier_changed)");
+        "rescue contract (states and branches): a changed carrier process (pid + birth) concludes failed(carrier_changed)");
     std::thread::sleep(Duration::from_secs(5));
     assert!(rig.enters("respawned").is_empty() && rig.count("respawned", "paste") == 0,
-        "rescue L2 (状态与分支): failed(carrier_changed) sends no key to the new process; events={:?}",
+        "rescue contract (states and branches): failed(carrier_changed) sends no key to the new process; events={:?}",
         rig.events("respawned"));
     let notices = rig.leader_notices();
-    assert_eq!(notices.len(), 1, "rescue L2: one leader notice for a failure; {notices:?}");
+    assert_eq!(notices.len(), 1, "rescue contract: one leader notice for a failure; {notices:?}");
     assert!(notices[0].contains(&format!("rescue failed for worker message {id}: carrier_changed")), "{notices:?}");
 }
 
@@ -718,13 +721,13 @@ fn rescue_duplicate_send_with_the_same_message_id_registers_no_second_rescue() {
     let (second, elapsed) = rig.send("worker", STUCK, &["--message-id", &key]);
     assert_send_did_not_wait(elapsed);
     assert_ne!(second["rescue"], "scheduled",
-        "rescue L2 (状态与分支): a duplicate send of the same message_id registers no second rescue; {second}");
+        "rescue contract (states and branches): a duplicate send of the same message_id registers no second rescue; {second}");
     let id = message_id(&first);
     let conclusion = rig.conclusion("worker", &id, sent_at, CONCLUSION_BUDGET);
     assert_eq!(conclusion.as_deref(), Some("submitted"), "the single rescue still concludes submitted");
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(rig.enters("worker").len(), 2,
-        "rescue L2 (状态与分支): at most one rescue per record, even across duplicate sends; {:?}", rig.enters("worker"));
+        "rescue contract (states and branches): at most one rescue per record, even across duplicate sends; {:?}", rig.enters("worker"));
     assert_eq!(rig.count("worker", "paste"), 1, "never re-typed");
 }
 
@@ -756,7 +759,7 @@ fn rescue_interrupted_after_press_intent_reads_failed_interrupted_and_never_pres
     let deadline = Instant::now() + CONCLUSION_BUDGET;
     while !log.with_extension("log.killed").exists() {
         assert!(Instant::now() < deadline,
-            "rescue L2: the follow-up never attempted its one later submit through tmux; rescue={:?}",
+            "rescue contract: the follow-up never attempted its one later submit through tmux; rescue={:?}",
             rig.rescue("worker", &id));
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -767,15 +770,15 @@ fn rescue_interrupted_after_press_intent_reads_failed_interrupted_and_never_pres
     let resumed = Instant::now();
     let conclusion = rig.conclusion("worker", &id, resumed, CONCLUSION_BUDGET);
     assert_eq!(conclusion.as_deref(), Some("failed(interrupted)"),
-        "rescue L2 (状态与分支): an executor interrupted after recording the press and before the conclusion \
+        "rescue contract (states and branches): an executor interrupted after recording the press and before the conclusion \
          leaves the record failed(interrupted)");
     let attempts = std::fs::read_to_string(&log).unwrap_or_default().lines().count();
-    assert_eq!(attempts, 2, "rescue L2: an interrupted record is never pressed again; key attempts={attempts}");
+    assert_eq!(attempts, 2, "rescue contract: an interrupted record is never pressed again; key attempts={attempts}");
     assert_eq!(rig.enters("worker").len(), 1, "no key reached the interrupted recipient: {:?}", rig.enters("worker"));
     assert_eq!(rig.count("worker", "paste"), 1, "never re-typed");
     let notices = rig.leader_notices();
     assert!(notices.iter().filter(|n| n.contains(&format!("rescue failed for worker message {id}: interrupted"))).count() == 1,
-        "rescue L2: failed(interrupted) sends exactly one leader notice; notices={notices:?}");
+        "rescue contract: failed(interrupted) sends exactly one leader notice; notices={notices:?}");
 }
 
 #[test]
@@ -794,19 +797,19 @@ fn rescue_stopping_the_team_reads_failed_stopped_without_notice_or_leftover_proc
     let id = message_id(&receipt);
     let conclusion = rig.conclusion("worker", &id, Instant::now(), Duration::from_secs(20));
     assert_eq!(conclusion.as_deref(), Some("failed(stopped)"),
-        "rescue L2 (边界约束): stopping the team reclaims its open rescue as failed(stopped)");
+        "rescue contract (boundary rules): stopping the team reclaims its open rescue as failed(stopped)");
     std::thread::sleep(Duration::from_secs(3));
     let ps = Command::new("ps").args(["-axo", "pid=,args="]).output().unwrap();
     let binary = env!("CARGO_BIN_EXE_team-agent");
     let root = rig.root.display().to_string();
     let left: Vec<String> = String::from_utf8_lossy(&ps.stdout).lines()
         .filter(|line| line.contains(binary) && line.contains(&root)).map(str::to_string).collect();
-    assert!(left.is_empty(), "rescue L2 (边界约束): no rescue process is left after the stop: {left:#?}");
+    assert!(left.is_empty(), "rescue contract (boundary rules): no rescue process is left after the stop: {left:#?}");
     while sent_at.elapsed() < CONCLUSION_BUDGET.min(Duration::from_secs(130)) {
         std::thread::sleep(Duration::from_secs(2));
     }
     assert!(rig.enters("worker").len() <= 1, "no later submit after a stop: {:?}", rig.enters("worker"));
-    assert!(rig.leader_notices().is_empty(), "rescue L2: failed(stopped) does not notify the leader; {:?}",
+    assert!(rig.leader_notices().is_empty(), "rescue contract: failed(stopped) does not notify the leader; {:?}",
         rig.leader_notices());
 }
 
@@ -818,7 +821,7 @@ fn assert_no_rescue_ever(rig: &Rig, seat: &str, receipt: &Value, sent_at: Instan
     }
     let enters = rig.enters(seat);
     assert_eq!(enters.len(), delivery_enters,
-        "rescue L2 (触发与输入): {why} is never rescued; no later submit may arrive; enters={enters:?}");
+        "rescue contract (trigger and input): {why} is never rescued; no later submit may arrive; enters={enters:?}");
     assert!(rig.leader_notices().is_empty(), "no rescue notice for {why}: {:?}", rig.leader_notices());
 }
 
