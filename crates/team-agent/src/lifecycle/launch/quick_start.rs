@@ -145,7 +145,7 @@ impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<
                 return false;
             }
         };
-        let Some(caller_target) = targets
+        let Some(mut caller_target) = targets
             .into_iter()
             .find(|target| target.pane_id.as_str() == pane.as_str())
         else {
@@ -159,6 +159,9 @@ impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<
         {
             self.last_failure_reason = Some("caller_cwd_unobservable");
             return false;
+        }
+        if caller_target.current_command.is_none() {
+            caller_target.current_command = self.observe_command(pane);
         }
         let expected_owner = self
             .frozen_owner

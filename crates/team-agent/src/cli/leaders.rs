@@ -94,6 +94,7 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
         "leaders": unreadable.iter().map(|file| json!({
             "file": file.to_string_lossy(), "workspace": Value::Null, "team_key": Value::Null,
             "pane_id": Value::Null, "provider": Value::Null, "leader_session_uuid": Value::Null,
+            "provider_attribution": Value::Null, "pane_current_command": Value::Null,
             "tmux_endpoint": Value::Null, "status": "STALE", "send_hint": "-", "stale_reason": "registry_entry_unreadable"
         })).chain(rows.iter().map(row_json)).collect::<Vec<_>>(),
         "ambiguous_names": ambiguous_names,
@@ -117,6 +118,8 @@ fn row_json(row: &LeaderRow) -> Value {
     let receiver = &row.entry.channel;
     let mut value = json!({
         "pane_id": receiver.get("pane_id"), "provider": receiver.get("provider"),
+        "provider_attribution": receiver.get("provider_attribution"),
+        "pane_current_command": receiver.get("pane_current_command"),
         "leader_session_uuid": receiver.get("leader_session_uuid"),
         "tmux_endpoint": receiver.get("tmux_socket").or_else(|| receiver.get("tmux_endpoint")),
         "workspace": row.entry.workspace, "team_key": row.entry.team_key,
@@ -163,9 +166,9 @@ fn format_leaders_human(rows: &[LeaderRow], view: LeadersView) -> String {
     if rows.is_empty() {
         return match view {
             LeadersView::Live => {
-                "No live leaders. Run team-agent doctor --workspace . for the current team.\n".to_string()
+                "No live leaders. Run team-agent doctor --workspace . for the current team, or team-agent claim-leader from the leader's tmux pane.\n".to_string()
             }
-            LeadersView::All => "No registered leaders. Open a leader with team-agent pi for first-time collaboration.\n".to_string(),
+            LeadersView::All => "No registered leaders. Open a leader with team-agent pi, or run team-agent claim-leader from an agent CLI's tmux pane.\n".to_string(),
             LeadersView::Stale => "No stale leader registrations.\n".to_string(),
         };
     }
