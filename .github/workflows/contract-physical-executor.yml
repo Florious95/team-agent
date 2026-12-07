@@ -148,7 +148,7 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
-          cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --test host_native -- --include-ignored --skip native_terminal_fixture --nocapture 2>&1 | tee contract-evidence/host-native.log
+          cargo test --manifest-path crates/team-agent-contract/Cargo.toml --locked --test host_native -- --include-ignored --skip native_terminal_fixture --test-threads=1 --nocapture 2>&1 | tee contract-evidence/host-native.log
       - name: Include the gated tmux cases
         shell: bash
         run: |
