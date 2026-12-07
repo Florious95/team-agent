@@ -234,6 +234,8 @@ fn cleanup_report(report: ScanReport, scope: &OrphanScanScope) -> CleanupReport 
             let root = pid.get();
             let owns_root = || match orphan.kind {
                 "coordinator_metadata" => crate::platform::argv::names_workspace_coordinator(root, workspace),
+                "submit_runtime" => crate::platform::argv::argv_tokens(root).is_some_and(|tokens|
+                    crate::station::agenda::registered_submit_runtime(workspace, root, &tokens) == Some(false)),
                 "coordinator_process" | "provider_process" | "mcp_process" => crate::platform::argv::argv_tokens(root)
                     .is_some_and(|tokens| crate::platform::argv::argv_names_workspace(&tokens, workspace)),
                 _ => false,
@@ -456,9 +458,15 @@ fn tmux_list_panes(socket: &str) -> Vec<TmuxPaneRow> {
 fn provider_mcp_process_orphans(scope: &OrphanScanScope, commands: ProcessTable,
     protected: &BTreeSet<u32>, owned: &BTreeSet<u32>) -> Vec<OrphanRecord> {
     commands.into_rows().into_iter()
-        .filter(|row| !protected.contains(&row.pid) && is_provider_or_mcp_workspace_command(&row.command))
+        .filter(|row| !protected.contains(&row.pid) && (is_provider_or_mcp_workspace_command(&row.command)
+            || row.command.contains(" submit-owner --workspace ") || row.command.contains(" submit-executor --workspace ")))
         .filter_map(|process| {
             let argv = crate::platform::argv::argv_tokens(process.pid);
+            let submit = argv.as_deref().and_then(|args|
+                crate::station::agenda::registered_submit_runtime(scope.workspace(), process.pid, args));
+            if submit == Some(true) || (submit.is_none() && !is_provider_or_mcp_workspace_command(&process.command)) {
+                return None;
+            }
             let direct = argv.as_ref().is_some_and(|tokens| {
                 crate::platform::argv::argv_names_workspace(tokens, scope.workspace())
                     // A process title in argv[0] may carry the complete MCP command.
@@ -479,7 +487,7 @@ fn provider_mcp_process_orphans(scope: &OrphanScanScope, commands: ProcessTable,
                 None => OrphanReason::Unowned,
             };
             Some(OrphanRecord {
-                kind: if process.command.contains("mcp-server") && !process.command.contains("--mcp-config") {
+                kind: if submit.is_some() { "submit_runtime" } else if process.command.contains("mcp-server") && !process.command.contains("--mcp-config") {
                     "mcp_process"
                 } else { "provider_process" },
                 pid: Some(Pid::new(process.pid)), session: None, tmux_socket: None,

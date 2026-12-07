@@ -158,6 +158,17 @@ fn surface(text: &str) -> InputSurface {
     }
 }
 
+/// Current submit surface only; a transcript match is not composer evidence.
+pub fn composer_status(text: &str) -> Option<(bool, Option<String>)> {
+    match surface(text) {
+        InputSurface::Busy => Some((true, composer(text).and_then(|(_, input)|
+            (!working_composer(input)).then(|| if empty(input) { String::new() } else { input.to_owned() })))),
+        InputSurface::ComposerReady => Some((false, Some(String::new()))),
+        InputSurface::ComposerContainsPaste => Some((false, Some(composer(text)?.1.to_owned()))),
+        _ => None,
+    }
+}
+
 impl InteractionHook for KiroAdapter {
     fn interpret(&self, frame: &CaptureFrame) -> InteractionObservation {
         let mut observation = InteractionObservation {

@@ -7,7 +7,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+pub(crate) mod followup;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +20,7 @@ pub(crate) fn validate_bare_dialect(dialect: &str) -> Result<(), String> {
     else { Err(format!("--bare does not support dialect {dialect}")) }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Endpoint {
     pub agent: String,
     pub socket: String,
@@ -392,19 +394,23 @@ impl Directory {
     }
 
     pub fn endpoint(&self, agent: &str) -> Result<Endpoint, String> {
+        self.resolved_endpoint(agent).map(|(endpoint, _legacy)| endpoint)
+    }
+
+    fn resolved_endpoint(&self, agent: &str) -> Result<(Endpoint, bool), String> {
         let info = self.recipient(agent)?;
         if agent != "leader" && info.get("explicit_stop").and_then(Value::as_bool) == Some(true) {
             return Err(format!("recipient_not_running: {agent}"));
         }
         #[cfg(unix)]
         if let Some((_binding, seat)) = self.native_seat(agent)? {
-            return Ok(Endpoint { agent: agent.into(), socket: seat.endpoint, pane_id: seat.pane,
-                dialect: endpoint_dialect(Some(seat.provider.as_str()), None) });
+            return Ok((Endpoint { agent: agent.into(), socket: seat.endpoint, pane_id: seat.pane,
+                dialect: endpoint_dialect(Some(seat.provider.as_str()), None) }, false));
         }
         if agent != "leader" && field(info, "status") != Some("running") {
             return Err(format!("recipient_not_running: {agent}"));
         }
-        self.snapshot_endpoint(agent, info)
+        self.snapshot_endpoint(agent, info).map(|endpoint| (endpoint, true))
     }
 
     fn snapshot_endpoint(&self, agent: &str, info: &Value) -> Result<Endpoint, String> {
@@ -446,10 +452,12 @@ impl Directory {
     }
 
     pub fn send(&self, agent: &str, text: &str) -> Result<Value, String> {
-        self.send_with_framing(agent, text, Framing::Framed, || Ok(()))
+        self.send_with_framing(agent, text, Framing::Framed, || Ok(()), None)
     }
 
-    pub(crate) fn send_with_framing(&self, agent: &str, text: &str, framing: Framing, submitted: impl FnOnce() -> Result<(), String>) -> Result<Value, String> {
+    pub(crate) fn send_with_framing(&self, agent: &str, text: &str, framing: Framing,
+        submitted: impl FnOnce() -> Result<(), String>, capture: Option<&mut Option<followup::Target>>,
+    ) -> Result<Value, String> {
         #[cfg(unix)]
         let _lifecycle = if agent != "leader" && native_recipient(self.recipient(agent)?) {
             let id = crate::model::ids::AgentId::new(agent);
@@ -457,7 +465,7 @@ impl Directory {
                 workspace: &self.workspace, operation: "native-send", team: self.team.as_deref(), agent_id: Some(&id),
             }).map_err(|e| format!("recipient_lifecycle_busy: {e}"))?)
         } else { None };
-        let endpoint = self.endpoint(agent)?;
+        let (endpoint, legacy) = self.resolved_endpoint(agent)?;
         let info = self.recipient(agent)?;
         let mut client = None;
         let expected_pid = if agent == "leader" { info.get("pane_pid") }
@@ -469,7 +477,7 @@ impl Directory {
         let mut generation = info["pi_editor_generation"].as_str().filter(|_| {
             agent != "leader" && framing == Framing::Framed && info["provider"] == "pi"
         });
-        direct_send_checked(&endpoint.socket, &endpoint.pane_id, &endpoint.dialect, text, expected_pid, true, framing, submitted,
+        let observed = direct_send_checked(&endpoint.socket, &endpoint.pane_id, &endpoint.dialect, text, expected_pid, true, framing, submitted,
             |deadline| {
                 if agent == "leader" && leader_target_is_sender(&endpoint,
                     crate::tmux_backend::socket_name_from_tmux_env().as_deref(),
@@ -489,6 +497,10 @@ impl Directory {
                     format!("leader_identity_mismatch: {error}")
                 } else { error }
             })?;
+        if let Some(capture) = capture.filter(|_| legacy && framing == Framing::Framed
+            && followup::eligible(agent, info)) {
+            *capture = Some(followup::Target::at_submit(&endpoint, info, observed, expected_pid));
+        }
         Ok(json!({"status":"sent","recipient":endpoint.agent,"pane_id":endpoint.pane_id,
             "dialect":endpoint.dialect,"delivery":"physical","accepted":null}))
     }
@@ -599,10 +611,10 @@ fn check_output(output: std::process::Output) -> Result<(), String> {
 /// Provider names/aliases select their native paste floor and one Enter. Only an explicit
 /// double-enter dialect adds a second key; there is no observation-driven retry or third Enter.
 pub fn direct_send(socket: &str, pane_id: &str, dialect: &str, text: &str) -> Result<(), String> {
-    direct_send_checked(socket, pane_id, dialect, text, None, false, Framing::Framed, || Ok(()), |_| Ok(()))
+    direct_send_checked(socket, pane_id, dialect, text, None, false, Framing::Framed, || Ok(()), |_| Ok(())).map(|_| ())
 }
 
-fn direct_send_checked(socket: &str, pane_id: &str, dialect: &str, text: &str, expected_pid: Option<u32>, managed: bool, framing: Framing, submitted: impl FnOnce() -> Result<(), String>, mut verify_owner: impl FnMut(Instant) -> Result<(), String>) -> Result<(), String> {
+fn direct_send_checked(socket: &str, pane_id: &str, dialect: &str, text: &str, expected_pid: Option<u32>, managed: bool, framing: Framing, submitted: impl FnOnce() -> Result<(), String>, mut verify_owner: impl FnMut(Instant) -> Result<(), String>) -> Result<String, String> {
     if !pane_id
         .strip_prefix('%')
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
@@ -702,7 +714,8 @@ fn direct_send_checked(socket: &str, pane_id: &str, dialect: &str, text: &str, e
         .map_err(|error| format!("uncertain: submit was issued: {error}; do not replay"))?;
     // The submission receipt/task hint is published before releasing the input
     // lock, so concurrent assignments cannot reverse their attribution order.
-    submitted().map_err(|error| format!("uncertain: submission receipt failed: {error}; do not replay"))
+    submitted().map_err(|error| format!("uncertain: submission receipt failed: {error}; do not replay"))?;
+    Ok(observed)
 }
 
 fn guard_bare_composer(socket: &str, pane: &str, dialect: &str, expected: Option<&str>, deadline: Instant) -> Result<(), String> {
@@ -829,9 +842,12 @@ fn wait_for_draft(socket: &str, pane: &str, deadline: Instant) -> Result<(), Str
 }
 
 fn input_lock(identity: &str, pane: &str, deadline: Instant) -> Result<std::fs::File, String> {
+    input_lock_in(&std::env::temp_dir(), identity, pane, deadline)
+}
+fn input_lock_in(temp: &Path, identity: &str, pane: &str, deadline: Instant) -> Result<std::fs::File, String> {
     #[cfg(unix)] let uid = unsafe { libc::geteuid() };
     #[cfg(not(unix))] let uid = 0;
-    let root = std::env::temp_dir().join(format!("team-agent-input-{uid}"));
+    let root = temp.join(format!("team-agent-input-{uid}"));
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }

@@ -23,7 +23,7 @@ impl Wait {
         let paths = [
             store.workspace.clone(),
             store.workspace.join(".team"),
-            store.workspace.join(".team/agenda"),
+            store.root.parent().ok_or("missing runtime scope")?.to_owned(),
             store.root.clone(),
         ];
         #[cfg(target_os = "macos")]

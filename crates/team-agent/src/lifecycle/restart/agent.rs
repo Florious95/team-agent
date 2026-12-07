@@ -1211,6 +1211,9 @@ pub(crate) fn stop_agent_at_paths(
         ),
     )]);
     let agent = find_spec_agent(&spec, agent_id).unwrap_or(&fallback_agent);
+    let team_key = restart_projection_team_key(&state, team);
+    let _followups = crate::station::agenda::Store::stop_submits(workspace, &team_key, Some(agent_id.as_str()))
+        .map_err(LifecycleError::StatePersist)?;
     let session_name = seat.session;
     let window = seat.window;
     let pane_id = seat.physical.map(|pane| pane.pane_id).or_else(|| {
@@ -1330,7 +1333,6 @@ pub(crate) fn stop_agent_at_paths(
     }
     mark_agent_stopped(&mut state, agent_id, agent, &window)?;
     state["agents"][agent_id.as_str()]["explicit_stop"] = serde_json::Value::Bool(true);
-    let team_key = restart_projection_team_key(&state, team);
     crate::station::projection::publish(workspace, &mut state, &team_key, &[agent_id.as_str()])
         .map_err(LifecycleError::StatePersist)?;
     // golden operations.py:95: save_team_scoped_state (team projection) — NOT a raw save, so a

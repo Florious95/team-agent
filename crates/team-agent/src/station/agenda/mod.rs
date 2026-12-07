@@ -1,6 +1,10 @@
 //! C5: durable, team-scoped jobs. Readers never create files or open SQLite.
 //! The runner owns only outstanding work and exits after sixty idle seconds.
 mod runtime;
+mod followup;
+mod owned;
+pub use owned::{run_submit_owner, run_submit_executor};
+pub(crate) use owned::registered_submit_runtime;
 #[cfg(unix)]
 mod wait;
 mod supervisor;
@@ -15,7 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration as StdDuration;
 
 pub use runtime::run;
-const CAPABILITIES: &[&str] = &["agenda-reminder-v1"];
+const REMINDER: &str = "agenda-reminder-v1";
+const CAPABILITIES: &[&str] = &[REMINDER, followup::CAPABILITY];
 const MAX_JOB_BYTES: u64 = 128 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,9 +71,15 @@ impl Store {
             root,
         })
     }
+    pub(crate) fn submits(workspace: &Path, team: &str) -> Result<Self, String> {
+        let mut store = Self::new(workspace, team)?;
+        store.root = store.workspace.join(".team/submit-followups").join(seat_store::component(team)?);
+        Ok(store)
+    }
+
     fn path(&self, id: &str) -> Result<PathBuf, String> {
         seat_store::component(id)?;
-        if !id.starts_with("sched_") {
+        if !id.starts_with("sched_") && !followup::is_ticket(id) {
             return Err("invalid schedule id".into());
         }
         Ok(self.root.join("jobs").join(format!("{id}.json")))
@@ -90,6 +101,9 @@ impl Store {
             "active" | "running" | "done" | "cancelled" | "failed"
         ) {
             return Err("unsupported agenda status".into());
+        }
+        if job.requires.iter().any(|r| r == followup::CAPABILITY) != followup::is_ticket(id) {
+            return Err("agenda capability mismatch".into());
         }
         if job.text.trim().is_empty() || job.text.len() > 64 * 1024 {
             return Err("invalid reminder text".into());
@@ -212,6 +226,7 @@ impl Store {
         Ok(self
             .entries()?
             .into_iter()
+            .filter(|(id, _)| !followup::is_ticket(id))
             .map(|(id, result)| match result {
                 Ok(job) => job.view(),
                 Err(error) => json!({"id":id,"status":"unreadable","error":error}),
@@ -229,7 +244,7 @@ impl Store {
             .ok_or("duration exceeds supported date range")?;
         let job = Job {
             v: 1,
-            requires: CAPABILITIES.iter().map(|s| (*s).into()).collect(),
+            requires: vec![REMINDER.into()],
             id: format!("sched_{}", seat_store::random_instance()?),
             workspace: self.workspace.to_string_lossy().into_owned(),
             team: self.team.clone(),
@@ -268,6 +283,7 @@ impl Store {
         Ok(receipt)
     }
     pub fn cancel(&self, id: &str) -> Result<bool, String> {
+        if followup::is_ticket(id) { return Ok(false); }
         self.path(id)?;
         // Missing cancellation is read-only, including a never-used agenda directory.
         if self.read(id)?.is_none() {
@@ -293,6 +309,9 @@ impl Store {
             };
             if job.status != "active" || job.due()? > Utc::now() {
                 return Ok(json!({"not_due":true}));
+            }
+            if followup::is_ticket(id) {
+                return self.complete_submit(&mut job, false);
             }
             job.status = "running".into();
             self.write(&job)?;
