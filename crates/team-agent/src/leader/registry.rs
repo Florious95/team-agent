@@ -686,7 +686,9 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Prob
         return stale("leader_identity_missing");
     }
     if session.is_some_and(|name| name != pane.session)
-        || pid.is_some_and(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()) != Some(u64::from(pane.pid))) {
+        || pid.is_some_and(|v| pane.pid.is_none_or(|observed| {
+            v.as_u64().or_else(|| v.as_str()?.parse().ok()) != Some(u64::from(observed))
+        })) {
         return stale("leader_identity_mismatch");
     }
     ("LIVE", None)
