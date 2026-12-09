@@ -483,7 +483,7 @@ fn pane_metadata_requires_exact_native_ids_state_and_geometry() {
         stage,
     )
     .unwrap();
-    assert_eq!(pane.address.pid, 123);
+    assert_eq!(pane.address.pid.reported(), Some(123));
     assert!(!pane.dead);
     assert_eq!(pane.columns, 120);
     assert!(parse_pane(b"looks like a pane", stage).is_err());

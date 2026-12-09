@@ -302,7 +302,8 @@ fn native_case_with(mode: &str, content: &str, expected_keys: usize, shared_work
         spawn
             .pane
             .as_ref()
-            .map(|pane| owned_process_diagnostic(pane.pid, &executable, native_hash))
+            .and_then(|pane| pane.pid.reported())
+            .map(|pid| owned_process_diagnostic(pid, &executable, native_hash))
     );
     let observation = spawn_observation.expect("physical attribution precedes native polling");
     let recovery_deadline = clock.now() + Duration::from_secs(5);

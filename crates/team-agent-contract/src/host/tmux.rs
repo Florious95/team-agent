@@ -41,7 +41,8 @@ pub struct PaneAddress {
     pub session: String,
     pub window: String,
     pub pane: String,
-    pub pid: u32,
+    /// tmux may omit the pid once a dead pane's pty has closed.
+    pub pid: Option<u32>,
     pub session_name: String,
     pub window_name: String,
 }
@@ -94,7 +95,7 @@ pub struct BoundProcessDiagnostic {
     pub expected_pid: u32,
     pub pane_dead: bool,
     pub require_alive: bool,
-    /// None when tmux already reports a dead pane (the original short circuit).
+    /// None when the pane metadata rules out a match without sampling.
     pub sampled: Option<ProcessState>,
 }
 
@@ -110,14 +111,23 @@ impl std::fmt::Display for BoundProcessDiagnostic {
 
 fn check_bound_process(
     expected_pid: u32,
+    pane_pid: Option<u32>,
     pane_dead: bool,
     require_alive: bool,
     sample: impl FnOnce() -> ProcessState,
 ) -> Result<(), HostError> {
-    let sampled = (!pane_dead).then(sample);
-    if (require_alive && pane_dead)
-        || sampled.as_ref().is_some_and(|state| *state != ProcessState::Alive)
-    {
+    if pane_pid.is_some_and(|pid| pid != expected_pid) {
+        return Err(HostError::new("tmux target changed", HostErrorKind::Ownership));
+    }
+    let required = match (pane_dead, require_alive, pane_pid) {
+        (false, _, Some(_)) => Some(ProcessState::Alive),
+        (false, _, None) | (true, true, _) => None,
+        // Older tmux retains the matching pid on the dead pane.
+        (true, false, Some(_)) => return Ok(()),
+        (true, false, None) => Some(ProcessState::Exited),
+    };
+    let sampled = required.as_ref().map(|_| sample());
+    if sampled.is_none() || sampled != required {
         let mut error = HostError::new(
             "native instance not alive or replaced",
             HostErrorKind::Unknown,
@@ -211,15 +221,18 @@ pub fn parse_pane(bytes: &[u8], stage: PaneMetadataStage) -> Result<PaneState, H
             return Err(invalid(operation));
         }
     }
-    let pid = fields[3]
-        .parse::<u32>()
-        .ok()
-        .filter(|pid| *pid > 1)
-        .ok_or_else(|| invalid("tmux pane pid"))?;
     let dead = match fields[6] {
         "0" => false,
         "1" => true,
         _ => return Err(invalid("tmux pane state")),
+    };
+    let pid = if dead && fields[3].is_empty() {
+        None
+    } else {
+        Some(
+            fields[3].parse::<u32>().ok().filter(|pid| *pid > 1)
+                .ok_or_else(|| invalid("tmux pane pid"))?,
+        )
     };
     let exit_code = if fields[7].is_empty() {
         None
@@ -674,7 +687,6 @@ impl<R: CommandRunner> TmuxHost<R> {
         if pane.address.session != target.session
             || pane.address.window != target.window
             || pane.address.pane != target.pane
-            || pane.address.pid != target.process.identity.pid
             // Geometry is an observation, not part of the owned pane identity.
             || pane.binding != target.binding
         {
@@ -685,6 +697,7 @@ impl<R: CommandRunner> TmuxHost<R> {
         }
         check_bound_process(
             target.process.identity.pid,
+            pane.address.pid,
             pane.dead,
             require_alive,
             || if self.stop_scope { super::process::sample_for_stop(&target.process) }
@@ -963,6 +976,11 @@ impl<R: CommandRunner> TmuxHost<R> {
                 HostErrorKind::Ownership,
             ));
         }
+        let mut native_exited = |status| {
+            receipt.observed_exit_code = status;
+            HostError::new("native exited during spawn", HostErrorKind::Unknown)
+        };
+        let pid = initial.address.pid.ok_or_else(|| native_exited(initial.exit_code))?;
         let (device, inode) = self.socket_identity()?;
         let created_session = self.shared.as_ref().is_some_and(|shared| shared.session.is_none());
         let binding = target_binding(self.directory.receipt(), device, inode,
@@ -987,8 +1005,8 @@ impl<R: CommandRunner> TmuxHost<R> {
             directory: self.directory.receipt().clone(), endpoint: self.endpoint.clone(),
             socket_device: device, socket_inode: inode, shared_endpoint: self.shared.is_some(),
             created_session, session: initial.address.session.clone(), window: initial.address.window.clone(),
-            pane: initial.address.pane.clone(), pane_pid: initial.address.pid,
-            birth_identity: super::process::process_birth_identity(initial.address.pid).ok(),
+            pane: initial.address.pane.clone(), pane_pid: pid,
+            birth_identity: super::process::process_birth_identity(pid).ok(),
             columns: initial.columns, rows: initial.rows, binding: binding.clone(),
             executable: plan.executable.clone(), inputs: inputs.clone(),
             provider: resolved.provider().clone(), cwd: resolved.request().paths.cwd.clone(),
@@ -1003,7 +1021,7 @@ impl<R: CommandRunner> TmuxHost<R> {
             if pane.address.session != initial.address.session
                 || pane.address.window != initial.address.window
                 || pane.address.pane != initial.address.pane
-                || pane.address.pid != initial.address.pid
+                || pane.address.pid.is_some_and(|reported| reported != pid)
                 || pane.binding != binding
             {
                 return Err(HostError::new(
@@ -1012,17 +1030,13 @@ impl<R: CommandRunner> TmuxHost<R> {
                 ));
             }
             if pane.dead {
-                receipt.observed_exit_code = pane.exit_code;
-                return Err(HostError::new(
-                    "native exited during spawn",
-                    HostErrorKind::Unknown,
-                ));
+                return Err(native_exited(pane.exit_code));
             }
             let budget = remaining(clock, deadline).ok_or_else(|| {
                 HostError::new("native identity deadline", HostErrorKind::Deadline)
             })?;
             if let Ok(mut process) = capture_process(
-                pane.address.pid,
+                pid,
                 &plan.executable,
                 resolved.request().native.executable_sha256,
                 budget,
@@ -1095,8 +1109,9 @@ impl<R: CommandRunner> TmuxHost<R> {
                 else { Err(HostError::new("spawn recovery absent pane with unresolved process", HostErrorKind::Ownership)) };
         }
         let pane = host.query_pane(&observation.pane, clock, deadline)?;
-        if pane.address.pid != observation.pane_pid || pane.address.session != observation.session
-            || pane.address.window != observation.window || pane.binding != observation.binding {
+        if pane.address.pid.is_some_and(|pid| pid != observation.pane_pid)
+            || pane.address.session != observation.session || pane.address.window != observation.window
+            || pane.address.pane != observation.pane || pane.binding != observation.binding {
             return Err(HostError::new("spawn recovery pane incarnation", HostErrorKind::Ownership));
         }
         match state {
@@ -1964,7 +1979,7 @@ mod bound_process_tests {
                 )),
             ] {
                 let mut samples = 0;
-                let result = check_bound_process(44123, false, require_alive, || {
+                let result = check_bound_process(44123, Some(44123), false, require_alive, || {
                     samples += 1;
                     state.clone()
                 });
@@ -1988,7 +2003,7 @@ mod bound_process_tests {
     #[test]
     fn dead_pane_keeps_the_existing_shutdown_and_live_action_short_circuit() {
         for require_alive in [false, true] {
-            let result = check_bound_process(44123, true, require_alive, || {
+            let result = check_bound_process(44123, Some(44123), true, require_alive, || {
                 panic!("a dead pane must not sample a possibly recycled PID")
             });
             if require_alive {
