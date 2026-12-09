@@ -479,6 +479,7 @@ fn add_agent_with_transport_at_paths_reserved(
             agent_id: Some(agent_id),
         })?)
     };
+    let spec_lock = crate::lifecycle::lock::team_spec_lock(run_workspace, &canonical_team_key)?;
     let pre_spec_text = match std::fs::read_to_string(&spec_path) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -495,6 +496,7 @@ fn add_agent_with_transport_at_paths_reserved(
     prepare_reserved_spec(&mut latest_spec, agent_id, compiled_agent, resolved_agent, run_workspace)?;
     write_spec_atomic(&spec_path, &latest_spec)?;
     let written_spec_text = crate::model::yaml::dumps(&latest_spec);
+    drop(spec_lock);
     drop(reservation_lock);
     #[cfg(unix)]
     if let Some(provider) = contract_provider {

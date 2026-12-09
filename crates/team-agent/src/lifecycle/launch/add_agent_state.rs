@@ -66,11 +66,14 @@ pub(crate) fn rollback_add_agent_atomic(
             .join(".team/runtime/copilot-instructions")
             .join(agent_id.as_str()),
     );
-    let (spec_restored, spec_restore) = match crate::lifecycle::role_config::restore_if_unchanged(
-        spec_path,
-        pre_spec_text.map(str::as_bytes),
-        written_spec_text.map(str::as_bytes),
-    ) {
+    let restore_spec = || crate::lifecycle::role_config::restore_if_unchanged(
+        spec_path, pre_spec_text.map(str::as_bytes), written_spec_text.map(str::as_bytes),
+    );
+    let restored = match team_key {
+        Some(team) => crate::lifecycle::lock::team_spec_lock(run_workspace, team).and_then(|_lock| restore_spec()),
+        None => restore_spec(),
+    };
+    let (spec_restored, spec_restore) = match restored {
         Ok(crate::lifecycle::role_config::FileRestore::Unchanged) => (true, "unchanged"),
         Ok(crate::lifecycle::role_config::FileRestore::Restored) => (true, "restored"),
         Ok(crate::lifecycle::role_config::FileRestore::Skipped) => (false, "skipped_concurrent_change"),

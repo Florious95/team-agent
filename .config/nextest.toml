@@ -32,6 +32,7 @@ serial-stage3-excision = { max-threads = 1 }
 serial-pi-worker-startup = { max-threads = 1 }
 serial-native-unlinked-image = { max-threads = 1 }
 serial-team-nesting = { max-threads = 1 }
+serial-concurrent-first-start = { max-threads = 1 }
 
 [profile.default]
 retries = 0
@@ -109,6 +110,10 @@ test-group = 'serial-native-unlinked-image'
 [[profile.default.overrides]]
 filter = 'binary(=team_nesting_depth_unbounded_red)'
 test-group = 'serial-team-nesting'
+
+[[profile.default.overrides]]
+filter = 'binary(=concurrent_first_start_red)'
+test-group = 'serial-concurrent-first-start'
 
 # Parallel tier: everything outside the exclusive set.
 [profile.ci]
