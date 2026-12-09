@@ -29,6 +29,9 @@ pub fn copy_executable(root: &Path) -> (PathBuf, Digest) {
     (executable, native_hash)
 }
 
+/// The exit command typed into the fixture's `graceful-exit` mode.
+pub const GRACEFUL_EXIT: &[u8] = b"/fixture-exit";
+
 // Logs survive teardown, so distinct native instances/generations must never
 // compete for the helper's exclusive-create event file.
 pub fn event_log_name(identity: &InstanceIdentity) -> String {
@@ -111,7 +114,7 @@ pub fn run() {
     let mode = args[6].to_str().unwrap();
     assert!(matches!(
         mode,
-        "single" | "confirm" | "retry" | "queue" | "literal-control" | "stall-blank" | "stall-text"
+        "single" | "confirm" | "retry" | "queue" | "literal-control" | "graceful-exit" | "stall-blank" | "stall-text"
     ));
     let mut log = std::fs::OpenOptions::new()
         .write(true)
@@ -225,6 +228,14 @@ pub fn run() {
                     &mut log,
                     json!({"kind": "key", "key": if byte == b'\r' { "Enter" } else { "LF" }, "ordinal": keys}),
                 );
+                // Like a provider's own exit command: acknowledge it, then end
+                // the process with status 0. The pane is left to its server.
+                if mode == "graceful-exit" && payload == GRACEFUL_EXIT {
+                    event(&mut log, json!({"kind": "graceful_exit", "pid": std::process::id()}));
+                    surface("ACCEPTED", &message);
+                    std::thread::sleep(Duration::from_millis(200));
+                    std::process::exit(0);
+                }
                 match mode {
                     "confirm" if keys == 1 => surface("CONFIRM1", &message),
                     "retry" if keys <= 3 => surface("RETRY", &message),
@@ -237,10 +248,10 @@ pub fn run() {
                         surface("ACCEPTED", &message);
                     }
                 }
-            } else if mode == "literal-control" && (0x20..0x7f).contains(&byte) {
+            } else if matches!(mode, "literal-control" | "graceful-exit") && (0x20..0x7f).contains(&byte) {
                 payload.push(byte);
                 event(&mut log, json!({"kind": "typed_byte", "byte": byte}));
-                if payload == b"/fixture-session" {
+                if payload == b"/fixture-session" || (mode == "graceful-exit" && payload == GRACEFUL_EXIT) {
                     surface("PASTED", &message);
                 }
             } else {
