@@ -28,6 +28,8 @@ fn fake_codex_tui() {
 }
 
 #[test]
+// Contract TUI input profiles are declared for macOS only; elsewhere the launch refuses with ProfileUnavailable.
+#[cfg_attr(not(target_os = "macos"), ignore = "contract TUI input profiles are declared for macOS only")]
 fn r_preserve_restart_observes_a_deferred_seat_again_and_resumes_the_session_it_holds() {
     let lab = Lab::new("ready", Composer::Ready, History::Worked);
     let receipt = lab.restart();

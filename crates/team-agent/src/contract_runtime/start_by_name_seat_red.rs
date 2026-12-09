@@ -395,6 +395,8 @@ fn r_a_repeat_start_of_a_live_contract_seat_answers_already_running() {
 }
 
 #[test]
+// Contract TUI input profiles are declared for macOS only; elsewhere the launch refuses with ProfileUnavailable.
+#[cfg_attr(not(target_os = "macos"), ignore = "contract TUI input profiles are declared for macOS only")]
 #[serial_test::serial(env)]
 fn r_b_start_of_a_contract_seat_whose_window_is_gone_plans_its_recovery() {
     let fixture = Fixture::contract_seat("gone", false);
@@ -553,6 +555,8 @@ impl Drop for EscapedProcess {
 /// earlier unclean stop that left its row `running`; the repeated team stop answers it
 /// `already_stopped`. A later start of that seat is never refused as unverified.
 #[test]
+// Contract TUI input profiles are declared for macOS only; elsewhere the launch refuses with ProfileUnavailable.
+#[cfg_attr(not(target_os = "macos"), ignore = "contract TUI input profiles are declared for macOS only")]
 #[serial_test::serial(env)]
 fn r_e_a_contract_seat_whose_native_stop_committed_in_an_unclean_team_stop_is_recorded_stopped_and_starts_again() {
     let fixture = Fixture::contract_seat("unclean-stop", false);
