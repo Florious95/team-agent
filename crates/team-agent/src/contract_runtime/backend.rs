@@ -408,7 +408,7 @@ pub(super) fn workspace_tmux(
     binding: &Binding,
     seat: &SeatId,
     claim: Option<&team_agent_contract::host::transport::TargetReceipt>,
-) -> Result<(SharedTmux, crate::tmux_backend::TmuxBackend, String), BackendError> {
+) -> Result<(SharedTmux, crate::tmux_backend::TmuxBackend, (String, bool)), BackendError> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let selected = crate::state::selector::resolve_active_team_readonly(
         &binding.workspace.path, Some(&binding.team), crate::state::selector::SelectorMode::RuntimeOnly,
@@ -488,7 +488,8 @@ pub(super) fn workspace_tmux(
         || session.as_deref() != Some(target.session.as_str()))
     { return Err(ContractError::Mismatch("committed workspace target changed").into()); }
     Ok((SharedTmux { endpoint, socket, session_name, session,
-        caller: Some((binding.workspace.path.clone(), binding.team.clone())) }, transport, generation))
+        caller: Some((binding.workspace.path.clone(), binding.team.clone())) }, transport,
+        (generation, selected.state["generation"].is_null())))
 }
 
 /// The canonical seat is saved first. Only an exact current target that
@@ -504,7 +505,7 @@ pub(super) fn bind_workspace_session(workspace: &Path, team: &str, seat: &SeatId
         settings(&backend.binding, registry::provider(current.provider.as_str())?).limits,
         RealCommandRunner::default(), &clock, deadline)?;
     host.validate_target(target, &clock, deadline)?;
-    let (topology, transport, generation) = workspace_tmux(&backend.binding, seat, Some(target))?;
+    let (topology, transport, (generation, needs_pin)) = workspace_tmux(&backend.binding, seat, Some(target))?;
     let session = crate::transport::SessionName::new(&topology.session_name);
     transport.set_session_owner_with_generation(&session, &backend.binding.workspace.path, team, &generation)
         .map_err(|_| ContractError::Mismatch("workspace session owner commit"))?;
@@ -513,6 +514,22 @@ pub(super) fn bind_workspace_session(workspace: &Path, team: &str, seat: &SeatId
         && owner.team == team && owner.generation == generation)
     { return Err(BackendError::Fence { reason: "workspace_session_owner_changed" }); }
     host.validate_target(target, &clock, deadline)?;
+    if needs_pin {
+        // Freeze the verified marker before a seat's carrier is published or replaced.
+        use crate::state::repository::{StateRepository, StateWriteIntent};
+        let pinned = StateRepository::new(workspace).commit(
+            StateWriteIntent::StartAgent { team_key: team, agent_id: seat.as_str() }, |state| {
+                if state["generation"].is_null() && state["session_name"] == topology.session_name
+                    && crate::state::projection::session_generation(state).unwrap_or(session.as_str()) == generation
+                {
+                    state["generation"] = serde_json::json!(generation);
+                }
+            },
+        ).map_err(std::io::Error::other)?;
+        if pinned["session_name"] != topology.session_name || pinned["generation"] != generation {
+            return Err(BackendError::Fence { reason: "workspace_session_owner_changed" });
+        }
+    }
     Ok(())
 }
 
@@ -861,14 +878,15 @@ pub(crate) fn start_needs_reconciliation(workspace: &Path, team: &str, seat: &Se
                 == parent.session.as_ref().map(|session| session.native_session.as_str()))
     { return Err(BackendError::Fence { reason: "planner_identity_mismatch" }); }
     let needs_projection = seed || current.as_ref().is_some_and(|seat| !matches(&seat.identity)
-        || seat.status == SeatStatus::Starting
+        || (seat.status == SeatStatus::Starting && seat.physical.is_none())
         || row.get("session_id").and_then(serde_json::Value::as_str) != seat.session.as_ref().map(|session| session.native_session.as_str())
         || (seat.status == SeatStatus::Stopped && row.get("status").and_then(serde_json::Value::as_str) != Some("stopped"))
         || (seat.status != SeatStatus::Stopped && row.get("status").and_then(serde_json::Value::as_str) != Some("running")))
         || matches!(class, Some(ExistingStart::FinishReceipt(_) | ExistingStart::Pending(_) | ExistingStart::Blocked(_)));
     if needs_projection { return Ok(true); }
     if let Some(current) = current.filter(|current| current.status != SeatStatus::Stopped) {
-        if let Some(target) = current.physical.as_ref().filter(|target| target.shared_endpoint) {
+        if let Some(target) = current.physical.as_ref().filter(|target| target.shared_endpoint
+            && team_agent_contract::host::process::sample_process(&target.process) == team_agent_contract::host::process::ProcessState::Alive) {
             // A crash after JSON projection but before the owner marker is not
             // a verified no-op. Reuse only this exact creator receipt, under
             // the existing lifecycle lock; a foreign marker still refuses.

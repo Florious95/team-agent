@@ -56,6 +56,51 @@ pub(super) fn mark_agents_stopped(state: &mut Value) {
     }
 }
 
+/// None means no stop evidence; Some(empty) still goes through station publication.
+pub(super) fn mark_confirmed_worker_stops(
+    state: &mut Value,
+    native_receipts: &[Value],
+    killed_worker_panes: &std::collections::BTreeSet<(String, u32)>,
+) -> Option<Vec<String>> {
+    let stopped_native: std::collections::BTreeMap<_, _> = native_receipts.iter().filter_map(|receipt| {
+        let committed_now = match receipt["status"].as_str()? {
+            "stopped" if receipt["outcome"] == "Committed" => true,
+            "already_stopped" => false,
+            _ => return None,
+        };
+        Some((receipt["agent_id"].as_str()?, committed_now))
+    }).collect();
+    if killed_worker_panes.is_empty() && stopped_native.is_empty() {
+        return None;
+    }
+    let mut partial_worker_stops = Vec::new();
+    // One refused native seat must not erase the outcomes of confirmed
+    // sibling closes. Fence both the actual pane/PID effect and its death.
+    if let Some(agents) = state["agents"].as_object_mut() {
+        for (id, row) in agents {
+            let pid = crate::lifecycle::carrier::pane_pid(row);
+            let confirmed = if let Some(&committed_now) = stopped_native.get(id.as_str()) {
+                if !committed_now && row["status"] == "stopped" { continue; }
+                // Only a fresh native close proves absence without a recorded PID.
+                // Repair an earlier close only after confirming its carrier is gone.
+                pid.map_or(committed_now && row["pane_pid"].is_null(),
+                    |pid| crate::lifecycle::carrier::observe(row, pid).state.gone())
+            } else {
+                #[cfg(unix)]
+                if crate::contract_runtime::framework::is_contract(row) { continue; }
+                let Some(pid) = pid else { continue; };
+                row["pane_id"].as_str().is_some_and(|pane| killed_worker_panes.contains(&(pane.to_owned(), pid)))
+                    && crate::lifecycle::carrier::observe(row, pid).state.gone()
+            };
+            if confirmed {
+                row["status"] = json!("stopped");
+                partial_worker_stops.push(id.clone());
+            }
+        }
+    }
+    Some(partial_worker_stops)
+}
+
 pub(super) fn coordinator_stop_reason_for_shutdown(
     workspace: &Path,
     team: Option<&str>,

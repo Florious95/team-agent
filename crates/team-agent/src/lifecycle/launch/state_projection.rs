@@ -54,7 +54,7 @@ use super::worker_env::spawn_timestamp_for_agent;
 /// params:
 ///   started: 本次 spawn 成功返回的席位
 ///   transport: 用于查活窗口与 pane pid
-/// returns: 成功返回空值。spawn 后窗口不在的记 spawn_failed，其余记 running
+/// returns: 返回本次会话的所有权标记。spawn 后窗口不在的记 spawn_failed，其余记 running
 /// errors: 读或写 runtime state 失败时返回 StatePersist
 /// ---
 pub(super) fn persist_spawn_agent_state(
@@ -64,7 +64,7 @@ pub(super) fn persist_spawn_agent_state(
     session_name: &SessionName,
     transport: &dyn Transport,
     started: &[StartedAgent],
-) -> Result<(), LifecycleError> {
+) -> Result<String, LifecycleError> {
     let team_id = runtime_team_key_for_spec(spec_path, spec, session_name);
     let mut state = crate::state::persist::with_runtime_state_lock_without_migrations(workspace, |raw| {
         let state = raw.unwrap_or_else(|| serde_json::json!({"agents": {}}));
@@ -170,10 +170,12 @@ pub(super) fn persist_spawn_agent_state(
             )?,
         );
     }
-    let generation = started
-        .first()
-        .map(|agent| agent.spawned_at.as_str())
-        .unwrap_or(session_name.as_str());
+    // A native member already bound this session, even if a legacy worker
+    // appeared later in the same launch. Keep that marker for the whole roster.
+    let generation = state["generation"].as_str()
+        .filter(|_| agents.values().any(|agent| agent["runtime_family"] == "contract"))
+        .or_else(|| started.first().map(|agent| agent.spawned_at.as_str()))
+        .unwrap_or(session_name.as_str()).to_owned();
     // Use the same birth identity as the native session owner marker. Worker
     // spawned_at may change on start-agent; this session generation must not.
     if let Some(obj) = state.as_object_mut() {
@@ -182,7 +184,8 @@ pub(super) fn persist_spawn_agent_state(
     } else {
         state = serde_json::json!({"agents": agents, "generation": generation});
     }
-    save_launched_team_state_for_key(workspace, &state, Some(&team_id), None)
+    save_launched_team_state_for_key(workspace, &state, Some(&team_id), None)?;
+    Ok(generation)
 }
 
 /// ---

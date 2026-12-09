@@ -48,6 +48,17 @@ pub(crate) fn record(row: &mut Map<String, Value>, pid: Option<u32>) {
     }
 }
 
+/// Record when a verified pane was adopted without restamping an unchanged carrier.
+pub(crate) fn adopt(row: &mut Map<String, Value>, pid: Option<u32>) {
+    let previous = (row.get("pane_pid").cloned(), row.get("pane_birth_identity").cloned());
+    record(row, pid);
+    if previous.0.as_ref() != row.get("pane_pid") || previous.1.as_ref() != row.get("pane_birth_identity")
+        || row.get("spawned_at").is_none_or(Value::is_null)
+    {
+        row.insert("spawned_at".into(), serde_json::json!(pid.map(|_| Utc::now().to_rfc3339())));
+    }
+}
+
 pub(crate) fn observe(row: &Value, pid: u32) -> CarrierObservation {
     let birth = (pid > 1).then(|| birth_identity(pid)).flatten();
     let boot = boot_time();
@@ -199,7 +210,11 @@ pub(crate) fn protected_target(
 /// Reject PID reuse when a live receiver presents a handshake written by an
 /// earlier process. Unknown OS evidence cannot establish a native capability.
 pub(crate) fn process_started_at(pid: u32) -> Option<DateTime<Utc>> {
-    birth_time(&birth_identity(pid)?, boot_time())
+    recorded_start_time(&birth_identity(pid)?)
+}
+
+pub(crate) fn recorded_start_time(birth: &str) -> Option<DateTime<Utc>> {
+    birth_time(birth, boot_time())
 }
 
 fn birth_time(birth: &str, boot: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {

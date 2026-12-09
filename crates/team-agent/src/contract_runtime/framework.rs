@@ -228,7 +228,7 @@ fn stopped_projection(id: &str, row: &Value) -> Value {
         "contract_provider":row.get("contract_provider").or_else(|| row.get("provider")),
         "status":"stopped","explicit_stop":true,"model":row.get("model"),
         "contract_instance":null,"session_id":null,"session_observation":"unobserved",
-        "native_pane":null,"native_endpoint":null,"pane_id":null,"pane_pid":null,"pane_birth_identity":null,
+        "native_pane":null,"native_endpoint":null,"pane_id":null,"pane_pid":null,"pane_birth_identity":null,"spawned_at":null,
         "tmux_endpoint":null,"window":null,"session_name":null,
         "mcp_binding":"unverified","mcp_tools":{}
     })
@@ -282,6 +282,7 @@ pub(crate) fn project_seat_with_row(
     if role.provider != seat.provider {
         return Err(BackendError::Metadata);
     }
+    let carrier = seat.physical.as_ref().map(|target| &target.process.identity);
     let alive = seat
         .physical
         .as_ref()
@@ -327,6 +328,9 @@ pub(crate) fn project_seat_with_row(
         "session_warning":session_warning,"native_recovery_required":needs_recovery,
         "session_id":seat.session.map(|session| session.native_session),
         "native_endpoint":seat.endpoint,"native_pane":seat.pane,
+        "pane_pid":carrier.map(|process| process.pid),
+        "pane_birth_identity":carrier.map(|process| &process.birth_identity),
+        "spawned_at":carrier.and_then(|process| crate::lifecycle::carrier::recorded_start_time(&process.birth_identity)).map(|time| time.to_rfc3339()),
         "pane_id":seat.pane,"tmux_endpoint":seat.endpoint,"window":null,"session_name":null,
         "mcp_binding":binding_status,"mcp_binding_source":binding_source,"mcp_tools":tools,
         "bootstrap_used":seat.bootstrap_used}),

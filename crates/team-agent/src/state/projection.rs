@@ -28,6 +28,9 @@ pub fn session_generation(state: &Value) -> Option<&str> {
             .and_then(Value::as_object)
             .and_then(|agents| {
                 agents.values().find_map(|agent| {
+                    // Only legacy launches used worker birth as a session marker.
+                    #[cfg(unix)]
+                    if crate::contract_runtime::framework::is_contract(agent) { return None; }
                     agent.get("spawned_at").and_then(Value::as_str)
                 })
             })

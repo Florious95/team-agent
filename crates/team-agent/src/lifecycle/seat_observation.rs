@@ -134,7 +134,7 @@ pub(super) fn live_station_row(selected: &SelectedTeam, id: &str, row: &Value) -
             let mut current = candidate.clone();
             current["pane_id"] = Value::from(pane.pane_id.as_str());
             let obj = current.as_object_mut().ok_or_else(|| refusal("invalid station cohort"))?;
-            super::carrier::record(obj, Some(pid));
+            super::carrier::adopt(obj, Some(pid));
             if observe_row(selected, id, &current)? == SeatObservation::Live {
                 if recovered.is_some() { return Err(refusal("multiple verified live seat carriers; refusing recovery")); }
                 recovered = Some(current);
@@ -187,15 +187,14 @@ fn observe_row(selected: &SelectedTeam, id: &str, row: &Value) -> Result<SeatObs
                 },
             );
         }
-        if checked(
-            crate::contract_runtime::backend::start_needs_reconciliation(
-                &selected.run_workspace,
-                &selected.team_key,
-                &checked(SeatId::new(id))?,
-                row,
-            ),
-        )? {
-            return Ok(SeatObservation::NativeReconcile);
+        use crate::contract_runtime::backend::BackendError;
+        match crate::contract_runtime::backend::start_needs_reconciliation(
+            &selected.run_workspace, &selected.team_key, &checked(SeatId::new(id))?, row,
+        ) {
+            Ok(true) => return Ok(SeatObservation::NativeReconcile),
+            Err(BackendError::Fence { .. } | BackendError::Contract(_)) => return Ok(SeatObservation::Unknown),
+            Err(error) => return Err(refusal(error.to_string())),
+            Ok(false) => {}
         }
         let backend = checked(crate::contract_runtime::backend::Backend::open_readonly(
             &selected.run_workspace,
@@ -212,13 +211,21 @@ fn observe_row(selected: &SelectedTeam, id: &str, row: &Value) -> Result<SeatObs
         {
             return Ok(SeatObservation::Unknown);
         }
-        let Some(target) = seat.physical.as_ref() else {
+        let Ok(target) = seat.physical_target() else {
             return Ok(SeatObservation::Unknown);
         };
-        if sample_process(&target.process) == team_agent_contract::host::process::ProcessState::Alive {
-            checked(crate::contract_runtime::backend::validate_delivery_target(
+        if row["pane_id"].as_str() != Some(target.pane.as_str())
+            || row["tmux_endpoint"].as_str() != target.endpoint.to_str()
+            || (!row["pane_pid"].is_null() && super::carrier::pane_pid(row) != Some(target.process.identity.pid))
+            || (!row["pane_birth_identity"].is_null() && row["pane_birth_identity"] != target.process.identity.birth_identity)
+        {
+            return Ok(SeatObservation::Unknown);
+        }
+        let process = sample_process(&target.process);
+        if process == team_agent_contract::host::process::ProcessState::Alive {
+            if crate::contract_runtime::backend::validate_delivery_target(
                 &backend.binding, &seat, std::time::Duration::from_secs(2),
-            ))?;
+            ).is_err() { return Ok(SeatObservation::Unknown); }
             let transport = crate::transport_factory::bounded_endpoint_transport(
                 target.endpoint.to_str().ok_or_else(|| refusal("non-UTF8 native endpoint"))?, std::time::Instant::now() + std::time::Duration::from_secs(2),
             );
@@ -226,11 +233,17 @@ fn observe_row(selected: &SelectedTeam, id: &str, row: &Value) -> Result<SeatObs
                 return Ok(SeatObservation::ProviderExited);
             }
         }
-        return Ok(native_observation(
-            seat.status,
-            sample_process(&target.process),
-            row.get("status").and_then(Value::as_str),
-        ));
+        use team_agent_contract::{host::process::ProcessState, orchestration::store::SeatStatus};
+        if matches!(seat.status, SeatStatus::Starting | SeatStatus::Ready) && row["status"] == "running" {
+            // Starting is a committed carrier until the first delivery marks it ready.
+            // Its exact receipt, not the phase name or a bare PID, proves the outcome.
+            match process {
+                ProcessState::Alive => return Ok(SeatObservation::Live),
+                ProcessState::Exited => return Ok(SeatObservation::ProviderExited),
+                _ => {}
+            }
+        }
+        return Ok(native_observation(seat.status, process, row.get("status").and_then(Value::as_str)));
     }
     let native = crate::provider::wire::parse_provider(provider(row))
         .ok_or_else(|| refusal("unknown provider"))?;

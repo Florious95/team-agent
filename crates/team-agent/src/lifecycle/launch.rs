@@ -178,7 +178,7 @@ pub fn launch_with_transport_in_workspace(
         );
         let (started, contract_started) =
             spawn_agents(workspace, spec_path, &spec, &session_name, transport, &mut spawns.borrow_mut())?;
-        persist_spawn_agent_state(
+        let generation = persist_spawn_agent_state(
             workspace,
             spec_path,
             &spec,
@@ -187,17 +187,13 @@ pub fn launch_with_transport_in_workspace(
             &started,
         )?;
         let owner_team = identity::runtime_team_key_for_spec(spec_path, &spec, &session_name);
-        let generation = started
-            .first()
-            .map(|agent| agent.spawned_at.as_str())
-            .unwrap_or(session_name.as_str());
         if !started.is_empty() {
             transport
                 .set_session_owner_with_generation(
                     &session_name,
                     workspace,
                     &owner_team,
-                    generation,
+                    &generation,
                 )
                 .map_err(|error| LifecycleError::Transport(error.to_string()))?;
         }
