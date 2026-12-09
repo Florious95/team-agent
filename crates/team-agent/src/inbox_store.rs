@@ -300,6 +300,28 @@ fn scan_recent(
     }
     Ok(malformed)
 }
+/// A result is published to this team's leader inbox, not the worker's inbox.
+/// Ordinary replies, including later ones, do not acknowledge a specific task.
+pub(crate) fn recipient_result_after(workspace: &Path, team: &str, sender: &str, task: &str,
+    submitted_at_ms: i64, deadline: std::time::Instant) -> bool {
+    let Some(submitted) = chrono::DateTime::from_timestamp_millis(submitted_at_ms) else { return false };
+    let Ok(mut paths) = root(workspace, "leader", Some(team)).and_then(|root| segments(&root)) else { return false };
+    // Producers timestamp before acquiring the append lock: frames within a
+    // segment need not be in timestamp order. Skip only untouched old segments.
+    let since: std::time::SystemTime = submitted.into();
+    paths.retain(|(_, p)| !matches!(p.metadata().and_then(|m| m.modified()), Ok(t) if t < since));
+    let mut found = false;
+    let _ = scan_recent(&paths, usize::MAX, |record, _| {
+        let time = record["created_at"].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+        found = record["kind"] == "result" && record["sender"] == sender && record["recipient"] == "leader"
+            && record["team"] == team && record["task_id"] == task && time.is_some_and(|time| time > submitted)
+            && record["origin_team"].as_str().is_none_or(|origin| origin == team)
+            && record["origin_workspace"].as_str().is_none_or(|origin| Path::new(origin) == workspace);
+        Ok(!found && std::time::Instant::now() < deadline)
+    });
+    found
+}
+
 fn same_request(a: &Value, b: &Value) -> bool {
     let normalize = |v: &Value| {
         let mut v = v.clone();
@@ -521,9 +543,7 @@ pub fn read(
                     .is_none_or(|team| value["team"].as_str() == Some(team))
             {
                 if value["submission_tracking"] == 1 {
-                    if let Some(rescue) = crate::station::send::submission_rescue(&reference.submission_path(&root))? {
-                        value["rescue"] = rescue;
-                    }
+                    crate::station::send::project_submission_rescue(&reference.submission_path(&root), &mut value)?;
                 }
                 messages.push_front(value);
             }
