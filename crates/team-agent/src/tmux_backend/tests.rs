@@ -686,7 +686,7 @@ fn has_session_argv_and_exit_code_maps_to_bool() {
     );
     assert_eq!(
         rec.lock().unwrap()[0],
-        svec(&["tmux", "has-session", "-t", "sess"])
+        svec(&["tmux", "has-session", "-t", "=sess:"])
     );
 
     let (be, rec) = backend_with(MockResp::Out(fail(1, "can't find session: sess")), vec![]);
@@ -697,7 +697,7 @@ fn has_session_argv_and_exit_code_maps_to_bool() {
     );
     assert_eq!(
         rec.lock().unwrap()[0],
-        svec(&["tmux", "has-session", "-t", "sess"])
+        svec(&["tmux", "has-session", "-t", "=sess:"])
     );
 }
 
@@ -918,7 +918,7 @@ fn spawn_with_command_empty_stdout_fails_closed_without_identity_fallback() {
 fn spawn_split_selects_even_horizontal_not_tiled() {
     let (be, rec) = backend_with(
         MockResp::Out(ok("")),
-        vec![MockResp::Out(ok("%5")), MockResp::Out(ok(""))],
+        vec![MockResp::Out(ok("%4 team-w1")), MockResp::Out(ok("%5")), MockResp::Out(ok(""))],
     );
     let s = SessionName::new("teamsess");
     let w = WindowName::new("team-w1");
@@ -934,18 +934,19 @@ fn spawn_split_selects_even_horizontal_not_tiled() {
         .expect("spawn_split");
     assert_eq!(result.pane_id.as_str(), "%5");
     let calls = rec.lock().unwrap().clone();
+    assert_eq!(calls[0], svec(&["tmux", "list-windows", "-t", "=teamsess:", "-F", "#{pane_id} #{window_name}"]));
     // E53 (0.3.26): split-window now carries `-d` (no focus steal).
     assert_eq!(
-        calls[0][0..5],
-        svec(&["tmux", "split-window", "-d", "-t", "teamsess:team-w1"])
+        calls[1][0..5],
+        svec(&["tmux", "split-window", "-d", "-t", "%4"])
     );
     assert_eq!(
-        calls[1],
+        calls[2],
         svec(&[
             "tmux",
             "select-layout",
             "-t",
-            "teamsess:team-w1",
+            "%4",
             "even-horizontal",
         ])
     );
@@ -957,7 +958,7 @@ fn spawn_split_selects_even_horizontal_not_tiled() {
 
 #[test]
 fn configure_adaptive_pane_title_sets_border_and_pane_title() {
-    let (be, rec) = backend_with(MockResp::Out(ok("")), vec![]);
+    let (be, rec) = backend_with(MockResp::Out(ok("")), vec![MockResp::Out(ok("%4 team-w1"))]);
     be.configure_adaptive_pane_title(
         &SessionName::new("teamsess"),
         &WindowName::new("team-w1"),
@@ -969,11 +970,12 @@ fn configure_adaptive_pane_title_sets_border_and_pane_title() {
     assert_eq!(
         calls,
         vec![
+            svec(&["tmux", "list-windows", "-t", "=teamsess:", "-F", "#{pane_id} #{window_name}"]),
             svec(&[
                 "tmux",
                 "set-window-option",
                 "-t",
-                "teamsess:team-w1",
+                "%4",
                 "pane-border-status",
                 "bottom",
             ]),
@@ -981,7 +983,7 @@ fn configure_adaptive_pane_title_sets_border_and_pane_title() {
                 "tmux",
                 "set-window-option",
                 "-t",
-                "teamsess:team-w1",
+                "%4",
                 "pane-border-format",
                 " #{pane_title} ",
             ]),
@@ -1291,7 +1293,7 @@ fn for_workspace_backend_injects_per_team_socket_but_default_backend_does_not() 
     let argv = recorded.lock().unwrap()[0].clone();
     assert_eq!(
         argv,
-        svec(&["tmux", "-L", &socket, "has-session", "-t", "sess"]),
+        svec(&["tmux", "-L", &socket, "has-session", "-t", "=sess:"]),
         "for_workspace backend must inject `-L <socket>` right after `tmux`; got {argv:?}"
     );
 
@@ -1301,7 +1303,7 @@ fn for_workspace_backend_injects_per_team_socket_but_default_backend_does_not() 
         .expect("has_session");
     assert_eq!(
             rec.lock().unwrap()[0],
-            svec(&["tmux", "has-session", "-t", "sess"]),
+            svec(&["tmux", "has-session", "-t", "=sess:"]),
             "the default-socket backend must NOT inject `-L` (existing tests + non-team callers unaffected)"
         );
 }
@@ -1314,7 +1316,7 @@ fn kill_session_and_kill_window_argv() {
         .expect("kill_session");
     assert_eq!(
         rec.lock().unwrap()[0],
-        svec(&["tmux", "kill-session", "-t", "sess"])
+        svec(&["tmux", "kill-session", "-t", "=sess:"])
     );
 
     let (be, rec) = backend_with(MockResp::Out(ok("")), vec![]);
@@ -1376,10 +1378,10 @@ fn stop_session_preservation_creates_processless_anchor_by_exact_pane_id() {
     let calls = rec.lock().unwrap();
     assert_eq!(calls.len(), 4);
     assert_eq!(calls[0], svec(&[
-        "tmux", "list-panes", "-s", "-t", "=sess", "-F", "#{pane_id}\t#{window_name}",
+        "tmux", "list-panes", "-s", "-t", "=sess:", "-F", "#{pane_id}\t#{window_name}",
     ]));
     assert_eq!(calls[1], tmux_spawn_argv(
-        &SessionName::new("=sess"), &WindowName::new("[team-agent keepalive]"),
+        &SessionName::new("sess"), &WindowName::new("[team-agent keepalive]"),
         "exec sleep 86400", false,
     ));
     assert_eq!(calls[2], svec(&[

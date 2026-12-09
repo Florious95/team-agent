@@ -192,7 +192,7 @@ fn spawn_into_then_list_targets_enumerates_it() {
             "-F",
             "#{pane_id}",
             "-t",
-            "team-sess",
+            "=team-sess:",
             "-n",
             "worker-2",
             "sh",

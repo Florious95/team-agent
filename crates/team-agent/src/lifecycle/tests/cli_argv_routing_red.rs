@@ -1054,7 +1054,9 @@ has-session) exit 0;;
 new-window|new-session|split-window)
     previous=''
     for last do
-        case "$previous" in -s|-t) session=$last;; -n) window=$last;; esac
+        # A -t target names its session as tmux resolves it: an optional exact-match
+        # `=` and an optional `:<window>` part.
+        case "$previous" in -s) session=$last;; -t) session=${{last#=}}; session=${{session%%:*}};; -n) window=$last;; esac
         previous=$last
     done
     printf '%s\n' "$op" >> '{}'
