@@ -96,6 +96,7 @@ mod clone_fork_copilot_perms_red;
 mod communication_mode_runtime_contract_red;
 mod copilot_provider_red;
 mod core;
+mod exited_carrier_counts_as_dead;
 mod f032_startup_prompt_best_effort_red;
 mod grok_require_explicit_model_red;
 mod harvest2_a_batch_red;

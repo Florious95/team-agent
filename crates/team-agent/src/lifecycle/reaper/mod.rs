@@ -107,7 +107,7 @@ pub(crate) fn process_residuals(
         }
     }
     for pid in root_pids {
-        if !protected.contains_pid(*pid) && shutdown_pid_is_alive(*pid) && seen.insert(*pid) {
+        if !protected.contains_pid(*pid) && seen.insert(*pid) {
             residuals.push(ProcessInfo {
                 pid: *pid,
                 ppid: 0,
@@ -119,6 +119,7 @@ pub(crate) fn process_residuals(
     }
     residuals
         .into_iter()
+        .filter(|process| !root_pids.contains(&process.pid) || shutdown_pid_is_alive(process.pid))
         .map(|process| {
             json!({
                 "pid": process.pid,
@@ -218,10 +219,7 @@ impl ReapHooks for ShutdownHooks<'_> {
         !self.protected.contains_pid(pid) && names_workspace(pid, self.workspace)
     }
     fn gone(&self, target: &PinnedTarget) -> bool {
-        matches!(
-            crate::platform::process::pid_liveness(target.pid),
-            Ok(crate::platform::process::ProcessLiveness::Dead)
-        )
+        crate::platform::process::pid_has_exited(target.pid)
     }
     fn force_eligible(&mut self, survivors: &[u32]) -> BTreeSet<u32> {
         let Ok(live) = probed_process_table() else {

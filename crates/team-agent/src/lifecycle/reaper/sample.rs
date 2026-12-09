@@ -98,5 +98,5 @@ pub(crate) fn shutdown_pid_is_alive(pid: u32) -> bool {
     if let Some(probe) = SHUTDOWN_TEST_PROBES.with(|probes| probes.get().pid_is_alive) {
         return probe(pid);
     }
-    crate::platform::process::pid_is_alive(pid)
+    !crate::platform::process::pid_has_exited(pid)
 }
