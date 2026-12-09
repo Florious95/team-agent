@@ -350,6 +350,8 @@ fn answered_fresh(receipt: &Value) -> bool {
 }
 
 #[test]
+// Contract TUI input profiles are declared for macOS only; elsewhere the launch refuses with ProfileUnavailable.
+#[cfg_attr(not(target_os = "macos"), ignore = "contract TUI input profiles are declared for macOS only")]
 #[serial_test::serial(env)]
 fn r_preserve_restart_of_a_contract_seat_with_history_and_no_bound_session_refuses_before_any_stop() {
     let fixture = Fixture::new("r1", History::Worked);
