@@ -38,6 +38,34 @@ pub enum ProcessLiveness {
     Unknown { reason: String },
 }
 
+/// Positive exit evidence for carrier and shutdown verification. A failed
+/// status read does not turn an extant or inaccessible PID into a dead one.
+pub(crate) fn pid_has_exited(pid: u32) -> bool {
+    if matches!(pid_liveness(pid), Ok(ProcessLiveness::Dead)) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read(format!("/proc/{pid}/stat")).ok()
+            .and_then(|stat| team_agent_contract::host::process::parse_linux_stat(&stat).ok())
+            .is_some_and(|(_, _, exited)| exited)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(raw) = i32::try_from(pid) else { return false };
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+        let size = std::mem::size_of_val(&info) as i32;
+        // A nonzero arg includes zombies in PROC_PIDTBSDINFO. Only inspect a
+        // complete kernel record; ESRCH from a partial lookup is not evidence.
+        unsafe {
+            libc::proc_pidinfo(raw, libc::PROC_PIDTBSDINFO, 1, info.as_mut_ptr().cast(), size) == size
+                && info.assume_init().pbi_status == 5 // SZOMB
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    { false }
+}
+
 #[cfg(unix)]
 mod unix_impl {
     use super::*;

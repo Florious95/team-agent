@@ -2098,6 +2098,110 @@ fn issue269_already_gone_root_returns_without_fixed_grace_sleep() {
     carrier.assert_no_signals(&workspace);
 }
 
+// A pane process is a child of the tmux server, never of the stop command, so
+// the stop cannot reap it: a root that exits during the stop may still be an
+// unreaped zombie when the vanish wait ends. It has exited all the same.
+// Contracts: L2 backend:continuity/a-team-shutdown-signals-only-processes-whose-identity-it-can-prove
+// and L2 cli:commands/shutdown-reports-ok-only-when-no-owned-session-process-or-file-remains.
+#[cfg(unix)]
+struct RootExitingUnreaped {
+    holder: std::process::Child,
+    pid: u32,
+    row: serde_json::Value,
+}
+
+#[cfg(unix)]
+impl RootExitingUnreaped {
+    fn new() -> Self {
+        use std::io::BufRead;
+        // The backgrounded child waits for one line on the holder's stdin (kept on
+        // fd 3, because a non-interactive shell gives background jobs /dev/null),
+        // sleeps briefly and exits; the shell then becomes `sleep`, which never
+        // reaps it.
+        let mut holder = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("exec 3<&0; (read -r _ <&3; sleep 0.2; exit 0) & echo $!; exec sleep 60")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("test setup: spawn the non-reaping parent");
+        let mut line = String::new();
+        std::io::BufReader::new(holder.stdout.take().expect("holder stdout"))
+            .read_line(&mut line)
+            .expect("test setup: read the root pid");
+        let pid: u32 = line.trim().parse().expect("test setup: root pid");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let comm = std::process::Command::new("ps")
+                .args(["-o", "comm=", "-p", &holder.id().to_string()])
+                .output()
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                .unwrap_or_default();
+            if comm.ends_with("sleep") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "test setup: holder never became sleep");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut row = json!({"status":"running","provider":"fake","window":"worker","provider_pid":pid});
+        crate::lifecycle::carrier::record(row.as_object_mut().unwrap(), Some(pid));
+        assert!(row["pane_birth_identity"].is_string(), "test setup: live birth must be recorded: {row}");
+        assert_eq!(crate::lifecycle::carrier::observe(&row, pid).state,
+            crate::lifecycle::carrier::CarrierState::Possible, "test setup: the root starts as a verified carrier");
+        Self { holder, pid, row }
+    }
+
+    fn release(&mut self) {
+        use std::io::Write;
+        let stdin = self.holder.stdin.as_mut().expect("holder stdin");
+        stdin.write_all(b"go\n").expect("test setup: release the root");
+        stdin.flush().ok();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RootExitingUnreaped {
+    fn drop(&mut self) {
+        let _ = self.holder.kill();
+        let _ = self.holder.wait();
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_root_that_exits_during_stop_and_waits_unreaped_leaves_a_clean_stop() {
+    let workspace = tmp_shutdown_workspace("exited-unreaped-root");
+    let _workspace_cleanup = ShutdownWorkspaceCleanup(workspace.clone());
+    let session = "team-exited-unreaped";
+    let mut root = RootExitingUnreaped::new();
+    save_issue_269_root_state(&workspace, session, &root.row);
+    root.release();
+
+    let transport = CleanShutdownTransport::new().with_owned_session(&workspace, session, session, session);
+    let out = crate::cli::lifecycle_port::with_process_table_test_probe(issue_269_empty_process_table, || {
+        crate::cli::lifecycle_port::shutdown_with_transport(&workspace, true, None, &transport)
+            .expect("shutdown should complete")
+    });
+    let stat = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &root.pid.to_string()])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default();
+    let listed = out["residuals"]["processes"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["pid"] == json!(root.pid)));
+    assert!(
+        !listed && out["ok"] == json!(true),
+        "a root that has exited but is still waiting to be reaped by its parent (a zombie; ps stat now \
+         {stat:?}) has disappeared: it is never a residual and a clean stop over it answers ok=true; \
+         got ok={} residuals.processes={} out={out}",
+        out["ok"], out["residuals"]["processes"]
+    );
+    assert!(!out.to_string().contains("unverified carrier identity"),
+        "an exited, unreaped carrier is Dead, not an unverified carrier: {out}");
+}
+
 // D6-R8(3) (maintainer decision, 2026-12-03): an escaped provider/MCP process of
 // the selected team that lives outside every pane tree is signalled only with a
 // recorded Team Agent identity; every unprotected survivor whose argv names this
