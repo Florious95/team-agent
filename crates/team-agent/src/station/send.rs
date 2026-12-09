@@ -622,8 +622,13 @@ pub(super) fn notify_followup(workspace: &Path, team: &str, id: &str, message: &
     Ok(())
 }
 
-pub(crate) fn submission_rescue(path: &Path) -> Result<Option<Value>, String> {
-    Ok(super::seat_store::read_json(path, 4096)?.and_then(|v| v.get("rescue").cloned()))
+pub(crate) fn project_submission_rescue(path: &Path, record: &mut Value) -> Result<(), String> {
+    if let Some(side) = super::seat_store::read_json(path, 4096)? {
+        for key in ["rescue", "rescue_detail"] {
+            if let Some(value) = side.get(key) { record[key] = value.clone(); }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

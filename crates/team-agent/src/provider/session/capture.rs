@@ -299,6 +299,65 @@ pub(crate) fn same_capture_incarnation(current: &Value, expected: &Value) -> boo
         && (expected["session_id"].is_null() || current["session_id"] == expected["session_id"])
 }
 
+/// Read only a bounded tail of the seat's recorded file. Pi and Codex bind it
+/// by the session header; Claude identifies the session on each user turn.
+fn session_tail(provider: &str, path: &std::path::Path, id: &str) -> Option<Vec<u8>> {
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+    if !path.is_absolute() || !matches!(provider, "pi" | "claude" | "codex") { return None; }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() { return None; }
+    if provider != "claude" {
+        let mut first = String::new();
+        BufReader::new((&mut file).take(64 * 1024)).read_line(&mut first).ok()?;
+        let header: Value = serde_json::from_str(first.strip_suffix('\n')?).ok()?;
+        if !(provider == "pi" && header["type"] == "session" && header["id"] == id
+            || provider == "codex" && header["type"] == "session_meta" && header["payload"]["id"] == id) { return None; }
+    }
+    const CAP: u64 = 1024 * 1024;
+    let start = metadata.len().saturating_sub(CAP);
+    file.seek(SeekFrom::Start(start.saturating_sub(1))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(metadata.len() - start.saturating_sub(1)).read_to_end(&mut bytes).ok()?;
+    if start != 0 {
+        let partial = bytes.iter().position(|b| *b == b'\n')?;
+        bytes.drain(..=partial);
+    }
+    Some(bytes)
+}
+
+/// A missing or foreign transcript, an assistant echo, or a partial/old turn
+/// is not evidence. Never match substrings or concatenate non-text blocks.
+pub(crate) fn recorded_user_turn(row: &Value, provider: &str, text: &str, submitted_at_ms: i64) -> bool {
+    let Some(id) = ["session_id", "provider_session_id", "leader_session_uuid"].into_iter()
+        .find_map(|key| row[key].as_str().filter(|id| !id.is_empty())) else { return false };
+    let Some(bytes) = row["rollout_path"].as_str().and_then(|path| session_tail(provider, path.as_ref(), id)) else { return false };
+    let Some(submitted) = chrono::DateTime::from_timestamp_millis(submitted_at_ms) else { return false };
+    bytes.split_inclusive(|b| *b == b'\n').filter(|line| line.ends_with(b"\n"))
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok()).any(|turn| {
+            let message = match provider {
+                "pi" if turn["type"] == "message" => &turn["message"],
+                "claude" if turn["type"] == "user" && turn["sessionId"] == id && turn["isMeta"] != true => &turn["message"],
+                "codex" if turn["type"] == "response_item" && turn["payload"]["type"] == "message" => &turn["payload"],
+                _ => return false,
+            };
+            if message["role"] != "user" || !turn["timestamp"].as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).is_some_and(|time| time > submitted) { return false; }
+            let content = &message["content"];
+            content.as_str() == Some(text) || content.as_array().is_some_and(|blocks| {
+                blocks.iter().map(|block| match block["type"].as_str()? {
+                    "text" | "input_text" => block["text"].as_str(), _ => None,
+                }).collect::<Option<String>>().as_deref() == Some(text)
+            })
+        })
+}
+
 pub(crate) fn apply_capture_delta(current: &mut Value, captured: &Value) {
     let Some(row) = current.as_object_mut() else {
         return;

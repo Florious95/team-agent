@@ -17,6 +17,15 @@
 //! 120 s, so the eligible cases wait up to `CONCLUSION_BUDGET`. On a build with
 //! no rescue they fail fast on the receipt clause. The ineligible cases are
 //! preservation guards: green before and after the fix.
+//!
+//! Issue #590 (the rescue notifies the leader only on a positively stuck message):
+//! a message the recipient's own native session or a result carrying its `task_id`
+//! shows consumed reads `not_needed(consumed)` before any pane read; a check that
+//! cannot positively see the message unsubmitted (unreadable or scrolled editor,
+//! unproven folded capsule, gone pane, changed carrier, input lock held for the
+//! whole window) is a silent `unconfirmed(<reason>)` with a short `rescue_detail`;
+//! only `failed(busy)`, `failed(mode_cancel)` and `failed(interrupted)` send the
+//! leader one notice. The check reads the pane as the delivery path's readers do.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
 
@@ -36,19 +45,23 @@ const LATEST_LATER_SUBMIT: Duration = Duration::from_secs(125);
 const TEAM: &str = "alpha";
 const GENERATION: &str = "hf1-rescue-generation-1";
 
-/// Scripted composer. argv: root seat dialect(pi|claude|raw, optionally `-wrap`) swallow [prefill].
+/// Scripted composer. argv: root seat dialect(pi|claude|raw, optionally `-wrap` or `-fill`) swallow [prefill].
 /// A `-wrap` dialect soft-wraps the input box as the real editors do: Pi wraps at 80 columns and shows at most
 /// six rows, scrolling the top ones away under a `─── ↑ N more ───` ruler (Pi 1.7/1.8); Claude wraps at 76
 /// columns after the `❯ ` prompt and grows the box.
+/// A `-fill` Pi dialect draws a status row exactly as wide as the pane directly above the editor's top ruler,
+/// with no line break between them: the terminal's own line wrap moves the ruler to the next row, so tmux marks
+/// the status row as wrapped (a plain capture shows two rows; `capture-pane -J` joins them into one).
 /// Control file `<root>/<seat>.ctl` (one word, re-read when its content changes):
-/// `busy`, `normal`, `clear` (the user empties the box), `garble` (no editor drawn).
+/// `busy`, `normal`, `clear` (the user empties the box), `garble` (no editor drawn),
+/// `draft:<text>` (the box now holds another draft, for example a folded paste capsule).
 const FAKE_COMPOSER: &str = r#"
 import json, os, select, signal, sys, time, tty
 signal.alarm(420)  # bounded lifetime even if the owning test never drops
 import textwrap
 root, seat, dialect, swallow = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-wrap = dialect.endswith("-wrap")
-dialect = dialect[:-5] if wrap else dialect
+wrap, fill = dialect.endswith("-wrap"), dialect.endswith("-fill")
+dialect = dialect.split("-")[0]
 def rows_of(text, width):
     rows = []
     for line in (text.split("\n") if text else [""]):
@@ -73,7 +86,11 @@ def render():
             lines.append("⠋ Working... (esc to interrupt)")
         rows = rows_of(st["input"], 80)
         hidden = max(0, len(rows) - 6) if wrap else 0
-        lines.append(RULE if not hidden else "─" * 40 + " ↑ %d more " % hidden + "─" * 40)
+        top = RULE if not hidden else "─" * 40 + " ↑ %d more " % hidden + "─" * 40
+        if fill:
+            status = " fake status row, as wide as the pane "
+            top = status + "." * (os.get_terminal_size(1).columns - len(status)) + top
+        lines.append(top)
         lines += [" " + l for l in rows[hidden:]]
         lines += [RULE, " ~/fake  0.0%/200k  fake-model"]
     else:
@@ -149,23 +166,34 @@ while True:
         if word == "clear":
             st["input"] = ""
             ev("cleared")
+        elif word.startswith("draft:"):
+            st["input"] = word[6:]
+            ev("draft", text=st["input"])
         else:
             st["mode"] = word
             ev("mode", mode=word)
         render()
 "#;
 
-/// Scripted `tmux` on PATH for the interrupted case: it forwards everything,
+/// Scripted `tmux` on PATH. Interrupted case (`HF1_PANE`): it forwards everything,
 /// counts key presses sent to one pane, and on the second one (the later
 /// submit) kills the nearest `team-agent` ancestor instead of forwarding it —
 /// the executor dies after recording the press intent and before any key lands.
+/// Copy-mode case (`HF1_REFUSE_PANE`): a copy-mode command (`send-keys -X`) aimed
+/// at that pane fails, as tmux does when the mode cannot be cancelled.
 const TMUX_INTERRUPTER: &str = r#"#!/usr/bin/env python3
 import fcntl, json, os, subprocess, sys, time
 PANE, LOG, PROTECT = os.environ.get("HF1_PANE", ""), os.environ.get("HF1_LOG", ""), int(os.environ.get("HF1_PROTECT", "0"))
+REFUSE = os.environ.get("HF1_REFUSE_PANE", "")
 REAL = open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "real-tmux")).read().strip()
 args = sys.argv[1:]
-def aimed():
-    return any(a == "-t" and i + 1 < len(args) and PANE and args[i + 1].endswith(PANE) for i, a in enumerate(args))
+def aimed(pane=PANE):
+    return any(a == "-t" and i + 1 < len(args) and pane and args[i + 1].endswith(pane) for i, a in enumerate(args))
+if REFUSE and "send-keys" in args and "-X" in args and aimed(REFUSE):
+    with open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "refused.log"), "a") as out:
+        out.write(json.dumps({"t": time.time(), "args": args}) + "\n")
+    sys.stderr.write("fixture: copy mode cannot be cancelled\n")
+    sys.exit(1)
 if PANE and "send-keys" in args and "-X" not in args and aimed():
     with open(LOG, "a+") as log:
         fcntl.flock(log, fcntl.LOCK_EX)
@@ -197,6 +225,85 @@ struct Seat {
     pid: u32,
     /// Legacy carrier record: the launch time the stop path checks the process birth against.
     spawned_at: String,
+    /// The seat's own native session, once session capture has recorded it on the seat row.
+    session: Option<NativeSession>,
+}
+
+/// A provider's own session file, written where and how the provider writes it (Pi: `~/.pi/agent/sessions`,
+/// Claude Code: `~/.claude/projects`, both under the HOME the CLI runs with), and recorded on the seat row
+/// as session capture records it (`session_id`, `rollout_path`, `captured_at`, `captured_via`).
+#[derive(Clone, Debug)]
+struct NativeSession {
+    provider: String,
+    id: String,
+    path: PathBuf,
+    cwd: String,
+}
+
+fn fake_uuid() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+    format!("{:08x}-{:04x}-4000-8000-{:012x}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed) & 0xffff,
+        nanos & 0xffff_ffff_ffff)
+}
+
+impl NativeSession {
+    fn create(root: &Path, provider: &str) -> Self {
+        let id = fake_uuid();
+        let cwd = root.display().to_string();
+        let home = root.join("home");
+        let now = chrono::Utc::now();
+        let path = if provider == "pi" {
+            let dir = format!("--{}--", cwd.trim_start_matches('/').replace(['/', '\\', ':'], "-"));
+            home.join(".pi/agent/sessions").join(dir).join(format!("{}_{id}.jsonl", now.format("%Y-%m-%dT%H-%M-%S-%3fZ")))
+        } else {
+            let dir: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            home.join(".claude/projects").join(dir).join(format!("{id}.jsonl"))
+        };
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let session = Self { provider: provider.into(), id, path, cwd };
+        if provider == "pi" {
+            session.append(&json!({"type": "session", "version": 3, "id": session.id, "timestamp": now.to_rfc3339(),
+                "cwd": session.cwd}));
+        }
+        session
+    }
+
+    fn row(&self) -> Value {
+        json!({"session_id": self.id, "rollout_path": self.path.display().to_string(),
+            "captured_at": chrono::Utc::now().to_rfc3339(), "captured_via": "fs_watch"})
+    }
+
+    fn append(&self, entry: &Value) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).unwrap();
+        writeln!(file, "{entry}").unwrap();
+    }
+
+    /// One user turn carrying `text` at `at`, followed by the model's reply, as the provider records them.
+    fn turn(&self, text: &str, reply: &str, at: chrono::DateTime<chrono::Utc>) {
+        let later = at + chrono::Duration::seconds(2);
+        let (user, assistant) = (fake_uuid(), fake_uuid());
+        if self.provider == "pi" {
+            let short = |id: &str| id.replace('-', "")[8..16].to_string();
+            let (user, assistant) = (short(&user), short(&assistant));
+            self.append(&json!({"type": "message", "id": user, "parentId": null, "timestamp": at.to_rfc3339(),
+                "message": {"role": "user", "content": [{"type": "text", "text": text}], "timestamp": at.timestamp_millis()}}));
+            self.append(&json!({"type": "message", "id": assistant, "parentId": user, "timestamp": later.to_rfc3339(),
+                "message": {"role": "assistant", "content": [{"type": "text", "text": reply}], "provider": "fake",
+                    "model": "fake-model", "stopReason": "stop", "timestamp": later.timestamp_millis()}}));
+        } else {
+            let common = |kind: &str, uuid: &str, parent: Value, when: chrono::DateTime<chrono::Utc>, message: Value| json!({
+                "parentUuid": parent, "isSidechain": false, "userType": "external", "cwd": self.cwd,
+                "sessionId": self.id, "version": "2.1.0", "gitBranch": "", "type": kind, "message": message,
+                "uuid": uuid, "timestamp": when.to_rfc3339(),
+            });
+            self.append(&common("user", &user, Value::Null, at, json!({"role": "user", "content": text})));
+            self.append(&common("assistant", &assistant, json!(user), later, json!({"id": "msg_fake", "type": "message",
+                "role": "assistant", "model": "fake-model", "content": [{"type": "text", "text": reply}],
+                "stop_reason": "end_turn"})));
+        }
+    }
 }
 
 struct Rig {
@@ -251,7 +358,7 @@ impl Rig {
         self.wait_ready(name);
         let pane = String::from_utf8(output.stdout).unwrap();
         let pane = pane.split_whitespace().next().unwrap().to_string();
-        Seat { name: name.into(), pid: self.pane_pid(&pane), pane, spawned_at }
+        Seat { name: name.into(), pid: self.pane_pid(&pane), pane, spawned_at, session: None }
     }
 
     fn composer_command(&self, name: &str, dialect: &str, swallow: u32, prefill: Option<&str>) -> String {
@@ -284,10 +391,14 @@ impl Rig {
     fn write_state(&self, agents: &[(&Seat, &str)], leader: Value) {
         let mut roster = serde_json::Map::new();
         for (seat, provider) in agents {
-            roster.insert(seat.name.clone(), json!({
+            let mut row = json!({
                 "provider": provider, "status": "running", "pane_id": seat.pane,
                 "pane_pid": seat.pid, "window": seat.name, "spawned_at": seat.spawned_at,
-            }));
+            });
+            if let Some(session) = &seat.session {
+                row.as_object_mut().unwrap().extend(session.row().as_object().unwrap().clone());
+            }
+            roster.insert(seat.name.clone(), row);
         }
         let state = json!({
             "active_team_key": TEAM, "tmux_socket": self.socket, "session_name": self.session, "generation": GENERATION,
@@ -387,8 +498,8 @@ impl Rig {
     fn control(&self, seat: &str, word: &str) {
         std::fs::write(self.root.join(format!("{seat}.ctl")), word).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        let wanted = if word == "clear" { "cleared" } else { "mode" };
-        while !self.events(seat).iter().any(|e| e["ev"] == wanted && (word == "clear" || e["mode"] == word)) {
+        let wanted = if word == "clear" { "cleared" } else if word.starts_with("draft:") { "draft" } else { "mode" };
+        while !self.events(seat).iter().any(|e| e["ev"] == wanted && (wanted != "mode" || e["mode"] == word)) {
             assert!(Instant::now() < deadline, "fixture: composer {seat} ignored control {word}");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -411,6 +522,68 @@ impl Rig {
     fn screen(&self, pane: &str) -> String {
         String::from_utf8_lossy(&self.tmux(&["capture-pane", "-p", "-t", pane]).stdout).into_owned()
     }
+
+    /// Session capture has recorded the seat's native session (call before `write_state`).
+    fn capture_session(&self, seat: &mut Seat, provider: &str) {
+        seat.session = Some(NativeSession::create(&self.root, provider));
+    }
+
+    /// The exact text the delivery pasted into the seat's input box.
+    fn pasted(&self, seat: &str) -> String {
+        let events = self.events(seat);
+        let pastes: Vec<&Value> = events.iter().filter(|e| e["ev"] == "paste").collect();
+        assert_eq!(pastes.len(), 1, "fixture: {seat} got exactly one paste: {events:?}");
+        pastes[0]["text"].as_str().unwrap().to_string()
+    }
+
+    /// The seat publishes a message to the leader, as its `report_result` / `send_message` tools do:
+    /// a result envelope when `task_id` is given, otherwise a plain message.
+    fn publish(&self, sender: &str, task_id: Option<&str>, content: &str) -> Value {
+        let presentation = team_agent::messaging::presentation::PresentationRequest::default();
+        let envelope = task_id.map(|task| json!({
+            "agent_id": sender, "task_id": task, "status": "done", "summary": content,
+            "schema_version": "result_envelope_v1", "presentation": presentation,
+        }));
+        let receipt = team_agent::station::send::execute(
+            team_agent::station::send::Request {
+                workspace: &self.root, team: Some(TEAM), to: "leader", content, task_id, message_id: None,
+                presentation: &presentation, mailbox: false, envelope: envelope.as_ref(),
+            },
+            team_agent::station::send::Authority::Seat { sender, team: TEAM },
+        )
+        .unwrap_or_else(|error| panic!("fixture: {sender} could not publish to the leader: {error}"));
+        assert!(self.inbox("leader").iter().any(|m| contains_string(m, content)),
+            "fixture: the leader inbox holds {sender}'s message: {receipt}");
+        receipt
+    }
+
+    /// A scripted `tmux` (`TMUX_INTERRUPTER`) in its own directory, to put first on the CLI's PATH.
+    fn tmux_wrapper(&self) -> PathBuf {
+        let wrapper = self.root.join("wrapper");
+        std::fs::create_dir(&wrapper).unwrap();
+        let real = Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap();
+        std::fs::write(wrapper.join("real-tmux"), String::from_utf8_lossy(&real.stdout).trim()).unwrap();
+        std::fs::write(wrapper.join("tmux"), TMUX_INTERRUPTER).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(wrapper.join("tmux"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        wrapper
+    }
+}
+
+/// Holds every per-pane input lock that sends from a CLI run with `TMPDIR=<tmp>` created, exactly as a
+/// concurrent send to the same pane holds it while it types (an exclusive lock on the pane's lock file).
+fn hold_input_locks(tmp: &Path) -> Vec<std::fs::File> {
+    let mut held = Vec::new();
+    for dir in std::fs::read_dir(tmp).unwrap().flatten() {
+        if !dir.file_name().to_string_lossy().starts_with("team-agent-input-") { continue; }
+        for lock in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            let file = std::fs::OpenOptions::new().read(true).write(true).open(lock.path()).unwrap();
+            file.try_lock().unwrap_or_else(|e| panic!("fixture: could not take the input lock {:?}: {e:?}", lock.path()));
+            held.push(file);
+        }
+    }
+    assert!(!held.is_empty(), "fixture: the send left no input lock file under {}", tmp.display());
+    held
 }
 
 impl Drop for Rig {
@@ -434,11 +607,58 @@ fn contains_string(value: &Value, needle: &str) -> bool {
 }
 
 fn find_rescue(value: &Value) -> Option<String> {
+    find_field(value, "rescue")
+}
+
+fn find_field(value: &Value, key: &str) -> Option<String> {
     match value {
-        Value::Object(map) => map.get("rescue").and_then(Value::as_str).map(str::to_string)
-            .or_else(|| map.values().find_map(find_rescue)),
-        Value::Array(items) => items.iter().find_map(find_rescue),
+        Value::Object(map) => map.get(key).and_then(Value::as_str).map(str::to_string)
+            .or_else(|| map.values().find_map(|item| find_field(item, key))),
+        Value::Array(items) => items.iter().find_map(|item| find_field(item, key)),
         _ => None,
+    }
+}
+
+/// Rescue contract (Issue #590): only a message positively seen unsubmitted that could not be submitted
+/// notifies the leader.
+fn notifies(verdict: &str) -> bool {
+    matches!(verdict, "failed(busy)" | "failed(mode_cancel)" | "failed(interrupted)")
+}
+
+/// Rescue contract (Issue #590, expected output): the leader notices for `id` are exactly one
+/// `rescue failed for <recipient> message <id>: <reason>` for busy, mode_cancel and interrupted, and none otherwise.
+fn assert_notices(rig: &Rig, recipient: &str, id: &str, verdict: &str) {
+    let notices = rig.leader_notices();
+    if notifies(verdict) {
+        let reason = &verdict["failed(".len()..verdict.len() - 1];
+        let text = format!("rescue failed for {recipient} message {id}: {reason}");
+        assert!(notices.len() == 1 && notices[0].contains(&text),
+            "rescue contract (states and branches / expected output): {verdict} sends exactly one leader notice `{text}`; \
+             notices={notices:?}");
+    } else {
+        assert!(notices.is_empty(),
+            "rescue contract (states and branches, Issue #590): {verdict} is recorded silently and never notifies the leader; \
+             only failed(busy), failed(mode_cancel) and failed(interrupted) do; notices={notices:?}");
+    }
+}
+
+/// Rescue contract (Issue #590, expected output): an `unconfirmed(<reason>)` record carries a short
+/// `rescue_detail` sub-reason in `team-agent inbox <seat> --json`; no verdict's detail ever holds pane
+/// contents or message text.
+fn assert_detail(rig: &Rig, seat: &str, id: &str, verdict: &str, private: &[&str]) {
+    let record = rig.inbox(seat).into_iter().find(|m| contains_string(m, id)).unwrap_or(Value::Null);
+    let detail = find_field(&record, "rescue_detail");
+    if verdict.starts_with("unconfirmed(") {
+        assert!(detail.as_deref().is_some_and(|d| !d.trim().is_empty() && d.chars().count() <= 120),
+            "rescue contract (expected output): {verdict} records a short rescue_detail sub-reason, visible in inbox --json; \
+             record={record}");
+    }
+    if let Some(detail) = detail {
+        for text in private.iter().chain(&["Team Agent message", "fake agent screen", "───"]) {
+            assert!(!detail.contains(text),
+                "rescue contract (expected output): rescue_detail never holds pane contents or message text ({text:?}); \
+                 rescue_detail={detail:?}");
+        }
     }
 }
 
@@ -478,16 +698,17 @@ const STUCK: &str = "hf1 rescue witness: reply with the word ready";
 /// Eligible recipient whose first Enter is swallowed: one later Enter, `submitted`.
 fn stuck_then_submitted(dialect: &str, as_leader: bool) {
     let mut rig = Rig::new(&format!("sub-{dialect}"));
+    let provider = dialect.split('-').next().unwrap();
     let (recipient, seat) = if as_leader {
         let leader = rig.spawn("leader", dialect, 1, None);
         let helper = rig.spawn("helper", "raw", 0, None);
         rig.write_state(&[(&helper, "codex")],
-            Rig::leader_record(&leader, Some(dialect), Some(json!("attributed"))));
+            Rig::leader_record(&leader, Some(provider), Some(json!("attributed"))));
         ("leader", leader)
     } else {
         let worker = rig.spawn("worker", dialect, 1, None);
         let leader = rig.spawn("leader", "raw", 0, None);
-        rig.write_state(&[(&worker, dialect)], Rig::leader_record(&leader, None, None));
+        rig.write_state(&[(&worker, provider)], Rig::leader_record(&leader, None, None));
         ("worker", worker)
     };
     let (receipt, elapsed) = rig.send(recipient, STUCK, &[]);
@@ -536,6 +757,15 @@ fn rescue_attributed_leader_swallowed_submit_gets_exactly_one_later_enter_and_re
     stuck_then_submitted("claude", true);
 }
 
+/// Rescue contract (states and branches, step 2, Issue #590): the check reads the pane with the same capture
+/// form as the delivery path's own screen readers, which keep each terminal row (no joining of wrapped rows).
+/// A status row as wide as the pane, wrapped by the terminal onto the editor's top ruler, does not hide a
+/// paste that the delivery itself read: the stuck message still gets exactly one later Enter.
+#[test]
+fn rescue_pi_message_under_a_full_width_status_row_is_read_as_the_delivery_reads_it_and_gets_its_one_later_enter() {
+    stuck_then_submitted("pi-fill", false);
+}
+
 /// A realistic task: one paragraph longer than any editor row.
 const LONG_TASK: &str = "hf1 rescue wrap witness: read the release checklist in docs/release.md and follow it \
     strictly. Your background requirement is in src/a.ts and notes/b.md. Work inside the scratch folder in \
@@ -549,8 +779,8 @@ const WRAPPED_TASK: &str = "hf1 rescue wrap witness: read the release checklist 
 /// "the input box no longer holds this text … → not_needed".
 /// A message the editor soft-wraps across rows is still in the input box: never `not_needed`.
 /// `strict`: every row of the paste is visible, so the conclusion is `submitted` with exactly one later Enter.
-/// Otherwise (Pi scrolled its top rows away) a reader that cannot positively see the paste may instead conclude
-/// `failed(surface_unreadable)` with exactly one leader notice and no key.
+/// Otherwise (Pi scrolled its top rows away under `↑ N more`) the paste cannot be positively seen: the conclusion
+/// is the silent `unconfirmed(surface_unreadable)`, with no key and no leader notice (Issue #590).
 fn wrapped_stuck_message(dialect: &str, provider: &str, task: &str, strict: bool) {
     let mut rig = Rig::new(&format!("wrap-{provider}-{}", task.len()));
     let worker = rig.spawn("worker", dialect, 1, None);
@@ -572,7 +802,7 @@ fn wrapped_stuck_message(dialect: &str, provider: &str, task: &str, strict: bool
     assert_eq!(rig.count("worker", "paste"), 1, "rescue contract (boundary rules): never re-typed");
     assert_eq!(rig.count("worker", "escape") + rig.count("worker", "ctrl_c"), 0, "no Escape or Ctrl-C");
     let notices = rig.leader_notices();
-    if strict || conclusion.as_deref() == Some("submitted") {
+    if strict {
         assert_eq!(conclusion.as_deref(), Some("submitted"),
             "rescue contract (states and branches): every row of the paste is visible in the idle, unchanged {provider} input box, so it \
              gets exactly one later submit; enters={enters:?}; screen=\n{screen}");
@@ -581,13 +811,13 @@ fn wrapped_stuck_message(dialect: &str, provider: &str, task: &str, strict: bool
         assert!(enters[1]["input"].as_str().is_some_and(|input| input.contains(task)), "{enters:?}");
         assert!(notices.is_empty(), "submitted does not notify the leader: {notices:?}");
     } else {
-        assert_eq!(conclusion.as_deref(), Some("failed(surface_unreadable)"),
-            "rescue contract (states and branches): a paste the reader cannot positively see is submitted or failed(surface_unreadable), \
-             never left scheduled or not_needed; enters={enters:?}; screen=\n{screen}");
-        assert_eq!(enters.len(), 1, "failed sends no key: {enters:?}");
-        let text = format!("rescue failed for worker message {id}: surface_unreadable");
-        assert!(notices.len() == 1 && notices[0].contains(&text),
-            "rescue contract (expected output): exactly one leader notice `{text}`; got {notices:?}");
+        assert_eq!(conclusion.as_deref(), Some("unconfirmed(surface_unreadable)"),
+            "rescue contract (states and branches, Issue #590): a paste scrolled under `↑ N more` cannot be positively seen, so \
+             it concludes the silent unconfirmed(surface_unreadable), never failed(...), scheduled or not_needed; \
+             enters={enters:?}; screen=\n{screen}");
+        assert_eq!(enters.len(), 1, "unconfirmed sends no key: {enters:?}");
+        assert_notices(&rig, "worker", &id, "unconfirmed(surface_unreadable)");
+        assert_detail(&rig, "worker", &id, "unconfirmed(surface_unreadable)", &[task]);
     }
 }
 
@@ -597,7 +827,7 @@ fn rescue_pi_message_wrapped_across_editor_rows_still_gets_its_one_later_enter()
 }
 
 #[test]
-fn rescue_pi_long_message_scrolled_under_the_more_ruler_is_never_read_as_not_needed() {
+fn rescue_pi_long_message_scrolled_under_the_more_ruler_reads_silent_unconfirmed_never_not_needed() {
     wrapped_stuck_message("pi-wrap", "pi", LONG_TASK, false);
 }
 
@@ -606,14 +836,23 @@ fn rescue_claude_message_wrapped_across_composer_rows_still_gets_its_one_later_e
     wrapped_stuck_message("claude-wrap", "claude", LONG_TASK, true);
 }
 
-/// Eligible pi worker; `prepare` changes the world after the swallowed Enter.
-/// Expect `expected` with zero rescue keys, and one leader notice iff it is a failure.
+/// Eligible worker; `prepare` changes the world after the delivery (whose Enter is swallowed when `swallow` > 0).
+/// Expect `expected` within 120 s: one later Enter for `submitted`, otherwise no key at all; leader notices only
+/// for failed(busy), failed(mode_cancel) and failed(interrupted) (Issue #590).
 fn stuck_then(tag: &str, dialect: &str, swallow: u32, expected: &str, prepare: impl FnOnce(&mut Rig, &Seat)) {
+    stuck_then_with(tag, dialect, swallow, false, &[], expected, |rig, seat| prepare(rig, seat));
+}
+
+/// As `stuck_then`. `session`: session capture has recorded the worker's native session on its seat row.
+/// `flags`: extra `send` flags.
+fn stuck_then_with(tag: &str, dialect: &str, swallow: u32, session: bool, flags: &[&str], expected: &str,
+    prepare: impl FnOnce(&mut Rig, &Seat)) {
     let mut rig = Rig::new(tag);
-    let worker = rig.spawn("worker", dialect, swallow, None);
+    let mut worker = rig.spawn("worker", dialect, swallow, None);
     let leader = rig.spawn("leader", "raw", 0, None);
+    if session { rig.capture_session(&mut worker, dialect); }
     rig.write_state(&[(&worker, dialect)], Rig::leader_record(&leader, None, None));
-    let (receipt, elapsed) = rig.send("worker", STUCK, &[]);
+    let (receipt, elapsed) = rig.send("worker", STUCK, flags);
     let sent_at = Instant::now();
     assert_scheduled(&receipt, &format!("a {dialect} worker"));
     assert_send_did_not_wait(elapsed);
@@ -625,19 +864,17 @@ fn stuck_then(tag: &str, dialect: &str, swallow: u32, expected: &str, prepare: i
         "rescue contract (states and branches): case {tag} must conclude {expected} within 120 s; events={:?}", rig.events("worker"));
     std::thread::sleep(Duration::from_secs(5));
     let enters = rig.enters("worker");
-    assert_eq!(enters.len(), 1,
-        "rescue contract (states and branches): {expected} sends no key at all; enters={enters:?}");
+    if expected == "submitted" {
+        assert!(enters.len() == 2 && enters[1]["action"] == "submitted",
+            "rescue contract (states and branches): submitted is exactly one later Enter on the waiting paste; enters={enters:?}");
+    } else {
+        assert_eq!(enters.len(), 1,
+            "rescue contract (states and branches): {expected} sends no key at all; enters={enters:?}");
+    }
     assert_eq!(rig.count("worker", "paste"), 1, "rescue contract (boundary rules): never re-typed");
     assert_eq!(rig.count("worker", "escape") + rig.count("worker", "ctrl_c"), 0, "no Escape or Ctrl-C");
-    let notices = rig.leader_notices();
-    if let Some(reason) = expected.strip_prefix("failed(").and_then(|rest| rest.strip_suffix(')')) {
-        let text = format!("rescue failed for worker message {id}: {reason}");
-        assert_eq!(notices.len(), 1,
-            "rescue contract (states and branches / expected output): failed({reason}) sends exactly one leader notice; notices={notices:?}");
-        assert!(notices[0].contains(&text), "rescue contract (expected output): the notice text is `{text}`; got {notices:?}");
-    } else {
-        assert!(notices.is_empty(), "rescue contract: {expected} does not notify the leader; notices={notices:?}");
-    }
+    assert_notices(&rig, "worker", &id, expected);
+    assert_detail(&rig, "worker", &id, expected, &[STUCK]);
 }
 
 #[test]
@@ -665,19 +902,138 @@ fn rescue_busy_claude_recipient_reads_failed_busy_and_sends_no_key() {
 }
 
 #[test]
-fn rescue_unreadable_surface_reads_failed_surface_unreadable_and_sends_no_key() {
-    stuck_then("garble", "pi", 1, "failed(surface_unreadable)", |rig, _| rig.control("worker", "garble"));
+fn rescue_unreadable_surface_reads_silent_unconfirmed_surface_unreadable_and_sends_no_key() {
+    stuck_then("garble", "pi", 1, "unconfirmed(surface_unreadable)", |rig, _| rig.control("worker", "garble"));
 }
 
 #[test]
-fn rescue_gone_pane_reads_failed_pane_gone() {
-    stuck_then("gone", "pi", 1, "failed(pane_gone)", |rig, worker| {
+fn rescue_gone_pane_reads_silent_unconfirmed_pane_gone() {
+    stuck_then("gone", "pi", 1, "unconfirmed(pane_gone)", |rig, worker| {
         assert!(rig.tmux(&["kill-pane", "-t", &worker.pane]).status.success(), "fixture: kill-pane");
     });
 }
 
+/// Rescue contract (states and branches, step 1, Issue #590): the recipient's own recorded native session holds a
+/// user turn carrying this message after the submit, so it was consumed: `not_needed(consumed)`, decided before
+/// any pane read, with no key and no leader notice. The reported case: the message became the user turn right
+/// after delivery and was answered; at the check the recipient's screen cannot be read.
 #[test]
-fn rescue_changed_carrier_reads_failed_carrier_changed_and_never_keys_the_new_process() {
+fn rescue_pi_message_consumed_as_a_native_user_turn_reads_not_needed_consumed_even_on_an_unreadable_screen() {
+    stuck_then_with("consumed-pi", "pi", 0, true, &[], "not_needed(consumed)", |rig, worker| {
+        worker.session.as_ref().unwrap().turn(&rig.pasted("worker"), "ready", chrono::Utc::now());
+        rig.control("worker", "garble");
+    });
+}
+
+/// Step 1 as above for Claude Code; the seat then finished and exited, so its pane is gone at the check.
+#[test]
+fn rescue_claude_message_consumed_as_a_native_user_turn_reads_not_needed_consumed_after_the_seat_exited() {
+    stuck_then_with("consumed-claude", "claude", 0, true, &[], "not_needed(consumed)", |rig, worker| {
+        worker.session.as_ref().unwrap().turn(&rig.pasted("worker"), "ready", chrono::Utc::now());
+        assert!(rig.tmux(&["kill-pane", "-t", &worker.pane]).status.success(), "fixture: kill-pane");
+    });
+}
+
+/// Step 1, the second kind of evidence: the recipient has published a result carrying this message's `task_id`
+/// after the submit. The message is consumed even though its paste still shows in an idle input box: the check
+/// decides before reading the pane and never presses a key on a consumed message.
+#[test]
+fn rescue_message_answered_by_a_result_with_its_task_id_reads_not_needed_consumed_and_sends_no_key() {
+    stuck_then_with("consumed-task", "pi", 1, false, &["--task", "rescue-task-1"], "not_needed(consumed)", |rig, _| {
+        rig.publish("worker", Some("rescue-task-1"), "rescue witness result: ready");
+    });
+}
+
+/// Preservation guard for step 1 (green before and after the fix): any other later message from the recipient is
+/// not evidence, since it may answer an earlier message. Neither is a user turn with other text, a user turn with
+/// the same text from before this submit, nor a result for another task. The stuck message is still submitted.
+#[test]
+fn rescue_guard_unrelated_turns_and_replies_are_not_evidence_that_the_message_was_consumed() {
+    stuck_then_with("unrelated", "pi", 1, true, &["--task", "rescue-task-2"], "submitted", |rig, worker| {
+        let session = worker.session.as_ref().unwrap();
+        session.turn(&rig.pasted("worker"), "ready", chrono::Utc::now() - chrono::Duration::minutes(10));
+        session.turn("Team Agent message from operator:\n\nan earlier, unrelated task", "done", chrono::Utc::now());
+        rig.publish("worker", Some("rescue-task-1"), "rescue witness result for another task");
+        rig.publish("worker", None, "rescue witness progress note without a task");
+    });
+}
+
+/// Rescue contract (step 5, Issue #590): a folded paste capsule whose identity is unproven (here a newer paste,
+/// after this message was submitted) is the silent `unconfirmed(folded_paste)`: no key, no leader notice.
+#[test]
+fn rescue_folded_capsule_of_another_paste_reads_silent_unconfirmed_folded_paste() {
+    stuck_then("capsule-pi", "pi", 0, "unconfirmed(folded_paste)", |rig, _| {
+        rig.control("worker", "draft:[paste #2 +12 lines]");
+    });
+}
+
+/// As above while the recipient is busy: an unproven capsule is never `failed(busy)` (which notifies the leader).
+#[test]
+fn rescue_folded_capsule_in_a_busy_composer_reads_silent_unconfirmed_folded_paste_never_failed_busy() {
+    stuck_then("capsule-claude", "claude", 0, "unconfirmed(folded_paste)", |rig, _| {
+        rig.control("worker", "draft:[Pasted text #2 +12 lines]");
+        rig.control("worker", "busy");
+    });
+}
+
+/// The input lock as a concurrent send to the same pane holds it, from right after the delivery until
+/// `release_at` after the send (or until the conclusion).
+fn input_lock_held(tag: &str, release_at: Option<Duration>, expected: &str) {
+    let mut rig = Rig::new(tag);
+    let worker = rig.spawn("worker", "pi", 1, None);
+    let leader = rig.spawn("leader", "raw", 0, None);
+    rig.write_state(&[(&worker, "pi")], Rig::leader_record(&leader, None, None));
+    // This case's own temporary directory, so the input lock files under it are this case's alone.
+    let tmp = rig.root.join("tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let (receipt, elapsed) = rig.send_with("worker", STUCK, &[], None, &[("TMPDIR", tmp.display().to_string())]);
+    let sent_at = Instant::now();
+    assert_scheduled(&receipt, "a pi worker");
+    assert_send_did_not_wait(elapsed);
+    rig.delivered("worker", "swallowed");
+    let id = message_id(&receipt);
+    let locks = hold_input_locks(&tmp);
+    let conclusion = if let Some(release_at) = release_at {
+        while sent_at.elapsed() < release_at { std::thread::sleep(Duration::from_secs(1)); }
+        let waiting = rig.rescue("worker", &id);
+        assert_eq!(waiting.as_deref(), Some("scheduled"),
+            "rescue contract (states and branches, step 2): while a concurrent send holds the input lock, the check retries \
+             within the 120 s window instead of concluding at once; rescue {:?} after {:?}", waiting, sent_at.elapsed());
+        drop(locks);
+        rig.conclusion("worker", &id, sent_at, CONCLUSION_BUDGET)
+    } else {
+        let conclusion = rig.conclusion("worker", &id, sent_at, CONCLUSION_BUDGET);
+        drop(locks);
+        conclusion
+    };
+    assert_eq!(conclusion.as_deref(), Some(expected),
+        "rescue contract (states and branches): case {tag} must conclude {expected} within 120 s; events={:?}", rig.events("worker"));
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(rig.rescue("worker", &id).as_deref(), Some(expected), "rescue contract: exactly one conclusion per record");
+    let enters = rig.enters("worker");
+    assert_eq!(enters.len(), if expected == "submitted" { 2 } else { 1 },
+        "rescue contract (states and branches): {expected}; enters={enters:?}");
+    assert_eq!(rig.count("worker", "paste"), 1, "rescue contract (boundary rules): never re-typed");
+    assert_notices(&rig, "worker", &id, expected);
+    assert_detail(&rig, "worker", &id, expected, &[STUCK]);
+}
+
+/// Rescue contract (steps 2 and 5, Issue #590): the input lock held by a concurrent send for the whole window is the
+/// silent `unconfirmed(deadline)`: one conclusion within 120 s, no key, no leader notice.
+#[test]
+fn rescue_input_lock_held_through_the_whole_window_reads_silent_unconfirmed_deadline() {
+    input_lock_held("lock-window", None, "unconfirmed(deadline)");
+}
+
+/// Preservation guard for step 2 (green before and after the fix): the input lock held for a while at the check
+/// is waited for within the window, and the stuck message still gets its one later Enter.
+#[test]
+fn rescue_guard_input_lock_held_briefly_at_the_check_is_waited_for_and_the_message_still_submitted() {
+    input_lock_held("lock-brief", Some(Duration::from_secs(100)), "submitted");
+}
+
+#[test]
+fn rescue_changed_carrier_reads_silent_unconfirmed_carrier_changed_and_never_keys_the_new_process() {
     let mut rig = Rig::new("carrier");
     let worker = rig.spawn("worker", "pi", 1, None);
     let leader = rig.spawn("leader", "raw", 0, None);
@@ -696,15 +1052,15 @@ fn rescue_changed_carrier_reads_failed_carrier_changed_and_never_keys_the_new_pr
     assert_ne!(rig.pane_pid(&worker.pane), worker.pid, "fixture: the carrier pid changed");
     let id = message_id(&receipt);
     let conclusion = rig.conclusion("worker", &id, sent_at, CONCLUSION_BUDGET);
-    assert_eq!(conclusion.as_deref(), Some("failed(carrier_changed)"),
-        "rescue contract (states and branches): a changed carrier process (pid + birth) concludes failed(carrier_changed)");
+    assert_eq!(conclusion.as_deref(), Some("unconfirmed(carrier_changed)"),
+        "rescue contract (states and branches, Issue #590): a changed carrier process (pid + birth) concludes the silent \
+         unconfirmed(carrier_changed)");
     std::thread::sleep(Duration::from_secs(5));
     assert!(rig.enters("respawned").is_empty() && rig.count("respawned", "paste") == 0,
-        "rescue contract (states and branches): failed(carrier_changed) sends no key to the new process; events={:?}",
+        "rescue contract (states and branches): unconfirmed(carrier_changed) sends no key to the new process; events={:?}",
         rig.events("respawned"));
-    let notices = rig.leader_notices();
-    assert_eq!(notices.len(), 1, "rescue contract: one leader notice for a failure; {notices:?}");
-    assert!(notices[0].contains(&format!("rescue failed for worker message {id}: carrier_changed")), "{notices:?}");
+    assert_notices(&rig, "worker", &id, "unconfirmed(carrier_changed)");
+    assert_detail(&rig, "worker", &id, "unconfirmed(carrier_changed)", &[STUCK]);
 }
 
 #[test]
@@ -738,15 +1094,7 @@ fn rescue_interrupted_after_press_intent_reads_failed_interrupted_and_never_pres
     let other = rig.spawn("other", "pi", 0, None);
     let leader = rig.spawn("leader", "raw", 0, None);
     rig.write_state(&[(&worker, "pi"), (&other, "pi")], Rig::leader_record(&leader, None, None));
-    let wrapper = rig.root.join("wrapper");
-    std::fs::create_dir(&wrapper).unwrap();
-    let real = Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap();
-    std::fs::write(wrapper.join("real-tmux"), String::from_utf8_lossy(&real.stdout).trim()).unwrap();
-    std::fs::write(wrapper.join("tmux"), TMUX_INTERRUPTER).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(wrapper.join("tmux"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let wrapper = rig.tmux_wrapper();
     let log = rig.root.join("keys.log");
     let env = [("HF1_PANE", worker.pane.clone()), ("HF1_LOG", log.display().to_string()),
         ("HF1_PROTECT", std::process::id().to_string())];
@@ -779,6 +1127,39 @@ fn rescue_interrupted_after_press_intent_reads_failed_interrupted_and_never_pres
     let notices = rig.leader_notices();
     assert!(notices.iter().filter(|n| n.contains(&format!("rescue failed for worker message {id}: interrupted"))).count() == 1,
         "rescue contract: failed(interrupted) sends exactly one leader notice; notices={notices:?}");
+}
+
+/// Rescue contract (states and branches, step 3, Issue #590): the paste is positively seen unsubmitted in an idle
+/// input box, but the pane is in tmux copy mode and cancelling it fails: `failed(mode_cancel)`, no key, and exactly
+/// one leader notice `rescue failed for worker message <id>: mode_cancel` (a kept true positive).
+#[test]
+fn rescue_copy_mode_that_cannot_be_cancelled_reads_failed_mode_cancel_with_one_notice_and_no_key() {
+    let mut rig = Rig::new("mode");
+    let worker = rig.spawn("worker", "pi", 1, None);
+    let leader = rig.spawn("leader", "raw", 0, None);
+    rig.write_state(&[(&worker, "pi")], Rig::leader_record(&leader, None, None));
+    let wrapper = rig.tmux_wrapper();
+    let (receipt, elapsed) = rig.send_with("worker", STUCK, &[], Some(&wrapper), &[("HF1_REFUSE_PANE", worker.pane.clone())]);
+    let sent_at = Instant::now();
+    assert_scheduled(&receipt, "a pi worker");
+    assert_send_did_not_wait(elapsed);
+    rig.delivered("worker", "swallowed");
+    // Someone scrolls the recipient's pane: tmux copy mode, which this tmux then refuses to cancel.
+    assert!(rig.tmux(&["copy-mode", "-t", &worker.pane]).status.success(), "fixture: copy-mode");
+    let mode = rig.tmux(&["display-message", "-p", "-t", &worker.pane, "#{pane_in_mode}"]);
+    assert_eq!(String::from_utf8_lossy(&mode.stdout).trim(), "1", "fixture: the pane is in copy mode");
+    let id = message_id(&receipt);
+    let conclusion = rig.conclusion("worker", &id, sent_at, CONCLUSION_BUDGET);
+    let refused = std::fs::read_to_string(wrapper.join("refused.log")).unwrap_or_default();
+    assert_eq!(conclusion.as_deref(), Some("failed(mode_cancel)"),
+        "rescue contract (states and branches): the paste is seen unsubmitted and copy mode could not be cancelled, so the \
+         record concludes failed(mode_cancel); refused copy-mode commands: {refused:?}; screen=\n{}", rig.screen(&worker.pane));
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(rig.enters("worker").len(), 1, "failed(mode_cancel) sends no key: {:?}", rig.enters("worker"));
+    assert_eq!(rig.count("worker", "paste"), 1, "never re-typed");
+    assert_eq!(rig.count("worker", "escape") + rig.count("worker", "ctrl_c"), 0, "no Escape or Ctrl-C");
+    assert_notices(&rig, "worker", &id, "failed(mode_cancel)");
+    assert_detail(&rig, "worker", &id, "failed(mode_cancel)", &[STUCK]);
 }
 
 #[test]
@@ -921,6 +1302,41 @@ fn rescue_fixture_composers_read_as_the_runtime_readers_report_and_the_member_st
     let screen = rig.screen(&c.pane);
     assert_eq!(claude::interaction::inspect_legacy_composer(&screen),
         Some((InputSurface::ComposerReady, String::new())), "{screen}");
+    // The text a native user turn carries for this message is exactly what the delivery pasted.
+    assert_eq!(rig.pasted("pworker"), framed, "fixture: the delivery pastes the rendered message");
+    assert_eq!(rig.pasted("cworker"), framed, "fixture: the delivery pastes the rendered message");
+    // Folded paste capsules read as the runtime readers report them, idle (Pi) and busy (Claude).
+    rig.control("pworker", "normal");
+    rig.control("pworker", "draft:[paste #2 +12 lines]");
+    rig.control("cworker", "draft:[Pasted text #2 +12 lines]");
+    rig.control("cworker", "busy");
+    std::thread::sleep(Duration::from_millis(300));
+    let screen = rig.screen(&p.pane);
+    assert_eq!(pi::interaction::complete_composer_status(&screen), Some((false, "[paste #2 +12 lines]".to_string())), "{screen}");
+    let screen = rig.screen(&c.pane);
+    assert_eq!(claude::interaction::inspect_legacy_composer(&screen),
+        Some((InputSurface::Busy, "[Pasted text #2 +12 lines]".to_string())), "{screen}");
+    // A status row as wide as the pane over the editor: the delivery readers' capture keeps each terminal row and
+    // reads the waiting paste; joining wrapped rows (`capture-pane -J`) merges the status row with the top ruler.
+    let mut fill = Rig::new("fixture-fill");
+    let f = fill.spawn("worker", "pi-fill", 1, None);
+    let l = fill.spawn("leader", "raw", 0, None);
+    fill.write_state(&[(&f, "pi")], Rig::leader_record(&l, None, None));
+    let (receipt, _) = fill.send("worker", STUCK, &[]);
+    assert_physical(&receipt);
+    fill.delivered("worker", "swallowed");
+    std::thread::sleep(Duration::from_millis(300));
+    let plain = fill.screen(&f.pane);
+    assert_eq!(pi::interaction::complete_composer_status(&plain), Some((false, framed.clone())), "{plain}");
+    let joined = String::from_utf8_lossy(&fill.tmux(&["capture-pane", "-p", "-J", "-t", &f.pane]).stdout).into_owned();
+    assert_eq!(pi::interaction::complete_composer_status(&joined), None, "fixture: the joined capture loses the top ruler:\n{joined}");
+    // A pane in tmux copy mode still captures its own screen, so a waiting paste stays readable.
+    assert!(fill.tmux(&["copy-mode", "-t", &f.pane]).status.success(), "fixture: copy-mode");
+    std::thread::sleep(Duration::from_millis(300));
+    let plain = fill.screen(&f.pane);
+    assert_eq!(pi::interaction::complete_composer_status(&plain), Some((false, framed.clone())), "copy mode:\n{plain}");
+    let (stopped, _) = fill.cli(&["stop"], None, &[]);
+    assert!(stopped.status.success(), "fixture: team stop: {}", String::from_utf8_lossy(&stopped.stdout));
     // A consumed submission leaves the text only above the editor.
     let mut done = Rig::new("fixture-consumed");
     let w = done.spawn("worker", "pi", 0, None);

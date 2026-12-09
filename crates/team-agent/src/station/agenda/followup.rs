@@ -1,7 +1,7 @@
 //! A private one-shot agenda ticket. Its key includes the committed inbox frame;
 //! the submission sidecar, not a pane or an executor PID, owns the keypress intent.
 use super::*;
-use crate::direct_delivery::followup::{fingerprint, Target};
+use crate::direct_delivery::followup::{fingerprint, SubmittedMessage, Target, LATE};
 use crate::inbox_store::RecordRef;
 use sha2::{Digest, Sha256};
 
@@ -33,14 +33,14 @@ impl Store {
         let path = reference.submission_path(&crate::inbox_store::root(&self.workspace, &recipient, Some(&self.team))?);
         let state = crate::direct_delivery::directory(&self.workspace, Some(&self.team))?.state;
         if state["status"] == "shutdown" || state["agents"][&recipient]["explicit_stop"] == true {
-            return seat_store::write_json(&path, &json!({"v":1,"phase":"physical","rescue":"failed(stopped)"}), 4096);
+            return seat_store::write_json(&path, &json!({"v":1,"phase":"physical","rescue":"failed(stopped)","rescue_detail":"recipient_stopped"}), 4096);
         }
         // Holding activation closes both races: a newly spawned owner cannot
         // observe an empty queue, and the previous owner cannot retire under us.
         owned::activate(self)?;
         let _claim = self.lock(&job.id)?;
         self.write(&job)?;
-        seat_store::write_json(&path, &json!({"v":1,"phase":"physical","rescue":"scheduled"}), 4096)?;
+        seat_store::write_json(&path, &json!({"v":1,"phase":"physical","rescue":"scheduled","rescue_detail":"awaiting_check"}), 4096)?;
         // If the executor hasn't bound its socket yet, its first scan sees this job.
         let _ = runtime::notify(self);
         Ok(())
@@ -61,29 +61,30 @@ impl Store {
         // onto the already-physical sidecar. The owned ticket remains authoritative.
         if side["rescue"].is_null() || side["rescue"] == "scheduled" {
             let remaining = (job.due()? + Duration::seconds(30) - Utc::now()).to_std();
-            let outcome = if side["will_submit"] == true { Err("interrupted") }
-                else if stopped { Err("stopped") }
+            let (verdict, detail) = if side["will_submit"] == true { ("failed(interrupted)", "journaled_intent") }
+                else if stopped { ("failed(stopped)", "recipient_stopped") }
                 else if let Ok(remaining) = remaining {
                     let deadline = std::time::Instant::now() + remaining.min(StdDuration::from_secs(30));
-                    // Read the exact checksummed inbox frame only if wrapping obscures the fingerprint.
-                    let original_paste = || {
-                        let record = crate::inbox_store::referenced(&root, &ticket.reference).ok()?;
-                        let origin = record["origin_workspace"].as_str().map(Path::new).zip(record["origin_team"].as_str());
-                        let sender = super::super::send::sender_label(record["sender"].as_str()?, origin, &self.workspace, Some(&self.team));
-                        Some(super::super::send::render(&sender, record["content"].as_str()?, &ticket.message_id, record["kind"] == "result"))
-                    };
-                    let result = ticket.target.check(&self.workspace, &self.team, &ticket.fingerprint, original_paste, deadline, || {
+                    let record = crate::inbox_store::referenced(&root, &ticket.reference).ok();
+                    let original = record.as_ref().and_then(|r| {
+                        let origin = r["origin_workspace"].as_str().map(Path::new).zip(r["origin_team"].as_str());
+                        let sender = super::super::send::sender_label(r["sender"].as_str()?, origin, &self.workspace, Some(&self.team));
+                        Some(super::super::send::render(&sender, r["content"].as_str()?, &ticket.message_id, r["kind"] == "result"))
+                    });
+                    let message = SubmittedMessage { fingerprint: &ticket.fingerprint, rendered: original.as_deref(),
+                        task_id: record.as_ref().and_then(|r| r["task_id"].as_str()) };
+                    ticket.target.check(&self.workspace, &self.team, message, deadline, || {
                         side["will_submit"] = json!(true);
                         seat_store::write_json(&path, &side, 4096)
-                    });
-                    if result.is_err() && side["will_submit"] != true && std::time::Instant::now() >= deadline { Err("deadline") } else { result }
-                } else { Err("deadline") };
-            side["rescue"] = json!(outcome.map(str::to_owned).unwrap_or_else(|reason| format!("failed({reason})")));
+                    })?
+                } else { LATE };
+            side["rescue"] = json!(verdict);
+            side["rescue_detail"] = json!(detail);
             side.as_object_mut().unwrap().remove("will_submit");
             seat_store::write_json(&path, &side, 4096)?;
         }
         let verdict = side["rescue"].as_str().ok_or("missing follow-up verdict")?;
-        if let Some(reason) = verdict.strip_prefix("failed(").and_then(|r| r.strip_suffix(')')).filter(|r| *r != "stopped") {
+        if let Some(reason) = verdict.strip_prefix("failed(").and_then(|r| r.strip_suffix(')')).filter(|r| matches!(*r, "busy" | "mode_cancel" | "interrupted")) {
             // Stable across a runner crash between durable notice and ticket retirement.
             let notice_id = format!("followup-notice:{}", job.id);
             super::super::send::notify_followup(&self.workspace, &self.team, &notice_id,
