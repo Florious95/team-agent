@@ -103,7 +103,7 @@ pub(crate) fn next_pane_binding_nonce(workspace: &Path, endpoint: &str, pane: &P
 /// Physical identity and exit state read together in one tmux server snapshot.
 pub(crate) struct LeaderPane {
     pub(crate) session: String,
-    pub(crate) pid: u32,
+    pub(crate) pid: Option<u32>,
     pub(crate) exited: bool,
 }
 
@@ -403,8 +403,10 @@ impl TmuxBackend {
         output.stdout.lines().map(|line| {
             let mut fields = line.splitn(5, '\t');
             let id = fields.next()?.to_string();
-            let pid = fields.next()?.parse().ok()?;
+            let pid = fields.next()?;
             let dead = match fields.next()? { "0" => false, "1" => true, _ => return None };
+            // tmux can omit the pid once a dead pane's pty has closed.
+            let pid = if dead && pid.is_empty() { None } else { Some(pid.parse().ok()?) };
             let exit = fields.next()?;
             let exited = match exit {
                 "" | "running" => dead,
