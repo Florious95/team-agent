@@ -63,7 +63,7 @@ use std::time::{Duration, Instant};
 use crate::model::enums::PaneLiveness;
 use crate::provider::wire::{parse_provider, provider_wire};
 use crate::transport::{
-    normalize_capture, tmux_capture_argv, tmux_query_argv, tmux_send_keys_argv, tmux_spawn_argv, BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneMode, SessionName, SessionOwner, SpawnResult, Target, Transport, TransportError, WindowName,
+    normalize_capture, tmux_capture_argv, tmux_query_argv, tmux_send_keys_argv, tmux_session_target, tmux_spawn_argv, BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneMode, SessionName, SessionOwner, SpawnResult, Target, Transport, TransportError, WindowName,
 };
 
 mod native_input;
@@ -435,7 +435,7 @@ impl TmuxBackend {
                 "tmux".to_string(),
                 "set-option".to_string(),
                 "-t".to_string(),
-                session.as_str().to_string(),
+                tmux_session_target(session.as_str()),
                 option.to_string(),
                 value,
             ]);
@@ -457,7 +457,7 @@ impl TmuxBackend {
             "show-options".to_string(),
             "-qv".to_string(),
             "-t".to_string(),
-            session.as_str().to_string(),
+            tmux_session_target(session.as_str()),
             option.to_string(),
         ]);
         let output = self.runner.run(&argv)?;
@@ -1343,7 +1343,7 @@ impl TmuxBackend {
 
     fn spawn_split_with_command(&self, session: &SessionName, window: &WindowName, command: &str)
         -> Result<SpawnResult, TransportError> {
-        let target = format!("{}:{}", session.as_str(), window.as_str());
+        let target = self.window_pane(session, window)?.to_string();
         // E53 (0.3.26, adaptive layout same-session tabs): `-d` prevents the
         // new split pane from stealing focus from the leader's active pane.
         // Same rationale as the `-d` on `new-window` in transport.rs; for
@@ -1387,6 +1387,23 @@ impl TmuxBackend {
             window: window.clone(),
             child_pid: None,
         })
+    }
+
+    fn window_pane(&self, session: &SessionName, window: &WindowName) -> Result<PaneId, TransportError> {
+        let argv = self.tmux_argv(&["tmux".into(), "list-windows".into(), "-t".into(),
+            tmux_session_target(session.as_str()), "-F".into(), "#{pane_id} #{window_name}".into()]);
+        let output = self.runner.run(&argv)?;
+        if !output.success {
+            return Err(subprocess_error(argv, output));
+        }
+        let mut matches = output.stdout.lines().filter_map(|line| line.split_once(' '))
+            .filter(|(_, name)| *name == window.as_str());
+        if let Some((pane, _)) = matches.next() {
+            if matches.next().is_none() && valid_tmux_id(pane, '%') {
+                return Ok(PaneId::new(pane));
+            }
+        }
+        Err(TransportError::TargetNotFound { target: format!("{session}:{window}") })
     }
 
     fn run_ok(&self, argv: &[String]) -> Result<(), TransportError> {
@@ -1496,13 +1513,8 @@ fn pane_from_target(target: &Target) -> PaneId {
 
 
 
-fn target_name(target: &Target) -> String {
-    match target {
-        Target::Pane(pane) => pane.as_str().to_string(),
-        Target::SessionWindow { session, window } => {
-            format!("{}:{}", session.as_str(), window.as_str())
-        }
-    }
+fn valid_tmux_id(value: &str, prefix: char) -> bool {
+    value.strip_prefix(prefix).is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn pane_mode_from_raw(raw: Option<String>) -> Option<PaneMode> {
@@ -2225,20 +2237,20 @@ impl Transport for TmuxBackend {
             "tmux".to_string(),
             "has-session".to_string(),
             "-t".to_string(),
-            session.as_str().to_string(),
+            tmux_session_target(session.as_str()),
         ]);
         let output = self.runner.run(&argv)?;
         Ok(output.success)
     }
 
     fn list_windows(&self, session: &SessionName) -> Result<Vec<WindowName>, TransportError> {
-        // golden runtime.py:1023-1029 `_tmux_window_exists`: `tmux list-windows -t <s> -F #{window_name}`;
+        // golden runtime.py:1023-1029 `_tmux_window_exists`: `tmux list-windows -t =<s>: -F #{window_name}`;
         // returncode != 0 -> false (here: an empty window set), else the window names by line.
         let argv = self.tmux_argv(&[
             "tmux".to_string(),
             "list-windows".to_string(),
             "-t".to_string(),
-            session.as_str().to_string(),
+            tmux_session_target(session.as_str()),
             "-F".to_string(),
             "#{window_name}".to_string(),
         ]);
@@ -2254,6 +2266,10 @@ impl Transport for TmuxBackend {
             .collect())
     }
 
+    fn resolve_window_target(&self, session: &SessionName, window: &WindowName) -> Result<Target, TransportError> {
+        self.window_pane(session, window).map(Target::Pane)
+    }
+
     fn configure_adaptive_pane_title(
         &self,
         session: &SessionName,
@@ -2261,7 +2277,7 @@ impl Transport for TmuxBackend {
         pane: &PaneId,
         title: &str,
     ) -> Result<(), TransportError> {
-        let target = format!("{}:{}", session.as_str(), window.as_str());
+        let target = self.window_pane(session, window)?.to_string();
         self.run_ok(&[
             "tmux".to_string(),
             "set-window-option".to_string(),
@@ -2296,7 +2312,7 @@ impl Transport for TmuxBackend {
         option: &str,
         value: &str,
     ) -> Result<(), TransportError> {
-        let target = format!("{}:{}", session.as_str(), window.as_str());
+        let target = self.window_pane(session, window)?.to_string();
         let argv = vec![
             "tmux".to_string(),
             "set-window-option".to_string(),
@@ -2318,7 +2334,7 @@ impl Transport for TmuxBackend {
             "list-panes".to_string(),
             "-s".to_string(),
             "-t".to_string(),
-            format!("={}", session.as_str()),
+            tmux_session_target(session.as_str()),
             "-F".to_string(),
             "#{pane_id}\t#{window_name}".to_string(),
         ]);
@@ -2361,17 +2377,14 @@ impl Transport for TmuxBackend {
         // pane explicitly deleted by kill-pane. Configure by the new pane ID,
         // not a window name that could resolve to another same-named window.
         let spawn_argv = tmux_spawn_argv(
-            &SessionName::new(format!("={}", session.as_str())),
+            session,
             &WindowName::new(KEEPALIVE_WINDOW_NAME),
             "exec sleep 86400",
             false,
         );
         let spawned = self.run_spawn(&spawn_argv)?;
         let pane = spawned.stdout.trim();
-        if !pane.starts_with('%')
-            || pane.len() == 1
-            || !pane[1..].chars().all(|ch| ch.is_ascii_digit())
-        {
+        if !valid_tmux_id(pane, '%') {
             return Err(TransportError::Subprocess {
                 argv: self.tmux_argv(&spawn_argv),
                 code: spawned.code,
@@ -2406,33 +2419,20 @@ impl Transport for TmuxBackend {
 
 
     fn kill_session(&self, session: &SessionName) -> Result<(), TransportError> {
-        let argv = self.tmux_argv(&[
-            "tmux".to_string(),
-            "kill-session".to_string(),
-            "-t".to_string(),
-            session.as_str().to_string(),
-        ]);
-        self.run_ok(&argv)
+        self.run_ok(&["tmux".into(), "kill-session".into(), "-t".into(), tmux_session_target(session.as_str())])
     }
 
     fn kill_window(&self, target: &Target) -> Result<(), TransportError> {
-        let argv = self.tmux_argv(&[
-            "tmux".to_string(),
-            "kill-window".to_string(),
-            "-t".to_string(),
-            target_name(target),
-        ]);
-        self.run_ok(&argv)
+        let id = match target {
+            Target::Pane(pane) if valid_tmux_id(pane.as_str(), '%') || valid_tmux_id(pane.as_str(), '@') => pane.clone(),
+            Target::Pane(_) => return Err(TransportError::TargetNotFound { target: target.to_string() }),
+            Target::SessionWindow { session, window } => self.window_pane(session, window)?,
+        };
+        self.run_ok(&["tmux".into(), "kill-window".into(), "-t".into(), id.to_string()])
     }
 
     fn kill_pane(&self, pane: &PaneId) -> Result<(), TransportError> {
-        let argv = self.tmux_argv(&[
-            "tmux".to_string(),
-            "kill-pane".to_string(),
-            "-t".to_string(),
-            pane.as_str().to_string(),
-        ]);
-        self.run_ok(&argv)
+        self.run_ok(&["tmux".into(), "kill-pane".into(), "-t".into(), pane.to_string()])
     }
 
 }
@@ -2508,6 +2508,9 @@ fn non_empty(raw: &str) -> Option<&str> {
 // tmux is a Unix concept), the test module stays Unix-only.
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod exact_targets_red;
 
 #[cfg(all(test, unix))]
 mod command_runner_regressions {

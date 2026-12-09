@@ -127,11 +127,11 @@ pub(super) fn cleanup_owned_team_windows(
         let Some((target_session, target_window)) = target.split_once(':') else {
             continue;
         };
-        let target = crate::transport::Target::SessionWindow {
-            session: crate::transport::SessionName::new(target_session.to_string()),
-            window: crate::transport::WindowName::new(target_window.to_string()),
-        };
-        let target_text = format!("{target_session}:{target_window}");
+        let Ok(target) = transport.resolve_window_target(
+            &crate::transport::SessionName::new(target_session),
+            &crate::transport::WindowName::new(target_window),
+        ) else { continue };
+        let target_text = target.to_string();
         let audit = crate::kill_audit::pre_kill_audit_scoped(
             &event_log,
             transport,

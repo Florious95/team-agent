@@ -535,7 +535,7 @@ case "$*" in
     ;;
 esac
 case "$*" in
-  *"list-panes -s -t =$session -F"*)
+  *"list-panes -s -t =$session: -F"*)
     if [ -f "$anchor_marker" ]; then
       printf '%%9299\t[team-agent keepalive]\n'
     fi
@@ -565,7 +565,7 @@ case "$*" in
     printf '%s\n' "$pane"
     exit 0
     ;;
-  *"list-windows -t $session -F #{window_name}"*)
+  *"list-windows -t =$session: -F #{window_name}"*)
     exit 0
     ;;
   *"list-panes -a -F"*)
@@ -579,7 +579,7 @@ case "$*" in
     fi
     exit 0
     ;;
-  *"has-session -t $session"*)
+  *"has-session -t =$session:"*)
     exit 0
     ;;
   *)
@@ -660,7 +660,7 @@ fn e27_stop_agent_uses_attached_explicit_state_socket() {
     );
     assert_only_expected_socket_used(&shim.log, endpoint);
     let raw = std::fs::read_to_string(&shim.log).unwrap();
-    assert!(raw.contains(&format!("list-panes -s -t ={session_name}")));
+    assert!(raw.contains(&format!("list-panes -s -t ={session_name}:")));
     assert!(raw.contains("set-window-option -t %9299 remain-on-exit on"));
     assert!(raw.contains("respawn-pane -k -t %9299 exit 0"));
     let state = crate::state::persist::load_runtime_state(&ws).unwrap();

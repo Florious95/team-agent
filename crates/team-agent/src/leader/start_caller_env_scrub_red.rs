@@ -183,7 +183,11 @@ impl CommandRunner for RecordingRunner {
             let session = if spawn.iter().any(|a| a == "new-session") {
                 flag_value(&spawn, "-s")
             } else {
-                flag_value(&spawn, "-t")
+                // Resolve the new-window target to its session as tmux does:
+                // an optional exact-match `=` and an optional `:<window>` part.
+                let target = flag_value(&spawn, "-t");
+                let session = target.split(':').next().unwrap_or_default();
+                session.strip_prefix('=').unwrap_or(session).to_string()
             };
             let window = flag_value(&spawn, "-n");
             let f = "__TA_FIELD__";

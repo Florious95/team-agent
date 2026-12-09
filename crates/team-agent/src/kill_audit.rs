@@ -80,16 +80,15 @@ pub(crate) fn kill_seat_target(
     target: &crate::transport::Target,
 ) -> Result<(), crate::transport::TransportError> {
     use crate::transport::Target;
-    let (action, name) = match target {
-        Target::Pane(pane) => ("kill-pane", pane.as_str().to_owned()),
-        Target::SessionWindow { session, window } =>
-            ("kill-window", format!("{}:{}", session.as_str(), window.as_str())),
+    let (action, resolved) = match target {
+        Target::Pane(_) => ("kill-pane", target.clone()),
+        Target::SessionWindow { session, window } => ("kill-window", transport.resolve_window_target(session, window)?),
     };
-    pre_kill_audit(&EventLog::new(workspace), transport, caller, action, &[name])
+    pre_kill_audit(&EventLog::new(workspace), transport, caller, action, &[resolved.to_string()])
         .map_err(|error| std::io::Error::other(format!("pre-kill audit failed: {error}")))?;
     match target {
         Target::Pane(pane) => transport.kill_pane(pane),
-        Target::SessionWindow { .. } => transport.kill_window(target),
+        Target::SessionWindow { .. } => transport.kill_window(&resolved),
     }
 }
 
@@ -129,10 +128,12 @@ fn destructive_argv(
         vec![format!("{kind:?}").to_ascii_lowercase()]
     };
     argv.push(action.to_string());
-    if action == KILL_SESSION || action == "kill-pane" {
+    if matches!(action, KILL_SESSION | "kill-pane") || (kind == BackendKind::Tmux && action == "kill-window") {
         for target in targets {
             argv.push("-t".to_string());
-            argv.push(target.clone());
+            argv.push(if kind == BackendKind::Tmux && action == KILL_SESSION {
+                crate::transport::tmux_session_target(target)
+            } else { target.clone() });
         }
     }
     argv

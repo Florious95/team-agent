@@ -213,6 +213,15 @@ pub enum Target {
     },
 }
 
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pane(id) => write!(f, "{id}"),
+            Self::SessionWindow { session, window } => write!(f, "{session}:{window}"),
+        }
+    }
+}
+
 
 
 /// 抽象 Key 枚举(§gap-5):各后端翻译,不透传 tmux 字面量。
@@ -696,7 +705,7 @@ pub trait Transport: Send + Sync {
 
     /// A-55 (window rename race): set a tmux per-window option (e.g.
     /// `allow-rename off`, `automatic-rename off`) on an existing window.
-    /// tmux=`set-window-option -t SESSION:WINDOW`; non-tmux backends refuse
+    /// tmux=`set-window-option -t <pane ID>`; non-tmux backends refuse
     /// via the default (typed unsupported).
     fn set_window_option(
         &self,
@@ -712,6 +721,11 @@ pub trait Transport: Send + Sync {
     }
 
     // —— LIFECYCLE(SL)——
+
+    /// Resolve once so a kill and its pre-call audit use the same window.
+    fn resolve_window_target(&self, session: &SessionName, window: &WindowName) -> Result<Target, TransportError> {
+        Ok(Target::SessionWindow { session: session.clone(), window: window.clone() })
+    }
 
     /// Before stopping a seat, preserve its session if removing these targets
     /// would otherwise destroy it. This is not called by team shutdown/restart.
@@ -896,10 +910,16 @@ pub fn tmux_query_argv(pane: &PaneId, field: PaneField) -> Vec<String> {
     argv
 }
 
+/// The empty window component keeps the exact session name in the session
+/// slot even for commands that parse a window or pane target.
+pub(crate) fn tmux_session_target(session: &str) -> String {
+    format!("={session}:")
+}
+
 /// spawn argv:首个 session 用 new-session,后续 worker 用 new-window。
 /// golden(terminal.py:44-45 / runtime.py:1019-1020):
 ///   first → `new-session -d -P -F #{pane_id} -s <s> -n <w> sh -lc <cmd>`
-///   into  → `new-window -d -P -F #{pane_id} -t <s> -n <w> sh -lc <cmd>`
+///   into  → `new-window -d -P -F #{pane_id} -t =<s>: -n <w> sh -lc <cmd>`
 /// `argv` 被组装成单条 `sh -lc` 命令字符串(provider 启动行)。
 /// ---
 /// purpose: 构造 spawn argv:首个席位用 new-session,后续席位用 new-window
@@ -949,7 +969,7 @@ pub fn tmux_spawn_argv(
             "-F".to_string(),
             "#{pane_id}".to_string(),
             "-t".to_string(),
-            session.as_str().to_string(),
+            tmux_session_target(session.as_str()),
             "-n".to_string(),
             window.as_str().to_string(),
             "sh".to_string(),

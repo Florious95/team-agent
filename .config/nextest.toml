@@ -25,6 +25,7 @@ serial-b4-mcp = { max-threads = 1 }
 serial-pid-probe = { max-threads = 1 }
 serial-t3-event = { max-threads = 1 }
 serial-excise-backend-display = { max-threads = 1 }
+serial-tmux-exact-team-targets = { max-threads = 1 }
 serial-envelope-fidelity = { max-threads = 1 }
 serial-doctor-comms = { max-threads = 1 }
 serial-msgroute-rm = { max-threads = 1 }
@@ -78,6 +79,11 @@ test-group = 'serial-t3-event'
 [[profile.default.overrides]]
 filter = 'binary(=excise_backend_display_contract)'
 test-group = 'serial-excise-backend-display'
+
+# bare serial in an integration binary
+[[profile.default.overrides]]
+filter = 'binary(=tmux_exact_team_targets_red)'
+test-group = 'serial-tmux-exact-team-targets'
 
 # serial(envelope_fidelity)
 [[profile.default.overrides]]
