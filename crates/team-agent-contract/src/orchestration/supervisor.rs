@@ -160,20 +160,21 @@ impl ContractStore {
         identity: &InstanceIdentity,
         operation: &OperationId,
     ) -> Result<(), Error> {
-        self.end_observation(identity, operation, false)
+        self.end_observation(identity, operation, false, None)
     }
     pub fn fail_observation(
         &mut self,
         identity: &InstanceIdentity,
         operation: &OperationId,
     ) -> Result<(), Error> {
-        self.end_observation(identity, operation, true)
+        self.end_observation(identity, operation, true, None)
     }
-    fn end_observation(
+    pub(super) fn end_observation(
         &mut self,
         identity: &InstanceIdentity,
         operation: &OperationId,
         uncertain: bool,
+        binding: Option<crate::contract::session::ResumeBinding>,
     ) -> Result<(), Error> {
         let lease = Key::new("leases", identity.seat.as_str());
         let seat_key = Key::new("seats", identity.seat.as_str());
@@ -183,7 +184,12 @@ impl ContractStore {
             return Err(Error::Fence);
         }
         tx.delete(lease)?;
-        if uncertain {
+        if let Some(binding) = binding {
+            if seat.session.is_some() || binding.source != seat.identity { return Err(Error::Fence); }
+            seat.physical.as_mut().ok_or(Error::Fence)?.native_session = Some(binding.native_session.clone());
+            seat.session = Some(binding);
+            tx.put(seat_key, &seat)?;
+        } else if uncertain {
             seat.status = SeatStatus::Unknown;
             tx.put(seat_key, &seat)?;
         }

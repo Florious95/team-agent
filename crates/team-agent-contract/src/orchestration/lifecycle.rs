@@ -297,7 +297,7 @@ impl Lifecycle<'_> {
                     operation.effect = operation
                         .effect
                         .retain_floor(self.host.control(&operation.target, &control)?);
-                    let binding = self.capture(adapter, &operation.target)?;
+                    let binding = Self::capture(self.host, adapter, &operation.target)?;
                     if binding.native_session == request.source.native_session {
                         return Err(Error::Fence);
                     }
@@ -525,20 +525,13 @@ impl Lifecycle<'_> {
         if adapter.descriptor.session.fresh
             != crate::contract::descriptor::FreshSession::NotApplicable
         {
-            let binding = match self.capture(adapter, &operation.target) {
+            let binding = match Self::capture(self.host, adapter, &operation.target) {
                 Ok(binding) => binding,
                 Err(error)
                     if matches!(
                         operation.kind,
                         TransactionKind::Startup | TransactionKind::Restart
-                    ) && matches!(&error, Error::NativeControl(report)
-                        if report.metadata.owner == operation.target.identity
-                            && report.metadata.operation == Operation::SessionInspect
-                            && (report.disposition == InjectionDisposition::Unresolved
-                                || (report.effect_floor == DeliveryEffect::NoEffect
-                                    && report.persistence == crate::contract::delivery::PersistenceState::Durable
-                                    && !report.problems.is_empty()
-                                    && report.problems.iter().all(|problem| problem.code == "input-not-ready")))) =>
+                    ) && deferred(&error, &operation.target) =>
                 {
                     // Spawn succeeded. An inconclusive observation must not kill
                     // that process or invent a resume binding. Preserve the
@@ -587,11 +580,11 @@ impl Lifecycle<'_> {
     }
 
     fn capture(
-        &mut self,
+        host: &mut dyn LifecycleHost,
         adapter: &Adapter<'_>,
         seat: &SeatRecord,
     ) -> Result<ResumeBinding, Error> {
-        let evidence = self.host.session_evidence(seat)?;
+        let evidence = host.session_evidence(seat)?;
         if evidence.scope.identity != seat.identity
             || evidence.scope.endpoint != seat.endpoint
             || evidence.scope.pane != seat.pane
@@ -745,6 +738,45 @@ impl Lifecycle<'_> {
             self.store.save(operation, false)?;
         }
         Ok(())
+    }
+}
+
+fn deferred(error: &Error, seat: &SeatRecord) -> bool {
+    matches!(error, Error::SessionInspectNotReady) || matches!(error, Error::NativeControl(report)
+        if report.metadata.owner == seat.identity
+            && report.metadata.operation == Operation::SessionInspect
+            && (report.disposition == InjectionDisposition::Unresolved
+                || (report.effect_floor == DeliveryEffect::NoEffect
+                    && report.persistence == crate::contract::delivery::PersistenceState::Durable
+                    && !report.problems.is_empty()
+                    && report.problems.iter().all(|problem| problem.code == "input-not-ready"))))
+}
+
+impl ProjectionStore {
+    /// Observe the exact live generation under the same lease used for native
+    /// controls. A deferred read never creates a generation or stops a seat.
+    pub fn observe_deferred_session(
+        &mut self, host: &mut dyn LifecycleHost, adapter: &Adapter<'_>,
+        seat: &SeatRecord, operation: &OperationId,
+    ) -> Result<(), Error> {
+        let creation = self.creation_receipt(&seat.identity.seat, Some(&seat.identity))?.ok_or(Error::Fence)?;
+        if creation.outcome != Outcome::Committed || creation.target.identity != seat.identity
+            || self.assert_current(&seat.identity)? != *seat || seat.session.is_some()
+            || !matches!(seat.status, SeatStatus::Ready | SeatStatus::Starting) {
+            return Err(Error::Fence);
+        }
+        self.begin_observation(&seat.identity, operation)?;
+        let binding = match Lifecycle::capture(host, adapter, seat) {
+            Ok(binding) if creation.native_launch != Some(Operation::Resume)
+                || creation.parent.as_ref().and_then(|p| p.session.as_ref())
+                    .is_some_and(|prior| prior.native_session == binding.native_session) => Some(binding),
+            Err(error) if deferred(&error, seat) => None,
+            other => {
+                self.finish_observation(&seat.identity, operation)?;
+                return Err(other.err().unwrap_or(Error::Fence));
+            }
+        };
+        self.end_observation(&seat.identity, operation, false, binding)
     }
 }
 

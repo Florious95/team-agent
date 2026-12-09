@@ -575,6 +575,23 @@ fn session_binding_reads_only_the_newest_complete_info_block() {
     let mut foreign = evidence(screen(&info(SID), "")); foreign.native.harness = "codex".into();
     assert!(adapter().bind(&foreign).is_err());
 }
+/// Pi 1.8 starts a `File:` value that does not fit beside its label on the row below the label:
+/// one row when the pane is wide enough, else hard-wrapped at the 120-column seat width with a
+/// one-column indent (both layouts measured on a live Pi 1.8.0 panel).
+#[test]
+fn session_binding_reads_a_file_path_that_starts_on_the_row_below_its_label() {
+    let path = format!("/Users/someone/.pi/agent/sessions/--private-tmp-ta-workspaces-worker--/2026-10-26T01-02-03-456Z_{SID}.jsonl");
+    let wrapped: Vec<String> = path.as_bytes().chunks(119).map(|row| format!(" {}", std::str::from_utf8(row).unwrap())).collect();
+    for below in [format!(" File:\n {path}"), format!(" File:\n{}", wrapped.join("\n"))] {
+        let text = screen(&info(SID).replace(&format!(" File: {path}"), &below), "");
+        let bound = adapter().bind(&evidence(text.clone())).map(|binding| binding.native_session.as_str().to_owned());
+        assert_eq!(
+            bound.as_deref().ok(), Some(SID),
+            "seat lifecycle contract: a ready Pi seat whose session panel shows its complete Session Info block \
+             is bound to that session; the panel's own layout never leaves it unobserved; {text}"
+        );
+    }
+}
 #[test]
 fn business_messages_never_repeat_launch_context() {
     use team_agent_contract::orchestration::{physical::prepare_business_envelope, supervisor::DeliveryJob};

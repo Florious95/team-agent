@@ -381,6 +381,10 @@ fn restart_with_selected_team_and_transport(
             &selected.run_workspace, &selected.team_key, &selected.team_dir, &state,
         ).map_err(|error| LifecycleError::Provider(error.to_string()))?
     } else { Vec::new() };
+    #[cfg(unix)]
+    if let Some(refusal) = crate::contract_runtime::backend::resume_refusal(&native_restart, &state, allow_fresh) {
+        return Ok(refusal);
+    }
     // 重建后 spec_workspace 恒为 runtime spec 的父目录(.team/runtime/<team_key>/)。
     let runtime_spec =
         crate::model::paths::runtime_spec_path(&selected.run_workspace, &selected.team_key);

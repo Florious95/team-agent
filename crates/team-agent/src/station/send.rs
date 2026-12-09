@@ -490,6 +490,23 @@ fn send_one(
         .as_str()
         .ok_or("stored record has no message id")?;
     let mut result = SendReceipt::stored(recipient, id, &stored.reference, stored.duplicate, framing == Framing::Bare);
+    let observe_native_history = |id: &str, result_at: bool| {
+        let row = &directory.state["agents"][id];
+        if !row["contract_instance"].is_string() { return Ok(()); }
+        let team = directory.team.as_deref().ok_or("missing native history owner")?;
+        crate::provider::session::capture::record_native_history(
+            &directory.workspace, team, id, row, result_at,
+        )
+    };
+    if req.envelope.is_some() && !stored.duplicate {
+        if let Authority::Seat { team, .. } = authority {
+            if directory.team.as_deref() == Some(team) && same_workspace(req.workspace, &directory.workspace) {
+                if let Err(error) = observe_native_history(&sender_in_directory(authority, directory), true) {
+                    result.note(Diagnostic::ObservationWarning(error));
+                }
+            }
+        }
+    }
     let sink = if req.envelope.is_some() {
         crate::messaging::presentation::decide_presentation(req.presentation,
             crate::messaging::presentation::PresentationSource::ReportResult).effective_sink
@@ -553,6 +570,9 @@ fn send_one(
     }, (!followup_notice && !req.mailbox).then_some(&mut followup)) {
         Ok(delivery) => {
             result.delivered(Delivery::Physical, req.envelope.is_some());
+            if let Err(error) = observe_native_history(recipient, false) {
+                result.note(Diagnostic::ObservationWarning(error));
+            }
             if framing == Framing::Bare {
                 result.note(Diagnostic::SessionNotReobserved);
             } else if let Err(error) = observe_sender() {

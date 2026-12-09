@@ -167,9 +167,10 @@ pub fn session_id(text: &str) -> Result<NativeSessionId, ContractError> {
     let ids: Vec<usize> = block.iter().enumerate().filter(|(_, line)| line.starts_with("ID: ")).map(|(index, _)| index).collect();
     let [row] = ids.as_slice() else { return Err(invalid()); };
     let id = block[*row]["ID: ".len()..].trim();
-    let file = block[..*row].iter().position(|line| line.starts_with("File: ")).ok_or_else(invalid)?;
+    // A long path can wrap immediately after the label in the native panel.
+    let file = block[..*row].iter().position(|line| *line == "File:" || line.starts_with("File: ")).ok_or_else(invalid)?;
     let path = block[file..*row].concat();
-    let path = &path["File: ".len()..];
+    let path = path["File:".len()..].trim_start();
     if !session_uuid(id) || !path.starts_with('/') || !path.ends_with(&format!("_{id}.jsonl")) { return Err(invalid()); }
     NativeSessionId::new(id)
 }
