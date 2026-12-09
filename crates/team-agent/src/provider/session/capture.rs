@@ -312,6 +312,26 @@ pub(crate) fn apply_capture_delta(current: &mut Value, captured: &Value) {
     }
 }
 
+/// A native delivery or durable result records history, but never starts a
+/// legacy backing-file scan or assigns a session to a different generation.
+pub(crate) fn record_native_history(
+    workspace: &std::path::Path, team: &str, id: &str, expected: &Value, result_at: bool,
+) -> Result<(), String> {
+    use crate::state::repository::{StateRepository, StateWriteIntent};
+    StateRepository::new(workspace).commit_messaging_checked(
+        StateWriteIntent::MessagingDeliveryState { owner_team_id: Some(team) },
+        |state| {
+            if let Some(row) = state["agents"].get_mut(id).filter(|row| same_capture_incarnation(row, expected)) {
+                let key = if result_at { "last_result_at" } else { "first_send_at" };
+                if result_at || row[key].is_null() {
+                    row[key] = serde_json::json!(chrono::Utc::now().to_rfc3339());
+                }
+            }
+            Ok(())
+        },
+    ).map_err(|error| error.to_string())
+}
+
 /// Successful physical delivery is the observation boundary, not inbox storage
 /// or queue acceptance. Metadata failure never changes the delivery receipt.
 pub(crate) fn observe_physical_delivery(

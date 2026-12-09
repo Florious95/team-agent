@@ -27,6 +27,8 @@ pub enum Error {
     Io(std::io::ErrorKind),
     Host(&'static str),
     StartupTimeout(String),
+    /// No inspection control was sent before the startup readiness deadline.
+    SessionInspectNotReady,
     /// A read-only stop preflight refused before issuing any native mutation.
     StopNoEffect(String),
     HostDiagnostic(crate::host::HostError),

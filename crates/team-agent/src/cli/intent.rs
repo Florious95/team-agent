@@ -872,6 +872,16 @@ fn execute_plan(
         .find(|step| step["ok"] == false)
         .and_then(|step| step.get("receipt")).cloned()
     {
+        if !partial && receipt["status_class"] == "refused_resume_atomicity"
+            && (receipt["runtime"] == "contract" || receipt["unresumable"].as_array().is_some_and(|rows|
+                rows.iter().filter_map(|row| row["agent_id"].as_str()).any(|id|
+                    plan.expected.get(id).is_some_and(|row| row["contract_instance"].is_string())))) {
+            for field in ["status", "status_class", "unresumable", "next_action"] {
+                value[field] = receipt[field].clone();
+            }
+            value["current_state"] = json!("unchanged");
+            value["recovery"] = receipt["next_action"].clone();
+        }
         for field in ["blockers", "next_actions"] {
             if let Some(detail) = receipt.get(field) { value[field] = detail.clone(); }
         }

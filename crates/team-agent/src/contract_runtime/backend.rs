@@ -1261,9 +1261,74 @@ pub(crate) fn prepare_restart(
         let backend = Backend::open_readonly(workspace, team)?;
         let seat = backend.store.seat(&role.id)?.ok_or(BackendError::Metadata)?;
         if seat.status == SeatStatus::Stopped { continue; }
+        if seat.session.is_none() && matches!(seat.status, SeatStatus::Ready | SeatStatus::Starting) {
+            observe_before_restart(workspace, team, &seat)?;
+        }
         prepared.push(prepare_resume(workspace, team, &role.id, Some(role))?);
     }
     Ok(prepared)
+}
+
+/// A single capture-first pass, not a retry of an earlier control attempt.
+fn observe_before_restart(workspace: &Path, team: &str, seat: &SeatRecord) -> Result<(), BackendError> {
+    let selected = registry::provider(seat.provider.as_str())?;
+    // Preassigned IDs are established by the launch, not a terminal inspector.
+    if !selected.controls().iter().any(|control| control.kind ==
+        team_agent_contract::runtime::delivery::ControlKind::InspectSession && control.profile_id == seat.profile) {
+        return Ok(());
+    }
+    let _lock = native_seat_lock(workspace, team, &seat.identity.seat, false)?;
+    let mut backend = Backend::open(workspace, team)?;
+    let current = backend.store.assert_current(&seat.identity)?;
+    if current.session.is_some() { return Ok(()); }
+    let target = current.physical_target()?;
+    if team_agent_contract::host::process::sample_process(&target.process) != team_agent_contract::host::process::ProcessState::Alive {
+        return Ok(());
+    }
+    let adapter = adapter(&backend.binding, &current.identity, &current.provider)?;
+    let hooks = adapter.hooks();
+    let clock = RealClock::new();
+    let nonce = backend.store.propose_identity(&current.identity.seat)?.instance;
+    let operation = OperationId::new(format!("session-{}", nonce.as_str()))?;
+    let mut physical = PhysicalRuntime::new(Registration { descriptor: selected.descriptor(), hooks: &hooks,
+        controls: selected.controls(), startup: None, session_panel: selected.session_panel() },
+        settings(&backend.binding, selected), operation.clone(), &clock)?;
+    if !matches!(physical.surface(&current)?.0.outcome,
+        team_agent_contract::contract::probe::ProbeOutcome::Observed(pane)
+            if pane.surface == team_agent_contract::contract::delivery::InputSurface::ComposerReady) {
+        return Ok(());
+    }
+    physical.executing_candidate = Some(backend.binding.candidate_sha256);
+    physical.evidence = policy_evidence(&current.provider, &current.native, backend.binding.candidate_sha256)?;
+    backend.store.observe_deferred_session(&mut physical, &Adapter {
+        descriptor: selected.descriptor(), hooks: &hooks, catalog: None,
+    }, &current, &operation)?;
+    Ok(())
+}
+
+/// A whole-team refusal must precede every native and legacy teardown.
+pub(crate) fn resume_refusal(prepared: &[PreparedResume], state: &serde_json::Value, allow_fresh: bool)
+    -> Option<crate::lifecycle::RestartReport>
+{
+    if allow_fresh { return None; }
+    let unresumable: Vec<_> = prepared.iter().filter_map(|plan| {
+        let id = plan.seat().as_str();
+        let row = &state["agents"][id];
+        if plan.native_launch() != Operation::Fresh
+            || (plan.original_session.is_none() && crate::lifecycle::restart::restart_agent_never_captured(row, None)
+                && row["first_send_at"].is_null()) { return None; }
+        let reason = if plan.original_session.is_some() {
+            crate::provider::session::ResumeRefusalReason::Other { legacy_reason: "session_unresumable".into() }
+        } else { crate::provider::session::ResumeRefusalReason::NoSessionId };
+        Some(crate::lifecycle::types::UnresumableWorker {
+            agent_id: crate::model::ids::AgentId::new(id), reason: reason.wire().into(), refusal_reason: Some(reason),
+            session_id: plan.original_session.as_ref().map(|s| crate::provider::SessionId::new(s.native_session.as_str())),
+            first_send_at: row["first_send_at"].as_str().map(str::to_owned),
+        })
+    }).collect();
+    (!unresumable.is_empty()).then(|| crate::lifecycle::RestartReport::RefusedResumeAtomicity {
+        unresumable, allow_fresh, error: "restart requires a resumable session for every seat with history".into(),
+    })
 }
 
 /// Metadata-only availability check: missing/empty is not resumable; an I/O or

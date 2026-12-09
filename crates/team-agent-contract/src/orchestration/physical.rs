@@ -591,7 +591,7 @@ impl LifecycleHost for PhysicalRuntime<'_> {
                 }
                 self.startup_if_present(seat)?;
                 if self.clock.now() >= deadline {
-                    return Err(Error::Host("native composer startup timed out"));
+                    return Err(Error::SessionInspectNotReady);
                 }
                 self.clock.sleep(self.settings.limits.poll_interval);
             }

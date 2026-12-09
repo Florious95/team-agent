@@ -94,6 +94,7 @@ mod cli_argv_routing_red;
 mod clone_agent_preserves_source_tools;
 mod clone_fork_copilot_perms_red;
 mod communication_mode_runtime_contract_red;
+mod contract_delivery_history_red;
 mod copilot_provider_red;
 mod core;
 mod exited_carrier_counts_as_dead;

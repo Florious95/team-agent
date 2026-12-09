@@ -164,7 +164,7 @@ pub(crate) fn restart_prepared(
     }).collect()
 }
 
-pub fn restart(workspace: &Path, team: Option<&str>) -> Result<Option<Value>, CliError> {
+pub fn restart(workspace: &Path, team: Option<&str>, allow_fresh: bool) -> Result<Option<Value>, CliError> {
     let Ok(selected) = resolve_active_team_readonly(workspace, team, SelectorMode::RuntimeOnly) else {
         return Ok(None);
     };
@@ -178,6 +178,11 @@ pub fn restart(workspace: &Path, team: Option<&str>) -> Result<Option<Value>, Cl
     if !framework::only_contract(&latest.state) { return Err(error("native team changed while acquiring lifecycle ownership")); }
     let prepared = backend::prepare_restart(&latest.run_workspace, &latest.team_key, &latest.team_dir, &latest.state).map_err(error)?;
     let mut state = latest.state.clone();
+    if let Some(report) = backend::resume_refusal(&prepared, &state, allow_fresh) {
+        let mut receipt = crate::cli::lifecycle_port::restart_value(report, Some(&latest.team_key));
+        receipt["runtime"] = json!("contract");
+        return Ok(Some(receipt));
+    }
     if prepared.is_empty() {
         let stopped_agents = state["agents"].as_object().into_iter().flat_map(|rows| rows.keys().cloned()).collect();
         let mut receipt = crate::cli::lifecycle_port::restart_value(

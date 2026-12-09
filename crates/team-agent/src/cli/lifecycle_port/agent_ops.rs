@@ -14,7 +14,7 @@ pub fn restart(
     session_converge_deadline_ms: Option<u64>,
 ) -> Result<Value, CliError> {
     #[cfg(unix)]
-    if let Some(receipt) = crate::contract_runtime::commands::restart(workspace, team)? {
+    if let Some(receipt) = crate::contract_runtime::commands::restart(workspace, team, allow_fresh)? {
         return Ok(receipt);
     }
     match crate::lifecycle::restart_with_session_convergence_deadline(
