@@ -936,3 +936,19 @@ impl PhysicalTransport for FakeTransport {
         }
     }
 }
+
+/// The pane pid as tmux reported it, whether the parser keeps it as a bare
+/// number or as an optional one. A pid tmux did not report is `None`, never a number.
+pub trait ReportedPid {
+    fn reported(&self) -> Option<u32>;
+}
+impl ReportedPid for u32 {
+    fn reported(&self) -> Option<u32> {
+        Some(*self)
+    }
+}
+impl ReportedPid for Option<u32> {
+    fn reported(&self) -> Option<u32> {
+        *self
+    }
+}
