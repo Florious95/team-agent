@@ -39,21 +39,23 @@
 //!   published packages), so S0, S1+S3, S2 and S4 also run against real Pi 1.7.0 and 1.8.0.
 //!   S0 to S4 additionally require, for every cold first send:
 //!      e. The send receipt carries `"rescue": "scheduled"` (the build holds the #572 rescue), and the record's rescue
-//!         conclusion, read with `team-agent inbox w1 --json` within 150 s of the command, is `not_needed`: the
-//!         message was submitted by the delivery itself, so the later follow-up finds nothing to press.
+//!         conclusion, read with `team-agent inbox w1 --json` within 150 s of the command, is `not_needed` or
+//!         `not_needed(consumed)` (Issue #590: Pi's own session holds the user turn): the message was submitted by
+//!         the delivery itself, so the later follow-up finds nothing to press.
 //!         A `not_needed` while the message is no user turn and still sits in Pi's editor is reported as a false
 //!         rescue conclusion (rescue contract: `not_needed` only when the input box no longer holds the text).
 //!   S5 unverified Pi line (1.5.2, slow boot as in S1): the runtime entry publishes no `pi_editor_generation`, the
 //!      first framed send does not wait for Pi, and the message still becomes exactly one user turn and exactly
 //!      one model request within 150 s of the command, by the delivery or by the one later submit (rescue
-//!      `not_needed` or `submitted`, never `failed`, and never a false `not_needed`). No message is typed twice.
+//!      `not_needed`, `not_needed(consumed)` or `submitted`, never `failed`, and never a false `not_needed`). No
+//!      message is typed twice.
 //!      The task wraps to two editor rows and stays fully visible, so a waiting paste is positively readable.
 //!      S5 depends on the #572 rescue as much as on the #529 fix (rescue of a soft-wrapped paste).
 //!   S6 long task on an unverified Pi line (1.5.2, slow boot): the framed task wraps beyond Pi's editor height,
 //!      so Pi scrolls its top rows away under `↑ N more`. If the message waits in the editor, the rescue never
-//!      reads `not_needed`: it is `submitted` (then exactly one user turn and one model request) or
-//!      `failed(surface_unreadable)` with exactly one leader notice
-//!      `rescue failed for w1 message <id>: surface_unreadable` and no key (no user turn).
+//!      reads `not_needed`: it is `submitted` (then exactly one user turn and one model request) or the silent
+//!      `unconfirmed(surface_unreadable)` with no key (no user turn) and no leader notice (Issue #590: only a
+//!      message positively seen unsubmitted that could not be submitted notifies the leader).
 //!
 //! Observables used: the receipts of `start --json` and `send --json` (`ok`, `stored`), the Pi transcript files
 //! (`$HOME/.pi/agent/sessions/**/*.jsonl`, user entries), the requests the in-process mock model receives, and the
@@ -557,7 +559,7 @@ impl Rig {
     /// Rescue contract (#572): `not_needed` only when the input box no longer holds the text. A `not_needed`
     /// while the message is still no user turn and still sits in Pi's editor is a false conclusion.
     fn check_rescue_truthful(&mut self, rule: &str, tag: &str, conclusion: Option<&str>) {
-        if conclusion != Some("not_needed") || self.turns_with(tag) > 0 { return; }
+        if !matches!(conclusion, Some("not_needed" | "not_needed(consumed)")) || self.turns_with(tag) > 0 { return; }
         let editor = Self::editor(&self.worker_screen());
         self.check(!editor.as_deref().is_some_and(|e| e.contains(tag)),
             &format!("{rule} rescue contract: not_needed only when the input box no longer holds the text"),
@@ -572,8 +574,8 @@ impl Rig {
         let Some(id) = send["message_id"].as_str().map(str::to_owned) else { return };
         let conclusion = self.rescue_conclusion(&id, sent);
         self.check_rescue_truthful(&format!("{rule}.e"), tag, conclusion.as_deref());
-        self.check(conclusion.as_deref() == Some("not_needed"),
-            &format!("{rule}.e within {}s the record's rescue is not_needed (the delivery submitted it; no later press)",
+        self.check(matches!(conclusion.as_deref(), Some("not_needed" | "not_needed(consumed)")),
+            &format!("{rule}.e within {}s the record's rescue is not_needed or not_needed(consumed) (the delivery submitted it; no later press)",
                 RESCUE_CONCLUSION.as_secs()), format!("rescue: {conclusion:?}"));
     }
 
@@ -825,8 +827,8 @@ fn s5_unverified_pi_line_is_not_gated_and_is_delivered_exactly_once() {
         json!({"delivery": send["delivery"], "delivery_error": send["delivery_error"]}));
     let conclusion = send["message_id"].as_str().map(str::to_owned).and_then(|id| rig.rescue_conclusion(&id, issued));
     rig.check_rescue_truthful("S5.d", &tag, conclusion.as_deref());
-    rig.check(matches!(conclusion.as_deref(), Some("not_needed" | "submitted")),
-        &format!("S5.d within {}s the rescue concludes not_needed or submitted (never failed, never left scheduled)",
+    rig.check(matches!(conclusion.as_deref(), Some("not_needed" | "not_needed(consumed)" | "submitted")),
+        &format!("S5.d within {}s the rescue concludes not_needed, not_needed(consumed) or submitted (never failed, never left scheduled)",
             RESCUE_CONCLUSION.as_secs()), format!("rescue: {conclusion:?}"));
     std::thread::sleep(Duration::from_secs(3)); // model round trip after a late submit
     let (turns, requests) = (rig.turns_with(&tag), rig.mock.requests_with(&tag));
@@ -853,23 +855,22 @@ fn s6_long_task_scrolled_in_the_editor_is_rescued_or_reported_never_not_needed()
     let conclusion = rig.rescue_conclusion(&id, issued);
     std::thread::sleep(Duration::from_secs(3)); // model round trip after a late submit
     let (turns, requests) = (rig.turns_with(&tag), rig.mock.requests_with(&tag));
-    let notice = format!("rescue failed for {WORKER} message {id}: surface_unreadable");
     let notices = rig.inbox_of("leader").iter().filter(|m| m.to_string().contains("rescue failed for")).count();
-    let exact = rig.inbox_of("leader").iter().filter(|m| m["content"].as_str().is_some_and(|c| c.contains(&notice))).count();
     rig.check_rescue_truthful("S6.b", &tag, conclusion.as_deref());
     match conclusion.as_deref() {
-        Some("submitted") | Some("not_needed") if turns > 0 => {
+        Some("submitted" | "not_needed" | "not_needed(consumed)") if turns > 0 => {
             rig.check(turns == 1, "S6.c exactly one user turn carries the message", format!("{turns} turns"));
             rig.check(requests == 1, "S6.c the model receives the message exactly once", format!("{requests} requests"));
             rig.check(notices == 0, "S6.c a delivered message sends no rescue notice", format!("{notices} notices"));
         }
-        Some("failed(surface_unreadable)") => {
-            rig.check(turns == 0, "S6.d failed(surface_unreadable) presses no key", format!("{turns} turns"));
-            rig.check(exact == 1 && notices == 1, &format!("S6.d exactly one leader notice `{notice}`"),
-                format!("{notices} rescue notices, {exact} exact"));
+        Some("unconfirmed(surface_unreadable)") => {
+            rig.check(turns == 0, "S6.d unconfirmed(surface_unreadable) presses no key", format!("{turns} turns"));
+            rig.check(notices == 0, "S6.d unconfirmed(surface_unreadable) is silent: no leader notice (Issue #590)",
+                format!("{notices} rescue notices"));
         }
         other => rig.check(false,
-            "S6.b a waiting long task ends submitted (one user turn) or failed(surface_unreadable) with one notice, never not_needed",
+            "S6.b a waiting long task ends submitted (one user turn) or the silent unconfirmed(surface_unreadable), never \
+             not_needed and never failed(...)",
             format!("rescue {other:?}, {turns} user turns, {notices} notices")),
     }
     rig.finish();
