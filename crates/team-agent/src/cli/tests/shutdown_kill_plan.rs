@@ -836,6 +836,7 @@ struct CleanShutdownTransport {
     targets_persist_after_kill: bool,
     kill_session_error: Option<String>,
     owner: Option<crate::transport::SessionOwner>,
+    endpoint: Option<String>,
     // E49 (0.3.24 P0, shutdown kills leader CLI): record per-pane / per-window /
     // per-session kill targets so RED contracts can assert (a) the leader pane is
     // never killed and (b) worker panes ARE killed via the new per-pane path.
@@ -854,6 +855,7 @@ impl CleanShutdownTransport {
             targets_persist_after_kill: false,
             kill_session_error: None,
             owner: None,
+            endpoint: None,
             killed_panes: Mutex::new(Vec::new()),
             killed_window_targets: Mutex::new(Vec::new()),
             killed_sessions: Mutex::new(Vec::new()),
@@ -919,6 +921,12 @@ impl CleanShutdownTransport {
         self
     }
 
+    /// The tmux server this transport talks to, as a real tmux transport reports it.
+    fn with_tmux_endpoint(mut self, endpoint: &str) -> Self {
+        self.endpoint = Some(endpoint.to_owned());
+        self
+    }
+
     fn with_kill_session_error(mut self, detail: impl Into<String>) -> Self {
         self.kill_session_error = Some(detail.into());
         self
@@ -938,6 +946,10 @@ impl CleanShutdownTransport {
 impl Transport for CleanShutdownTransport {
     fn kind(&self) -> BackendKind {
         BackendKind::Tmux
+    }
+
+    fn tmux_endpoint(&self) -> Option<String> {
+        self.endpoint.clone()
     }
 
     fn spawn_first(
@@ -2279,5 +2291,151 @@ fn d6r8_escaped_team_process_outside_every_pane_tree_is_a_residual_and_never_sig
          stop must answer ok=false (exit 1); got ok={} residuals.processes={} out={out}",
         out["ok"],
         out["residuals"]["processes"]
+    );
+}
+
+/// A repeated stop of a team that an earlier clean stop already shut down,
+/// while the managed leader's pane still lives in that team's session.
+/// Contract: L2 backend:continuity/a-team-shutdown-reports-a-truthful-bounded-outcome-and-records-the-stop-only-when-clean
+/// — the leader's anchor is recognised from the team's owner record (pane alive
+/// with the recorded birth) after the receiver was cleared, so the repeated stop
+/// answers `stopped` / `leader_session_spared`, ok true, like the first stop
+/// (Issue #579).
+///
+/// `leader_window` places the leader pane in that window of the session; `receiver`
+/// keeps the team alive with its leader receiver attached (a first stop) instead of
+/// an already shut-down team recognised from its owner record.
+fn repeated_stop_over_live_leader(tag: &str, recorded_birth: Option<&str>) -> (serde_json::Value, Vec<String>) {
+    stop_over_live_leader(tag, recorded_birth, "claude_code", false)
+}
+
+fn stop_over_live_leader(
+    tag: &str,
+    recorded_birth: Option<&str>,
+    leader_window: &str,
+    receiver: bool,
+) -> (serde_json::Value, Vec<String>) {
+    let ws = tmp_shutdown_workspace(tag);
+    let mut leader = std::process::Command::new("/bin/sleep").arg("120").spawn().expect("leader pane stand-in");
+    let leader_pid = leader.id();
+    let birth = recorded_birth
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::platform::reaper::current_birth(leader_pid).expect("readable birth"));
+    // A clean stop keeps the owner record as the leader claimed it, socket included.
+    let socket = ws.join("leader-tmux.sock").display().to_string();
+    let mut team_row = json!({
+        "team_key": "current",
+        "generation": "current",
+        "status": "shutdown",
+        "session_name": "team-current",
+        "team_dir": ws.display().to_string(),
+        "workspace": ws.display().to_string(),
+        "is_external_leader": false,
+        "leader_receiver": null,
+        "team_owner": {
+            "pane_id": "%leader",
+            "tmux_socket": socket,
+            "pane_pid": leader_pid,
+            "pane_birth_identity": birth,
+            "leader_session_uuid": "0123456789abcdef0123456789abcdef",
+            "owner_epoch": 1
+        },
+        "agents": {
+            // The seat's last pane `%2` is already gone from the session.
+            "w1": {"agent_id": "w1", "status": "stopped", "provider": "fake", "window": "w1", "pane_id": "%2"}
+        }
+    });
+    if receiver {
+        team_row["status"] = json!("alive");
+        team_row["leader_receiver"] = json!({
+            "mode": "direct_tmux",
+            "status": "attached",
+            "pane_id": "%leader",
+            "session_name": "team-current",
+            "tmux_socket": socket,
+        });
+    }
+    let mut root = team_row.clone();
+    root["schema_version"] = json!(1);
+    root["active_team_key"] = json!("current");
+    root["teams"] = json!({"current": team_row});
+    crate::state::persist::save_runtime_state(&ws, &root).unwrap();
+    let transport = CleanShutdownTransport::new()
+        .with_targets(vec![PaneInfo {
+            pane_id: PaneId::new("%leader"),
+            session: SessionName::new("team-current"),
+            window_index: Some(1),
+            window_name: Some(WindowName::new(leader_window)),
+            pane_index: Some(0),
+            tty: None,
+            current_command: Some("claude".to_string()),
+            current_path: None,
+            active: true,
+            pane_pid: Some(leader_pid),
+            leader_env: BTreeMap::new(),
+        }])
+        .with_targets_persist_after_kill()
+        .with_tmux_endpoint(&socket)
+        .with_owned_session(&ws, "team-current", "current", "current");
+    let out = crate::cli::lifecycle_port::shutdown_with_transport(&ws, true, Some("current"), &transport)
+        .expect("stop should complete");
+    let killed = transport.killed_panes();
+    let _ = leader.kill();
+    let _ = leader.wait();
+    (out, killed)
+}
+
+#[test]
+fn a_repeated_stop_over_the_live_managed_leader_session_is_leader_session_spared() {
+    let (out, killed) = repeated_stop_over_live_leader("repeat-stop-live-leader", None);
+    assert!(!killed.iter().any(|pane| pane == "%leader"), "the live leader pane must never be killed; killed={killed:?}");
+    assert_eq!(
+        (out["ok"].clone(), out["status"].clone(), out["phase"].clone()),
+        (json!(true), json!("stopped"), json!("leader_session_spared")),
+        "shutdown outcome: a repeated stop of an already shut-down team whose only spared session \
+         holds the managed leader's live pane (recognised from the owner record: pane alive with the \
+         recorded birth, after the receiver was cleared) must answer ok=true, status=stopped, \
+         phase=leader_session_spared, exit 0, never dirty_state/target_session_spared; out={out}"
+    );
+}
+
+#[test]
+fn a_repeated_stop_whose_owner_birth_no_longer_matches_is_not_a_leader_spare() {
+    let (out, killed) = repeated_stop_over_live_leader("repeat-stop-stale-owner", Some("unix:0:0"));
+    assert!(
+        !(out["ok"] == json!(true) && out["phase"] == json!("leader_session_spared")),
+        "shutdown outcome guard: an owner record whose birth no longer matches the live pane process \
+         proves no leader anchor, so the stop must not answer the clean leader spare; killed={killed:?} out={out}"
+    );
+}
+
+/// Issue #581: a seat whose pane is already gone (a contract seat's native stop
+/// removes it before the team shutdown lists the session) leaves its window to the
+/// leader pane. The leader's anchor pane never counts as a leftover worker pane,
+/// whichever window it sits in, so the stop is still the leader-only spare.
+#[test]
+fn a_stop_with_the_leader_pane_in_a_gone_seats_window_is_leader_session_spared() {
+    let (out, killed) = stop_over_live_leader("stop-leader-in-seat-window", None, "w1", true);
+    assert!(!killed.iter().any(|pane| pane == "%leader"), "the live leader pane must never be killed; killed={killed:?}");
+    assert_eq!(
+        (out["ok"].clone(), out["status"].clone(), out["phase"].clone()),
+        (json!(true), json!("stopped"), json!("leader_session_spared")),
+        "shutdown outcome: when the only pane left in the team session is the managed leader's \
+         anchor, sitting in the window of a seat whose pane is already gone, the stop must answer \
+         ok=true, status=stopped, phase=leader_session_spared, never dirty_state/target_session_spared; out={out}"
+    );
+}
+
+/// Issue #581, repeated stop: the same topology after an earlier stop, the leader
+/// recognised from the owner record.
+#[test]
+fn a_repeated_stop_with_the_leader_pane_in_a_gone_seats_window_is_leader_session_spared() {
+    let (out, killed) = stop_over_live_leader("repeat-stop-leader-in-seat-window", None, "w1", false);
+    assert!(!killed.iter().any(|pane| pane == "%leader"), "the live leader pane must never be killed; killed={killed:?}");
+    assert_eq!(
+        (out["ok"].clone(), out["status"].clone(), out["phase"].clone()),
+        (json!(true), json!("stopped"), json!("leader_session_spared")),
+        "shutdown outcome: a repeated stop whose only remaining pane is the managed leader's anchor \
+         in a gone seat's window must answer the leader-only spare; out={out}"
     );
 }

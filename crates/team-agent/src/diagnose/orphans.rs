@@ -31,6 +31,7 @@ struct OrphanRecord {
 #[derive(Debug, Clone)]
 struct ScanReport {
     scanned: usize,
+    leader_pids: BTreeSet<u32>,
     orphans: Vec<OrphanRecord>,
     ignored_foreign: Vec<OrphanRecord>,
 }
@@ -217,7 +218,8 @@ struct CleanupReport {
 }
 
 fn cleanup_report(report: ScanReport, scope: &OrphanScanScope) -> CleanupReport {
-    let protected = protected_pids();
+    let mut protected = protected_pids();
+    protected.extend(&report.leader_pids);
     let mut killed = Vec::new();
     let mut failed = Vec::new();
     for orphan in &report.orphans {
@@ -265,7 +267,7 @@ fn cleanup_report(report: ScanReport, scope: &OrphanScanScope) -> CleanupReport 
 }
 
 fn scan_orphans(scope: &OrphanScanScope) -> ScanReport {
-    let protected = protected_pids();
+    let mut protected = protected_pids();
     let mut scanned = 0;
     let mut orphans = Vec::new();
     let mut ignored_foreign = Vec::new();
@@ -275,9 +277,11 @@ fn scan_orphans(scope: &OrphanScanScope) -> ScanReport {
         Some(teams) if !teams.is_empty() => teams.values().collect(),
         _ => vec![&state],
     };
+    let parents = ProcessTable::sample_query(TableQuery::Parents);
+    let (socket, panes, leader_sessions, leader_pids) = leader_ownership(scope, &teams, &parents);
+    protected.extend(&leader_pids);
     let live: Vec<_> = teams.into_iter().filter(|team|
         crate::state::projection::team_is_alive_candidate(team)).collect();
-    let parents = ProcessTable::sample_query(TableQuery::Parents);
     let mut owned_pids = BTreeSet::new();
     for team in &live {
         for row in team["agents"].as_object().into_iter().flat_map(|agents| agents.values()) {
@@ -317,11 +321,12 @@ fn scan_orphans(scope: &OrphanScanScope) -> ScanReport {
             });
         }
     }
-    for orphan in coordinator_pid_file_orphans(scope, !live.is_empty(), &owned_pids) {
+    for orphan in coordinator_pid_file_orphans(scope, !live.is_empty(), &owned_pids)
+        .filter(|record| record.pid.is_none_or(|pid| !leader_pids.contains(&pid.get()))) {
         scanned += 1;
         orphans.push(orphan);
     }
-    for orphan in tmux_session_orphans(scope, &live) {
+    for orphan in tmux_session_orphans(scope, &live, &socket, panes, &leader_sessions) {
         scanned += 1;
         orphans.push(orphan);
     }
@@ -331,6 +336,7 @@ fn scan_orphans(scope: &OrphanScanScope) -> ScanReport {
     }
     ScanReport {
         scanned,
+        leader_pids,
         orphans,
         ignored_foreign,
     }
@@ -362,97 +368,61 @@ fn coordinator_pid_file_orphans(scope: &OrphanScanScope, has_live_team: bool, ow
     })
 }
 
-fn tmux_session_orphans(scope: &OrphanScanScope, live: &[&Value]) -> Vec<OrphanRecord> {
-    tmux_socket_names()
-        .into_iter()
-        .flat_map(|socket| {
-            tmux_list_panes(&socket)
-                .into_iter()
-                .filter_map(move |pane| {
-                    let workspace = pane.workspace?;
-                    if !workspace_matches_scope(scope, &workspace) { return None; }
-                    let reason = match classify_workspace_without_pid(&workspace) {
-                        Some(reason) => reason,
-                        None if live.iter().any(|team| team["session_name"] == pane.session
-                            && team["tmux_socket"].as_str().or(team["tmux_endpoint"].as_str())
-                                .is_none_or(|endpoint| crate::topology::same_endpoint(endpoint, &socket))) => return None,
-                        None => OrphanReason::Unowned,
-                    };
-                    Some(OrphanRecord {
-                        kind: "tmux_session",
-                        pid: None,
-                        session: Some(pane.session),
-                        tmux_socket: Some(socket.clone()),
-                        workspace: Some(workspace),
-                        action: if matches!(reason, OrphanReason::Unowned) { "report" } else { "would_kill" },
-                        reason,
-                        command: pane.command,
-                    })
-                })
-        })
-        .collect()
-}
-
-#[derive(Debug)]
-struct TmuxPaneRow {
-    session: String,
-    workspace: Option<PathBuf>,
-    command: Option<String>,
-}
-
-fn tmux_socket_names() -> Vec<String> {
-    let mut names = BTreeSet::new();
-    for root in tmux_socket_roots() {
-        let Ok(entries) = std::fs::read_dir(root) else {
-            continue;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("ta-") {
-                names.insert(name);
+fn leader_ownership(
+    scope: &OrphanScanScope, teams: &[&Value], parents: &ProcessTable,
+) -> (String, Vec<crate::transport::PaneInfo>, BTreeSet<String>, BTreeSet<u32>) {
+    let socket = crate::tmux_backend::socket_name_for_workspace(scope.workspace());
+    let registry = crate::leader::registry::snapshots();
+    let records = teams.iter().flat_map(|team| [&team["leader_receiver"], &team["team_owner"]])
+        .chain(registry.iter().filter(|entry| workspace_matches_scope(scope, &entry.workspace))
+            .map(|entry| &entry.channel));
+    let mut by_endpoint = BTreeMap::<&str, Vec<&Value>>::new();
+    by_endpoint.entry(&socket).or_default();
+    for record in records {
+        if let Some(endpoint) = record["tmux_socket"].as_str().or(record["tmux_endpoint"].as_str())
+            .filter(|s| !s.is_empty() && record["pane_birth_identity"].is_string()) {
+            let key = if crate::topology::same_endpoint(endpoint, &socket) { &socket } else { endpoint };
+            by_endpoint.entry(key).or_default().push(record);
+        }
+    }
+    let mut owned_pids = BTreeSet::new();
+    let mut sessions = BTreeSet::new();
+    let mut local = Vec::new();
+    for (endpoint, anchors) in by_endpoint {
+        let panes = crate::transport_factory::tmux_endpoint_transport(endpoint).list_targets().unwrap_or_default();
+        for pane in &panes {
+            if anchors.iter().any(|record| crate::topology::live_leader_anchor(record, endpoint, pane)) {
+                if let Some(pid) = pane.pane_pid {
+                    owned_pids.extend(crate::platform::process_table::process_tree_from_table(pid, parents));
+                }
+                if endpoint == socket { sessions.insert(pane.session.as_str().to_owned()); }
             }
         }
+        if endpoint == socket { local = panes; }
     }
-    names.into_iter().collect()
+    (socket, local, sessions, owned_pids)
 }
 
-fn tmux_socket_roots() -> Vec<PathBuf> {
-    // 0.5.x Windows portability Batch 1: tmux orphan scan is Unix-only
-    // (design §Layering Strategy — "ConPTY orphan diagnostics should be
-    // a separate shim registry command later"). On Windows return
-    // empty so the caller loops zero times honestly.
-    #[cfg(unix)]
-    {
-        let uid = unsafe { libc::geteuid() };
-        let mut roots = vec![PathBuf::from(format!("/tmp/tmux-{uid}"))];
-        if let Some(tmpdir) = std::env::var_os("TMPDIR") {
-            roots.push(PathBuf::from(tmpdir).join(format!("tmux-{uid}")));
-        }
-        roots.sort();
-        roots.dedup();
-        roots
-    }
-    #[cfg(not(unix))]
-    {
-        Vec::new()
-    }
-}
-
-fn tmux_list_panes(socket: &str) -> Vec<TmuxPaneRow> {
-    // Phase 1d Batch 6: factory tmux-socket-name helper for
-    // grep-visibility. Tmux-only orphan scanner (enumerates tmux socket
-    // roots); ConPTY orphan diagnostics are a separate shim registry
-    // command, not routed here.
-    crate::transport_factory::tmux_socket_name_transport(socket)
-        .list_targets()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|pane| TmuxPaneRow {
-            session: pane.session.as_str().to_string(),
-            workspace: pane.current_path,
-            command: pane.current_command,
+fn tmux_session_orphans(scope: &OrphanScanScope, live: &[&Value], socket: &str,
+    panes: Vec<crate::transport::PaneInfo>, leader_sessions: &BTreeSet<String>) -> Vec<OrphanRecord> {
+    panes.into_iter().filter_map(|pane| {
+        let session = pane.session.as_str();
+        let workspace = pane.current_path?;
+        if leader_sessions.contains(session) || !workspace_matches_scope(scope, &workspace) { return None; }
+        let reason = match classify_workspace_without_pid(&workspace) {
+            Some(reason) => reason,
+            None if live.iter().any(|team| team["session_name"] == session
+                && team["tmux_socket"].as_str().or(team["tmux_endpoint"].as_str())
+                    .is_none_or(|endpoint| crate::topology::same_endpoint(endpoint, socket))) => return None,
+            None => OrphanReason::Unowned,
+        };
+        Some(OrphanRecord {
+            kind: "tmux_session", pid: None, session: Some(session.to_owned()),
+            tmux_socket: Some(socket.to_owned()), workspace: Some(workspace),
+            action: if matches!(reason, OrphanReason::Unowned) { "report" } else { "would_kill" },
+            reason, command: pane.current_command,
         })
-        .collect()
+    }).collect()
 }
 
 fn provider_mcp_process_orphans(scope: &OrphanScanScope, commands: ProcessTable,
@@ -501,11 +471,13 @@ fn provider_mcp_process_orphans(scope: &OrphanScanScope, commands: ProcessTable,
 fn scan_orphans_bounded(scope: &OrphanScanScope) -> ScanReport {
     let deadline = Instant::now() + Duration::from_millis(800);
     let mut scanned = 0;
+    let mut leader_pids = BTreeSet::new();
     let mut by_key = BTreeMap::new();
     let mut foreign_by_key = BTreeMap::new();
     loop {
         let report = scan_orphans(scope);
         scanned = scanned.max(report.scanned);
+        leader_pids.extend(report.leader_pids);
         for orphan in report.orphans {
             by_key.insert(orphan_key(&orphan), orphan);
         }
@@ -519,6 +491,7 @@ fn scan_orphans_bounded(scope: &OrphanScanScope) -> ScanReport {
     }
     ScanReport {
         scanned,
+        leader_pids,
         orphans: by_key.into_values().collect(),
         ignored_foreign: foreign_by_key.into_values().collect(),
     }

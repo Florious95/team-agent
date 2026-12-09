@@ -27,6 +27,16 @@ pub(super) fn observed_leader_anchor_pane_ids(
         .chain(state.get("teams").and_then(Value::as_object).into_iter().flat_map(|t| t.values())) {
         let mut scoped_anchors = std::collections::BTreeSet::new();
         push_anchor_pane_id(scope, endpoint, &mut scoped_anchors);
+        if scope["leader_receiver"].is_null() {
+            if let Some(endpoint) = endpoint {
+                // A released child can retain its parent's worker as its owner.
+                // Only its own spared session carries a repeat-stop anchor.
+                scoped_anchors.extend(panes.iter()
+                    .filter(|pane| scope["session_name"].as_str() == Some(pane.session.as_str())
+                        && crate::topology::live_leader_anchor(&scope["team_owner"], endpoint, pane))
+                    .map(|pane| pane.pane_id.as_str().to_owned()));
+            }
+        }
         scoped_anchors.retain(|id| !panes.iter().any(|pane| pane.pane_id.as_str() == id.as_str()
             && crate::topology::leader_anchor_occupied_by_worker(scope, state, endpoint.unwrap_or("default"), pane)));
         anchors.extend(scoped_anchors);
