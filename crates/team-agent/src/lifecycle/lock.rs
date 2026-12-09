@@ -194,7 +194,9 @@ fn acquire_lifecycle_lock(
                     check_seat_manifest(&request)?;
                     return Ok(LifecycleLockGuard { _lock: None, _shared: Some(file) });
                 }
-                write_lock_metadata(&mut file, &request, &lock_path)?;
+                if request.agent_id.is_some() {
+                    write_lock_metadata(&mut file, &request, &lock_path)?;
+                }
                 let lock = crate::platform::entity_lock::EntityLock::acquired(&lock_path, file)
                     .map_err(|error| LifecycleError::StatePersist(error.to_string()))?;
                 check_seat_manifest(&request)?;
@@ -209,13 +211,13 @@ fn acquire_lifecycle_lock(
             }
         }
         let elapsed = started.elapsed();
-        if waiter.is_none() {
+        if request.agent_id.is_some() && waiter.is_none() {
             waiter = WaiterFile::create(&request, &lock_path).ok();
         }
         if let Some(waiter) = waiter.as_ref() {
             let _ = waiter.write(&request, elapsed);
         }
-        if !long_event_written && elapsed >= held_long {
+        if request.agent_id.is_some() && !long_event_written && elapsed >= held_long {
             let _ = write_lock_held_long_event(&request, &lock_path, elapsed, held_long, timeout);
             long_event_written = true;
         }
@@ -239,15 +241,47 @@ fn check_seat_manifest(request: &LifecycleLockRequest<'_>) -> Result<(), Lifecyc
     Ok(())
 }
 
+pub(crate) fn team_spec_lock(workspace: &Path, team: &str) -> Result<LifecycleLockGuard, LifecycleError> {
+    acquire_seat_lifecycle_lock(team_spec_request(workspace, team))
+}
+
+fn team_spec_request<'a>(workspace: &'a Path, team: &'a str) -> LifecycleLockRequest<'a> {
+    LifecycleLockRequest { workspace, team: Some(team), agent_id: None, operation: "team-spec" }
+}
+
+/// A bootstrap exposes a provisional roster before the last physical launch commits.
+pub(crate) fn team_creation_guard(
+    workspace: &Path, team: Option<&str>, validate: impl FnOnce() -> Result<(), LifecycleError>,
+) -> Result<Option<LifecycleLockGuard>, LifecycleError> {
+    let request = team_spec_request(workspace, team.unwrap_or("current"));
+    let path = seat_lifecycle_lock_path(&request)?.expect("team spec lock has a path");
+    let initialized = || crate::state::persist::runtime_state_path(workspace).is_file()
+        && crate::state::selector::resolve_active_team_readonly(workspace, team, crate::state::selector::SelectorMode::RuntimeOnly)
+            .is_ok_and(|selected| super::launch::surface_has_runtime_team(&selected.state, &selected.team_key));
+    if !path.exists() {
+        let needs_creation = if initialized() { Ok(false) } else { validate().map(|_| true) };
+        // If a creator appeared during the read, wait before trusting even a refusal.
+        if !path.exists() && !needs_creation? { return Ok(None); }
+    }
+    let guard = acquire_seat_lifecycle_lock(request)?;
+    Ok((!initialized()).then_some(guard))
+}
+
 fn seat_lifecycle_lock_path(request: &LifecycleLockRequest<'_>) -> Result<Option<PathBuf>, LifecycleError> {
-    let Some(agent) = request.agent_id else { return Ok(None); };
+    let file = match request.agent_id {
+        Some(agent) => {
+            crate::station::seat_store::component(agent.as_str()).map_err(LifecycleError::StatePersist)?;
+            format!("seat.{}.lock", agent.as_str())
+        }
+        None if request.operation == "team-spec" => "team-spec.lock".to_owned(),
+        None => return Ok(None),
+    };
     let team = request.team.unwrap_or("default");
     crate::station::seat_store::component(team).map_err(LifecycleError::StatePersist)?;
-    crate::station::seat_store::component(agent.as_str()).map_err(LifecycleError::StatePersist)?;
     let workspace = request.workspace.canonicalize()
         .map_err(|error| LifecycleError::StatePersist(error.to_string()))?;
     Ok(Some(workspace.join(".team/station-v1").join(team)
-        .join("locks").join(format!("seat.{}.lock", agent.as_str()))))
+        .join("locks").join(file)))
 }
 
 fn write_lock_metadata(

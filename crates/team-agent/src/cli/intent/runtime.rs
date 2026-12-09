@@ -550,10 +550,7 @@ fn plan_with_observer(
             } else if plan.scope.team.is_none() {
                 plan.scope.team = Some("current".into());
             }
-            let request = crate::lifecycle::seat_start::StartRequest {
-                workspace: plan.scope.workspace.clone(), team: plan.scope.team.clone(), agent: id.clone(),
-                role_file: plan.intent.role_file.clone(), patch: plan.intent.patch.clone(), session: plan.intent.session,
-            };
+            let request = plan.intent.seat_request(&plan.scope.workspace, plan.scope.team.as_deref(), &id);
             let declaration = checked(crate::lifecycle::seat_start::resolve(&request, selected.as_ref()))?;
             checked(crate::lifecycle::seat_start::preflight(&request, selected.as_ref(), &declaration))?;
             if let Some(source) = &declaration.source { remember(&mut plan, source)?; }
@@ -1107,11 +1104,35 @@ pub(super) fn started_file_indices(plan: &Plan, step: &Step) -> Result<Vec<usize
         (path != &team && (path == &role || path == &spec)).then_some(index)).collect())
 }
 
+// A new seat reserves its own spec row under the team spec lock. Recognize only
+// additions made by that same reservation protocol; every other edit stays fenced.
+fn only_peer_additions(before: &[u8], after: &[u8], id: &str) -> Option<bool> {
+    let parse = |bytes: &[u8]| yaml::loads(std::str::from_utf8(bytes).ok()?).ok();
+    let mut expected = parse(before)?;
+    let actual = parse(after)?;
+    let existing = expected.get("agents")?.as_list()?.len();
+    let rows = actual.get("agents")?.as_list()?;
+    if rows.len() <= existing { return Some(false); }
+    for row in &rows[existing..] {
+        let peer = row.get("id")?.as_str()?;
+        if peer == id { return Some(false); }
+        crate::lifecycle::launch::add_agent_state::inject_agent_into_spec(&mut expected, row.clone(), peer).ok()?;
+    }
+    Some(expected == actual)
+}
+
 pub(super) fn recheck(plan: &Plan, step: &Step, after_stop: bool) -> Result<(), CliError> {
     // Preview evidence is rechecked here; StartRequest repeats physical admission
     // and its incarnation/carrier check under the lower-layer seat lock.
     for (path, bytes) in &plan.files {
-        if std::fs::read(path)? != *bytes {
+        let current = std::fs::read(path)?;
+        if current != *bytes {
+            if let Step::UnifiedStart { request, .. } = step {
+                if !plan.expected.contains_key(request.agent.as_str())
+                    && plan.scope.team.as_deref().is_some_and(|team| *path == crate::model::paths::runtime_spec_path(&plan.scope.workspace, team))
+                    && only_peer_additions(bytes, &current, request.agent.as_str()) == Some(true)
+                { continue; }
+            }
             return Err(refusal(format!(
                 "role/spec changed since planning: {}",
                 path.display()

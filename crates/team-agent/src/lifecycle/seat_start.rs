@@ -812,11 +812,8 @@ fn carrier_birth(selected: &SelectedTeam, id: &AgentId) -> Result<Value, Lifecyc
     Ok(Value::Null)
 }
 
-/// Run preview without a lock/write; real admission is re-resolved under the seat lock.
-pub fn start(request: &StartRequest, dry_run: bool) -> Result<Value, LifecycleError> {
-    let workspace =
-        crate::model::paths::canonical_run_workspace(&request.workspace).map_err(rejected)?;
-    let selected = if crate::state::persist::runtime_state_path(&workspace).is_file() {
+fn select_for_start(request: &StartRequest, workspace: &Path) -> Result<Option<SelectedTeam>, LifecycleError> {
+    let selected = if crate::state::persist::runtime_state_path(workspace).is_file() {
         let raw = crate::state::persist::load_runtime_state_without_migrations(&workspace)
             .map_err(rejected)?;
         if !raw.is_object() || raw.get("teams").is_some_and(|teams| !teams.is_object()) {
@@ -863,6 +860,24 @@ pub fn start(request: &StartRequest, dry_run: bool) -> Result<Value, LifecycleEr
     if let Some(selected) = &selected {
         super::launch::ensure_owner_allowed_for_state(&selected.state, Some(&request.agent))?;
     }
+    Ok(selected)
+}
+
+pub(crate) fn creation_guard(request: &StartRequest) -> Result<Option<super::lock::LifecycleLockGuard>, LifecycleError> {
+    let workspace = crate::model::paths::canonical_run_workspace(&request.workspace).map_err(rejected)?;
+    super::lock::team_creation_guard(&workspace, request.team.as_deref(), || {
+        let selected = select_for_start(request, &workspace)?;
+        let declaration = resolve(request, selected.as_ref())?;
+        preflight(request, selected.as_ref(), &declaration)?;
+        preflight_bootstrap(&declaration.text)
+    })
+}
+
+/// Run preview without a lock/write; real admission is re-resolved under the seat lock.
+pub fn start(request: &StartRequest, dry_run: bool) -> Result<Value, LifecycleError> {
+    let workspace = crate::model::paths::canonical_run_workspace(&request.workspace).map_err(rejected)?;
+    let _creation = if dry_run { None } else { creation_guard(request)? };
+    let selected = select_for_start(request, &workspace)?;
     if dry_run {
         return converge(request, selected.as_ref(), true);
     }

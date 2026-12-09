@@ -61,6 +61,14 @@ pub(super) struct Intent {
     role_file: Option<PathBuf>,
     patch: RoleConfigPatch,
 }
+impl Intent {
+    fn seat_request(&self, workspace: &Path, team: Option<&str>, agent: &AgentId) -> crate::lifecycle::seat_start::StartRequest {
+        crate::lifecycle::seat_start::StartRequest {
+            workspace: workspace.to_owned(), team: team.map(str::to_owned), agent: agent.clone(),
+            role_file: self.role_file.clone(), patch: self.patch.clone(), session: self.session,
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct ResolvedScope {
     workspace: PathBuf,
@@ -386,6 +394,13 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
     if intent.team.is_none() {
         intent.team.clone_from(&caller_team);
     }
+    // Planning must not mistake a creator's provisional spec or roster for a committed team.
+    let _creation = match &intent.subject {
+        Subject::Agent(id) if !intent.dry_run && intent.verb == Verb::Start =>
+            crate::lifecycle::seat_start::creation_guard(&intent.seat_request(&intent.workspace, intent.team.as_deref(), id))
+                .map_err(|error| refusal(error.to_string()))?,
+        _ => None,
+    };
     if !intent.dry_run && std::env::var_os("TEAM_AGENT_ID").is_none() {
         if let Ok(selected) = crate::state::selector::resolve_active_team_readonly(
             &intent.workspace, intent.team.as_deref(), crate::state::selector::SelectorMode::RuntimeOnly,
