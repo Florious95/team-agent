@@ -634,6 +634,17 @@ fn endpoint_server_alive(endpoint: &str) -> Option<bool> {
         .then_some(false)
 }
 
+/// Identify a recorded leader after its delivery channel has been released.
+pub(crate) fn live_leader_anchor(record: &Value, endpoint: &str, pane: &PaneInfo) -> bool {
+    let Some(birth) = non_empty_str(record, "pane_birth_identity") else { return false };
+    let Some(pid) = pane.pane_pid.filter(|pid| *pid > 1) else { return false };
+    non_empty_str(record, "pane_id") == Some(pane.pane_id.as_str())
+        && non_empty_str(record, "tmux_socket").or_else(|| non_empty_str(record, "tmux_endpoint"))
+            .is_some_and(|socket| same_endpoint(socket, endpoint))
+        && crate::lifecycle::carrier::pane_pid(record) == Some(pid)
+        && crate::lifecycle::carrier::birth_identity(pid).as_deref() == Some(birth)
+}
+
 /// A nonce is optional, but a recorded PID or conflicting nonce fences a bound leader instance.
 pub(crate) fn leader_pane_identity_error(receiver: &Value, pane: &PaneInfo) -> Option<&'static str> {
     if receiver.get("pane_pid").and_then(|pid| pid.as_u64().or_else(|| pid.as_str().and_then(|s| s.parse().ok())))

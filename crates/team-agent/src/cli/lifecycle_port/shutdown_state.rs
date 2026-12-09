@@ -30,13 +30,16 @@ pub(super) fn only_own_leader_spared(
         && !own.contains(p.pane_id.as_str())) {
         return false;
     }
-    let Ok(after) = transport.list_targets() else { return false };
-    after.iter().any(|p| p.session == *session && own.contains(p.pane_id.as_str()))
-        // A listing can still include a worker whose kill-pane already succeeded.
-        // Protected manager seats never receive that acknowledgement.
-        && super::shutdown_anchor::collect_session_worker_panes(
-            &selected, session.as_str(), closed_panes, &after,
-        ).is_empty()
+    let Ok(mut after) = transport.list_targets() else { return false };
+    if !after.iter().any(|p| p.session == *session && own.contains(p.pane_id.as_str())) {
+        return false;
+    }
+    // A native stop can leave the leader alone in the worker's named window.
+    // Exclude its pane before matching windows, not after choosing a match.
+    after.retain(|p| !own.contains(p.pane_id.as_str()) && !closed_panes.contains(p.pane_id.as_str()));
+    super::shutdown_anchor::collect_session_worker_panes(
+        &selected, session.as_str(), &Default::default(), &after,
+    ).is_empty()
 }
 
 pub(super) fn mark_agents_stopped(state: &mut Value) {
