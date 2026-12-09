@@ -22,7 +22,7 @@ use super::shutdown_anchor::{
 };
 use super::shutdown_state::{
     coordinator_stop_reason_for_shutdown, mark_active_team_shutdown, mark_agents_stopped,
-    mark_matching_session_teams_stopped, promote_live_sibling_after_scoped_shutdown,
+    mark_confirmed_worker_stops, mark_matching_session_teams_stopped, promote_live_sibling_after_scoped_shutdown,
     stop_status_wire,
 };
 use super::errors::tmux_absent_error;
@@ -485,22 +485,9 @@ pub(super) fn shutdown_with_transport_and_state(
     // An unclean spare must retain its live seat registrations.
     let mut partial_worker_stops = Vec::new();
     if clean_stop { mark_agents_stopped(&mut state); }
-    else if !killed_worker_panes.is_empty() {
-        // One refused native seat must not erase the outcomes of confirmed
-        // sibling closes. Fence both the actual pane/PID effect and its death.
+    else if let Some(stops) = mark_confirmed_worker_stops(&mut state, &native_receipts, &killed_worker_panes) {
+        partial_worker_stops = stops;
         let key = crate::state::projection::team_state_key(&state);
-        if let Some(agents) = state["agents"].as_object_mut() {
-            for (id, row) in agents {
-                #[cfg(unix)]
-                if crate::contract_runtime::framework::is_contract(row) { continue; }
-                let Some(pid) = crate::lifecycle::carrier::pane_pid(row) else { continue; };
-                if row["pane_id"].as_str().is_some_and(|pane| killed_worker_panes.contains(&(pane.to_owned(), pid)))
-                    && crate::lifecycle::carrier::observe(row, pid).state.gone() {
-                    row["status"] = json!("stopped");
-                    partial_worker_stops.push(id.clone());
-                }
-            }
-        }
         let ids = partial_worker_stops.iter().map(String::as_str).collect::<Vec<_>>();
         crate::station::projection::publish(&run_workspace, &mut state, &key, &ids)
             .map_err(crate::state::StateError::SaveConflict)?;

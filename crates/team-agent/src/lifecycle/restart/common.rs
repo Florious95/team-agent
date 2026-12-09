@@ -1998,7 +1998,7 @@ pub(super) fn mark_agent_running_noop(
             "pane_id".to_string(),
             serde_json::json!(pane.pane_id.as_str()),
         );
-        crate::lifecycle::carrier::record(obj, pane.pane_pid);
+        crate::lifecycle::carrier::adopt(obj, pane.pane_pid);
     }
     Ok(())
 }

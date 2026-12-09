@@ -233,7 +233,7 @@ pub fn stop_agent(
             Some(receipt.id)
         };
         let projected = if absent {
-            json!({"status":"stopped","contract_instance":null,"pane_id":null,"pane_pid":null,"pane_birth_identity":null,
+            json!({"status":"stopped","contract_instance":null,"pane_id":null,"pane_pid":null,"pane_birth_identity":null,"spawned_at":null,
                 "native_pane":null,"native_endpoint":null,"tmux_endpoint":null,"session_id":null})
         } else { framework::project_seat(&selected.run_workspace, &selected.team_key, id.as_str()).map_err(error)? };
         let mut state = selected.state.clone();
@@ -481,7 +481,8 @@ pub fn reset_agent(
             StateWriteIntent::StartAgent { team_key: &selected.team_key, agent_id: agent },
             |state| {
                 if let Some(row) = state.get_mut("agents").and_then(|agents| agents.get_mut(agent)).and_then(Value::as_object_mut) {
-                    for key in ["contract_scope", "contract_instance", "generation", "session_id"] {
+                    for key in ["contract_scope", "contract_instance", "generation", "session_id", "native_pane",
+                        "native_endpoint", "pane_id", "tmux_endpoint", "pane_pid", "pane_birth_identity", "spawned_at"] {
                         row.insert(key.into(), Value::Null);
                     }
                     row.insert("status".into(), json!("stopped"));

@@ -603,6 +603,19 @@ pub(crate) fn preflight(
     selected: Option<&SelectedTeam>,
     declaration: &Declaration,
 ) -> Result<(), LifecycleError> {
+    #[cfg(unix)]
+    if let Some(selected) = selected {
+        let row = &selected.state["agents"][request.agent.as_str()];
+        if crate::contract_runtime::framework::is_contract(row) && row["status"] == "running" {
+            use super::seat_observation::{observe, SeatObservation};
+            match observe(selected, request.agent.as_str(), row)? {
+                SeatObservation::Live => return describe_resolved(request, Some(selected), true, declaration).map(|_| ()),
+                unverified @ (SeatObservation::NativeReconcile | SeatObservation::Unknown) =>
+                    return Err(refused(unverified_start_guidance(request, row, unverified))),
+                _ => {}
+            }
+        }
+    }
     let metadata = match std::fs::symlink_metadata(&declaration.destination) {
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -925,11 +938,32 @@ fn converge(
             SeatObservation::ProviderExited => {
                 result["status"] = json!(if dry_run { "planned" } else { "recovering" });
                 if dry_run { return Ok(result); }
+                #[cfg(unix)]
+                if crate::contract_runtime::framework::is_contract(row) {
+                    crate::contract_runtime::commands::stop_agent(&selected.run_workspace, Some(&selected.team_key), request.agent.as_str())
+                        .map_err(failed)?.ok_or_else(|| refused("native stop was not confirmed"))?;
+                } else {
+                    super::restart::stop_agent(&selected.run_workspace, &request.agent, Some(&selected.team_key))?;
+                }
+                #[cfg(not(unix))]
                 super::restart::stop_agent(&selected.run_workspace, &request.agent, Some(&selected.team_key))?;
                 let refreshed = crate::state::selector::resolve_active_team_readonly(
                     &selected.run_workspace, Some(&selected.team_key), crate::state::selector::SelectorMode::RuntimeOnly,
                 ).map_err(failed)?;
-                return converge(request, Some(&refreshed), false);
+                let mut recovery = request.clone();
+                // An exited native carrier can predate its first session observation.
+                // Resume any binding the runtime can prove; there is no recorded
+                // conversation to discard if it must launch this seat anew.
+                if native(provider(&declaration.compiled.agent)) && recovery.session == SessionPolicy::Preserve
+                    && row["session_observation"] == "unobserved" && row["session_id"].is_null()
+                {
+                    recovery.session = SessionPolicy::Auto;
+                }
+                let mut restarted = converge(&recovery, Some(&refreshed), false)?;
+                if native(provider(&declaration.compiled.agent)) && restarted["ok"] == true {
+                    restarted["status"] = json!("recovering");
+                }
+                return Ok(restarted);
             }
             observation @ (SeatObservation::NativeReconcile | SeatObservation::Unknown) => {
                 return Err(refused(unverified_start_guidance(request, row, observation)))
