@@ -114,12 +114,13 @@ For strict recovery, prefer `team-agent team restart --session preserve --worksp
 
 ```sh
 team-agent start auditor --role-file /absolute/path/to/auditor.md
-team-agent start analyst --provider pi --bypass false --prompt "Analyze the proposed change"
+team-agent start reviewer --provider pi --bypass false --prompt "You are a code reviewer."
+team-agent send reviewer "Review this change"
 team-agent stop reviewer
 team-agent start reviewer --effort high --bypass false
 ```
 
-Explicit CLI fields override the selected declaration; omitted values preserve existing settings or appear in `defaulted`. `--prompt` replaces permanent instructions, not a one-time task. Stop a running worker before changing configuration or requesting a fresh session. A stopped provider/model migration uses `team-agent start AGENT --provider PROVIDER --model MODEL --session fresh`; identity and old history are retained. `preserve` refuses provider changes. `fresh` and `--allow-fresh` cannot be combined. Unknown/partial startup does not promise rollback: inspect scoped evidence before retrying.
+Explicit CLI fields override the selected declaration; omitted values preserve existing settings or appear in `defaulted`. `--prompt` and trailing role text define the agent’s permanent role. Neither sends a task. Stop a running worker before changing configuration or requesting a fresh session. A stopped provider/model migration uses `team-agent start AGENT --provider PROVIDER --model MODEL --session fresh`; identity and old history are retained. `preserve` refuses provider changes. `fresh` and `--allow-fresh` cannot be combined. Unknown/partial startup does not promise rollback: inspect scoped evidence before retrying.
 
 Use `agent remove/reset/clone/fork` only for those distinct operations; never remove a seat merely to change provider/model. Reset needs intentional approval and `--discard-session`. Remove and reset refuse a seat that is still working: wait for it or `stop` it first (remove also needs `--force` for a running idle seat). Fork requires `--as NEW_ID`, and `--in-place` is not supported. See [the operator reference](references/team-agent-operator.md) for capability, profile, force and import boundaries. Never put secrets in role text or copy authentication from another directory.
 

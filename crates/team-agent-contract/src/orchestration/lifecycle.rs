@@ -742,7 +742,7 @@ impl Lifecycle<'_> {
 }
 
 fn deferred(error: &Error, seat: &SeatRecord) -> bool {
-    matches!(error, Error::SessionInspectNotReady) || matches!(error, Error::NativeControl(report)
+    matches!(error, Error::SessionInspectNotReady | Error::Contract(PENDING_NATIVE_SESSION)) || matches!(error, Error::NativeControl(report)
         if report.metadata.owner == seat.identity
             && report.metadata.operation == Operation::SessionInspect
             && (report.disposition == InjectionDisposition::Unresolved

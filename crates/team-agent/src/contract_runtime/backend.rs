@@ -1295,9 +1295,8 @@ pub(crate) fn prepare_restart(
 /// A single capture-first pass, not a retry of an earlier control attempt.
 fn observe_before_restart(workspace: &Path, team: &str, seat: &SeatRecord) -> Result<(), BackendError> {
     let selected = registry::provider(seat.provider.as_str())?;
-    // Preassigned IDs are established by the launch, not a terminal inspector.
-    if !selected.controls().iter().any(|control| control.kind ==
-        team_agent_contract::runtime::delivery::ControlKind::InspectSession && control.profile_id == seat.profile) {
+    // Capture can be passive; only preassigned IDs depend on the original launch receipt.
+    if selected.descriptor().session.fresh != team_agent_contract::contract::descriptor::FreshSession::CaptureAfterLaunch {
         return Ok(());
     }
     let _lock = native_seat_lock(workspace, team, &seat.identity.seat, false)?;
@@ -1316,17 +1315,28 @@ fn observe_before_restart(workspace: &Path, team: &str, seat: &SeatRecord) -> Re
     let mut physical = PhysicalRuntime::new(Registration { descriptor: selected.descriptor(), hooks: &hooks,
         controls: selected.controls(), startup: None, session_panel: selected.session_panel() },
         settings(&backend.binding, selected), operation.clone(), &clock)?;
-    if !matches!(physical.surface(&current)?.0.outcome,
+    // A missing pane cannot supply passive session evidence. Keep the binding absent
+    // for the preserve decision; ownership errors and active-control failures still propagate.
+    let passive_pane_absent = |error: &Error| matches!(error, Error::HostDiagnostic(host)
+        if host.kind == team_agent_contract::host::HostErrorKind::PaneAbsent)
+        && !selected.controls().iter().any(|c| c.profile_id == current.profile && c.operation == Operation::SessionInspect);
+    let surface = match physical.surface(&current) {
+        Err(error) if passive_pane_absent(&error) => return Ok(()),
+        result => result?.0,
+    };
+    if !matches!(surface.outcome,
         team_agent_contract::contract::probe::ProbeOutcome::Observed(pane)
             if pane.surface == team_agent_contract::contract::delivery::InputSurface::ComposerReady) {
         return Ok(());
     }
     physical.executing_candidate = Some(backend.binding.candidate_sha256);
     physical.evidence = policy_evidence(&current.provider, &current.native, backend.binding.candidate_sha256)?;
-    backend.store.observe_deferred_session(&mut physical, &Adapter {
+    match backend.store.observe_deferred_session(&mut physical, &Adapter {
         descriptor: selected.descriptor(), hooks: &hooks, catalog: None,
-    }, &current, &operation)?;
-    Ok(())
+    }, &current, &operation) {
+        Err(error) if passive_pane_absent(&error) => Ok(()),
+        result => Ok(result?),
+    }
 }
 
 /// A whole-team refusal must precede every native and legacy teardown.

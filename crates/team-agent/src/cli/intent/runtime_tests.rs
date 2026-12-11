@@ -7,7 +7,7 @@ fn start_help_and_source_errors_include_usable_optional_templates() {
     let root = Sandbox::new();
     let help = super::super::help("start");
     let usage = help.split("Usage:").nth(1).unwrap().split("Options:").next().unwrap();
-    for flag in ["--team NAME", "--provider PROVIDER", "--model MODEL", "--effort EFFORT", "--prompt TEXT"] {
+    for flag in ["--team NAME", "--provider PROVIDER", "--model MODEL", "--effort EFFORT", "--prompt ROLE_DEFINITION"] {
         assert!(usage.contains(flag), "missing {flag}: {usage}");
     }
     assert!(usage.contains("creates the team if it does not exist"));

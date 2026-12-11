@@ -393,6 +393,33 @@ pub fn cwd_matches(cwd: &crate::contract::session::CwdIdentity) -> Result<bool, 
     Ok(if stable_cwd(cwd) { resolve_cwd(&cwd.path)? == *cwd } else { legacy_cwd(&cwd.path)? == *cwd })
 }
 
+/// Compare the live process's working directory with the launch directory.
+pub(crate) fn process_cwd_matches(pid: u32, path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    let current = {
+        use libproc::libproc::proc_pid::{pidinfo, PidInfoFlavor, PIDInfo};
+        #[repr(transparent)]
+        struct Paths(nix::libc::proc_vnodepathinfo);
+        impl PIDInfo for Paths { fn flavor() -> PidInfoFlavor { PidInfoFlavor::VNodePathInfo } }
+        i32::try_from(pid).ok().and_then(|pid| pidinfo::<Paths>(pid, 0).ok()).map(|paths| {
+            let st = paths.0.pvi_cdir.vip_vi.vi_stat;
+            (u64::from(st.vst_dev), st.vst_ino)
+        })
+    };
+    #[cfg(target_os = "linux")]
+    let current = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(format!("/proc/{pid}/cwd")).ok().map(|m| (m.dev(), m.ino()))
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        current.is_some_and(|dir| std::fs::metadata(path).is_ok_and(|m| (m.dev(), m.ino()) == dir))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    { let _ = (pid, path); false }
+}
+
 /// Capture executable provenance once before readiness; later liveness samples
 /// compare process birth and parent, independently of on-disk binary updates.
 pub fn capture_process(

@@ -46,7 +46,7 @@ team-agent start --from ./my-team --workspace . --team project-team
 team-agent start --from .team/current --workspace . --team project-team
 team-agent start --help
 team-agent start --workspace . --team project-team
-team-agent start analyst --provider pi --bypass false --prompt "Analyze the proposed change"
+team-agent start reviewer --provider pi --bypass false --prompt "You are a code reviewer."
 team-agent start auditor --role-file /absolute/path/to/auditor.md
 team-agent start reviewer --effort high --bypass false
 team-agent start reviewer --effort high --bypass false --workspace . --team project-team
@@ -167,7 +167,8 @@ One `start AGENT` contract creates absent seats, adopts existing role files, and
 
 ```sh
 team-agent start auditor --role-file /absolute/path/to/auditor.md
-team-agent start analyst --provider pi --bypass false --prompt "Analyze the proposed change"
+team-agent start reviewer --provider pi --bypass false --prompt "You are a code reviewer."
+team-agent send reviewer "Review this change"
 ```
 
 An imported external role goes into this team's `agents/ID.md`; the original stays untouched. A file already at that destination is used in place. Explicit CLI fields override the selected declaration. Omitted existing fields and role instructions remain unchanged; genuinely omitted defaults are identified in receipts.
@@ -181,7 +182,7 @@ team-agent stop reviewer --workspace . --team project-team
 team-agent start reviewer --effort high --bypass false --workspace . --team project-team
 ```
 
-Stop first before applying edited instructions or launch settings. A running seat with requested changes or known drift refuses rather than claiming a successful no-op. `--prompt` replaces permanent role instructions, not a one-time task; send one-time work with `send`. `--bypass` requires explicit true/false. A stopped seat may change provider/model with `start AGENT --provider PROVIDER --model MODEL --session fresh`. Its logical ID and history are retained. Provider changes under preserve or auto refuse and instruct fresh. A live seat with identical configuration is a no-op; any changed configuration or fresh-session request requires `stop AGENT` first.
+Stop first before applying edited instructions or launch settings. A running seat with requested changes or known drift refuses rather than claiming a successful no-op. `--prompt` and trailing role text define the agent’s permanent role. Assign tasks separately with `team-agent send`. `--bypass` requires explicit true/false. A stopped seat may change provider/model with `start AGENT --provider PROVIDER --model MODEL --session fresh`. Its logical ID and history are retained. Provider changes under preserve or auto refuse and instruct fresh. A live seat with identical configuration is a no-op; any changed configuration or fresh-session request requires `stop AGENT` first.
 
 The original role/spec transaction and provider admission remain authoritative. A failure can follow a committed declaration or uncertain launch; never assume a partial/unknown native replacement was rolled back or is safe to retry. Inspect the exact scoped receipt, status and doctor first.
 

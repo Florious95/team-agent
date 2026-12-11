@@ -68,6 +68,12 @@ pub struct ResumeBinding {
     pub backing: Option<PathBuf>,
 }
 
+/// No authoritative observation yet; another bounded, read-only capture is safe.
+pub const PENDING_NATIVE_SESSION: ContractError = ContractError::Unverified {
+    field: "current native session",
+    reason: Reason { code: "native-session-unobserved", message: "No verified native session identity is visible" },
+};
+
 pub struct ResumeExpectation<'a> {
     pub provider: &'a ProviderId,
     pub source: &'a InstanceIdentity,

@@ -87,7 +87,7 @@ fn all_facets_and_hooks_disclose_owned_argv_server_coexistence_under_a_distinct_
     assert_eq!(bypass.enabled_arguments, ["--dangerously-bypass-approvals-and-sandbox"]);
     assert!(!bypass.requires_startup_consent);
     assert_eq!(POLICY, digest(POLICY_RECIPE.as_bytes()));
-    assert_eq!(CONTROLS.iter().map(|control| control.command).collect::<Vec<_>>(), ["/status", "/exit"]);
+    assert_eq!(CONTROLS.iter().map(|control| control.command).collect::<Vec<_>>(), ["/exit"]);
     PROFILES[0].policy.require("policy").unwrap().validate().unwrap();
     assert_eq!(PROFILES[0].policy.require("policy").unwrap().max_submit_keys, 1);
 }
@@ -247,7 +247,7 @@ fn launch_runs_the_user_wrapper_prepended_to_path_then_the_node_image() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(std::fs::read_to_string(&marker).expect("the user wrapper genuinely ran"), "codex|--no-alt-screen\n");
     let echoed = String::from_utf8(output.stdout).unwrap();
-    assert!(echoed.starts_with(&format!("{} --no-alt-screen --no-daemon -c check_for_update_on_startup=false --model gpt-6-luna", bin.join("codex").display())), "{echoed}");
+    assert!(echoed.starts_with(&format!("{} --no-alt-screen --no-daemon -c check_for_update_on_startup=false -c tui.status_line=[\"session-id\"] --model gpt-6-luna", bin.join("codex").display())), "{echoed}");
     assert!(echoed.contains("--dangerously-bypass-approvals-and-sandbox"));
 }
 #[test]
@@ -266,17 +266,17 @@ fn plan_carries_model_effort_bypass_mcp_and_exact_resume_without_startup_keys() 
     let (_, plan) = plan(&a, &r, &catalog).unwrap();
     let args = strings(&plan);
     assert!(args.windows(2).any(|pair| pair == ["-c", "shell_environment_policy.inherit=\"all\""]));
-    assert_eq!(&args[..6], ["--no-alt-screen", "--no-daemon", "-c", "check_for_update_on_startup=false", "--model", "gpt-6-luna"]);
+    assert_eq!(&args[..8], ["--no-alt-screen", "--no-daemon", "-c", "check_for_update_on_startup=false", "-c", r#"tui.status_line=["session-id"]"#, "--model", "gpt-6-luna"]);
     assert_eq!(plan.cwd, r.paths.cwd.path);
     assert!(!args.iter().any(|arg| arg == "--add-dir" || arg.starts_with("developer_instructions=")));
-    assert_eq!(args[7], "mcp_servers.team_orchestrator.command=\"/fake/candidate\"");
+    assert_eq!(args[9], "mcp_servers.team_orchestrator.command=\"/fake/candidate\"");
     assert!(args.ends_with(&["--dangerously-bypass-approvals-and-sandbox".into(), "-c".into(), "model_reasoning_effort=max".into()]));
     assert!(!args.iter().any(|arg| arg == "resume" || arg == "--last" || arg.contains("projects.") || arg == "--sandbox"));
     let trusted_cwd = format!("projects={{{}={{trust_level=\"trusted\"}}}}", serde_json::to_string(r.paths.cwd.path.to_str().unwrap()).unwrap());
     assert!(args.windows(2).any(|pair| pair == ["-c", trusted_cwd.as_str()]));
     assert_eq!(args.iter().filter(|arg| arg.starts_with("projects=")).count(), 1);
-    assert_eq!(plan.carriers.model, CarrierUse::Specified(CarrierRef::Arguments(vec![4, 5])));
-    assert!(matches!(&plan.carriers.mcp, CarrierUse::Specified(CarrierRef::Arguments(indices)) if indices.len() == 12 && indices[0] == 6));
+    assert_eq!(plan.carriers.model, CarrierUse::Specified(CarrierRef::Arguments(vec![6, 7])));
+    assert!(matches!(&plan.carriers.mcp, CarrierUse::Specified(CarrierRef::Arguments(indices)) if indices.len() == 12 && indices[0] == 8));
     assert_eq!(plan.environment.remove, std::collections::BTreeSet::from(["CODEX_API_KEY".to_string(), "OPENAI_API_KEY".to_string()]));
     assert!(!plan.environment.set.contains_key("PATH") && !plan.environment.set.contains_key("CODEX_HOME"));
     assert_eq!(plan.materialization.len(), 1);
@@ -364,6 +364,20 @@ fn materialization_writes_exactly_the_owned_prompt() {
         assert!(io.0.is_empty(), "refused before any effect");
     }
 }
+#[test]
+fn r_codex_startup_wait_beneath_an_empty_composer_is_not_ready() {
+    let frame = "──────────────────────────────────────\n› Ask Codex to do anything\n──────────────────────────────────────\nWaiting for startup · esc cancel";
+    assert_eq!(interaction::surface(frame), InputSurface::Starting, "the native footer below the composer still blocks input");
+}
+
+#[test]
+fn g_codex_conversation_text_is_not_a_startup_footer_and_dialogs_are_not_composers() {
+    let frame = screen("We saw Waiting for startup · esc cancel earlier.", PLACEHOLDER);
+    assert_eq!(interaction::surface(&frame), InputSurface::ComposerReady);
+    let modal = ">_ Session status   v0.174.0\nOverview  Configuration  Session\n←/→ tabs · esc close";
+    assert_eq!(interaction::surface(modal), InputSurface::ShellOrUnknown);
+}
+
 #[test]
 fn surfaces_follow_the_bottom_prompt_row_and_never_key_a_modal() {
     assert_eq!(surface(&screen("", PLACEHOLDER)), InputSurface::ComposerReady);
@@ -467,20 +481,49 @@ fn status_control_is_typed_then_accepted_only_by_a_new_card_for_this_cwd() {
     assert_eq!(exit.paste_latch, PasteLatch::Seen { native_identity: "/exit".into() });
 }
 #[test]
-fn session_binding_reads_only_the_last_status_card_with_matching_cwd_and_version() {
+fn historical_status_cards_are_readable_but_not_startup_session_evidence() {
     let text = screen(&format!("› Session: 11111111-1111-1111-1111-111111111111\n\n{}", status("/owned/cwd", SID)), PLACEHOLDER);
-    let binding = adapter().bind(&evidence(text.clone(), "0.160.1")).unwrap();
-    assert_eq!(binding.native_session.as_str(), SID);
-    assert_eq!(binding.origin, CaptureOrigin::CurrentNativeSession);
-    assert!(adapter().bind(&evidence(text, "0.162.1")).is_err(), "the TUI version must be this generation's");
+    let cwd = Path::new("/owned/cwd");
+    let (id, version) = session_id(&text, cwd).unwrap();
+    assert_eq!((id.as_str(), version.as_str()), (SID, "0.160.1"));
+    for version in ["0.160.1", "0.162.1"] {
+        assert!(adapter().bind(&evidence(text.clone(), version)).is_err(), "transcript history is not a current footer");
+    }
     let older = format!("{}\n\n{}", status("/owned/cwd", "22222222-2222-2222-2222-222222222222"), status("/owned/cwd", SID));
-    assert_eq!(adapter().bind(&evidence(screen(&older, PLACEHOLDER), "0.160.1")).unwrap().native_session.as_str(), SID);
+    assert_eq!(session_id(&screen(&older, PLACEHOLDER), cwd).unwrap().0.as_str(), SID);
     let duplicate = status("/owned/cwd", SID).replace("  Agents.md:", &format!("  Session:         {SID}\n  Agents.md:"));
     for bad in [screen("", PLACEHOLDER), screen(&status("/wrong/cwd", SID), PLACEHOLDER), screen(&duplicate, PLACEHOLDER)] {
+        assert!(session_id(&bad, cwd).is_err());
         assert!(adapter().bind(&evidence(bad, "0.160.1")).is_err());
     }
-    let mut forged = evidence(screen(&status("/owned/cwd", SID), PLACEHOLDER), "0.160.1"); forged.origin = CaptureOrigin::ExplicitResumeLaunch;
+    let rule = "─".repeat(120);
+    let mut forged = evidence(format!("{rule}\n› {PLACEHOLDER}\n{rule}\n  {SID}\n  ← for agents · ? for shortcuts"), "0.174.0");
+    forged.origin = CaptureOrigin::ExplicitResumeLaunch;
     assert!(adapter().bind(&forged).is_err());
+}
+
+#[test]
+fn r_codex_binds_the_current_native_footer_before_the_first_business_turn() {
+    let rule = "─".repeat(120);
+    let frame = format!("{rule}\n› {PLACEHOLDER}\n{rule}\n  {SID}\n  ← for agents · ? for shortcuts");
+    let binding = adapter().bind(&evidence(frame, "0.174.0")).expect("a native footer in the current fenced generation is positive session evidence");
+    assert_eq!(binding.native_session.as_str(), SID);
+}
+
+#[test]
+fn g_codex_chat_draft_modal_and_truncated_session_text_do_not_bind() {
+    let rule = "─".repeat(120);
+    for frame in [
+        format!("Note from a user:\n  {SID}\n{rule}\n› {PLACEHOLDER}\n{rule}\n  ? for shortcuts"),
+        format!("{rule}\n› {SID}\n{rule}\n  ? for shortcuts"),
+        format!(">_ Session status   v0.174.0\nOverview Configuration Session\n  {SID}\n  esc close"),
+        format!("{rule}\n› {PLACEHOLDER}\n{rule}\n  {}…", &SID[..20]),
+        format!("{rule}\n› {PLACEHOLDER}\n{rule}\n  {SID}"),
+        format!("{rule}\n› {PLACEHOLDER}\n{rule}\n  {SID}\n  unrelated transcript content"),
+        format!("{rule}\n› {PLACEHOLDER}\n  an existing draft continues here\n{rule}\n  {SID}\n  ← for agents · ? for shortcuts"),
+    ] {
+        assert!(adapter().bind(&evidence(frame.clone(), "0.174.0")).is_err(), "non-footer evidence bound: {frame}");
+    }
 }
 
 #[test]
