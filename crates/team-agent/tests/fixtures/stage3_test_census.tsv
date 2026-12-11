@@ -1117,6 +1117,7 @@ g3_add_send_remove_readd_send_keeps_runtime_and_spec_rosters_coherent	1	0	P
 g4_help_only_short_circuits_before_validation_for_residual_commands	1	0	P	
 gate_hole_negative_twin_execution_canary_case	1	1	P	
 gate_hole_twin_discrimination_canary_case	1	0	P	
+gemini_compatible_api_refuses_unforwarded_credentials	1	1	P	src/lifecycle/tests/behavioral_diff_264_red.rs
 gemini_writes_global_settings_cap	1	1	P	
 generic_claude_discovery_keeps_explicit_team_root_and_rejects_runtime_siblings	1	1	P	
 genuine_bootstrap_uses_original_predicate_but_history_is_not_fresh	1	1	P	
@@ -1193,6 +1194,7 @@ human_status_detail_renders_session_missing_restart_hint	1	1	P
 id_newtypes_serialize_as_bare_string	1	1	P	
 idempotent_reinit	1	1	P	
 idle_stuck_deadlock_nag_paths_have_no_runtime_caller	1	1	P	
+implicit_pi_instructions_are_local_to_pi_in_a_mixed_roster	1	1	P	tests/contract_prompt.rs
 imported_role_profile_is_workspace_local_not_an_external_template_dependency	1	1	P	
 importer_reads_committed_wal_without_mutating_the_legacy_database	1	1	P	
 in_tmux_default_leader_uses_managed_client_and_external_opt_out_keeps_exec_provider	1	1	P	
@@ -1571,6 +1573,7 @@ migrate_team_key_to_match_active_team_promotes_when_missing	1	1	P
 minimum_bang_private_socket_bare_add_agent_gate_is_declared	1	1	P	
 mismatched_catalog_provider_native_or_schema_is_not_projected	1	1	P	
 mismatched_role_owner_cannot_write_a_snapshot	1	1	P	
+missing_api_credential_refuses_before_spawn_in_both_profile_modes	1	1	P	tests/provider_env_record_truth_red.rs
 missing_backend_records_entry_and_exact_failed_stage_before_database_registration	1	1	P	
 missing_caller_refuses_documented_launch_before_runtime_or_workers	1	1	P	
 missing_claude_transcript_is_not_backing	0	0	X	src/lifecycle/restart/common.rs
@@ -1691,6 +1694,7 @@ none_state_returns_none	0	0	X	src/layout/tmux_endpoint.rs
 nonprojected_and_legacy_writers_keep_root_topology_guard	1	1	P	
 nonresumable_legacy_seat_reports_fresh_even_with_context_markers	1	1	P	
 nonzero_exit_preserves_both_outputs_and_lossy_utf8	1	1	P	
+normal_claude_composer_is_not_a_trust_dialog	1	1	P	tests/claude_provider_trust_prompt_red.rs
 normalize_agent_session_state_fills_fields_in_order	1	1	P	
 normalize_agent_session_state_only_inserts_null_defaults	1	1	P	
 normalize_artifacts_full_aliases_and_skip	1	1	P	
@@ -2285,6 +2289,7 @@ registered_truth_table_keeps_physics_configuration_and_intent_separate	1	1	P
 registry_entry_authorized_for_other_workspace_is_unbound	1	1	P	
 registry_failure_rolls_back_exact_state_bytes	1	1	P	
 registry_missing_is_unbound_even_when_state_copy_looks_attached	1	1	P	
+rejected_copilot_startup_key_is_not_reported_as_handled	1	1	P	tests/claude_provider_trust_prompt_red.rs
 rejected_requests_keep_the_actual_error_category_and_stage	1	1	P	
 rejects_invalid_pane_id_consistent_with_projection_read_owner	1	1	P	
 rejects_invalid_schedule_requests_before_workspace_access	1	1	P	
@@ -2429,6 +2434,7 @@ restart_rechecks_session_liveness_before_spawning_second_worker	1	0	P
 restart_records_parallel_spawn_overlap_and_deterministic_state	1	1	P	
 restart_recovers_live_caller_but_rejects_dead_or_worker_caller	1	1	P	
 restart_refuses_interacted_claude_worker_without_session_id_partial_resume_preserves_guard	1	1	P	
+restart_refuses_unreadable_state_before_any_effect	1	1	P	tests/cli_human_surface_red.rs
 restart_repairs_missing_resume_session_from_events_before_resume_decision	1	1	P	
 restart_required_missing_keeps_null_session_with_first_send_at	1	1	P	
 restart_required_missing_keeps_null_session_with_last_result_at	1	1	P	
@@ -2518,7 +2524,7 @@ run_leader_passthrough_flag_after_dashdash_renders_error_not_silent_swallow	1	1	
 run_unknown_subcommand_is_error_not_usage	1	1	P	
 runner_fails_closed_for_nonzero_oversize_timeout_and_unavailable	1	1	P	
 runner_invokes_exact_argv_once_and_drains	1	1	P	
-running_agent_state_persists_effective_policy_schema_and_single_helper_across_spawn_paths	1	0	P	
+running_agent_state_persists_effective_policy_schema_and_single_helper_across_spawn_paths	0	0	P	tests/issue434_team_restart_role_config_red.rs
 running_start_refuses_plain_and_parameterized_calls_without_mutation	1	1	P	
 running_worker_state_must_only_be_written_for_windows_that_exist_after_launch	1	1	P	
 runtime_absent_keeps_explicit_and_direct_paths	1	1	P	
@@ -2807,7 +2813,7 @@ state_save_lock_serializes_raw_writer_and_prune_reader	1	1	P
 state_tmux_endpoint_wins_over_socket	0	0	X	src/layout/tmux_endpoint.rs
 state_tmux_socket_used_when_endpoint_absent	0	0	X	src/layout/tmux_endpoint.rs
 station_send_withholds_input_from_claude_trust_prompt_and_keeps_the_message_durable	1	1	P	
-station_send_withholds_input_from_the_numbered_claude_trust_menu	1	0	P	
+station_send_withholds_input_from_the_numbered_claude_trust_menu	1	1	P	tests/claude_provider_trust_prompt_red.rs
 status_advertises_team_selector_and_collect_is_absent	1	1	P	
 status_agents_enriched_with_interacted_marker	1	1	P	
 status_and_quick_start_surfaces_include_session_capture_completeness	1	1	P	
@@ -2890,7 +2896,7 @@ structured_match_assignee_is_a_real_predicate	1	1	P
 subdirs_match_python_golden	0	0	X	src/model/paths.rs
 subdirs_relative_workspace_join	1	1	P	
 submitted_pending_acceptance_never_appears_in_claim_eligible_set	1	1	P	
-subscription_profile_keeps_default_claude_config_dir_for_logged_in_quota	1	0	P	
+subscription_profile_keeps_default_claude_config_dir_for_logged_in_quota	1	1	P	src/lifecycle/tests/claude_profile_launch_red.rs
 suggestion_index_excludes_hidden_commands	1	1	P	
 supervised_carrier_child_launched_as_provider_is_identified	1	1	P	
 supplied_role_without_policy_gets_safe_defaults	1	1	P	
@@ -3089,6 +3095,7 @@ ux_doctor_secret_scan_findings_name_the_exact_trigger	0	0	P
 ux_doctor_secret_scan_is_present_and_non_triggering_for_normal_paths	0	0	P	
 vacant_non_live_roster_preserve_is_allow_list_only	1	1	P	
 vacant_roster_preserve_cannot_resurrect_live_topology	1	1	P	
+valid_profile_credentials_still_start_the_requested_worker	1	1	P	tests/provider_env_record_truth_red.rs
 valid_team_spec_passes	1	1	P	
 verified_all_live_is_noop_but_known_drift_and_unknown_refuse	1	1	P	
 # P3-lite B1 (2026-12-05): HYG-DEAD retirement; the case only reads source or doc text (or has no cases) and guards no behaviour.

@@ -439,7 +439,10 @@ pub fn copilot_handle_startup_prompts(
         };
         match classify_copilot_startup_screen(&screen) {
             StartupScreenDecision::AnswerWorkspaceTrust => {
-                let _ = transport.send_keys(target, &[Key::Enter]);
+                if let Err(error) = transport.send_keys(target, &[Key::Enter]) {
+                    capture_error = Some(error.to_string());
+                    break;
+                }
                 handled.push(HandledPrompt {
                     prompt: "copilot_workspace_trust".to_string(),
                     action: "sent_enter_yes_session".to_string(),

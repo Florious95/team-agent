@@ -222,6 +222,16 @@ fn team_restart_persists_edited_role(tag: &str, restart: &[&str]) {
     // Step 4: the respawned process AND the seat row must carry the edited declaration.
     let restart_argv = fx.wait_argv("after restart");
     let restart_row = fx.row("after restart");
+    for row in [&launch_row, &restart_row] {
+        let policy = &row["effective_approval_policy"];
+        for field in ["enabled", "inherited", "explicit_yes_confirmed", "worker_capability_above_leader"] {
+            assert!(policy[field].is_boolean(), "stored approval policy missing boolean {field}: {policy}");
+        }
+        assert!(policy["source"].is_string(), "stored approval policy missing source: {policy}");
+        for field in ["provider", "flag"] {
+            assert!(policy.get(field).is_some_and(|v| v.is_null() || v.is_string()), "stored approval policy missing {field}: {policy}");
+        }
+    }
     let role_on_disk = fs::read_to_string(fx.role_path()).unwrap();
     let mut failures = Vec::new();
     if bypass_count(&restart_argv) != 1 {

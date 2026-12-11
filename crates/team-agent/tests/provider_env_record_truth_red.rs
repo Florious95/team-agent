@@ -41,12 +41,7 @@ fn claude_role(name: &str, auth_mode: &str, profile: &str) -> String {
     )
 }
 
-/// Records of one launch: agent id -> (unset keys, exported keys).
-fn launch_and_read_records(tag: &str, roles: &[(&str, &str, &str)], profiles: &[(&str, &str)]) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
-    let env = hermetic::HermeticTestEnv::enter(tag);
-    env.scrub_tmux();
-    env.assert_no_real_tmux();
-    let workspace = env.workspace(tag);
+fn recorded_profile_roster(workspace: &Path, roles: &[(&str, &str, &str)], profiles: &[(&str, &str)]) -> std::path::PathBuf {
     let team_dir = workspace.join("roles");
     fs::create_dir_all(team_dir.join("agents")).unwrap();
     fs::write(
@@ -63,14 +58,52 @@ fn launch_and_read_records(tag: &str, roles: &[(&str, &str, &str)], profiles: &[
         fs::write(workspace.join("profiles").join(format!("{name}.env")), body).unwrap();
     }
     let spec = team_agent::compiler::compile_team(&team_dir).expect("compile team folder");
-    let spec_path = runtime_spec_path(&workspace, TEAM);
+    let spec_path = runtime_spec_path(workspace, TEAM);
     fs::create_dir_all(spec_path.parent().unwrap()).unwrap();
     fs::write(&spec_path, team_agent::model::yaml::dumps(&spec)).unwrap();
+    spec_path
+}
+
+#[test]
+#[serial(env)]
+fn missing_api_credential_refuses_before_spawn_in_both_profile_modes() {
+    let env = hermetic::HermeticTestEnv::enter("missing-profile-credential");
+    env.scrub_tmux();
+    // No native authentication is contacted; only controlled spawn requests are recorded.
+    let _scrubbed: Vec<_> = ["API_KEY", "AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"]
+        .into_iter().map(|key| env.with_env(key, "")).collect();
+    let mut failures = Vec::new();
+    for (tag, mode, extra) in [("official", "official_api", ""), ("compatible", "compatible_api", ""),
+        ("dropped-token", "official_api", "AUTH_TOKEN=fixture-dropped-value\n")] {
+        let ws = env.workspace(tag);
+        let profile = format!("AUTH_MODE={mode}\nBASE_URL=http://127.0.0.1:9\nAPI_KEY=   \n{extra}");
+        let spec = recorded_profile_roster(&ws, &[("worker", mode, "incomplete")], &[("incomplete", &profile)]);
+        let transport = RecordingTransport::default();
+        let result = launch_with_transport_in_workspace(&ws, &spec, false, true, true, &transport);
+        let error = result.err().map(|e| e.to_string()).unwrap_or_default();
+        let reason = error.to_ascii_lowercase();
+        assert!(!reason.contains("fixture-dropped-value"), "refusal exposed a credential");
+        if !transport.spawned_windows().is_empty() || !reason.contains("incomplete")
+            || !(reason.contains("key") || reason.contains("token")) {
+            failures.push((tag, transport.spawned_windows(), error));
+        }
+    }
+    assert!(failures.is_empty(), "expected a named missing-credential refusal and no worker spawn: {failures:?}");
+}
+
+/// Records of one launch: agent id -> (unset keys, exported keys).
+fn launch_and_read_records(tag: &str, roles: &[(&str, &str, &str)], profiles: &[(&str, &str)]) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
+    let env = hermetic::HermeticTestEnv::enter(tag);
+    env.scrub_tmux();
+    env.assert_no_real_tmux();
+    let workspace = env.workspace(tag);
+    let spec_path = recorded_profile_roster(&workspace, roles, profiles);
     let transport = RecordingTransport::default();
     launch_with_transport_in_workspace(&workspace, &spec_path, false, true, true, &transport)
         .expect("profile launch of the compiled team");
     let mut records = BTreeMap::new();
     for (name, _, _) in roles {
+        assert!(transport.spawned_windows().iter().any(|window| window == name), "missing worker {name}");
         let path = workspace.join(".team/runtime/provider-env").join(format!("{name}.env"));
         let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("setup: provider-env record {path:?} missing: {error}"));
         let unset = text.lines().filter_map(|line| line.strip_prefix("unset ")).map(str::to_string).collect();
@@ -86,6 +119,19 @@ fn launch_and_read_records(tag: &str, roles: &[(&str, &str, &str)], profiles: &[
 
 const FULL_OFFICIAL: &str = "AUTH_MODE=official_api\nBASE_URL=http://127.0.0.1:9\nAPI_KEY=sk-test-not-real\nAUTH_TOKEN=tok-test-not-real\nMODEL=claude-haiku-5-5\n";
 const FULL_COMPATIBLE: &str = "AUTH_MODE=compatible_api\nBASE_URL=http://127.0.0.1:9\nAPI_KEY=sk-test-not-real\nAUTH_TOKEN=tok-test-not-real\nMODEL=claude-haiku-5-5\n";
+
+#[test]
+#[serial(env)]
+fn valid_profile_credentials_still_start_the_requested_worker() {
+    let records = launch_and_read_records("credential-alternatives",
+        &[("token", "compatible_api", "tokenonly"), ("fallback", "compatible_api", "fallback"), ("official", "official_api", "official")],
+        &[("tokenonly", "AUTH_MODE=compatible_api\nBASE_URL=http://127.0.0.1:9\nAUTH_TOKEN=fixture-token\n"),
+          ("fallback", "AUTH_MODE=compatible_api\nBASE_URL=http://127.0.0.1:9\nAPI_KEY=fixture-key\n"),
+          ("official", "AUTH_MODE=official_api\nAPI_KEY=fixture-key\n")]);
+    for (name, key) in [("token", "ANTHROPIC_AUTH_TOKEN"), ("fallback", "ANTHROPIC_AUTH_TOKEN"), ("official", "ANTHROPIC_API_KEY")] {
+        assert!(records[name].1.iter().any(|k| k == key), "worker {name} missing {key}");
+    }
+}
 
 #[test]
 #[serial(env)]

@@ -592,6 +592,23 @@ hidden_properties! {
     h2_wait => "wait", h2_attach_app_server_leader => "attach-app-server-leader",
 }
 
+#[test]
+#[serial(env)]
+fn restart_refuses_unreadable_state_before_any_effect() {
+    let env = HermeticTestEnv::enter("restart-unreadable");
+    let ws = env.workspace("roster");
+    fs::create_dir_all(ws.join(".team/runtime")).unwrap();
+    fs::write(ws.join(".team/runtime/state.json"), "{broken").unwrap();
+    let path = canary_path(&env);
+    let before = snapshot(env.root());
+    let out = env.run_cli_env(&ws, &["restart", "worker", "--team", "example", "--json"], &[("PATH", &path)]);
+    assert!(!out.status.success(), "restart must refuse unreadable state");
+    let receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(receipt["ok"], false);
+    assert_eq!(receipt["phase"], "planning_or_selection");
+    assert_eq!(snapshot(env.root()), before, "refusal must not change files or run a native tool");
+}
+
 // Retired commands reject all argv forms even with a valid legacy spec and
 // unreadable runtime state, without workspace/native-tool side effects.
 fn retired_unknown(command: &str) {

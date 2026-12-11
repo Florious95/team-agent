@@ -124,7 +124,10 @@ fn malformed_contract_header(body: &str) -> bool {
 /// None delegates exactly to the existing legacy/leader-only path. No native
 /// command, model probe, config write or process is created by this selection.
 pub fn read_team(args: &QuickStartArgs) -> Result<Option<TeamConfig>, ConfigError> {
-    read_team_with_user_source(args, prompt::user_source)
+    match prompt::roster_user_source() {
+        (false, selected) => read_team_with_user_source(args, selected),
+        (true, _) => read_team_scoped(args, (true, prompt::user_source), None, None),
+    }
 }
 
 /// A unified framework user-policy source can be injected without making the
@@ -139,7 +142,7 @@ pub fn read_team_with_user_source(
 /// Admit only the addressed seat's native capabilities; retain sibling routing
 /// metadata without validating their model/auth/permission launch settings.
 pub fn read_seat(args: &QuickStartArgs, seat: &str) -> Result<Option<TeamConfig>, ConfigError> {
-    read_team_inner(args, prompt::user_source, None, Some(seat))
+    read_team_scoped(args, prompt::roster_user_source(), None, Some(seat))
 }
 
 /// Compile an admitted role-document change without first writing any file.
@@ -149,7 +152,7 @@ pub(crate) fn read_team_with_role_override(
     contents: &str,
     seat: &str,
 ) -> Result<Option<TeamConfig>, ConfigError> {
-    read_team_inner(args, prompt::user_source, Some((path, contents)), Some(seat))
+    read_team_scoped(args, prompt::roster_user_source(), Some((path, contents)), Some(seat))
 }
 
 pub(crate) fn read_start_declaration(
@@ -164,6 +167,15 @@ pub(crate) fn read_start_declaration(
 fn read_team_inner(
     args: &QuickStartArgs,
     user_source: impl FnOnce() -> Result<Option<Source>, ConfigError>,
+    role_override: Option<(&Path, &str)>,
+    seat: Option<&str>,
+) -> Result<Option<TeamConfig>, ConfigError> {
+    read_team_scoped(args, (false, user_source), role_override, seat)
+}
+
+fn read_team_scoped(
+    args: &QuickStartArgs,
+    (pi_only, user_source): (bool, impl FnOnce() -> Result<Option<Source>, ConfigError>),
     role_override: Option<(&Path, &str)>,
     seat: Option<&str>,
 ) -> Result<Option<TeamConfig>, ConfigError> {
@@ -270,7 +282,8 @@ fn read_team_inner(
     let scope = ScopeId::new(format!("contract-{}", &digest_hex(digest(&key))[..32]))
         .map_err(|_| invalid(&team_path, "scope"))?;
     let objective = text(&team_meta, "objective", &team_path)?.unwrap_or(team_body);
-    let user = user_source()?;
+    let mut load_user = Some(user_source);
+    let mut user = None;
     let project = prompt::project_source(&workspace.path)?;
     let team_instructions = prompt::team_sources(&team_source, &team_meta)?;
     let team_mode = mode(&team_meta, &team_path)?.unwrap_or_default();
@@ -348,11 +361,15 @@ fn read_team_inner(
             path: source_path(&source)?,
             contents: raw,
         };
+        let uses_user = !pi_only || provider.as_str() == team_agent_contract::providers::pi::ID;
+        if uses_user {
+            if let Some(load) = load_user.take() { user = load()?; }
+        }
         let prompt = prompt::assemble(
             id.as_str(),
             &role,
             mode(&meta, &source)?.unwrap_or(team_mode),
-            user.as_ref(),
+            user.as_ref().filter(|_| uses_user),
             project.as_ref(),
             &document,
             &team_instructions,

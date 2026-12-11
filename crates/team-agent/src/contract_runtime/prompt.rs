@@ -85,18 +85,24 @@ pub struct Prompt {
 /// unified TEAM_AGENT_USER_INSTRUCTIONS file takes precedence and is required
 /// to exist. Without an override the authorized user-level AGENTS is optional.
 pub fn user_source() -> Result<Option<Source>, ConfigError> {
-    if let Some(path) = std::env::var_os("TEAM_AGENT_USER_INSTRUCTIONS") {
-        if path.is_empty() {
-            return Err(ConfigError::Unsupported(
-                "TEAM_AGENT_USER_INSTRUCTIONS must name a file",
-            ));
+    roster_user_source().1()
+}
+
+/// Without an explicit global source, only a Pi seat should open the Pi home file.
+pub(super) fn roster_user_source() -> (bool, impl FnOnce() -> Result<Option<Source>, ConfigError>) {
+    let path = std::env::var_os("TEAM_AGENT_USER_INSTRUCTIONS");
+    (path.is_none(), move || match path {
+        Some(path) => {
+            if path.is_empty() {
+                return Err(ConfigError::Unsupported("TEAM_AGENT_USER_INSTRUCTIONS must name a file"));
+            }
+            Source::read(Path::new(&path)).map(Some)
         }
-        return Source::read(Path::new(&path)).map(Some);
-    }
-    match std::env::var_os("HOME") {
-        Some(home) => Source::optional(&PathBuf::from(home).join(".pi/agent/AGENTS.md")),
-        None => Ok(None),
-    }
+        None => match std::env::var_os("HOME") {
+            Some(home) => Source::optional(&PathBuf::from(home).join(".pi/agent/AGENTS.md")),
+            None => Ok(None),
+        },
+    })
 }
 
 /// Selection follows the explicit project workspace, not the roles directory,

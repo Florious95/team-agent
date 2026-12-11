@@ -592,12 +592,12 @@ pub fn verify_shared_entry(request: &OwnedResourceRequest) -> Result<(), HostErr
 enum SharedEdit {
     Unchanged,
     Write(Vec<u8>),
-    Remove,
+    Empty(Vec<u8>),
 }
 
 /// Merges (`entry` Some) or removes (None) exactly one owner entry. JSON keeps
 /// every other key; TOML keeps every other byte and holds the entry between
-/// marker lines. A file left with nothing else in it is removed.
+/// marker lines. An empty result is unlinked only with evidence of creation.
 fn edit_shared(path: &OwnedPath, current: Option<&[u8]>, key: &str, entry: Option<&[u8]>) -> Result<SharedEdit, HostError> {
     let invalid = |operation| HostError::new(operation, HostErrorKind::Invalid);
     match path.relative().extension().and_then(|extension| extension.to_str()) {
@@ -624,12 +624,10 @@ fn edit_shared(path: &OwnedPath, current: Option<&[u8]>, key: &str, entry: Optio
                 None if servers.remove(key).is_none() => return Ok(SharedEdit::Unchanged),
                 None => true,
             };
-            if removal && document == serde_json::json!({"mcpServers": {}}) {
-                return Ok(SharedEdit::Remove);
-            }
+            let empty = removal && document == serde_json::json!({"mcpServers": {}});
             let mut bytes = serde_json::to_vec_pretty(&document).map_err(|_| invalid("project MCP configuration encoding"))?;
             bytes.push(b'\n');
-            Ok(SharedEdit::Write(bytes))
+            Ok(if empty { SharedEdit::Empty(bytes) } else { SharedEdit::Write(bytes) })
         }
         Some("toml") => {
             let mut text = match current {
@@ -665,13 +663,57 @@ fn edit_shared(path: &OwnedPath, current: Option<&[u8]>, key: &str, entry: Optio
                     text.push_str(&end);
                 }
                 None if !found => return Ok(SharedEdit::Unchanged),
-                None if text.trim().is_empty() => return Ok(SharedEdit::Remove),
+                None if text.trim().is_empty() => return Ok(SharedEdit::Empty(text.into_bytes())),
                 None => {}
             }
             Ok(SharedEdit::Write(text.into_bytes()))
         }
         _ => Err(HostError::new("shared configuration format", HostErrorKind::Unsupported)),
     }
+}
+
+/// Per-workspace evidence shared by independent seat processes. Never put the
+/// record beside the provider config. Its fingerprint is not a removal grant.
+#[cfg(unix)]
+fn shared_origin(root: &CwdIdentity, path: &OwnedPath, create: bool) -> Option<(File, String)> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let name = super::digest_hex(digest(&serde_json::to_vec(&(root, path)).ok()?));
+    let home = std::env::home_dir();
+    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+        .or_else(|| home.map(|p| p.join(".local/state")));
+    if let Some(state) = state {
+        // An explicitly selected state home need not exist yet.
+        let existing = state.ancestors().find(|p| p.is_dir())?;
+        let base = resolve_cwd(existing).ok()?;
+        let relative = state.strip_prefix(existing).ok()?.join("team-agent/shared-origins").join(&name);
+        let record = OwnedPath::new(base.path.clone(), relative).ok()?;
+        if !record.path().starts_with(&root.path) {
+            let (dir, name) = open_parent(&base, &record, create).ok()?;
+            return (dir.metadata().ok()?.mode() & 0o077 == 0).then_some((dir, name));
+        }
+    }
+    // A project can itself be the home directory. In that case use an
+    // isolated per-user runtime directory outside the captured workspace.
+    let dir = std::env::temp_dir().canonicalize().ok()?.join(format!("team-agent-origins-{}", nix::unistd::geteuid()));
+    if dir.starts_with(&root.path) { return None; }
+    if create {
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(_) => return None,
+        }
+    }
+    let base = resolve_cwd(&dir).ok()?;
+    if base.path != dir || std::fs::metadata(&dir).ok()?.mode() & 0o077 != 0 { return None; }
+    let record = OwnedPath::new(dir, name.into()).ok()?;
+    open_parent(&base, &record, false).ok()
+}
+
+#[cfg(unix)]
+fn shared_stamp(m: &std::fs::Metadata) -> Digest {
+    use std::os::unix::fs::MetadataExt;
+    digest(&[m.dev(), m.ino(), m.len(), m.ctime() as u64, m.ctime_nsec() as u64]
+        .into_iter().flat_map(u64::to_le_bytes).collect::<Vec<_>>())
 }
 
 /// Read-edit-replace under an exclusive lock on the containing directory, so
@@ -715,22 +757,37 @@ fn update_shared(
                 if bytes.len() > 16 * 1024 * 1024 {
                     return Err(HostError::new("shared configuration size", HostErrorKind::Invalid));
                 }
-                Some((bytes, metadata.mode() & 0o7777))
+                Some((bytes, metadata))
             }
             Err(nix::errno::Errno::ENOENT) => None,
             Err(error) => return Err(HostError::io("shared configuration open", error.into())),
         };
-        let bytes = match edit(current.as_ref().map(|(bytes, _)| bytes.as_slice()))? {
-            SharedEdit::Unchanged => return Ok(false),
-            SharedEdit::Remove => {
+        let edit = edit(current.as_ref().map(|(bytes, _)| bytes.as_slice()))?;
+        if matches!(edit, SharedEdit::Unchanged) { return Ok(false); }
+        let record = shared_origin(root, path, current.is_none());
+        let ours = current.as_ref().is_none_or(|(_, meta)| {
+            record.as_ref().is_some_and(|(dir, name)| {
+                let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+                let Ok(fd) = openat(dir, name.as_str(), flags, Mode::empty()) else { return false };
+                let mut file = File::from(fd);
+                let mut stamp = [0; 32];
+                file.metadata().is_ok_and(|m| m.is_file() && m.len() == 32 && m.nlink() == 1
+                    && m.uid() == nix::unistd::geteuid().as_raw() && m.mode() & 0o077 == 0)
+                    && file.read_exact(&mut stamp).is_ok() && stamp == shared_stamp(meta).0
+            })
+        });
+        let bytes = match edit {
+            SharedEdit::Unchanged => unreachable!(),
+            SharedEdit::Empty(_) if ours => {
                 unlinkat(&*parent, name.as_str(), UnlinkatFlags::NoRemoveDir)
                     .map_err(|e| HostError::io("shared configuration remove", e.into()))?;
                 parent.sync_all().map_err(|e| HostError::io("shared configuration directory sync", e))?;
+                if let Some((dir, name)) = record { let _ = unlinkat(&dir, name.as_str(), UnlinkatFlags::NoRemoveDir); }
                 return Ok(true);
             }
-            SharedEdit::Write(bytes) => bytes,
+            SharedEdit::Empty(bytes) | SharedEdit::Write(bytes) => bytes,
         };
-        let mode = current.map_or(0o644, |(_, mode)| mode);
+        let mode = current.map_or(0o644, |(_, m)| m.mode() & 0o7777);
         let temporary = format!(".{name}.team-agent-{}", std::process::id());
         // Only a crashed earlier holder of this pid can have left it; we hold the lock.
         let _ = unlinkat(&*parent, temporary.as_str(), UnlinkatFlags::NoRemoveDir);
@@ -750,6 +807,18 @@ fn update_shared(
         if let Err(error) = written {
             let _ = unlinkat(&*parent, temporary.as_str(), UnlinkatFlags::NoRemoveDir);
             return Err(HostError::io("shared configuration write", error));
+        }
+        if let Some((dir, name)) = record {
+            let _ = unlinkat(&dir, name.as_str(), UnlinkatFlags::NoRemoveDir);
+            if ours {
+                let stamp = shared_stamp(&file.metadata().map_err(|e| HostError::io("shared configuration metadata", e))?);
+                let flags = OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+                let fd = openat(&dir, name.as_str(), flags, Mode::from_bits_truncate(0o600))
+                    .map_err(|e| HostError::io("shared origin record", e.into()))?;
+                let mut evidence = File::from(fd);
+                evidence.write_all(&stamp.0).and_then(|_| evidence.sync_all()).and_then(|_| dir.sync_all())
+                    .map_err(|e| HostError::io("shared origin record", e))?;
+            }
         }
         Ok(true)
     }

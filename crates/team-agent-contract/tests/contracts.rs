@@ -1313,6 +1313,18 @@ fn independent_protocol_facts_are_preserved_when_process_probe_fails() {
     );
 }
 
+#[test]
+fn host_send_attributes_missing_handshake_to_server_even_when_client_is_bound() {
+    use team_agent_contract::runtime::probes::{evaluate_protocol_gate, ProtocolRequirement, ProtocolSnapshot};
+    let owner = identity();
+    let process = process_identity();
+    let snap = ProtocolSnapshot { server: Probe { scope: scope(), outcome: ProbeOutcome::Unknown(NO) },
+        binding: binding_probe(), calls: vec![] };
+    assert_eq!(evaluate_protocol_gate(&process_probe(), &pane_probe(), &snap, &expected(&owner, &process),
+        Operation::OrdinarySend, ProtocolRequirement::HostSend, BootstrapAllowance::Disabled),
+        SendGate::Blocked(vec![GateIssue { layer: ProbeLayer::Server, failure: GateFailure::Unknown }]));
+}
+
 fn new_seat_fork(mode: ForkMode) -> ForkRequest {
     let mut r = fork_request(mode);
     r.target.seat = SeatId::new("child-seat").unwrap();

@@ -189,6 +189,7 @@ pub(crate) fn prepare_provider_profile_launch_from_json(
 
 fn load_role_profile(workspace: &Path, agent: &AgentProfileInput) -> Result<Option<ProfileValues>, LifecycleError> {
     let Some(profile) = agent.profile.as_deref() else {
+        require_launch_credential(agent, None)?;
         return Ok(None);
     };
     let Some(path) = find_profile_file(workspace, profile, agent.profile_dir.as_deref()) else {
@@ -199,7 +200,36 @@ fn load_role_profile(workspace: &Path, agent: &AgentProfileInput) -> Result<Opti
     };
     let loaded = read_profile_file(path)?;
     validate_profile(agent, profile, &loaded)?;
+    require_launch_credential(agent, Some(&loaded))?;
     Ok(Some(loaded))
+}
+
+fn require_launch_credential(agent: &AgentProfileInput, profile: Option<&ProfileValues>) -> Result<(), LifecycleError> {
+    use AuthMode::{CompatibleApi, OfficialApi, Subscription};
+    let refuse = |reason: &str| LifecycleError::RequirementUnmet(match agent.profile.as_deref() {
+        Some(name) => format!("profile {name}: {reason}"),
+        None => reason.to_owned(),
+    });
+    let key = match (agent.provider, agent.auth_mode) {
+        (_, Subscription) => return Ok(()),
+        (Provider::Claude | Provider::ClaudeCode, CompatibleApi) => "ANTHROPIC_AUTH_TOKEN",
+        (Provider::Claude | Provider::ClaudeCode, OfficialApi) => "ANTHROPIC_API_KEY",
+        (Provider::GeminiCli, _) => "GEMINI_API_KEY",
+        (Provider::Copilot, CompatibleApi) => "COPILOT_PROVIDER_API_KEY",
+        _ => return Err(refuse("no supported API credential for this provider and auth mode")),
+    };
+    let unset = profile.is_some() && provider_env_unsets(agent.provider, agent.auth_mode).contains(key);
+    let supplied = profile.and_then(|p| provider_env_exports(agent.provider, agent.auth_mode, &p.values).remove(key));
+    if unset && supplied.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+        let provider = crate::provider::wire::provider_wire(agent.provider);
+        let mode = super::launch::auth_mode_env_value(agent.auth_mode);
+        return Err(refuse(&format!("the profile supplies {key}, but {provider} in {mode} mode does not forward that API credential to the worker")));
+    }
+    let value = supplied.or_else(|| std::env::var(key).ok());
+    if unset || !value.is_some_and(|v| !v.trim().is_empty()) {
+        return Err(refuse(&format!("missing required API credential: {key}")));
+    }
+    Ok(())
 }
 
 fn prepare_profile_launch(
