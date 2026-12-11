@@ -47,12 +47,18 @@ pub struct TeamOrchestratorTools {
     owner_team_id: Option<TeamKey>,
     /// Present only in a managed leader's per-launch MCP declaration.
     leader_uuid: Option<String>,
+    /// Display identity captured at startup, never a routing or authorization input.
+    team_label: Option<String>,
 }
 
 impl TeamOrchestratorTools {
     /// `__init__(workspace)` (`tools.py:79-82`): resolve workspace, read identity/scope
     /// from `TEAM_AGENT_ID` / `TEAM_AGENT_OWNER_TEAM_ID` env (`_text` empties → None).
     pub fn new(workspace: &Path) -> Self {
+        Self::for_call(workspace).capture_label()
+    }
+
+    pub(super) fn for_call(workspace: &Path) -> Self {
         let agent_id = std::env::var("TEAM_AGENT_ID")
             .ok()
             .and_then(|s| non_empty_string(&s).map(ToString::to_string))
@@ -61,7 +67,7 @@ impl TeamOrchestratorTools {
             .ok()
             .and_then(|s| non_empty_string(&s).map(ToString::to_string))
             .map(TeamKey::new);
-        let mut tools = Self::with_identity(workspace, agent_id, owner_team_id);
+        let mut tools = Self::bind(workspace, agent_id, owner_team_id);
         if tools.agent_id.as_ref().is_some_and(|id| id.as_str() == "leader") {
             tools.leader_uuid = std::env::var("TEAM_AGENT_MCP_LEADER_UUID").ok().filter(|s| !s.is_empty());
         }
@@ -75,11 +81,16 @@ impl TeamOrchestratorTools {
         agent_id: Option<AgentId>,
         owner_team_id: Option<TeamKey>,
     ) -> Self {
+        Self::bind(workspace, agent_id, owner_team_id).capture_label()
+    }
+
+    fn bind(workspace: &Path, agent_id: Option<AgentId>, owner_team_id: Option<TeamKey>) -> Self {
         Self {
             workspace: std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf()),
             agent_id,
             owner_team_id,
             leader_uuid: None,
+            team_label: None,
         }
     }
 
@@ -184,6 +195,14 @@ impl TeamOrchestratorTools {
         error
     }
 
+    pub(crate) fn validate_send_content(content: &str) -> Result<(), ToolError> {
+        if content.trim().is_empty() {
+            return Err(ToolError::new(ToolErrorReason::InvalidToolArguments,
+                "send_message requires a non-empty string content", "ValueError"));
+        }
+        Ok(())
+    }
+
     pub fn send_message_with_presentation(
         &self,
         to: &MessageTarget,
@@ -199,8 +218,14 @@ impl TeamOrchestratorTools {
         if matches!(scope_override, Some(Scope::Workspace)) {
             return Err(self.rpc_scope_refused("send_message", None, Some("workspace")));
         }
+        Self::validate_send_content(content)?;
         let normalized = crate::messaging::presentation::normalize_send_presentation(mailbox, presentation)
-            .map_err(tool_runtime_error)?;
+            .map_err(|error| {
+                if matches!(error.as_str(), "mailbox_must_be_boolean" | "mailbox_conflicts_with_deprecated_presentation")
+                    || error.starts_with("deprecated_message_class:") {
+                    ToolError::new(ToolErrorReason::InvalidToolArguments, error, "ValueError")
+                } else { tool_runtime_error(error) }
+            })?;
         let sender = self.require_captured_identity("send_message")?.as_str();
         // Keep explicit qualified leader addresses, but resolve bare names in
         // the captured team. An old unbound server still uses legacy addressing.
@@ -443,8 +468,24 @@ impl TeamOrchestratorTools {
     /// `get_team_status`: return the owner-team-scoped machine-readable status.
     pub fn get_team_status(&self) -> ToolResult {
         let owner_team = self.canonical_owner_team_key()?;
-        super::lifecycle_tools::get_team_status(&self.workspace, owner_team.as_ref())
+        let mut status = super::lifecycle_tools::get_team_status(&self.workspace, owner_team.as_ref())?;
+        let selected = crate::state::selector::resolve_active_team_readonly(&self.workspace,
+            owner_team.as_ref().map(TeamKey::as_str), crate::state::selector::SelectorMode::RuntimeOnly).map_err(tool_runtime_error)?;
+        status.fields.insert("sibling_warning".into(), crate::state::roster_siblings::sibling_warning(&selected.run_workspace, &selected.state, &selected.team_key));
+        status.fields.insert("team_key".into(), Value::String(selected.team_key));
+        Ok(status)
     }
+
+    fn capture_label(mut self) -> Self {
+        if let Some(owner) = &self.owner_team_id {
+            self.team_label = read_team_label(&self.workspace, owner.as_str())
+                // A managed leader knows its allocated team even before registration.
+                .or_else(|| self.leader_uuid.as_ref().map(|_| owner.as_str().to_owned()));
+        }
+        self
+    }
+
+    pub(crate) fn captured_team(&self) -> Option<&str> { self.team_label.as_deref() }
 
     fn canonical_owner_team_key(&self) -> Result<Option<TeamKey>, ToolError> {
         // Single worker MCP owner resolver: TEAM_AGENT_OWNER_TEAM_ID must resolve
@@ -597,6 +638,115 @@ fn canonicalize_owner_team_id(state: &Value, owner_team_id: &str) -> Option<Stri
     crate::state::projection::resolve_owner_team_id(state, owner_team_id)
         .canonical_key()
         .map(ToString::to_string)
+}
+
+// Read only the owner's naming fields. Unknown values (including agent rosters
+// and history) are skipped by the reader without buffering their JSON bytes.
+fn read_team_label(workspace: &Path, owner: &str) -> Option<String> {
+    use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+    use serde::Deserializer;
+    use std::fmt;
+
+    // Walk the owner alias paths one scalar at a time; even a long list of
+    // historical names is not retained. Values of the wrong shape are ignored.
+    #[derive(Clone, Copy)]
+    enum Field { Row, Team, List, Text }
+    struct Alias<'a>(Field, &'a str);
+    impl<'de> DeserializeSeed<'de> for Alias<'_> {
+        type Value = bool;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> { d.deserialize_any(self) }
+    }
+    impl<'de> Visitor<'de> for Alias<'_> {
+        type Value = bool;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("an owner alias") }
+        fn visit_str<E>(self, name: &str) -> Result<bool, E> { Ok(matches!(self.0, Field::Text) && name == self.1) }
+        fn visit_unit<E>(self) -> Result<bool, E> { Ok(false) }
+        fn visit_bool<E>(self, _: bool) -> Result<bool, E> { Ok(false) }
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> { Ok(false) }
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> { Ok(false) }
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> { Ok(false) }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            if matches!(self.0, Field::List) {
+                while let Some(found) = seq.next_element_seed(Alias(Field::Text, self.1))? {
+                    if found {
+                        while seq.next_element::<IgnoredAny>()?.is_some() {}
+                        return Ok(true);
+                    }
+                }
+            } else { while seq.next_element::<IgnoredAny>()?.is_some() {} }
+            Ok(false)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut row: A) -> Result<bool, A::Error> {
+            let mut found = false;
+            while let Some(key) = row.next_key::<String>()? {
+                let field = match (self.0, key.as_str()) {
+                    (Field::Row, "team") => Some(Field::Team),
+                    (Field::Team, "name" | "id") | (Field::Row, "name" | "team_name" | "team_id" | "spec_name"
+                        | "legacy_owner_team_id" | "legacy_team_id" | "legacy_team_name" | "legacy_alias") => Some(Field::Text),
+                    (Field::Row, "legacy_aliases" | "legacy_team_aliases" | "legacy_owner_team_ids" | "aliases") => Some(Field::List),
+                    _ => None,
+                };
+                if let Some(field) = field.filter(|_| !found) { found = row.next_value_seed(Alias(field, self.1))?; }
+                else { row.next_value::<IgnoredAny>()?; }
+            }
+            Ok(found)
+        }
+    }
+
+    struct Teams<'a>(&'a str);
+    impl<'de> DeserializeSeed<'de> for Teams<'_> {
+        type Value = Option<Option<String>>; // no team rows vs. an unresolved owner
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> { d.deserialize_any(self) }
+    }
+    impl<'de> Visitor<'de> for Teams<'_> {
+        type Value = Option<Option<String>>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("team names") }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_map<A: MapAccess<'de>>(self, mut teams: A) -> Result<Self::Value, A::Error> {
+            let (mut any, mut exact, mut ambiguous, mut alias) = (false, false, false, None);
+            while let Some(key) = teams.next_key::<String>()? {
+                any = true;
+                exact |= key == self.0;
+                if exact || ambiguous {
+                    teams.next_value::<IgnoredAny>()?;
+                } else if teams.next_value_seed(Alias(Field::Row, self.0))? {
+                    ambiguous = alias.replace(key).is_some();
+                }
+            }
+            Ok(any.then(|| if exact { Some(self.0.to_owned()) } else if ambiguous { None } else { alias }))
+        }
+    }
+
+    struct Root<'a>(&'a str);
+    impl<'de> Visitor<'de> for Root<'_> {
+        type Value = Option<String>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("runtime team identity") }
+        fn visit_map<A: MapAccess<'de>>(self, mut root: A) -> Result<Self::Value, A::Error> {
+            let mut legacy = serde_json::Map::new();
+            let mut teams = None;
+            while let Some(key) = root.next_key::<String>()? {
+                match key.as_str() {
+                    "teams" => teams = root.next_value_seed(Teams(self.0))?,
+                    "active_team_key" | "team_key" | "team_dir" | "spec_path" | "session_name" => {
+                        legacy.insert(key, root.next_value::<Option<String>>()?.into());
+                    }
+                    _ => { root.next_value::<IgnoredAny>()?; }
+                }
+            }
+            Ok(teams.unwrap_or_else(|| canonicalize_owner_team_id(&Value::Object(legacy), self.0)))
+        }
+    }
+
+    let owner = non_empty_string(owner)?;
+    let path = crate::state::persist::runtime_state_path(workspace);
+    let file = std::fs::File::open(&path).or_else(|err| {
+        if err.kind() != std::io::ErrorKind::NotFound { return Err(err); }
+        std::fs::File::open(path.parent().and_then(Path::parent).ok_or(err)?.join(crate::state::persist::RUNTIME_STATE_FILENAME))
+    }).ok()?;
+    let mut json = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
+    let label = json.deserialize_map(Root(owner)).ok()?;
+    json.end().ok()?;
+    label
 }
 
 fn requested_team_arg(args: &Value) -> Option<String> {

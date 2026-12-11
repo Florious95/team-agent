@@ -225,8 +225,17 @@ pub struct ForkFacet {
     pub allowed_auth: &'static [AuthMode],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusySubmit {
+    SingleEnter,
+    /// The owned queue predicate always qualifies. Some native composers
+    /// also require a second Enter when already busy before submission.
+    EnterAgain { on_pre_submit_busy: bool },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputFacet {
+    pub busy_submit: BusySubmit,
     pub profiles: Support<&'static [InputProfile]>,
 }
 

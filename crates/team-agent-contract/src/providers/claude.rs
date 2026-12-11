@@ -28,12 +28,11 @@ impl ClaudeAdapter {
     /// The owned stdio server as one `--mcp-config` JSON value for this
     /// invocation only, plus the allow rule that keeps its own Team tools from
     /// prompting. Every other permission follows the bypass intent.
-    pub fn mcp_arguments(&self, owner: &InstanceIdentity) -> Result<[OsString; 4], ContractError> {
-        let key = server_key(owner);
+    pub fn mcp_arguments(&self, _owner: &InstanceIdentity) -> Result<[OsString; 4], ContractError> {
         let mut server = serde_json::json!({ "type": "stdio", "command": self.mcp.executable.to_str().ok_or(ContractError::Invalid("Claude MCP path UTF-8"))?, "args": self.mcp.arguments });
         if !self.mcp.environment.is_empty() { server["env"] = serde_json::json!(self.mcp.environment); }
-        let config = serde_json::json!({ "mcpServers": { key.as_str(): server } });
-        Ok(["--mcp-config".into(), config.to_string().into(), "--allowedTools".into(), format!("mcp__{key}").into()])
+        let config = serde_json::json!({ "mcpServers": { "team_orchestrator": server } });
+        Ok(["--mcp-config".into(), config.to_string().into(), "--allowedTools".into(), "mcp__team_orchestrator".into()])
     }
 }
 fn failure(error: ContractError, resources: Vec<OwnedResourceReceipt>) -> PartialFailure { PartialFailure { error, receipt: MaterializeReceipt { resources } } }

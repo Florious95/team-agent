@@ -579,7 +579,11 @@ sys.exit(status)
         let primed = fixture.cli(&["send", "worker", "policy first-send precondition", "--team", "alpha"]);
         assert!(primed.status.success(), "{provider}: {}", String::from_utf8_lossy(&primed.stdout));
         let primed: Value = serde_json::from_slice(&primed.stdout).unwrap();
-        assert_eq!(primed["live"], true, "{provider}: {primed}");
+        // A named send to a contract seat goes through the contract executor with the provider's
+        // own recipe, never the dialect path; floors and key budgets are measured on the raw
+        // locator path below, which still uses the dialect.
+        if recognized { assert_eq!(primed["route"], "contract_executor", "{provider}: {primed}"); }
+        else { assert_eq!(primed["live"], true, "{provider}: {primed}"); }
         let snapshot = fs::read(&state_path).unwrap();
         if explicit_double {
             let saved: Value = serde_json::from_slice(&snapshot).unwrap();
@@ -595,10 +599,10 @@ sys.exit(status)
             assert_eq!(endpoint.pane_id, native.pane);
         }
         let mut sends = vec![
-            (vec!["send", "worker", "policy test", "--team", "alpha"], native_enters),
             (vec!["send", "--socket", &endpoint.socket, "--pane", &endpoint.pane_id,
                 "--dialect", &endpoint.dialect, "policy test"], native_enters),
         ];
+        if !recognized { sends.push((vec!["send", "worker", "policy test", "--team", "alpha"], native_enters)); }
         if explicit_double {
             // R-DD2E R1(c): two keys only through the documented explicit locator option.
             sends.push((vec!["send", "--socket", &endpoint.socket, "--pane", &endpoint.pane_id,

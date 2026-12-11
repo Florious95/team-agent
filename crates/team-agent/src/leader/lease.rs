@@ -441,6 +441,17 @@ pub fn claim_leader(
             target.authorized_team_workspace = Some(canonical_workspace(workspace));
             target.binding_nonce = Some(nonce);
         }
+        if target.leader_session_uuid.is_none() {
+            let caller = crate::state::identity::caller_identity_from_env(
+                Some(claim_state),
+                &crate::state::identity::SystemEnv,
+                Some(team_id.as_str()),
+                Some(workspace),
+            )?;
+            target.leader_session_uuid = Some(crate::model::ids::LeaderSessionUuid::new(
+                caller.leader_session_uuid,
+            ));
+        }
     }
     let scoped_team = (allocate || team_id.as_str() == active_team
         || teams.is_some_and(|rows| rows.contains_key(team_id.as_str()))).then_some(team_id.as_str());

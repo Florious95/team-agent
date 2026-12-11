@@ -225,7 +225,7 @@ impl<R: CommandRunner> OwnedIo for ScopedMaterializer<R> {
         update_shared(root, &request.path, true, |current| edit_shared(&request.path, current, &key, Some(&request.contents)))
             .map_err(|error| PartialFailure {
                 error: ContractError::Invalid(error.operation),
-                receipt: MaterializeReceipt { resources: vec![receipt.clone()] },
+                receipt: MaterializeReceipt { resources: if error.operation == "Grok seat entry already present" { vec![] } else { vec![receipt.clone()] } },
             })?;
         receipt.write_effect = ResourceWriteEffect::Written { bytes_sha256: digest(&request.contents) };
         Ok(receipt)
@@ -652,6 +652,11 @@ fn edit_shared(path: &OwnedPath, current: Option<&[u8]>, key: &str, entry: Optio
                 Some(fragment) => {
                     let fragment = std::str::from_utf8(fragment).ok().filter(|fragment| fragment.ends_with('\n'))
                         .ok_or_else(|| invalid("seat MCP entry"))?;
+                    if let Some(header) = fragment.lines().next() {
+                        if text.lines().any(|line| line.split('#').next().unwrap_or("").trim() == header) {
+                            return Err(invalid("Grok seat entry already present"));
+                        }
+                    }
                     if !text.is_empty() && !text.ends_with('\n') {
                         text.push('\n');
                     }

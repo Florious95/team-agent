@@ -23,7 +23,7 @@ pub static GROK_BUILD_DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     tool_names: ToolNameFacet { naming: Support::Supported(ToolNaming::RuntimeBound) },
     session: SessionFacet { fresh: FreshSession::CaptureAfterLaunch, resume: Support::Supported(ResumeMode::ExactId) },
     fork: ForkFacet { in_window: Support::Unverified(UNVERIFIED), full_snapshot: Support::Unverified(UNVERIFIED), native_new_seat: Support::Unverified(UNVERIFIED), allowed_auth: &[] },
-    input: InputFacet { profiles: Support::Supported(interaction::PROFILES) },
+    input: InputFacet { busy_submit: BusySubmit::EnterAgain { on_pre_submit_busy: false }, profiles: Support::Supported(interaction::PROFILES) },
     startup: StartupFacet { interactive: true, authorized_consent: Support::Supported(()) },
     probe_sources: ProbeSourcesFacet { process: Support::Supported(ProbeSource::Host), pane: Support::Supported(ProbeSource::NativeSurface), server: Support::Supported(ProbeSource::ServerLifecycle), client_binding: Support::Supported(ProbeSource::NativeRuntime), round_trip: Support::Supported(ProbeSource::NativeRuntime), semantic: Support::Supported(ProbeSource::NativeSurface) },
     workspace: WorkspaceFacet { config_scope: ResourceScope::RuntimeRoot, shared_cwd: true, requires_materialization_lease: true },
@@ -50,7 +50,8 @@ impl GrokAdapter {
     pub fn with_project(mut self, project: PathBuf) -> Result<Self, ContractError> { require_absolute(&project, "Grok project directory")?; self.project = Some(project); Ok(self) }
     pub fn hooks(&self) -> ProviderHooks<'_> { ProviderHooks { catalog: HookBinding::Bound(self), plan: HookBinding::Bound(self), materialize: HookBinding::Bound(self), session: HookBinding::Bound(self), semantic: HookBinding::Bound(self), interaction: HookBinding::Bound(self), fork: HookBinding::Bound(self) } }
     fn mcp_contents(&self, owner: &InstanceIdentity) -> Result<Vec<u8>, ContractError> {
-        let key = server_key(owner);
+        let seat = format!("grok-seat-v1\0{}\0{}", owner.scope.as_str(), owner.seat.as_str());
+        let key = format!("team_{}", &crate::host::digest_hex(crate::host::digest(seat.as_bytes()))[..32]);
         // JSON basic string escaping is a TOML basic-string subset for our bounded
         // strings. Reject controls whose JSON escapes are not TOML escapes.
         fn quote(value: &str) -> Result<String, ContractError> {

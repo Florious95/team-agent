@@ -152,8 +152,18 @@ pub(crate) fn directory_for_recipient(workspace: &Path, team: Option<&str>, reci
 fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str>) -> Result<Directory, AddressError> {
     let workspace = crate::model::paths::canonical_run_workspace(workspace)
         .map_err(|e| AddressError::new("internal_runtime_error", e.to_string()))?;
-    let snapshot = snapshot(&workspace)
-        .map_err(|e| AddressError::new("internal_runtime_error", e))?;
+    let snapshot = snapshot(&workspace).map_err(|error| {
+        let runtime = crate::model::paths::runtime_dir(&workspace);
+        if matches!(runtime.parent().unwrap().try_exists(), Ok(false)) {
+            return AddressError::new("workspace_not_found", "No Team Agent workspace found; select one with --workspace <path>.");
+        }
+        let filename = crate::state::persist::RUNTIME_STATE_FILENAME;
+        if [runtime.join(filename), runtime.with_file_name(filename)].iter()
+            .all(|path| matches!(path.try_exists(), Ok(false))) {
+            return AddressError::new("state_not_found", "No runtime state found; select an initialized workspace with --workspace <path>.");
+        }
+        AddressError::new("internal_runtime_error", error)
+    })?;
     let Some(teams) = snapshot
         .get("teams")
         .and_then(Value::as_object)
@@ -452,11 +462,11 @@ impl Directory {
     }
 
     pub fn send(&self, agent: &str, text: &str) -> Result<Value, String> {
-        self.send_with_framing(agent, text, Framing::Framed, || Ok(()), None)
+        self.send_with_framing(agent, text, Framing::Framed, None, || Ok(()), None)
     }
 
     pub(crate) fn send_with_framing(&self, agent: &str, text: &str, framing: Framing,
-        submitted: impl FnOnce() -> Result<(), String>, capture: Option<&mut Option<followup::Target>>,
+        stored: Option<(&str, &str, &str, Option<&str>)>, submitted: impl FnOnce() -> Result<(), String>, capture: Option<&mut Option<followup::Target>>,
     ) -> Result<Value, String> {
         #[cfg(unix)]
         let _lifecycle = if agent != "leader" && native_recipient(self.recipient(agent)?) {
@@ -467,6 +477,27 @@ impl Directory {
         } else { None };
         let (endpoint, legacy) = self.resolved_endpoint(agent)?;
         let info = self.recipient(agent)?;
+        #[cfg(unix)]
+        if !legacy {
+            if let Some((id, sender, content, task)) = stored {
+                let native = || -> Result<Value, String> {
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    let tmux_client = crate::contract_runtime::backend::current_tmux().map_err(|e| e.to_string())?;
+                    let observed = pane_identity_with(tmux_client_command(&tmux_client, &endpoint.socket), &endpoint.pane_id, deadline)
+                        .map_err(|e| format!("identity_mismatch: {e}"))?;
+                    let _input = input_lock(&observed, &endpoint.pane_id, deadline)?;
+                    let (binding, seat) = self.native_seat(agent)?.ok_or("identity_mismatch: native seat changed")?;
+                    let (accepted, rendered) = crate::contract_runtime::delivery::send(&binding, &seat, id, sender, content, task, deadline, tmux_client)?;
+                    submitted().map_err(|e| format!("uncertain: submission receipt failed: {e}; do not replay"))?;
+                    if let Some(capture) = capture.filter(|_| !accepted) {
+                        *capture = Some(followup::Target::native(&endpoint, observed, &seat, &rendered, content)?);
+                    }
+                    Ok(json!({"status":"sent","recipient":agent,"pane_id":seat.pane,"dialect":endpoint.dialect,
+                        "delivery":"physical","accepted":accepted.then_some(true),"route":"contract_executor"}))
+                };
+                return Ok(native().unwrap_or_else(|e| json!({"route":"contract_executor","delivery_error":e})));
+            }
+        }
         let mut client = None;
         let expected_pid = if agent == "leader" { info.get("pane_pid") }
             else { info.get("pane_pid").or_else(|| info.get("pid")).or_else(|| info.get("native_pid")) };
@@ -587,7 +618,11 @@ fn submit_sequence(dialect: &str) -> (Duration, usize) {
 }
 
 fn tmux(socket: &str) -> Command {
-    let mut command = Command::new("tmux");
+    tmux_client_command(Path::new("tmux"), socket)
+}
+
+fn tmux_client_command(client: &Path, socket: &str) -> Command {
+    let mut command = Command::new(client);
     if socket != "default" && !socket.is_empty() {
         command
             .arg(if socket.contains('/') { "-S" } else { "-L" })
@@ -751,7 +786,11 @@ fn native_output(command: &Command, deadline: Instant) -> Result<crate::tmux_bac
 }
 
 fn pane_identity(socket: &str, pane: &str, deadline: Instant) -> Result<String, String> {
-    let output = native_output(tmux(socket).args(["display-message", "-p", "-t", pane,
+    pane_identity_with(tmux(socket), pane, deadline)
+}
+
+fn pane_identity_with(mut command: Command, pane: &str, deadline: Instant) -> Result<String, String> {
+    let output = native_output(command.args(["display-message", "-p", "-t", pane,
         &format!("#{{pane_dead}}|#{{pane_pid}}|#{{pid}}|#{{socket_path}}|#{{{}}}", crate::tmux_backend::PROVIDER_EXIT_STATUS_OPTION)]), deadline)?;
     if !output.success { return Err("pane_gone".into()); }
     checked_pane_identity(output.stdout.trim().to_owned())

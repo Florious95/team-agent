@@ -286,12 +286,15 @@ pub fn authority_recovery_action(workspace: &Path, team: &str, seat: &str) -> St
 
 impl Backend {
     pub fn open(workspace: &Path, team: &str) -> Result<Self, BackendError> {
-        Self::open_mode(workspace, team, false)
+        Self::open_mode(workspace, team, false, None)
+    }
+    pub(super) fn open_for_send(workspace: &Path, team: &str, tmux: PathBuf) -> Result<Self, BackendError> {
+        Self::open_mode(workspace, team, false, Some(tmux))
     }
     pub fn open_readonly(workspace: &Path, team: &str) -> Result<Self, BackendError> {
-        Self::open_mode(workspace, team, true)
+        Self::open_mode(workspace, team, true, None)
     }
-    fn open_mode(workspace: &Path, team: &str, readonly: bool) -> Result<Self, BackendError> {
+    fn open_mode(workspace: &Path, team: &str, readonly: bool, selected_tmux: Option<PathBuf>) -> Result<Self, BackendError> {
         let mut binding = read_binding(workspace, team)?;
         let scope_lock = if readonly { None } else {
             let directory = std::fs::File::open(root_for(&binding.workspace.path, &binding.scope))?;
@@ -305,7 +308,9 @@ impl Backend {
         binding.candidate = std::env::current_exe()?.canonicalize()?;
         binding.candidate_sha256 = executing_candidate_sha()?;
         // Pure reads do not require a client; terminal operations resolve their own.
-        if !readonly { binding.tmux = current_tmux()?; }
+        if !readonly {
+            binding.tmux = match selected_tmux { Some(path) => path, None => current_tmux()? };
+        }
         let scope = binding.scope.clone();
         let store = if readonly {
             ProjectionStore::open_readonly(&binding.transport_root, scope, &binding.endpoint)
@@ -766,7 +771,7 @@ pub(crate) fn current_tmux() -> Result<PathBuf, BackendError> {
 }
 
 pub(crate) fn validate_delivery_target(binding: &Binding, seat: &SeatRecord, budget: Duration) -> Result<(), BackendError> {
-    validate_delivery_target_with(binding, seat, budget, current_tmux()?)
+    validate_delivery_target_with(binding, seat, budget, binding.tmux.clone())
 }
 
 pub(crate) fn validate_delivery_target_with(binding: &Binding, seat: &SeatRecord, budget: Duration, tmux: PathBuf) -> Result<(), BackendError> {

@@ -17,6 +17,14 @@ pub(super) fn protocol(
     seat: &SeatRecord,
     clock: &RealClock,
 ) -> Result<ProtocolSnapshot, BackendError> {
+    collect(backend, seat, clock, true)
+}
+
+pub(super) fn host_send_protocol(backend: &mut Backend, seat: &SeatRecord, clock: &RealClock) -> Result<ProtocolSnapshot, BackendError> {
+    collect(backend, seat, clock, false)
+}
+
+fn collect(backend: &mut Backend, seat: &SeatRecord, clock: &RealClock, include_binding: bool) -> Result<ProtocolSnapshot, BackendError> {
     let target = seat.physical.as_ref().ok_or(BackendError::Metadata)?;
     let active: Vec<_> = backend
         .store
@@ -74,7 +82,7 @@ pub(super) fn protocol(
             });
         }
     }
-    if registry::provider(seat.provider.as_str())?.uses_tool_roundtrips() {
+    if include_binding && registry::provider(seat.provider.as_str())?.uses_tool_roundtrips() {
         let session = seat.session.as_ref().ok_or(BackendError::Metadata)?;
         if target.identity() != &seat.identity || target.binding != seat.binding_key
             || target.provider != seat.provider || target.native != seat.native

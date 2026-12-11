@@ -8,15 +8,15 @@ use std::time::Duration;
 pub const PROFILE: &str = "cursor-tui-v1";
 // Recipe identity, NOT an installed release hash. Framework timing bounds are
 // deliberate budgets, not a claim that one recon run proved production latency.
-// SHA256 cursor-tui-v1|bracketed|enter=1|trailer=none|retry=never|capture=100ms|stable=200ms|floor=100ms|deadline=30s|correlation=baseline-seen-token-gone-transcript|folded-seen=empty-current-owned-paste-v1|folded-accepted=new-transcript-block-v1-or-visible-token|composer=footer-bounded-inline-or-standalone-arrow-v3-banner-independent|visible-seen=attempt-scoped-current-region-v2|visible-accepted=empty-current-new-transcript-v2
+// SHA256 cursor-tui-v1|bracketed|enter=1+busy-submit-enter-once|trailer=none|retry=never|capture=100ms|stable=200ms|floor=100ms|deadline=30s|correlation=baseline-seen-token-gone-transcript|folded-seen=empty-current-owned-paste-v1|folded-accepted=new-transcript-block-v1-or-visible-token|composer=footer-bounded-inline-or-standalone-arrow-v3-banner-independent|visible-seen=attempt-scoped-current-region-v2|visible-accepted=empty-current-new-transcript-v2
 pub const POLICY: Digest = Digest([
-    0xd0, 0x26, 0x98, 0x84, 0x9f, 0x3e, 0xeb, 0x38, 0x32, 0x66, 0x84, 0x8d, 0x2a, 0x4b, 0xb9, 0xc6,
-    0xe5, 0x7e, 0x30, 0xa6, 0x11, 0x64, 0x9c, 0xb2, 0x59, 0xa0, 0xeb, 0x2e, 0xf5, 0x6b, 0x32, 0xeb,
+    0xe5, 0xc1, 0xa4, 0x07, 0x0b, 0x97, 0x60, 0xea, 0x13, 0xdc, 0xe3, 0x43, 0xea, 0x07, 0xd7, 0x28,
+    0xe9, 0x07, 0xeb, 0x54, 0x2c, 0x23, 0x12, 0x64, 0x60, 0xe0, 0x5c, 0x81, 0xec, 0x5d, 0x20, 0x0f,
 ]);
 const SUBMIT: SubmitPolicy = SubmitPolicy {
     paste_mode: PasteMode::Bracketed, payload_trailer: PayloadTrailer::None,
     initial_submit: PhysicalKey::Enter, confirmation_steps: &[], retry_budget: RetryBudget::Never,
-    queue_flush: &[], max_submit_keys: 1,
+    queue_flush: &[QueueAction { predicate: "cursor-busy-submit", key: PhysicalKey::Enter, max_presses: 1, interval: Duration::from_millis(100) }], max_submit_keys: 2,
     timing: InputTiming {
         capture_interval: Duration::from_millis(100), stable_window: Duration::from_millis(200),
         paste_to_submit_floor: Duration::from_millis(100), deadline: Duration::from_secs(30),

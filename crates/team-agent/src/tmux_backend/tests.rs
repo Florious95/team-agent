@@ -1796,24 +1796,32 @@ fn set_pane_binding_nonce_if_unset_rejects_write_or_read_failure() {
 // — that is the real-machine boundary, not unit-testable.
 
 // ── 13. TARGET-SCAN WIRING (a): list_targets is the LIVE pane-discovery primitive ───────────────
-// WAVE-2 Lane C. `list_targets` (the `tmux list-panes -a` scan, locked argv/parse in test #11) has
-// ZERO production callers today — it is dead code. Golden wires pane discovery on top of it: status
-// (_capture_missing_sessions / _tmux_session_exists, queries.py:46,52) and doctor (coordinator_health)
-// consume the live scan. The in-process wiring obligation is exercised at the status level by
-// cli::tests::status_tmux_session_present_uses_live_tmux_probe_not_is_some (RED). This #[ignore]
-// real-machine seam locks that a LIVE `list_targets` actually enumerates the running panes, proving
-// the primitive is usable by the status/doctor discovery the porter must wire.
+// `list_targets` (the `tmux list-panes -a` scan, locked argv/parse in test #11) is the live pane
+// scan that named addressing uses. This real-machine case locks that, bound to an endpoint, it
+// enumerates that endpoint's running panes with their session, window and pid.
 #[test]
-#[ignore = "real-machine: needs a live tmux server+session; asserts list_targets() (the dangling \
-                pane-discovery primitive, zero production callers) enumerates live panes so status/doctor \
-                discovery can consume it (golden _legacy_pane_discovery list-panes -a)"]
+#[ignore = "real-machine: needs tmux on PATH; lists the panes of a private tmux server"]
 fn list_targets_is_live_pane_discovery_primitive_for_status_doctor() {
-    let be = TmuxBackend::with_runner(Box::new(RealCommandRunner));
-    let panes = be.list_targets().expect("live list_targets must not error");
+    let dir = std::env::temp_dir().join(format!("ta-list-targets-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("s");
+    let tmux = |args: &[&str]| {
+        std::process::Command::new("tmux").arg("-f").arg("/dev/null").arg("-S").arg(&socket).args(args).output().unwrap()
+    };
+    let created = tmux(&["new-session", "-d", "-s", "probe", "-n", "seat", "-P", "-F", "#{pane_id}", "sleep 600"]);
+    assert!(created.status.success(), "fixture: {}", String::from_utf8_lossy(&created.stderr));
+    let pane = String::from_utf8(created.stdout).unwrap().trim().to_string();
+    let be = TmuxBackend::with_runner_for_tmux_endpoint(Box::new(RealCommandRunner), socket.to_str().unwrap());
+    let panes = be.list_targets();
+    let _ = tmux(&["kill-server"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let panes = panes.expect("live list_targets must not error");
+    let listed = panes.iter().find(|info| info.pane_id.as_str() == pane);
     assert!(
-        !panes.is_empty(),
-        "a live `tmux list-panes -a` must surface the running panes; status/doctor pane discovery \
-             is wired on top of this scan (currently dead code — zero production callers)"
+        listed.is_some_and(|info| info.session.as_str() == "probe"
+            && info.window_name.as_ref().is_some_and(|name| name.as_str() == "seat")
+            && info.pane_pid.is_some()),
+        "the endpoint's live pane {pane} is listed with its session, window and pid: {panes:?}"
     );
 }
 

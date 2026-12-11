@@ -6,6 +6,7 @@
 pub mod backend;
 pub mod commands;
 pub mod config;
+pub(crate) mod delivery;
 pub mod discovery;
 pub mod fork;
 pub mod forward;

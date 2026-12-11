@@ -138,7 +138,7 @@ static CONFIRM_TWO: [ConfirmationStep; 2] = [
 static QUEUE: [QueueAction; 1] = [QueueAction {
     predicate: "current-queue",
     key: PhysicalKey::Enter,
-    max_presses: 2,
+    max_presses: 1,
     interval: Duration::from_millis(10),
 }];
 
@@ -243,9 +243,11 @@ pub fn descriptor(mode: &str, native: &NativeIdentity) -> ProviderDescriptor {
             };
             policy.max_submit_keys = 4;
         }
-        "queue" => {
+        // Busy-submit Category 2: one initial Enter, at most one more. `queue` takes the second
+        // Enter only from its own queued marker; `category-two` also from a pre-submit busy screen.
+        "queue" | "category-two" => {
             policy.queue_flush = &QUEUE;
-            policy.max_submit_keys = 3;
+            policy.max_submit_keys = 2;
         }
         _ => {}
     }
@@ -330,6 +332,12 @@ pub fn descriptor(mode: &str, native: &NativeIdentity) -> ProviderDescriptor {
             allowed_auth: &[AuthMode::NativeSubscription],
         },
         input: InputFacet {
+            // Business queue flushes exist only for busy-submit Category 2 (at most one more Enter).
+            busy_submit: match mode {
+                "category-two" => BusySubmit::EnterAgain { on_pre_submit_busy: true },
+                "queue" => BusySubmit::EnterAgain { on_pre_submit_busy: false },
+                _ => BusySubmit::SingleEnter,
+            },
             profiles: Support::Supported(profiles),
         },
         startup: StartupFacet {
@@ -922,7 +930,7 @@ impl PhysicalTransport for FakeTransport {
                 ("confirm", 1) | ("confirm-two", 1) => "CONFIRM1",
                 ("confirm-two", 2) => "CONFIRM2",
                 ("retry", 1..=3) => "RETRY",
-                ("queue", 1..=2) => "QUEUE",
+                ("queue", 1) => "QUEUE",
                 ("busy", _) => "BUSY",
                 ("startup", _) => "READY",
                 _ => "ACCEPTED",

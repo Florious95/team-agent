@@ -142,6 +142,7 @@ impl EvidenceScope {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeLayer {
+    Server,
     Process,
     Pane,
     ClientBinding,
@@ -209,6 +210,17 @@ pub fn evaluate_send_gate(
     operation: Operation,
     bootstrap: BootstrapAllowance,
 ) -> SendGate {
+    evaluate_business_gate(process, pane, Some(binding), expected, operation, bootstrap)
+}
+
+pub(crate) fn evaluate_business_gate(
+    process: &Probe<ProcessAliveEvidence>,
+    pane: &Probe<PaneReadyEvidence>,
+    binding: Option<&Probe<ClientBindingEvidence>>,
+    expected: &EvidenceExpectation<'_>,
+    operation: Operation,
+    bootstrap: BootstrapAllowance,
+) -> SendGate {
     if !matches!(
         operation,
         Operation::FirstBusiness | Operation::OrdinarySend
@@ -237,7 +249,7 @@ pub fn evaluate_send_gate(
         });
     }
     let pane_result = current(pane, expected).and_then(|e| {
-        if e.profile_id == expected.profile_id && e.surface == InputSurface::ComposerReady {
+        if e.profile_id == expected.profile_id && matches!(e.surface, InputSurface::ComposerReady | InputSurface::Busy | InputSurface::Queued) {
             Ok(())
         } else {
             Err(GateFailure::NotComposer)
@@ -249,6 +261,9 @@ pub fn evaluate_send_gate(
             failure,
         });
     }
+    let Some(binding) = binding else {
+        return if issues.is_empty() { SendGate::ReadyForInput { consume_bootstrap: false } } else { SendGate::Blocked(issues) };
+    };
     let binding_result = current(binding, expected).and_then(|e| {
         let tools_ready = match e.source {
             ClientBindingSource::NativeRegistry | ClientBindingSource::NativeClientDiscovery => {

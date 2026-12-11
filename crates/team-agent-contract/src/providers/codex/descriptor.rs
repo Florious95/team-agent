@@ -29,7 +29,7 @@ pub static CODEX_DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     // parent resolves by ID from another cwd; the child thread records
     // `forked_from_id` and the new cwd; the parent is untouched).
     fork: ForkFacet { in_window: Support::Unverified(UNVERIFIED), full_snapshot: Support::Unverified(UNVERIFIED), native_new_seat: Support::Supported(()), allowed_auth: &[AuthMode::NativeSubscription] },
-    input: InputFacet { profiles: Support::Supported(super::interaction::PROFILES) },
+    input: InputFacet { busy_submit: BusySubmit::SingleEnter, profiles: Support::Supported(super::interaction::PROFILES) },
     startup: StartupFacet { interactive: true, authorized_consent: Support::Unsupported(STARTUP) },
     probe_sources: ProbeSourcesFacet { process: Support::Supported(ProbeSource::Host), pane: Support::Supported(ProbeSource::NativeSurface), server: Support::Supported(ProbeSource::ServerLifecycle), client_binding: Support::Supported(ProbeSource::NativeRuntime), round_trip: Support::Supported(ProbeSource::NativeRuntime), semantic: Support::Supported(ProbeSource::NativeSurface) },
     workspace: WorkspaceFacet { config_scope: ResourceScope::RuntimeRoot, shared_cwd: true, requires_materialization_lease: true },

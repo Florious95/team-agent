@@ -28,6 +28,7 @@ fn schema(command: &str) -> Option<Schema> {
         "intent-start" | "start" => (
             &[
                 ("--from", Path),
+                ("--fresh-roster", Switch),
                 ("--session", Choice(&["auto", "preserve", "fresh"])),
                 ("--dry-run", Switch),
                 ("--allow-fresh", Switch),

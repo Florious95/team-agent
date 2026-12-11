@@ -516,6 +516,8 @@ fn render(
     if !ok {
         value["avoid"] = json!(avoid);
     }
+    value["sibling_warning"] = crate::direct_delivery::snapshot(workspace).ok()
+        .map_or(Value::Null, |state| crate::state::roster_siblings::sibling_warning(workspace, &state, team));
     let mut result = CmdResult::from_json(value.clone(), as_json);
     if as_json {
         return result;
@@ -554,6 +556,7 @@ fn render(
     }
     if let CmdOutput::Human(text) = &mut result.output {
         *text = text.lines().map(human_line).collect::<Vec<_>>().join("\n");
+        if let Some(message) = value["sibling_warning"]["message"].as_str() { text.push_str(&format!("\nwarning: {message}")); }
     }
     result
 }

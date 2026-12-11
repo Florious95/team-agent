@@ -387,7 +387,12 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
         },
         Locate => {
             let parsed = parse_args(args);
-            let value = crate::direct_delivery::locate(&workspace(&parsed, cwd), parsed.team.as_deref()).map_err(CliError::Usage)?;
+            let workspace = workspace(&parsed, cwd);
+            let mut value = crate::direct_delivery::locate(&workspace, parsed.team.as_deref()).map_err(CliError::Usage)?;
+            if parsed.json {
+                let state = crate::direct_delivery::snapshot(&workspace).map_err(CliError::Usage)?;
+                value["shared_rosters"] = crate::state::roster_siblings::shared_rosters(&workspace, &state, parsed.team.as_deref());
+            }
             Ok(emit_result(CmdResult::from_json(value, parsed.json)))
         },
         Migrate => {

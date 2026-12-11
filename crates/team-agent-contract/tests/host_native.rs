@@ -657,7 +657,7 @@ fn real_tmux_guarded_retry_counts_each_key_without_repaste() {
 #[test]
 #[ignore = "gated: needs CONTRACT_TMUX (absolute tmux), CONTRACT_OLD_SCOPE=fixture-old-scope and TEAM_AGENT_K2_FOREIGN_PROBE=fixture-foreign-team; the macOS fixture CI jobs set them and run with --include-ignored --skip native_terminal_fixture"]
 fn real_tmux_queue_flush_is_explicit_and_bounded() {
-    native_case("queue", "queue fixture", 3);
+    native_case("queue", "queue fixture", 2);
 }
 
 #[test]

@@ -455,6 +455,38 @@ fn start_new(
     Ok(())
 }
 
+/// Check only a possible team creation, before any claim or migration.
+pub(super) fn roster_refusal(intent: &Intent, args: &[String]) -> Result<Option<Value>, CliError> {
+    let Subject::Team { source } = &intent.subject else { return Ok(None) };
+    if intent.verb != Verb::Start { return Ok(None) }
+    let workspace = if intent.pinned_workspace { intent.workspace.clone() } else {
+        checked(crate::model::paths::canonical_run_workspace(&intent.workspace))?
+    };
+    if !crate::state::persist::runtime_state_path(&workspace).is_file() { return Ok(None) }
+    let raw = crate::state::persist::load_runtime_state_without_migrations(&workspace)?;
+    let selected = resolve_active_team_readonly(&workspace, intent.team.as_deref(), SelectorMode::RuntimeOnly).ok();
+    let team = selected.as_ref().map(|s| s.team_key.as_str()).or(intent.team.as_deref()).unwrap_or("current");
+    if crate::lifecycle::launch::surface_has_runtime_team(&raw, team) { return Ok(None) }
+    let source = discover(&workspace, source.as_deref(), None)?;
+    let starter = checked(crate::state::identity::caller_identity_from_env(
+        Some(&raw), &crate::state::identity::SystemEnv, None, Some(&workspace),
+    ))?;
+    let siblings = crate::state::roster_siblings::captured_siblings_with_starter(&workspace, &raw, team, &source, Some(&starter));
+    if siblings.is_empty() { return Ok(None) }
+    // The planner must validate the roster and actually select team creation.
+    if !plan(intent.clone())?.steps.iter().any(|step| matches!(step, Step::CreateTeam(_))) {
+        return Ok(None);
+    }
+    let mut actions: Vec<_> = siblings.iter().filter(|s| s["owner"] != "another_live_leader")
+        .filter_map(|s| s["team"].as_str()).map(|key| format!("team-agent restart --team {}", shell_quote(key))).collect();
+    let mut command = String::from("team-agent start");
+    for arg in args { command.push(' '); command.push_str(&shell_quote(arg)); }
+    command.push_str(" --fresh-roster");
+    actions.push(command);
+    Ok(Some(json!({"ok":false,"reason":"roster_shared_with_captured_sibling","current_state":"unchanged",
+        "siblings":siblings,"next_actions":actions})))
+}
+
 pub(super) fn plan(intent: Intent) -> Result<Plan, CliError> {
     plan_with_observer(intent, observe)
 }

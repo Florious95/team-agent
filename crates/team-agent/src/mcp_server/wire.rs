@@ -23,13 +23,15 @@ use super::types::{
 /// `TOOLS` (`contracts.py:4`): the `tools/list` payload — name/description/inputSchema
 /// per tool. **Byte-stable wire single-truth**, derived from [`McpTool`] so name and
 /// schema cannot drift from the enum. Returned verbatim by `tools/list`.
-pub fn tools_contract() -> Vec<Value> {
+pub fn tools_contract() -> Vec<Value> { tools_contract_for(None) }
+
+fn tools_contract_for(team: Option<&str>) -> Vec<Value> {
     let tools = [
         McpTool::SendMessage,
         McpTool::ReportResult,
         McpTool::GetTeamStatus,
     ];
-    tools.into_iter().map(tool_contract).collect()
+    tools.into_iter().map(|tool| tool_contract(tool, team)).collect()
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -75,7 +77,7 @@ pub fn dispatch(tools: &TeamOrchestratorTools, request: &Value) -> ToolResult {
 }
 
 /// `handle_mcp(tools, request)` (`server.py:46-91`): the JSON-RPC router.
-///   - `initialize` → serverInfo `team_orchestrator` v0.1.4 + echoed protocolVersion.
+///   - `initialize` → serverInfo `team_orchestrator` (package version) + echoed protocolVersion.
 ///   - `tools/list` → `{tools: TOOLS}`.
 ///   - `tools/call` → run [`dispatch`], wrap through the live
 ///     `tool_call_result_value` path (`isError` = dispatch returned `Err`); the
@@ -107,7 +109,7 @@ pub fn handle_mcp(
             result.insert("capabilities".to_string(), serde_json::json!({"tools": {}}));
             result.insert(
                 "serverInfo".to_string(),
-                serde_json::json!({"name": "team_orchestrator", "version": "0.1.4"}),
+                serde_json::json!({"name": "team_orchestrator", "version": env!("CARGO_PKG_VERSION")}),
             );
             Ok(Some(RpcResponse {
                 jsonrpc: "2.0".to_string(),
@@ -119,7 +121,7 @@ pub fn handle_mcp(
         RpcMethod::ToolsList => Ok(Some(RpcResponse {
             jsonrpc: "2.0".to_string(),
             id,
-            result: Some(serde_json::json!({ "tools": tools_contract() })),
+            result: Some(serde_json::json!({ "tools": tools.captured_team().map_or_else(tools_contract, |team| tools_contract_for(Some(team))) })),
             error: None,
         })),
         RpcMethod::ToolsCall => {
@@ -286,7 +288,7 @@ fn run_call(exe: &Path, workspace: &Path, line: &str, frame: &mut Vec<u8>) -> st
 pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
-    let tools = TeamOrchestratorTools::new(workspace);
+    let tools = TeamOrchestratorTools::for_call(workspace);
     let mut report = ServerRunReport::default();
     let (frame, _) = handle_stdin_line(&tools, &line, &mut report)?;
     if let Some(value) = frame {
@@ -493,7 +495,7 @@ fn python_repr(value: &str) -> String {
     }
 }
 
-fn tool_contract(tool: McpTool) -> Value {
+fn tool_contract(tool: McpTool, team: Option<&str>) -> Value {
     let (description, required) = match tool {
         McpTool::SendMessage => (
             "Send a message to a teammate, the leader, or '*' for all other team members. mailbox=true stores durably without live injection; the default is live delivery.",
@@ -507,7 +509,7 @@ fn tool_contract(tool: McpTool) -> Value {
     };
     serde_json::json!({
         "name": tool.wire_name(),
-        "description": description,
+        "description": team.map_or_else(|| description.to_owned(), |key| format!("{description} Team Agent team: {key}.")),
         "inputSchema": {
             "type": "object",
             "properties": tool_properties(tool),
@@ -657,8 +659,8 @@ pub(crate) fn dispatch_tool(
     tools.validate_rpc_scope_args(tool.wire_name(), args)?;
     match tool {
         McpTool::SendMessage => {
+            let content = validate_send_arguments(args)?;
             let target = message_target_from_value(args.get("to"));
-            let content = args.get("content").and_then(Value::as_str).unwrap_or("");
             let outcome = tools.send_message_with_presentation(
                 &target,
                 content,
@@ -697,6 +699,23 @@ pub(crate) fn dispatch_tool(
         ),
         McpTool::GetTeamStatus => tools.get_team_status(),
     }
+}
+
+fn validate_send_arguments(args: &Value) -> Result<&str, ToolError> {
+    let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+    TeamOrchestratorTools::validate_send_content(content)?;
+    let mut unknown: Vec<_> = args.as_object().into_iter().flat_map(|object| object.keys())
+        .map(String::as_str)
+        .filter(|key| !matches!(*key, "to" | "content" | "mailbox" | "presentation" | "agent_id"
+            | "envelope" | "team" | "team_id" | "owner_team_id" | "owner_team" | "target_team"
+            | "scope" | "workspace"))
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(ToolError::new(ToolErrorReason::InvalidToolArguments,
+            format!("send_message got undeclared argument(s): {}", unknown.join(", ")), "ValueError"));
+    }
+    Ok(content)
 }
 
 fn message_target_from_value(value: Option<&Value>) -> MessageTarget {

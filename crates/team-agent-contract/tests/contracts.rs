@@ -128,6 +128,7 @@ fn descriptor() -> ProviderDescriptor {
             allowed_auth: &[AuthMode::NativeSubscription],
         },
         input: InputFacet {
+            busy_submit: BusySubmit::SingleEnter,
             profiles: Support::Supported(&PROFILES),
         },
         startup: StartupFacet {
@@ -1119,7 +1120,7 @@ fn first_input_needs_current_composer_but_not_its_own_t3c_reply() {
 }
 
 #[test]
-fn unknown_capture_and_busy_are_not_permission_to_send_keys() {
+fn unknown_capture_is_not_permission_to_send_keys_but_a_busy_composer_is_admitted() {
     let owner = identity();
     let process = process_identity();
     let e = expected(&owner, &process);
@@ -1138,21 +1139,24 @@ fn unknown_capture_and_busy_are_not_permission_to_send_keys() {
         ),
         SendGate::Blocked(_)
     ));
-    pane.outcome = ProbeOutcome::Observed(PaneReadyEvidence {
-        profile_id: "fixture-tui".into(),
-        surface: InputSurface::Busy,
-    });
-    assert!(matches!(
-        evaluate_send_gate(
-            &process_probe(),
-            &pane,
-            &binding_probe(),
-            &e,
-            Operation::OrdinarySend,
-            BootstrapAllowance::Disabled
-        ),
-        SendGate::Blocked(_)
-    ));
+    // Busy is never a gate: a busy or queued composer takes business input like a ready one.
+    for surface in [InputSurface::Busy, InputSurface::Queued] {
+        pane.outcome = ProbeOutcome::Observed(PaneReadyEvidence {
+            profile_id: "fixture-tui".into(),
+            surface,
+        });
+        assert!(matches!(
+            evaluate_send_gate(
+                &process_probe(),
+                &pane,
+                &binding_probe(),
+                &e,
+                Operation::OrdinarySend,
+                BootstrapAllowance::Disabled
+            ),
+            SendGate::ReadyForInput { consume_bootstrap: false }
+        ));
+    }
 }
 
 #[test]

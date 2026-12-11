@@ -284,6 +284,7 @@ pub fn collect_protocol(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProtocolRequirement {
+    HostSend,
     ClientBinding,
     ServerAndClientBinding,
 }
@@ -299,27 +300,28 @@ pub fn evaluate_protocol_gate(
     bootstrap: BootstrapAllowance,
 ) -> SendGate {
     let server_current = protocol.server.scope.is_current(expected);
+    let layer = if policy == ProtocolRequirement::HostSend { ProbeLayer::Server } else { ProbeLayer::ClientBinding };
     if server_current && matches!(protocol.server.outcome, ProbeOutcome::Negative(_)) {
         return SendGate::Blocked(vec![GateIssue {
-            layer: ProbeLayer::ClientBinding,
+            layer,
             failure: GateFailure::Negative,
         }]);
     }
-    if policy == ProtocolRequirement::ServerAndClientBinding {
+    if policy != ProtocolRequirement::ClientBinding {
         let ready = server_current
             && matches!(&protocol.server.outcome,
             ProbeOutcome::Observed(evidence) if evidence.initialize_response_written && evidence.tools_list_response_written);
         if !ready {
             return SendGate::Blocked(vec![GateIssue {
-                layer: ProbeLayer::ClientBinding,
+                layer,
                 failure: GateFailure::Unknown,
             }]);
         }
     }
-    evaluate_send_gate(
+    evaluate_business_gate(
         process,
         pane,
-        &protocol.binding,
+        (policy != ProtocolRequirement::HostSend).then_some(&protocol.binding),
         expected,
         operation,
         bootstrap,

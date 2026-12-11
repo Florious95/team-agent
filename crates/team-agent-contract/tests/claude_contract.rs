@@ -133,16 +133,17 @@ fn catalog_lists_resolved_ids_and_picker_values_with_their_own_team_efforts() {
     }
 }
 #[test]
-fn owned_server_is_one_json_value_with_a_per_generation_key_and_allow_rule() {
+fn owned_server_is_one_json_value_with_a_fixed_name_and_allow_rule() {
     let owner = identity();
     let key = server_key(&owner);
     assert!(key.starts_with("team_") && key.len() == 37);
     let values: Vec<String> = adapter().mcp_arguments(&owner).unwrap().into_iter().map(|value| value.into_string().unwrap()).collect();
     assert_eq!(values[0], "--mcp-config");
     let config: serde_json::Value = serde_json::from_str(&values[1]).unwrap();
-    assert_eq!(config, serde_json::json!({"mcpServers": {key.as_str(): {"type": "stdio", "command": "/fake/candidate",
+    assert_eq!(config, serde_json::json!({"mcpServers": {"team_orchestrator": {"type": "stdio", "command": "/fake/candidate",
         "args": ["contract-mcp", "a b/中文"], "env": {"OWNED_VALUE": "quoted \"text\"\nnext"}}}}));
-    assert_eq!(&values[2..], ["--allowedTools".to_string(), format!("mcp__{key}")]);
+    assert_eq!(&values[2..], ["--allowedTools".to_string(), "mcp__team_orchestrator".to_string()]);
+    // The per-generation key stays the record identity only.
     let mut other = owner.clone(); other.generation = Generation(2); assert_ne!(key, server_key(&other));
     other = owner; other.seat = SeatId::new("peer").unwrap(); assert_ne!(key, server_key(&other));
 }
@@ -280,9 +281,8 @@ fn plan_carries_model_effort_bypass_mcp_and_exact_sessions_without_startup_keys(
     r.role_effort = Some("high".into());
     let built = plan(&a, &r, &catalog).unwrap();
     let args = strings(&built);
-    let key = server_key(&r.identity);
     assert_eq!(&args[..7], ["--model", "claude-sonnet-5-5", "--name", "worker", "--append-system-prompt", "user\nproject\nrole\nTEAM", "--mcp-config"]);
-    assert_eq!(&args[8..10], ["--allowedTools".to_string(), format!("mcp__{key}")]);
+    assert_eq!(&args[8..10], ["--allowedTools".to_string(), "mcp__team_orchestrator".to_string()]);
     assert_eq!(&args[10..], ["--dangerously-skip-permissions", "--effort", "high", "--session-id", session_id(&r.identity).as_str()]);
     assert_eq!(built.cwd, project.canonicalize().unwrap(), "the process runs in the project");
     assert_eq!(built.carriers.model, CarrierUse::Specified(CarrierRef::Arguments(vec![0, 1])));

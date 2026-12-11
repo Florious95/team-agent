@@ -119,9 +119,8 @@ export default function teamAgentMcp(pi) {
     if (failure) throw failure;
     if (stopped || !surface) throw fail(ctx, "wire-binding");
     if (surface === "direct" ? !directNames() : !proxyAvailable()) throw fail(ctx, "wire-binding");
-    const examples = tools.map((tool) => {
-      const args = tool === "send_message" ? { to: "leader", content: "..." }
-        : tool === "report_result" ? { summary: "..." } : {};
+    const examples = ["send_message", "get_team_status"].map((tool) => {
+      const args = tool === "send_message" ? { to: "leader", content: "..." } : {};
       return surface === "direct"
         ? `- ${tool}: mcp__${key}__${tool}; arguments ${JSON.stringify(args)}`
         : `- ${tool}: mcp(${JSON.stringify({ tool: `${key}_${tool}`, args })})`;

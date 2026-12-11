@@ -129,7 +129,7 @@ fn handle_mcp_initialize_echoes_protocol_and_serverinfo() {
     let result = resp.result.unwrap();
     assert_eq!(result["protocolVersion"], json!("X"));
     assert_eq!(result["serverInfo"]["name"], json!("team_orchestrator"));
-    assert_eq!(result["serverInfo"]["version"], json!("0.1.4"));
+    assert_eq!(result["serverInfo"]["version"], json!(env!("CARGO_PKG_VERSION")));
     assert_eq!(result["capabilities"], json!({"tools": {}}));
 }
 
