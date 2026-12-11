@@ -99,7 +99,7 @@ pub(super) fn run(args: &[String], cwd: &Path) -> Result<CmdResult, CliError> {
         json!({"ok": true, "schedules": store.list().map_err(CliError::Runtime)?})
     } else {
         if !store.cancel(positional[1]).map_err(CliError::Runtime)? {
-            return Err(CliError::Usage(format!(
+            return Err(CliError::Runtime(format!(
                 "active reminder {} not found in team {owner}",
                 positional[1]
             )));

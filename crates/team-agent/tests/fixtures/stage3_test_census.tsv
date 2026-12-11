@@ -750,7 +750,7 @@ doctor_compatible_api_profile_smoke_passes_only_after_real_http_probe	1	1	P
 doctor_does_not_fail_solely_because_legacy_home_dot_team_current_is_invalid	1	1	P	
 # retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
 doctor_does_not_treat_another_public_window_as_a_missing_pane	0	0	P	
-doctor_empty_workspace_without_spec_or_runtime_passes_static_checks	1	1	P	
+doctor_empty_workspace_without_runtime_reports_failure_and_no_writes	1	1	P	tests/doctor_empty_workspace_red.rs
 doctor_fake_team_without_profiles_passes_profile_not_required	1	1	P	
 # retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
 doctor_golden_checks_shape_not_spec_blockers_stub	0	0	P	
@@ -1064,7 +1064,7 @@ foreign_pane_live_owner_refuses	1	1	P
 forged_recovery_metadata_cannot_stop_a_sibling_seat	0	0	X	tests/station_lifecycle_dev.rs
 fork_agent_on_unowned_workspace_does_not_silently_fork	1	1	P	
 fork_agent_proceeds_past_owner_gate_for_unowned_workspace	1	1	P	
-fork_agent_rollback_cleans_spawned_window_spec_state_and_mcp_after_post_spawn_failure	1	1	P	
+unverified_fork_refuses_before_spawn_preserves_state_and_allows_later_add	1	1	P	src/lifecycle/tests/lifecycle_rollback_red.rs
 fork_refuses_source_with_partial_tuple	1	1	P	
 forked_role_keeps_its_body_and_takes_the_target_identity	1	1	P	
 form11_existing_leader_paths_unbroken_guard	1	1	P	
@@ -1116,7 +1116,7 @@ g2_restart_replaces_or_reuses_existing_team_current_session_in_all_real_machine_
 g3_add_send_remove_readd_send_keeps_runtime_and_spec_rosters_coherent	1	0	P	
 g4_help_only_short_circuits_before_validation_for_residual_commands	1	0	P	
 gate_hole_negative_twin_execution_canary_case	1	1	P	
-gate_hole_twin_discrimination_canary_case	1	0	P	
+gate_hole_twin_discrimination_canary_case	1	1	P	tests/e2e/cases/gate_hole_061_red.rs
 gemini_compatible_api_refuses_unforwarded_credentials	1	1	P	src/lifecycle/tests/behavioral_diff_264_red.rs
 gemini_writes_global_settings_cap	1	1	P	
 generic_claude_discovery_keeps_explicit_team_root_and_rejects_runtime_siblings	1	1	P	
@@ -1350,7 +1350,7 @@ leader_pane_env_unset_passes_without_probe	0	0	X	src/lifecycle/tests/core.rs
 leader_plan_override_is_not_identity_explicit_override_string	1	1	P	
 leader_port_claim_leader_no_pane_refuses_caller_pane_missing_family_a	1	0	P	
 leader_port_takeover_confirm_without_pane_refuses_caller_pane_missing	1	0	P	
-leader_port_takeover_refuses_without_confirm_byte_parity_obsolete_now_unconditional	1	1	P	
+leader_port_confirmed_takeover_replaces_live_owner_and_advances_epoch	1	1	P	src/cli/tests/leader_watch.rs
 leader_process_protection_does_not_alias_panes_across_endpoints	1	1	P	
 leader_prompt_absent_show_clear_help_do_not_create_any_host_or_workspace_files	1	1	P	
 leader_prompt_attach_skips_corrupt_configuration_and_all_injection_for_every_leader_entry	1	1	P	
@@ -2997,7 +2997,7 @@ tooth2_repeated_reports_append_without_collect_or_narrowing_the_envelopes	1	1	P
 tooth_1_existing_launch_smoke_runs_documented_quick_start_verbatim	1	1	P	
 tooth_2_existing_send_smoke_proves_physical_receive_and_inbox_report	1	1	P	
 tooth_3a_every_skill_command_is_recorded_losslessly	1	1	P	
-tooth_3b_three_bucket_claims_are_honest_and_launcher_safe	1	0	P	
+tooth_3b_three_bucket_claims_are_honest_and_launcher_safe	1	1	P	tests/e2e/cases/gate_hole_061_red.rs
 top_level_version_prints_current_package_version	1	1	P	
 tp03_worker_result_route_is_inert_and_cannot_redirect_leader_delivery	1	1	P	
 tp10_real_mcp_preserves_novel_business_status_byte_for_byte	1	1	P	

@@ -501,6 +501,14 @@ pub(super) fn drop_foreign_seeded_owner(
     else {
         return;
     };
+    // A leader pane may own multiple teams. Only discard a foreign seed,
+    // not the current caller's endpoint-qualified seed for this target.
+    if std::env::var("TMUX_PANE").as_deref() == Ok(pane)
+        && crate::tmux_backend::socket_name_from_tmux_env().is_some_and(|socket|
+            launched["leader_receiver"]["tmux_socket"].as_str() == Some(socket.as_str()))
+    {
+        return;
+    }
     if owner_pane_belongs_to_other_team(existing, launched_key, pane) {
         let replacement = unbound_launched_owner(launched, launched_key);
         // Stage 3a (identity-boundary unified plan, architect direction

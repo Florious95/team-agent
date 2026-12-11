@@ -351,6 +351,7 @@ fn lease_reason_wire(reason: crate::leader::LeaseReason) -> &'static str {
     match reason {
         crate::leader::LeaseReason::VacantAcquired => "vacant_acquired",
         crate::leader::LeaseReason::PreviousOwnerPaneDead => "previous_owner_pane_dead",
+        crate::leader::LeaseReason::ConfirmedTakeover => "confirmed_takeover",
         crate::leader::LeaseReason::PreviousOwnerAliveRefused => "previous_owner_alive_refused",
         crate::leader::LeaseReason::OwnerEpochAdvanced => "owner_epoch_advanced",
         crate::leader::LeaseReason::ForceConfirmRequired => "force_confirm_required",

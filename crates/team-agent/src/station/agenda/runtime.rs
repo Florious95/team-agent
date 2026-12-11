@@ -22,10 +22,27 @@ mod unix {
         let digest = label.rsplit('.').next().ok_or("invalid agenda label")?;
         Ok(socket_dir()?.join(format!("{}.sock", &digest[..32])))
     }
-    struct SocketFile(PathBuf);
+    struct SocketFile(PathBuf, u64, u64);
+    impl SocketFile {
+        fn identity(path: &std::path::Path) -> Result<(u64, u64), String> {
+            use std::os::unix::fs::{FileTypeExt, MetadataExt};
+            let m = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if !m.file_type().is_socket() || m.uid() != supervisor::user_id() {
+                return Err("agenda endpoint is not an owned socket".into());
+            }
+            Ok((m.dev(), m.ino()))
+        }
+        fn capture(path: PathBuf) -> Result<Self, String> {
+            let (dev, ino) = Self::identity(&path)?;
+            Ok(Self(path, dev, ino))
+        }
+    }
     impl Drop for SocketFile {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            use std::os::unix::fs::MetadataExt;
+            if std::fs::symlink_metadata(&self.0).is_ok_and(|m| (m.dev(), m.ino()) == (self.1, self.2)) {
+                let _ = std::fs::remove_file(&self.0);
+            }
         }
     }
     pub(super) fn wake(store: &Store, job: Option<&str>) -> Result<(), String> {
@@ -33,7 +50,7 @@ mod unix {
         let nonce = seat_store::random_instance()?;
         let client_path = socket_dir()?.join(format!("{nonce}.reply"));
         let client = UnixDatagram::bind(&client_path).map_err(|e| e.to_string())?;
-        let _cleanup = SocketFile(client_path);
+        let _cleanup = SocketFile::capture(client_path)?;
         client
             .set_read_timeout(Some(Duration::from_millis(100)))
             .map_err(|e| e.to_string())?;
@@ -102,23 +119,37 @@ mod unix {
     pub(super) fn run(store: Store, submits: bool) -> Result<(), String> {
         let _runner = store.lock("runner")?;
         let address = socket_path(&store)?;
-        match std::fs::remove_file(&address) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.to_string()),
-        }
-        let socket = UnixDatagram::bind(&address).map_err(|e| e.to_string())?;
-        let _cleanup = SocketFile(address.clone());
+        let socket = match UnixDatagram::bind(&address) {
+            Ok(socket) => socket,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                // Only an owned, unchanged socket with no listener is stale.
+                let prior = SocketFile::identity(&address)?;
+                let peer = UnixDatagram::unbound().map_err(|e| e.to_string())?;
+                match peer.connect(&address) {
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused && SocketFile::identity(&address)? == prior =>
+                        std::fs::remove_file(&address).map_err(|e| e.to_string())?,
+                    _ => return Err("agenda runner endpoint is in use".into()),
+                }
+                UnixDatagram::bind(&address).map_err(|e| e.to_string())?
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let _cleanup = SocketFile::capture(address.clone())?;
         let wait = super::super::wait::Wait::new(&store, &socket)?;
         socket.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let (completed_tx, completed_rx) = mpsc::channel();
+        let (completed_tx, completed_rx) = mpsc::channel::<(String, Result<Value, String>)>();
         let mut active = HashSet::new();
         let mut blocked = HashSet::new();
+        let mut retry = std::collections::HashMap::new();
         let mut idle_since = None;
         let mut buffer = [0; 4096];
         loop {
             while let Ok((id, result)) = completed_rx.try_recv() {
                 active.remove(&id);
+                if result.as_ref().is_ok_and(|v| v["claim_lock_busy"] == true) {
+                    retry.insert(id, Instant::now() + Duration::from_millis(250));
+                    continue;
+                }
                 if let Err(error) = result {
                     if submits { return Err(format!("submit ticket {id}: {error}")); }
                     eprintln!("agenda job {id}: {error}");
@@ -167,7 +198,9 @@ mod unix {
                 if active.len() >= WORKERS {
                     continue;
                 }
+                let wait = wait.max(retry.get(&id).map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now())));
                 if wait.is_zero() {
+                    retry.remove(&id);
                     active.insert(id.clone());
                     let worker = store.clone();
                     let tx = completed_tx.clone();

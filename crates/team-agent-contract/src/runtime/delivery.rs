@@ -603,7 +603,12 @@ impl Run<'_, '_> {
                 deadline,
                 self.request.freshness,
             )
-            .map_err(|error| ExecutionProblem::host("capture-failed", error))?;
+            .map_err(|error| {
+                let code = if self.report.counts.initial.issued != 0 && error.kind == HostErrorKind::Deadline {
+                    "observation-deadline"
+                } else { "capture-failed" };
+                ExecutionProblem::host(code, error)
+            })?;
         let next = self
             .last_scope
             .as_ref()

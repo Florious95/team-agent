@@ -222,6 +222,26 @@ fn folded_enter_requires_new_matching_transcript_not_disappearance_or_busy_alone
     }
 }
 #[test]
+fn own_folded_turn_can_replace_an_older_matching_header_in_visible_history() {
+    let mut f = frame();
+    let anchor = "Earlier assistant reply finished.";
+    let prior = format!("    {HEADER}          9:00 AM\n{anchor}");
+    f.baseline.as_mut().unwrap().text = screen(&prior, "");
+    f.text = screen(&format!("{prior}\n{}", paste_preview(&[HEADER, "…", "[team-agent-token:message-1]"])), "[Pasted: 161 lines]");
+    f.paste_latch = adapter().interpret(&f).paste_latch;
+    assert!(matches!(f.paste_latch, PasteLatch::Seen { .. }));
+    f.scope = scope(3);
+    f.after_step = Some(StepKind::InitialSubmit);
+    for unchanged_or_foreign in [prior.as_str(), "    Another recipient's task           12:10 PM"] {
+        f.text = screen(unchanged_or_foreign, "");
+        assert_ne!(adapter().interpret(&f).surface, InputSurface::NativeAccepted);
+    }
+    // The old header has scrolled off, but the intervening reply is still visible.
+    f.text = screen(&format!("{anchor}\n    {HEADER}          9:01 AM"), "");
+    assert_eq!(adapter().interpret(&f).surface, InputSurface::NativeAccepted);
+}
+
+#[test]
 fn folded_preview_above_restored_history_and_scrollbar_proves_current_header_and_token() {
     let mut f = frame(); f.input.as_mut().unwrap().lines = 140;
     f.baseline.as_mut().unwrap().text = screen("previous generation transcript", "");

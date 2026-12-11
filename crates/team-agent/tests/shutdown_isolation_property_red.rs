@@ -707,8 +707,9 @@ impl Transport for RecordingTransport {
 }
 
 fn spawn_group_member(pgid: Option<u32>) -> Child {
-    let mut command = Command::new("/bin/sh");
-    command.args(["-c", "trap ':' TERM; sleep 60 & wait $!"]);
+    // One reaped child per process-group member; do not leave a shell grandchild holding nextest pipes.
+    let mut command = Command::new("sleep");
+    command.arg("60");
     unsafe {
         command.pre_exec(move || {
             let target = pgid.map_or(0, |value| value as libc::pid_t);

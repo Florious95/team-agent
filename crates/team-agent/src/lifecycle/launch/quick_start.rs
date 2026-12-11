@@ -979,6 +979,12 @@ fn preflight_fresh_leader_identity(
     let pane = PaneId::new(pane);
     let command = query_caller_pane_command(transport, &pane).unwrap_or_default();
     if command.trim().is_empty() {
+        if std::process::Command::new("tmux").arg("-V").output()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return refusal("command_observation", "tmux_unavailable",
+                "install tmux or restore tmux on PATH, then retry from this Leader pane");
+        }
         return refusal("command_observation", "command_unobservable",
             "run from a live provider pane; do not run claim-leader");
     }
@@ -1388,8 +1394,8 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
             .get("teams")
             .and_then(serde_json::Value::as_object)
             .and_then(|teams| teams.get(&canonical_team_key))
-            .unwrap_or(&state);
-        if is_quick_start_leader_bootstrap(entry) {
+            .or_else(|| (crate::state::projection::team_state_key(&state) == canonical_team_key).then_some(&state));
+        if let Some(entry) = entry.filter(|entry| is_quick_start_leader_bootstrap(entry)) {
             let mut bootstrap = entry.clone();
             bootstrap["team_key"] = serde_json::json!(canonical_team_key);
             leader_bootstrap = Some(bootstrap);

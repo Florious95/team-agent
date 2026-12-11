@@ -50,11 +50,7 @@ fn d1_claim_team_owner_includes_os_user() {
     );
 }
 
-// D2 [BLOCK] — claim-path leader_receiver is golden's 15 keys in golden order; NO
-// fingerprint/requested_provider/warning. Golden _receiver_from_claim_target (__init__.py:861-877).
-// Rust LeaderReceiver serializes all 17 (no skip_serializing_if) -> 3 always-null extras leak. RED.
-// (The POPULATED tmux values session_name/window_*/pane_* come from the caller-target scan — a
-// deferred real-tmux seam; the KEY-SET + ORDER locked here are unchanged by that scan.)
+// The claim receipt preserves the receiver key set and order without optional null extras.
 #[test]
 #[serial_test::serial(env)]
 fn d2_claim_leader_receiver_is_fifteen_golden_keys_in_order_no_extras() {
@@ -97,9 +93,7 @@ fn d2_claim_leader_receiver_is_fifteen_golden_keys_in_order_no_extras() {
         ], "golden _receiver_from_claim_target 15-key set + ORDER (__init__.py:861-877 + BUG-4 socket-qualified receiver)");
 }
 
-// D3 [BLOCK] — bound_pane is RECEIVER-first (golden :624 receiver.pane_id OR owner.pane_id). PROBE-B
-// (receiver=%9, owner=%1, caller=%9): golden ok=True already_bound. Rust derives OWNER-first
-// (owner %1 != caller %9) -> owner live + !confirm -> refused force_confirm_required. RED.
+// Reclaim from the recorded receiver pane is a refresh, not a competing takeover.
 #[test]
 #[serial_test::serial(env)]
 fn d3_bound_pane_receiver_first_reclaim_from_receiver_pane_is_already_bound() {
@@ -130,9 +124,7 @@ fn d3_bound_pane_receiver_first_reclaim_from_receiver_pane_is_already_bound() {
             "receiver-first re-claim refreshes successfully, without force-confirm refusal");
 }
 
-// D4 [WARN] — precheck_epoch uses Python truthiness: owner_epoch=0 is FALSY -> falls through to
-// receiver_epoch=5 (golden _lease_epoch :400 int(owner.epoch or recv.epoch or 0)). Rust
-// current_owner_epoch Some(0) stops the chain -> 0. Surfaces in the force_confirm refusal. RED.
+// When the owner epoch is zero, the refusal reports the receiver epoch.
 #[test]
 #[serial_test::serial(env)]
 fn d4_precheck_epoch_zero_is_falsy_falls_through_to_receiver() {
@@ -167,8 +159,7 @@ fn d4_precheck_epoch_zero_is_falsy_falls_through_to_receiver() {
     );
 }
 
-// D5 [BLOCK] — success path emits leader_receiver.rebind_applied + owner_epoch_advanced (golden
-// :712-729), NOT the incident-arm leader_receiver.claim_applied (:791). RED.
+// A successful ordinary claim emits the rebind and epoch events, not an incident event.
 #[test]
 #[serial_test::serial(env)]
 fn d5_success_emits_rebind_applied_and_owner_epoch_advanced_not_claim_applied() {
@@ -202,9 +193,7 @@ fn d5_success_emits_rebind_applied_and_owner_epoch_advanced_not_claim_applied() 
     );
 }
 
-// D6 [WARN] — EVERY lease refusal writes a leader_receiver audit event (golden _emit_lease_refusal).
-// not_in_tmux_pane ∈ _LEASE_REBIND_REQUIRED_REASONS -> "leader_receiver.rebind_required" (:481).
-// Rust refused() takes no event_log -> writes nothing. RED.
+// An absent caller produces a refusal with a rebind-required audit event.
 #[test]
 #[serial_test::serial(env)]
 fn d6_refusal_emits_leader_receiver_audit_event() {
@@ -233,10 +222,7 @@ fn d6_refusal_emits_leader_receiver_audit_event() {
             "golden writes a leader_receiver.rebind_required audit on the not_in_tmux_pane refusal; Rust writes none. got {names:?}");
 }
 
-// D8 [WARN] — provider PRESERVED from the prior receiver on re-claim (golden
-// _receiver_from_claim_target provider=previous.provider or 'codex'; new_owner=new_recv.provider or
-// owner.provider or 'codex'). A dead-owner recover of a CLAUDE leader keeps provider='claude'. Rust
-// make_receiver/make_owner hardcode Provider::Codex. RED.
+// Recovery preserves the previous receiver’s provider in both new records.
 #[test]
 #[serial_test::serial(env)]
 fn d8_provider_preserved_from_prior_receiver_on_reclaim() {
@@ -279,12 +265,7 @@ fn d8_provider_preserved_from_prior_receiver_on_reclaim() {
     );
 }
 
-// TOCTOU CAS [BLOCK, flagged] — golden :654-671 re-reads owner_epoch INSIDE the lock and refuses
-// owner_epoch_advanced on a concurrent bump (no double-bind). Rust has NO locked re-read; the race
-// silently double-binds (LeaseReason::OwnerEpochAdvanced is unreachable). Simulated: on-disk
-// state.json (the locked-re-read source) carries epoch 5 while the passed precheck state is epoch 3.
-// RED: today Rust ignores disk and claims. Porter: re-read select_runtime_state under the lock and
-// refuse owner_epoch_advanced when locked_epoch != precheck_epoch.
+// A newer durable epoch after the precheck must refuse the stale claim.
 #[test]
 #[serial_test::serial(env)]
 fn toctou_locked_reread_refuses_owner_epoch_advanced_on_concurrent_bump() {

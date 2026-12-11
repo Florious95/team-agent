@@ -192,12 +192,12 @@ pub(crate) fn select_exact_pi_model(
             .is_some_and(|(provider, model)| !provider.is_empty() && !model.is_empty())
     {
         return Err(ProviderError::Command(format!(
-            "Pi model must be a qualified exact catalog id: {requested:?}"
+            "Pi model must be a qualified exact catalog id: {requested:?}; list available IDs with team-agent models --provider pi"
         )));
     }
     let mut matches = models.iter().filter(|model| model.as_str() == requested);
     let selected = matches.next().ok_or_else(|| {
-        ProviderError::Command(format!("Pi model is not in the live catalog: {requested}"))
+        ProviderError::Command(format!("Pi model is not in the live catalog: {requested}; list available IDs with team-agent models --provider pi"))
     })?;
     if matches.next().is_some() {
         return Err(ProviderError::Command(format!(

@@ -283,8 +283,8 @@ fn missing_profile_value(args: &ProfileArgs, path: &Path, template_path: Option<
 fn safe_inspection_command(args: &ProfileArgs) -> String {
     format!(
         "team-agent profile show {} --workspace {}",
-        args.name,
-        args.workspace.display()
+        super::shell_quote(&args.name),
+        super::shell_quote(&args.workspace.to_string_lossy())
     )
 }
 

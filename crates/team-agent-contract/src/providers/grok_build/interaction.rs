@@ -251,8 +251,22 @@ fn folded(frame: &CaptureFrame, observation: &mut InteractionObservation) -> boo
     }
     if !matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } if native_identity == &identity) { return owned; }
     if matches!(frame.after_step, Some(StepKind::InitialSubmit | StepKind::QueueFlush)) && current.is_empty() {
-        let count = |text: &str| text.lines().filter(|line| boxed(line).is_none() && !line.trim().starts_with('#') && visible_prefix(line, &input.first_line)).count();
-        if count(&frame.text) == count(&before.text) + 1
+        let history = |text: &str| -> Vec<String> {
+            let boundary = composer(text).map_or(0, |(i, _)| i.saturating_sub(1));
+            text.lines().take(boundary).map(str::trim)
+                .filter(|row| !row.is_empty() && boxed(row).is_none() && !row.starts_with('#'))
+                .map(str::to_owned).collect()
+        };
+        let old = history(&before.text);
+        let now = history(&frame.text);
+        let matches = |row: &str| visible_prefix(row, &input.first_line);
+        // A timestamp or wrapping change is not a new turn for a header
+        // already matching this payload. Only the ordered append can distinguish it.
+        let distinct = !old.iter().any(|row| matches(row))
+            && now.iter().filter(|row| matches(row)).count() == 1;
+        let appended = now.iter().enumerate().any(|(i, row)| matches(row)
+            && old.last().is_some_and(|anchor| !matches(anchor) && now.get(i.wrapping_sub(1)) == Some(anchor)));
+        if (distinct || appended)
             && !queue_visible(&frame.text) && matches!(observation.surface, InputSurface::Busy | InputSurface::ComposerReady)
         {
             observation.surface = InputSurface::NativeAccepted;

@@ -10,7 +10,7 @@
 //! how the mode reaches it. A real fake-provider team is created by
 //! `team-agent start --json` with an exact-owned fixture caller pane on a
 //! private tmux server (no caller pane of the test runner is needed); the
-//! team's own tmux server is killed afterwards by its recorded endpoint.
+//! fixture's private tmux root and its servers are reaped by the hermetic guard.
 
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
@@ -22,43 +22,12 @@ use hermetic_guard::HermeticTestEnv;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const TEAM_NAME: &str = "inc1dteam";
 
 struct FreshTeam {
-    _env: HermeticTestEnv,
+    env: HermeticTestEnv,
     workspace: PathBuf,
-}
-
-impl Drop for FreshTeam {
-    fn drop(&mut self) {
-        let Ok(raw) = fs::read(self.workspace.join(".team/runtime/state.json")) else {
-            return;
-        };
-        let Ok(state) = serde_json::from_slice::<Value>(&raw) else {
-            return;
-        };
-        let mut sockets = Vec::new();
-        if let Some(teams) = state["teams"].as_object() {
-            for team in teams.values() {
-                for key in ["tmux_endpoint", "tmux_socket"] {
-                    if let Some(socket) = team[key].as_str() {
-                        sockets.push(socket.to_string());
-                    }
-                }
-            }
-        }
-        sockets.sort();
-        sockets.dedup();
-        for socket in sockets {
-            if Path::new(&socket).exists() {
-                let _ = Command::new("tmux")
-                    .args(["-S", &socket, "kill-server"])
-                    .output();
-            }
-        }
-    }
 }
 
 fn write_team_docs(workspace: &Path) {
@@ -77,6 +46,135 @@ fn write_team_docs(workspace: &Path) {
     .unwrap();
 }
 
+fn named_team(tag: &str) -> FreshTeam {
+    let env = HermeticTestEnv::for_subprocess_with_leader(tag);
+    let workspace = env.workspace("project");
+    let roster = workspace.join("roster");
+    write_team_docs(&roster);
+    let team = FreshTeam { env, workspace };
+    let start = team.env.run_cli(
+        &team.workspace,
+        &[
+            "start",
+            "--from",
+            roster.to_str().unwrap(),
+            "--workspace",
+            team.workspace.to_str().unwrap(),
+            "--team",
+            "named",
+            "--json",
+        ],
+    );
+    assert!(
+        start.status.success(),
+        "setup did not bind team: {}",
+        String::from_utf8_lossy(&start.stdout)
+    );
+    team
+}
+
+#[test]
+fn roster_directory_selects_the_same_team_for_status_and_restart_preview() {
+    let team = named_team("roster-restart-preview");
+    let roster = team.workspace.join("roster");
+    let status = team.env.run_cli(&roster, &["status", "--json"]);
+    assert!(status.status.success());
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["team_key"], "named");
+    let preview = team
+        .env
+        .run_cli(&roster, &["team", "restart", "--dry-run", "--json"]);
+    let body: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert!(
+        preview.status.success(),
+        "same roster refused restart preview: {body}"
+    );
+    assert_eq!(body["scope"]["team"], status["team_key"], "{body}");
+}
+
+#[test]
+fn removal_refusal_offers_canonical_command_for_the_selected_seat() {
+    let team = named_team("remove-hint");
+    let ws = team.workspace.to_str().unwrap();
+    let out = team.env.run_cli(
+        &team.workspace,
+        &[
+            "agent",
+            "remove",
+            "worker",
+            "--workspace",
+            ws,
+            "--team",
+            "named",
+            "--json",
+        ],
+    );
+    assert!(!out.status.success());
+    let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hint = body["action"].as_str().unwrap();
+    for part in [
+        "team-agent agent remove",
+        "worker",
+        ws,
+        "named",
+        "--from-spec",
+        "--confirm",
+        "--force",
+    ] {
+        assert!(
+            hint.contains(part),
+            "missing {part:?} in recovery action: {hint}"
+        );
+    }
+    // A destructive suggestion is inspected, not executed.
+    let status = team.env.run_cli(
+        &team.workspace,
+        &[
+            "status",
+            "worker",
+            "--workspace",
+            ws,
+            "--team",
+            "named",
+            "--json",
+        ],
+    );
+    assert!(status.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&status.stdout).unwrap()["nodes"][0]["name"],
+        "worker"
+    );
+}
+
+#[test]
+fn whole_team_stop_reports_no_session_mode_applies() {
+    let team = named_team("team-stop-mode");
+    let stop = team.env.run_cli(
+        &team.workspace,
+        &[
+            "stop",
+            "--workspace",
+            team.workspace.to_str().unwrap(),
+            "--team",
+            "named",
+            "--json",
+        ],
+    );
+    let body: Value = serde_json::from_slice(&stop.stdout).unwrap();
+    assert!(
+        stop.status.success(),
+        "failed to stop the active team: {body}"
+    );
+    let steps = body["steps"].as_array().unwrap();
+    assert!(!steps.is_empty());
+    for step in steps {
+        assert_eq!(
+            step["mode"], "not_applicable",
+            "stop did not apply a session mode: {step}"
+        );
+    }
+}
+
 #[test]
 fn inc1d_canonical_start_creation_step_mode_is_fresh_never_unknown() {
     let env = HermeticTestEnv::for_subprocess_with_leader("inc1d-creation-mode");
@@ -84,10 +182,6 @@ fn inc1d_canonical_start_creation_step_mode_is_fresh_never_unknown() {
     write_team_docs(&workspace);
     let ws = workspace.to_str().unwrap().to_string();
     let output = env.run_cli(&workspace, &["start", "--workspace", &ws, "--json"]);
-    let _team = FreshTeam {
-        _env: env,
-        workspace: workspace.clone(),
-    };
     let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
         panic!(
             "start --json must emit JSON; stdout={} stderr={}",

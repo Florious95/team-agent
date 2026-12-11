@@ -51,12 +51,10 @@ fn leader_port_ws(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-// #235 / I-RN-3 — explicit takeover is unconditional once the caller has a live pane:
-// it is not a permission gate and must replace a live owner, advancing owner_epoch.
-// `--confirm` may remain a UX affordance, but it is not the authority check.
+// Explicitly confirmed replacement of a live owner advances the ownership epoch.
 #[test]
 #[serial_test::serial(env)]
-fn leader_port_takeover_refuses_without_confirm_byte_parity_obsolete_now_unconditional() {
+fn leader_port_confirmed_takeover_replaces_live_owner_and_advances_epoch() {
     let _home = crate::cli::IsolatedHome::enter("leader");
     let ws = leader_port_ws("tk_unconditional_live");
     let team_id = crate::model::ids::TeamKey::new("current");

@@ -198,6 +198,30 @@ fn activation_lock_survives_workspace_disappearance() {
     assert!(contender.unwrap().is_none());
 }
 #[test]
+fn preclaim_contention_leaves_due_occurrence_unsubmitted_and_recoverable_once() {
+    let fixture = Fixture::new();
+    let store = fixture.store("alpha");
+    let id = "sched_a";
+    store.write(&fixture.job(id)).unwrap();
+    let held = store.lock(id).unwrap(); // Per-job lock inside the disposable workspace.
+    let before = fs::read(store.path(id).unwrap()).unwrap();
+    // Preclaim contention may be reported as an error or an acknowledged deferral.
+    // Neither can claim delivery or alter the durable occurrence while the lock is held.
+    if let Ok(receipt) = store.fire(id) {
+        assert_ne!(receipt["status"], "done", "{receipt}");
+        assert_ne!(receipt["result"]["status"], "stored", "{receipt}");
+    }
+    assert_eq!(fs::read(store.path(id).unwrap()).unwrap(), before);
+    assert_eq!(store.read(id).unwrap().unwrap().status, "active");
+    assert!(!fixture.0.join(".team/inbox").exists());
+    drop(held);
+    assert_eq!(store.fire(id).unwrap()["result"]["status"], "stored");
+    assert_eq!(store.fire(id).unwrap()["cancelled"], true);
+    let inbox = crate::inbox_store::read(&fixture.0, "leader", 20, Some("alpha")).unwrap();
+    assert_eq!(inbox["messages"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn one_shot_uses_shared_durable_send_and_never_creates_sqlite() {
     let fixture = Fixture::new();
     let store = fixture.store("alpha");

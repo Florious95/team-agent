@@ -32,7 +32,7 @@ const FAIL_FORK_AFTER_SPAWN: &str = "TEAM_AGENT_TEST_FAIL_FORK_AFTER_SPAWN";
 
 #[test]
 #[serial(env)]
-fn fork_agent_rollback_cleans_spawned_window_spec_state_and_mcp_after_post_spawn_failure() {
+fn unverified_fork_refuses_before_spawn_preserves_state_and_allows_later_add() {
     let _home = hermetic_guard::HermeticTestEnv::enter("fork-rollback");
     let env = EnvGuard::set(FAIL_FORK_AFTER_SPAWN, "save_runtime_state");
     let fixture = RollbackFixture::new("fork-post-spawn");

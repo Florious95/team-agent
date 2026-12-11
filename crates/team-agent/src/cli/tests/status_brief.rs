@@ -78,7 +78,27 @@ fn guarded_brief_workspace(tag: &str) -> BriefWorkspaceGuard {
     BriefWorkspaceGuard(brief_workspace(tag))
 }
 
+// Positive cases have an attributable native turn, independently of the pane sample.
+fn completed_pi_agent(ws: &Path, name: &str, pane: &str) -> Value {
+    let now = chrono::Utc::now();
+    let stamp = now.to_rfc3339();
+    let n: u32 = pane.trim_start_matches('%').parse().unwrap();
+    let session_id = format!("00000000-0000-4000-8000-{n:012}");
+    let path = ws.join(format!("{session_id}.jsonl"));
+    let header = json!({"type":"session","version":3,"id":session_id,"cwd":ws,"timestamp":stamp});
+    let turn = json!({"type":"message","id":"reply","parentId":null,"timestamp":stamp,
+        "message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"done"}],"timestamp":now.timestamp_millis()}});
+    std::fs::write(&path, format!("{header}\n{turn}\n")).unwrap();
+    let mut agent = production_agent(name, pane);
+    agent["session_id"] = json!(session_id);
+    agent["rollout_path"] = json!(path);
+    agent["spawn_cwd"] = json!(ws);
+    agent["spawned_at"] = json!((now - chrono::Duration::seconds(1)).to_rfc3339());
+    agent
+}
+
 fn status_agent(
+    ws: &Path,
     name: &str,
     pane: &str,
     endpoint: &str,
@@ -86,7 +106,7 @@ fn status_agent(
     model: &str,
     effort: &str,
 ) -> Value {
-    let mut agent = production_agent(name, pane);
+    let mut agent = completed_pi_agent(ws, name, pane);
     agent["tmux_endpoint"] = json!(endpoint);
     agent["session_name"] = json!(session);
     agent["model"] = json!(model);
@@ -306,7 +326,7 @@ fn cmd_status_from_production_registration_and_report() {
     let ws = brief_workspace("prod");
     write_state(
         &ws,
-        &production_state(json!({ "worker": production_agent("worker", "%7") })),
+        &production_state(json!({ "worker": completed_pi_agent(&ws, "worker", "%7") })),
     );
     let scratch = ws.join("probe");
     let report = producer_report("/tmp/ta-status-brief.sock", "worker", "%7", "pi_activity_channel");
@@ -386,6 +406,7 @@ fn issue271_status_human_dedupes_six_nodes_and_preserves_json() {
         agents.insert(
             name.clone(),
             status_agent(
+                &ws,
                 &name,
                 &pane,
                 endpoint,
@@ -509,7 +530,7 @@ fn issue271_status_human_groups_socket_session_pairs_without_cross_routing() {
     for &(name, endpoint, session, pane, _) in &specs {
         agents.insert(
             name.to_string(),
-            status_agent(name, pane, endpoint, session, "model", "high"),
+            status_agent(&ws, name, pane, endpoint, session, "model", "high"),
         );
         let row = (
             session.to_string(),
@@ -616,6 +637,7 @@ fn issue271_status_single_empty_unknown_and_stopped_compatibility() {
             "tmux_endpoint": endpoint,
             "agents": {
                 "solo": status_agent(
+                    &single,
                     "solo",
                     "%7",
                     endpoint,
@@ -661,13 +683,14 @@ fn issue271_status_single_empty_unknown_and_stopped_compatibility() {
     let mut agents = serde_json::Map::new();
     agents.insert(
         "worker".to_string(),
-        status_agent("worker", "%7", endpoint, "team-mixed", "gpt-worker", "max"),
+        status_agent(&mixed, "worker", "%7", endpoint, "team-mixed", "gpt-worker", "max"),
     );
     agents.insert(
         "unknown".to_string(),
-        status_agent("unknown", "%8", endpoint, "team-mixed", "gpt-unknown", "high"),
+        status_agent(&mixed, "unknown", "%8", endpoint, "team-mixed", "gpt-unknown", "high"),
     );
     let mut stopped = status_agent(
+        &mixed,
         "stopped",
         "%9",
         endpoint,
@@ -743,6 +766,7 @@ fn issue271_status_human_escapes_fields_and_quotes_shared_template() {
     let window_a = "win '甲";
     let window_b = "win β";
     let mut agent_a = status_agent(
+        &ws,
         "node-a",
         "%51",
         endpoint,
@@ -752,6 +776,7 @@ fn issue271_status_human_escapes_fields_and_quotes_shared_template() {
     );
     agent_a["window"] = json!(window_a);
     let mut agent_b = status_agent(
+        &ws,
         "node-b",
         "%52",
         endpoint,
@@ -1398,7 +1423,7 @@ fn cmd_status_uses_canonical_roster_and_filters_same_team_retired_tombstones() {
 #[serial(status_brief)]
 fn cmd_status_allows_only_missing_window_compatibility_match() {
     let ws = brief_workspace("missing-window");
-    let mut agent = production_agent("worker", "%7");
+    let mut agent = completed_pi_agent(&ws, "worker", "%7");
     agent.as_object_mut().unwrap().remove("window");
     agent.as_object_mut().unwrap().remove("layout_window");
     agent
@@ -1431,7 +1456,7 @@ fn cmd_status_allows_only_missing_window_compatibility_match() {
     let conflict = brief_workspace("present-window-conflict");
     write_state(
         &conflict,
-        &production_state(json!({"worker": production_agent("worker", "%7")})),
+        &production_state(json!({"worker": completed_pi_agent(&conflict, "worker", "%7")})),
     );
     let report = producer_report(
         "/tmp/ta-status-brief.sock",
@@ -1444,6 +1469,7 @@ fn cmd_status_allows_only_missing_window_compatibility_match() {
         json_nodes(cmd_status(&status_args(&conflict, true, None, None)).expect("status"))
     });
     assert_eq!(nodes[0]["runtime_status"], "unknown");
+    assert_eq!(nodes[0]["activity"], "unknown");
     assert!(nodes[0]["tmux_command"].is_null());
     let _ = std::fs::remove_dir_all(&conflict);
 }
@@ -1455,7 +1481,7 @@ fn cmd_status_accepts_envelope_bound_node_socket_but_rejects_explicit_mismatch()
     let ws = brief_workspace("envelope-node-socket");
     write_state(
         &ws,
-        &production_state(json!({"worker": production_agent("worker", "%7")})),
+        &production_state(json!({"worker": completed_pi_agent(&ws, "worker", "%7")})),
     );
     let mut report: Value =
         serde_json::from_str(&producer_report(
@@ -1484,7 +1510,7 @@ fn cmd_status_accepts_envelope_bound_node_socket_but_rejects_explicit_mismatch()
     let mismatch = brief_workspace("explicit-node-socket-mismatch");
     write_state(
         &mismatch,
-        &production_state(json!({"worker": production_agent("worker", "%7")})),
+        &production_state(json!({"worker": completed_pi_agent(&mismatch, "worker", "%7")})),
     );
     let mut report: Value =
         serde_json::from_str(&producer_report(
@@ -1504,6 +1530,7 @@ fn cmd_status_accepts_envelope_bound_node_socket_but_rejects_explicit_mismatch()
         json_nodes(cmd_status(&status_args(&mismatch, true, None, None)).expect("status"))
     });
     assert_eq!(nodes[0]["runtime_status"], "unknown");
+    assert_eq!(nodes[0]["activity"], "unknown");
     assert!(nodes[0]["tmux_command"].is_null());
     let _ = std::fs::remove_dir_all(&mismatch);
 }

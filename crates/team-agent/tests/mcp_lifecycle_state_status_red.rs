@@ -20,8 +20,10 @@ fn mcp_get_team_status_returns_scoped_rich_status_without_sibling_leak() {
         call.body,
         call.raw
     );
-    // MCP get_team_status follows the same slim shape as `status --json` and
-    // adds `teams` for sibling-leak safety. Rich diagnostics remain CLI-only.
+    let reasons = call.body["not_ready"]["reasons"].as_array().cloned().unwrap_or_default();
+    assert!(!reasons.iter().any(|r| r.as_str().is_some_and(|s| s.starts_with("coordinator_"))),
+        "retired process cannot block the caller's readiness; reasons={reasons:?}");
+    // The member tool has its own compact shape, scoped to the caller's team.
     for key in ["agents", "ready", "not_ready", "session_name", "teams"] {
         assert!(
             call.body.get(key).is_some(),

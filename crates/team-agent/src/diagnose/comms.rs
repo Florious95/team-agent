@@ -140,7 +140,7 @@ fn receiver_pane_stale(socket: &str, pane_id: &str) -> bool {
 }
 
 fn report_json(report: &SelftestReport) -> Value {
-    json!({
+    let mut value = json!({
         "ok": report.ok,
         "status": status_json(report.status),
         "run_id": report.run_id,
@@ -151,7 +151,21 @@ fn report_json(report: &SelftestReport) -> Value {
             "contract_suite": check_json(&report.contract_suite),
             "provider_sdk_calls": check_json(&report.provider_sdk_calls),
         },
-    })
+    });
+    if !report.ok {
+        let failed: Vec<String> = ["receiver_binding", "contract_suite", "provider_sdk_calls"].into_iter()
+            .filter(|name| value["checks"][*name]["status"] != "pass")
+            .filter(|name| !(*name == "receiver_binding" && value["checks"][*name]["status"] == "fail"
+                && value["checks"][*name]["mismatches"].as_array().is_some_and(|issues| !issues.is_empty())))
+            .map(|name| {
+                let check = &value["checks"][name];
+                let details = check["mismatches"].as_array().or_else(|| check["failed"].as_array())
+                    .into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                if details.is_empty() { name.to_string() } else { format!("{name}: {details}") }
+            }).collect();
+        if !failed.is_empty() { value["reason"] = json!(failed.join("; ")); }
+    }
+    value
 }
 
 fn check_json(check: &SelftestCheck) -> Value {

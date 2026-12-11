@@ -1,23 +1,4 @@
-//! ---
-//! purpose: adaptive 布局的窗格规划，定出每个席位落在哪个布局窗口的第几格
-//! contract:
-//!   provides:
-//!     - name: adaptive_layout_plan
-//!       what: 按每窗口容量把席位切成 team-w 序列的窗格安排
-//!     - name: adaptive_placement_for_agent
-//!       what: 为新席位在现有布局里找位置，找不到真实布局窗口时返回 None
-//!     - name: adaptive_existing_placement_for_agent
-//!       what: 为已有席位复原它的布局位置
-//!     - name: is_adaptive_layout_window_pub
-//!       what: 判断窗口名是否是规范的 team-w 布局窗口
-//!   depends:
-//!     - crate::transport::Transport
-//! boundary:
-//!   - 只算位置，不真开窗口也不 spawn
-//!   - 只有规范 team-w 名才算布局窗口，按席位命名的窗口一律不算
-//!   - 现场没有真实布局窗口时返回 None，不凭空造一个新布局窗口
-//! maturity: wired
-//! ---
+//! Layout placement helpers. Runtime seats use dedicated windows, not adaptive placement.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;

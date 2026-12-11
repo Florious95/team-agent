@@ -246,12 +246,14 @@ fn g4_help_only_short_circuits_before_validation_for_residual_commands() {
     let cwd = tmp_dir("g4-help");
     let mut failures = Vec::new();
 
-    for command in [
-        "attach-leader",
-        "add-agent",
-        "stop-agent",
-        "reset-agent",
-        "claim-leader",
+    let retired = run(&["attach-leader", "--help"], &cwd);
+    assert_eq!(retired.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&retired.stderr).contains("team-agent claim-leader --help"));
+    for (command, public_usage) in [
+        ("add-agent", "team-agent start"),
+        ("stop-agent", "team-agent stop-agent"),
+        ("reset-agent", "team-agent agent reset"),
+        ("claim-leader", "team-agent claim-leader"),
     ] {
         let out = run(&[command, "--help"], &cwd);
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -271,7 +273,7 @@ fn g4_help_only_short_circuits_before_validation_for_residual_commands() {
 
         if out.status.code() != Some(0)
             || validation_leaked
-            || !(combined.contains("usage") && combined.contains(command))
+            || !(stdout.contains("Usage:") && stdout.contains(public_usage))
         {
             failures.push(format!(
                 "{command}: expected zero-token help-only exit 0 before validation; code={:?} stdout={stdout:?} stderr={stderr:?}",

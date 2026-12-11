@@ -124,7 +124,7 @@ impl Store {
             MAX_JOB_BYTES,
         )
     }
-    pub(crate) fn lock(&self, key: &str) -> Result<Lock, String> {
+    fn lock_file(&self, key: &str) -> Result<std::fs::File, String> {
         seat_store::component(key)?;
         let path = if key == "activation" {
             supervisor::activation_lock_path(self)?
@@ -133,7 +133,11 @@ impl Store {
             seat_store::private_dir(&dir)?;
             dir.join(format!("{key}.lock"))
         };
-        let file = seat_store::open_file(&path, false)?;
+        seat_store::open_file(&path, false)
+    }
+
+    pub(crate) fn lock(&self, key: &str) -> Result<Lock, String> {
+        let file = self.lock_file(key)?;
         let deadline = std::time::Instant::now() + StdDuration::from_secs(10);
         loop {
             match crate::platform::file_lock::try_lock_once_nonblocking(&file)
@@ -308,7 +312,11 @@ impl Store {
     }
     pub(crate) fn fire(&self, id: &str) -> Result<Value, String> {
         let mut job = {
-            let _lock = self.lock(id)?;
+            let file = self.lock_file(id)?;
+            if !crate::platform::file_lock::try_lock_once_nonblocking(&file).map_err(|e| e.to_string())? {
+                return Ok(json!({"claim_lock_busy":true}));
+            }
+            let _lock = Lock(file);
             let Some(mut job) = self.read(id)? else {
                 return Ok(json!({"cancelled":true}));
             };

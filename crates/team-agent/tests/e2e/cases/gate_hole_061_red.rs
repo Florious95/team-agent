@@ -199,6 +199,10 @@ fn tooth_2_existing_send_smoke_proves_physical_receive_and_inbox_report() {
 
 #[test]
 fn tooth_3a_every_skill_command_is_recorded_losslessly() {
+    verify_documented_command_set();
+}
+
+fn verify_documented_command_set() {
     assert_command_extractor_canary();
     assert_coverage_closed_world_canary();
 
@@ -276,7 +280,6 @@ fn tooth_3a_every_skill_command_is_recorded_losslessly() {
     );
 }
 
-#[ignore = "red-by-design: pending contract, tracked in private backlog"]
 #[test]
 fn tooth_3b_three_bucket_claims_are_honest_and_launcher_safe() {
     let verdict = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(evaluate_tooth_3b)) {
@@ -295,10 +298,12 @@ fn evaluate_tooth_3b() -> Result<TwinDiscriminationOutcome, String> {
     assert_negative_twin_executor_canary();
     assert_twin_discrimination_canary();
 
+    // The current handbook, compact skill, and live help determine membership, not historical totals.
+    verify_documented_command_set();
     let manifest = load_coverage_manifest("TOOTH-3B");
     let e2e_tests = source_tree(&["tests/e2e/main.rs", "tests/e2e/cases"]);
     validate_bucket_fields(&manifest)
-        .and_then(|_| validate_expected_bucket_totals(&manifest, 2, 46, 0))
+        .and_then(|_| validate_no_unapproved_exemption(&manifest))
         .and_then(|_| validate_covered_case_registration(&manifest))
         .and_then(|_| validate_covered_evidence(&manifest, &e2e_tests))
         .and_then(|outcome| {
@@ -315,7 +320,7 @@ fn gate_hole_negative_twin_execution_canary_case() {
     }
 }
 
-#[ignore = "red-by-design: pending contract, tracked in private backlog"]
+// The discriminator invokes this exact canary; ignoring it silently exercises zero assertions.
 #[test]
 fn gate_hole_twin_discrimination_canary_case() {
     let selected = std::env::var("TEAM_AGENT_COVERAGE_NEGATIVE_TWIN").unwrap_or_default();
@@ -1659,26 +1664,9 @@ fn validate_bucket_fields(manifest: &CoverageManifest) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_expected_bucket_totals(
-    manifest: &CoverageManifest,
-    expected_a: usize,
-    expected_b: usize,
-    expected_c: usize,
-) -> Result<(), String> {
-    let (mut actual_a, mut actual_b, mut actual_c) = (0, 0, 0);
-    for entry in &manifest.commands {
-        match entry {
-            CoverageEntry::Covered { .. } => actual_a += 1,
-            CoverageEntry::DeclaredGap { .. } => actual_b += 1,
-            CoverageEntry::Exempt { .. } => actual_c += 1,
-        }
-    }
-    if (actual_a, actual_b, actual_c) != (expected_a, expected_b, expected_c) {
-        return Err(format!(
-            "TOOTH-3B THREE-BUCKET-TOTALS RED: manifest must explicitly remain \
-             A={expected_a}/B={expected_b}/C={expected_c}; observed \
-             A={actual_a}/B={actual_b}/C={actual_c}"
-        ));
+fn validate_no_unapproved_exemption(manifest: &CoverageManifest) -> Result<(), String> {
+    if let Some(entry) = manifest.commands.iter().find(|e| matches!(e, CoverageEntry::Exempt { .. })) {
+        return Err(format!("TOOTH-3B UNAPPROVED-EXEMPTION RED: {}", entry.command()));
     }
     Ok(())
 }
