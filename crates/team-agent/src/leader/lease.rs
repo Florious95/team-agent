@@ -837,7 +837,7 @@ fn claim_lease_no_incident_with_target(
     } else {
         bound_pane_id.as_deref().is_some_and(|pane| {
             if pane == caller_pane.as_str() && !bound_endpoint_matches_caller { return false; }
-            liveness.liveness(pane) == PaneLiveness::Live
+            liveness.liveness(pane) != PaneLiveness::Dead
         })
     };
     if owner_live && !confirm {
@@ -954,7 +954,9 @@ fn claim_lease_no_incident_with_target(
             crate::topology::WorkerPaneBindingMatch::NoMatch => {}
         }
     }
-    let reason = if bound_pane_id.is_some() {
+    let reason = if bound_pane_id.is_some() && owner_live && confirm {
+        LeaseReason::ConfirmedTakeover
+    } else if bound_pane_id.is_some() {
         LeaseReason::PreviousOwnerPaneDead
     } else {
         LeaseReason::VacantAcquired
@@ -1862,7 +1864,7 @@ fn locked_runtime_state(
     scoped_team: Option<&str>,
 ) -> Result<Option<Value>, LeaderError> {
     let path = crate::state::persist::runtime_state_path(workspace);
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(None);
     }
     let raw = crate::state::persist::load_runtime_state_without_migrations(workspace)?;

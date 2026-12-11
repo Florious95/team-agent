@@ -469,6 +469,22 @@ fn r_real_tmux_spawn_recovery_removes_a_dead_pane_without_pid() {
 
 #[test]
 #[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); the contract CI jobs set it and run with --include-ignored --skip native_terminal_fixture"]
+fn last_dead_private_pane_recovers_when_its_server_exits() {
+    let seat = host_seat("last", false);
+    let target = seat.target();
+    let observation = seat.observation.as_ref().unwrap();
+    let listing = seat.exit_gracefully();
+    let clock = RealClock::new();
+    for attempt in 1..=2 {
+        let recovered = TmuxHost::recover_spawn(observation, seat.tmux.clone(), limits(),
+            RealCommandRunner::default(), &clock, clock.now() + Duration::from_secs(5));
+        assert!(matches!(recovered, Ok(None)), "attempt={attempt} panes={listing} result={recovered:?}");
+    }
+    assert!(!target.endpoint.exists(), "the verified dead private endpoint is reusable");
+}
+
+#[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); the contract CI jobs set it and run with --include-ignored --skip native_terminal_fixture"]
 fn r_real_tmux_native_that_exits_during_spawn_reports_its_exit_status() {
     let seat = host_seat("sx", true);
     let spawn = &seat.spawn;

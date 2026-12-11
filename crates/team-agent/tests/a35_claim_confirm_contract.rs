@@ -45,6 +45,15 @@ fn live_owner_without_confirm_is_refused() {
         json!("force_confirm_required"),
         "value={value}"
     );
+    let confirmed = hermetic.run_cli_env(&ws, &["claim-leader", "--workspace", ws.to_str().unwrap(),
+        "--team", "current", "--confirm", "--json"],
+        &[("PATH", path.as_str()), ("TMUX", &tmux_env(&ws)), ("TMUX_PANE", CALLER_PANE)]);
+    let receipt = json_output(&confirmed);
+    assert!(confirmed.status.success(), "{receipt}");
+    let events = std::fs::read_to_string(ws.join(".team/logs/events.jsonl")).unwrap();
+    assert_ne!(receipt["reason"], "previous_owner_pane_dead", "live owner was replaced: {receipt}");
+    assert_eq!(receipt["reason"], "confirmed_takeover", "{receipt}");
+    assert!(!events.contains("owner.adopted_on_restart"), "a live replacement was reported as dead adoption");
 }
 
 #[test]

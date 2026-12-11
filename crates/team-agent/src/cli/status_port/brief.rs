@@ -276,9 +276,56 @@ fn project_status_nodes(
                 // surface reader, never PID liveness or a private %0 on old tmux.
                 return (brief, None);
             }
-            project_node_with_attach(node, probes.get(node.endpoint.as_deref().unwrap_or("")))
+            let (mut brief, attach) = project_node_with_attach(node, probes.get(node.endpoint.as_deref().unwrap_or("")));
+            if brief.runtime_status == "running" && node.provider.eq_ignore_ascii_case("pi") && brief.activity != "idle" {
+                let rows = &registered_scope(state)["agents"];
+                brief.activity = pi_session_activity(rows, &node.name).unwrap_or("unknown").into();
+                brief.observation_reason = (brief.activity == "unknown" || brief.health == "unknown")
+                    .then_some("activity_or_health_not_observed");
+            }
+            (brief, attach)
         })
         .collect()
+}
+
+fn pi_session_activity(rows: &Value, name: &str) -> Option<&'static str> {
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+    let row = rows.get(name)?;
+    let id = row["session_id"].as_str().filter(|s| !s.is_empty())?;
+    let path = Path::new(row["rollout_path"].as_str()?);
+    let cwd = Path::new(row["spawn_cwd"].as_str()?);
+    let start = chrono::DateTime::parse_from_rfc3339(row["spawned_at"].as_str()?).ok()?;
+    if rows.as_object()?.iter().any(|(other, r)| other != name && r["session_id"].as_str() == Some(id)) { return None; }
+    if !std::fs::symlink_metadata(path).ok()?.is_file() { return None; }
+    let mut file = BufReader::new(std::fs::File::open(path).ok()?);
+    let mut line = String::new();
+    (&mut file).take(16384).read_line(&mut line).ok()?;
+    if !line.ends_with('\n') { return None; }
+    let header: Value = serde_json::from_str(&line).ok()?;
+    if header["type"] != "session" || header["id"] != id || Path::new(header["cwd"].as_str()?).canonicalize().ok()? != cwd.canonicalize().ok()? { return None; }
+    let offset = file.stream_position().ok()?;
+    let end = file.get_ref().metadata().ok()?.len();
+    const TAIL: u64 = 128 * 1024;
+    if end.saturating_sub(offset) > TAIL {
+        file.seek(SeekFrom::Start(end - TAIL)).ok()?;
+        line.clear();
+        (&mut file).take(TAIL).read_line(&mut line).ok()?;
+    }
+    let mut tail = String::new();
+    file.take(TAIL + 1).read_to_string(&mut tail).ok()?;
+    if tail.len() as u64 > TAIL || !tail.ends_with('\n') { return None; }
+    for line in tail.lines().rev() {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        if entry["type"] != "message" { continue; }
+        if chrono::DateTime::parse_from_rfc3339(entry["timestamp"].as_str()?).ok()? < start { return None; }
+        let msg = &entry["message"];
+        return match (msg["role"].as_str()?, msg["stopReason"].as_str()) {
+            ("assistant", Some("stop" | "length")) => Some("idle"),
+            ("user" | "toolResult", _) | ("assistant", Some("toolUse")) => Some("working"),
+            _ => None,
+        };
+    }
+    None
 }
 
 pub(crate) fn registered_agent_exists(state: &Value, agent: &str) -> bool {

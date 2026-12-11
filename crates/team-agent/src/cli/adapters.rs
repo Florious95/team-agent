@@ -410,16 +410,28 @@ pub fn cmd_shutdown(args: &ShutdownArgs) -> Result<CmdResult, CliError> {
 
 /// `cmd_restart`(`commands.py:344`)。
 pub fn cmd_restart(args: &RestartArgs) -> Result<CmdResult, CliError> {
-    let mut value = with_legacy_retired(&args.workspace, || lifecycle_port::restart(
-        &args.workspace,
+    let (workspace, team) = crate::state::selector::seat_input_scope(&args.workspace, args.team.as_deref())?;
+    let mut value = with_legacy_retired(&workspace, || lifecycle_port::restart(
+        &workspace,
         args.allow_fresh,
-        args.team.as_deref(),
+        team.as_deref(),
         args.session_converge_deadline_ms,
     ))?;
+    if let Some(rows) = value["unresumable"].as_array() {
+        let missing: Vec<_> = rows.iter().filter(|row| row["reason"] == "no_persisted_session_id")
+            .filter_map(|row| row["agent_id"].as_str()).collect();
+        if !missing.is_empty() {
+            let selected = crate::state::selector::resolve_active_team_readonly(&workspace, team.as_deref(),
+                crate::state::selector::SelectorMode::RuntimeOnly)?;
+            let actions = missing.into_iter().map(|id| format!("team-agent agent reset {} --discard-session --workspace {} --team {}",
+                shell_quote(id), shell_quote(&selected.run_workspace.to_string_lossy()), shell_quote(&selected.team_key))).collect::<Vec<_>>();
+            value["next_action"] = json!(format!("restore the missing session; only with approval to discard context for the affected seat run: {}", actions.join("; ")));
+        }
+    }
     if !args.detail {
         lifecycle_port::compact_restart_value(&mut value);
     }
-    Ok(super::intent::append_roster_warning(CmdResult::from_json(value, args.json), &args.workspace, args.team.as_deref()))
+    Ok(super::intent::append_roster_warning(CmdResult::from_json(value, args.json), &workspace, team.as_deref()))
 }
 
 /// `cmd_start_agent`(`commands.py:348`)。
@@ -648,10 +660,15 @@ fn finalize_doctor_report(report: &mut Value) {
             .or_else(|| object.get("next_action"))
             .or_else(|| object.get("reason"))
             .cloned();
-        add(
-            Value::String(issue),
-            repair.map(|value| json!({"action": value})),
-        );
+        let repair = repair.map(|value| json!({"action": value}));
+        let mismatches = object.get("checks").and_then(|checks| checks.get("receiver_binding"))
+            .filter(|check| check["status"] == "fail")
+            .and_then(|check| check["mismatches"].as_array()).filter(|reasons| !reasons.is_empty());
+        if let Some(reasons) = mismatches {
+            for reason in reasons { add(reason.clone(), None); }
+        } else {
+            add(Value::String(issue), repair);
+        }
     }
     if object
         .get("workspace")

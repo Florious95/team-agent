@@ -457,7 +457,7 @@ pub(crate) fn is_leader_passthrough_command(command: &str) -> bool {
 
 
 pub(crate) fn default_help() -> String {
-    let mut out = String::from("Team Agent: create a team, send tasks, read replies and shut down safely.\n\n1. Prepare agents\n   Run team-agent start worker for a new or stopped seat; no files are required. Omitted launch settings use safe defaults and are reported in defaulted. Existing agents/*.md declarations are adopted. Use --from for a prepared team source.\n2. Open a leader and create the team\n   With a provider installed and signed in, run team-agent pi (or claude/codex).\n   Provider launch automatically binds the leader and publishes its discovery entry when no live leader exists.\n   A live leader on another terminal is preserved; claim-leader --confirm is the explicit recovery/preemption path.\n   Run team-agent start in that leader's tool context. Verified live members stay unchanged; explicitly stopped members remain stopped. Use team-agent start worker to reactivate one seat.\n   Use team restart for a deliberate restart (session auto); legacy bare restart retains preserve. Do not take over or delete an existing team.\n3. Send tasks and read replies\n   team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\n   Sending is not completion; stop tool calls and wait for a pushed reply.\n   Use team-agent inbox leader -n 3 or team-agent status only for a deliberate one-shot inspection; do not poll.\n4. Diagnose and stop\n   team-agent doctor --workspace .\n   team-agent stop --workspace . --json\n   Verify this team's residual resources are empty, then diagnose the selected workspace.\n\nSelect workspace/team scope with --workspace/--team. Discover model names with models.\nWindows ConPTY requires a Windows host and an installed shim; tmux commands are not a generic Windows path.\n");
+    let mut out = String::from("Team Agent: create a team, send tasks, read replies and shut down safely.\n\n1. Prepare agents\n   Run team-agent start worker for a new or stopped seat; no files are required. Omitted launch settings use safe defaults and are reported in defaulted. Existing agents/*.md declarations are adopted. Use --from for a prepared team source.\n2. Open a leader and create the team\n   With a provider installed and signed in, run team-agent pi (or claude/codex).\n   Provider launch automatically binds the leader and publishes its discovery entry when no live leader exists.\n   A live leader on another terminal is preserved; claim-leader --confirm is the explicit recovery/preemption path.\n   Run team-agent start in that leader's tool context. Verified live members stay unchanged; explicitly stopped members remain stopped. Use team-agent start worker to reactivate one seat.\n   Use team restart for a deliberate restart (session auto); legacy bare restart retains preserve. To deliberately discard one agent's session, use team-agent agent reset worker --discard-session; this is not preserve recovery. Do not take over or delete an existing team.\n3. Send tasks and read replies\n   team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\n   Sending is not completion; stop tool calls and wait for a pushed reply.\n   Use team-agent inbox leader -n 3 or team-agent status only for a deliberate one-shot inspection; do not poll.\n4. Diagnose and stop\n   team-agent doctor --workspace .\n   team-agent stop --workspace . --json\n   Verify this team's residual resources are empty, then diagnose the selected workspace.\n\nSelect workspace/team scope with --workspace/--team. Discover model names with models.\nWindows ConPTY requires a Windows host and an installed shim; tmux commands are not a generic Windows path.\n");
     append_help_section(
         &mut out,
         "Getting started",
@@ -604,7 +604,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         spec.summary, spec.usage, details, scope, examples, next
     );
     if name == "restart" {
-        out.push_str("\nRestart forms: restart AGENT selects one registered agent (default session auto); use agent restart ID to disambiguate a same-named directory. Legacy bare or explicit-path restart retains preserve and original receipts. New team restart defaults to auto. auto never means reset; native capability refusals remain authoritative.");
+        out.push_str("\nRestart forms: restart AGENT selects one registered agent (default session auto); use agent restart ID to disambiguate a same-named directory. Legacy bare or explicit-path restart retains preserve and original receipts. New team restart defaults to auto. auto never means reset; native capability refusals remain authoritative. To intentionally discard one agent’s session, see team-agent agent reset --help.");
     }
     if name == "copilot" {
         out.push_str(
@@ -800,15 +800,20 @@ fn emit_parser_usage(command: &str, args: &[String], error: &CliError) -> ExitCo
         "fork-agent" => "agent fork",
         other => other,
     };
+    let help = if MachineCommand::parse(command).is_some() {
+        "team-agent --help".to_string()
+    } else {
+        format!("team-agent {command} --help")
+    };
     if json_output {
         let mut payload = error.to_payload(Path::new(""), command);
-        payload.action = format!("Use team-agent {command} --help to correct the command arguments.");
+        payload.action = format!("Use {help} to correct the command arguments.");
         if let Ok(mut value) = serde_json::to_value(payload) {
             advise_json(command, &mut value);
             println!("{}", python_compact_json(&crate::redaction::redact_external_value(&value)));
         }
     } else {
-        eprintln!("error: {}\nUse team-agent {command} --help.", crate::redaction::redact_external_text(&error.to_string()));
+        eprintln!("error: {}\nUse {help}.", crate::redaction::redact_external_text(&error.to_string()));
         if polling_command(command) { eprintln!("{}", polling_footer()); }
     }
     ExitCode::Usage

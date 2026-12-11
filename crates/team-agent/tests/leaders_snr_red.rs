@@ -290,6 +290,25 @@ impl Fx {
     }
 }
 
+#[test]
+#[serial(env)]
+fn default_discovery_discloses_the_stale_match_that_blocks_a_short_name() {
+    let fx = Fx::new("stale-match");
+    let a = fx.live_leader("left", "alpha");
+    let b = fx.live_leader("right", "alpha");
+    assert!(fx.tmux(&b.socket, &["kill-pane", "-t", &b.pane]).status.success());
+    let all = fx.json(&a.ws, &["leaders", "--all", "--json"]);
+    assert_eq!(status_of(&all, &a.ws, "alpha").as_deref(), Some("LIVE"));
+    assert_eq!(status_of(&all, &b.ws, "alpha").as_deref(), Some("STALE"));
+    let send = fx.cli(&a.ws, &["send", "--to-leader", "alpha", "scope control", "--mailbox", "--json"]);
+    assert!(!send.status.success() && text(&send).contains("ambiguous"));
+    let visible = fx.json(&a.ws, &["leaders", "--json"]);
+    assert_eq!(rows(&visible).len(), 1);
+    assert!(visible["ambiguous_names"].as_array().unwrap().iter()
+        .any(|v| v.as_str().or_else(|| v["name"].as_str()) == Some("alpha")),
+        "default discovery hid the reason short-name send is refused: {visible}");
+}
+
 fn hash12(s: &str) -> String {
     let digest = Sha256::digest(s.as_bytes());
     digest[..6].iter().map(|b| format!("{b:02x}")).collect()

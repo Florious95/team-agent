@@ -5,7 +5,7 @@
     ],
     "code": 2,
     "stdout": "",
-    "stderr": "error: usage error: wait requires --task <id>\nUse team-agent wait --help.\n"
+    "stderr": "error: usage error: wait requires --task <id>\nUse team-agent --help.\n"
   },
   {
     "argv": [
@@ -13,7 +13,7 @@
       "--json"
     ],
     "code": 2,
-    "stdout": "{\"ok\": false, \"error\": \"usage error: wait requires --task <id>\", \"action\": \"Use team-agent wait --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stdout": "{\"ok\": false, \"error\": \"usage error: wait requires --task <id>\", \"action\": \"Use team-agent --help to correct the command arguments.\", \"log\": \"\"}\n",
     "stderr": ""
   },
   {
@@ -31,7 +31,7 @@
     ],
     "code": 2,
     "stdout": "",
-    "stderr": "error: usage error: missing --socket\nUse team-agent attach-app-server-leader --help.\n"
+    "stderr": "error: usage error: missing --socket\nUse team-agent --help.\n"
   },
   {
     "argv": [
@@ -39,7 +39,7 @@
       "--json"
     ],
     "code": 2,
-    "stdout": "{\"ok\": false, \"error\": \"usage error: missing --socket\", \"action\": \"Use team-agent attach-app-server-leader --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stdout": "{\"ok\": false, \"error\": \"usage error: missing --socket\", \"action\": \"Use team-agent --help to correct the command arguments.\", \"log\": \"\"}\n",
     "stderr": ""
   },
   {

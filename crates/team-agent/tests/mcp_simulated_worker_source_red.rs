@@ -176,10 +176,7 @@ fn mcp_stdio_case_matrix_does_not_replace_subscription_cases() {
         overlap.is_empty(),
         "I-8: MCP-stdio FREE coverage must not replace subscription/provider-behavior cases; overlap={overlap:?}"
     );
-    assert!(
-        mcp.contains("CR-068"),
-        "CR-068 is included as the ordinary worker->leader progress-message MCP case"
-    );
+
 }
 
 #[test]

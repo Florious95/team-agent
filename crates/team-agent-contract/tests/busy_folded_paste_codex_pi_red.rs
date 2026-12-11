@@ -43,6 +43,9 @@ use team_agent_contract::runtime::probes::ProtocolRequirement;
 #[derive(Clone, Copy, PartialEq)]
 enum Before {
     Idle,
+    IdleDraftBelow,
+    AfterEnterDeadline,
+    AfterEnterFailure,
     Busy,
     /// Busy, with an empty prompt row and a draft on the composer's continuation row.
     BusyDraftBelow,
@@ -97,6 +100,7 @@ fn codex(stage: Stage<'_>) -> String {
     let earlier = "› Count the lines of every file.\n\n• Ran wc -l proj/f1.txt";
     match stage {
         Stage::Before(Before::Idle) => codex_screen(earlier, false, &[CODEX_EMPTY]),
+        Stage::Before(Before::IdleDraftBelow) => codex_screen(earlier, false, &["", "my unsent continuation"]),
         Stage::Before(Before::BusyDraftBelow) => codex_screen(earlier, true, &["", "half-typed user draft"]),
         Stage::Before(_) => codex_screen(earlier, true, &[CODEX_EMPTY]),
         Stage::Pasted(before, pasted) => {
@@ -235,6 +239,15 @@ impl PhysicalTransport for Pane {
         self.inner.validate_target(target, clock, deadline)
     }
     fn capture(&mut self, target: &TargetReceipt, clock: &dyn Clock, deadline: Duration, freshness: Duration) -> Result<HostCapture, HostError> {
+        if !self.inner.keys.is_empty() {
+            use team_agent_contract::host::HostErrorKind;
+            let kind = match self.before {
+                Before::AfterEnterDeadline => Some(HostErrorKind::Deadline),
+                Before::AfterEnterFailure => Some(HostErrorKind::Unknown),
+                _ => None,
+            };
+            if let Some(kind) = kind { return Err(HostError::new("post-submit capture", kind)); }
+        }
         let mut capture = self.inner.capture(target, clock, deadline, freshness)?;
         let pasted = self.inner.pasted.first().map(|bytes| String::from_utf8(bytes.clone()).unwrap());
         capture.text = match pasted.as_deref() {
@@ -496,6 +509,32 @@ fn g_an_idle_codex_seat_gets_one_folded_paste_and_one_enter() {
 #[test]
 fn g_an_idle_pi_seat_gets_one_folded_paste_and_one_enter() {
     with_pi(|leaf| assert_one_paste_one_enter_accepted(leaf, Before::Idle, "that is idle"));
+}
+
+#[test]
+fn idle_codex_continuation_draft_is_not_a_blank_editor() {
+    with_codex(|leaf| {
+        let (report, pane) = send(leaf, Before::IdleDraftBelow);
+        assert!(pane.inner.pasted.is_empty() && pane.inner.keys.is_empty(),
+            "existing draft: pasted={}, keys={:?}, disposition={:?}", pane.inner.pasted.len(), pane.inner.keys, report.disposition);
+    });
+}
+
+#[test]
+fn post_submit_timeout_and_capture_error_are_distinguishable_without_another_key() {
+    with_grok(|leaf| {
+        let diagnosis = |before| {
+            let (report, pane) = send(leaf, before);
+            assert_eq!(pane.inner.pasted.len(), 1);
+            assert_eq!(pane.inner.keys, [PhysicalKey::Enter]);
+            assert_eq!(report.disposition, InjectionDisposition::Unresolved);
+            report.problems.iter().map(|p| p.code).collect::<Vec<_>>()
+        };
+        let timeout = diagnosis(Before::AfterEnterDeadline);
+        let failed = diagnosis(Before::AfterEnterFailure);
+        assert!(!timeout.is_empty() && !failed.is_empty());
+        assert_ne!(timeout, failed, "deadline and I/O failure collapsed to one diagnostic");
+    });
 }
 
 #[test]

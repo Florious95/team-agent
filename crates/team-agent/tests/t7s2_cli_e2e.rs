@@ -607,7 +607,7 @@ fn e5_agent_ops(sb: &Sandbox, bin: &Path) -> Vec<Step> {
     assert_refused(&remove_json);
     let command = remove_json.json()["command"].as_str().unwrap_or_default().to_string();
     assert!(
-        command.starts_with("team-agent remove-agent worker --workspace ") && command.contains("--confirm"),
+        command.starts_with("team-agent agent remove worker --workspace ") && command.contains("--confirm"),
         "remove refusal must carry the exact rerun command\n{}",
         remove_json.context()
     );

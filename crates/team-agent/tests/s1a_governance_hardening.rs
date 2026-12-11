@@ -91,7 +91,6 @@ const STATE_JSON_SURFACE_FILES: &[&str] = &[
     "direct_delivery.rs",    // read-only raw snapshot (runtime path, legacy fallback); writes only in cfg(test)
     "layout/runtime_sessions.rs",
     "leader/lease.rs",
-    "leader/mod.rs",
     "leader/start.rs",       // module doc and a cfg(test) assertion message; no I/O
     "leader/types.rs",
     "lib.rs",
@@ -105,7 +104,6 @@ const STATE_JSON_SURFACE_FILES: &[&str] = &[
     "lifecycle/types.rs",
     "packaging/mod.rs",
     "provider/adapter.rs",
-    "state/mod.rs",
     "state/owner_gate.rs",
     "state/ownership.rs",
     "state/persist.rs",

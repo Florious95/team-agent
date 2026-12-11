@@ -20,6 +20,36 @@ pub(super) fn protocol(
     collect(backend, seat, clock, true)
 }
 
+/// Status distinguishes a ready MCP server from a physically confirmed worker.
+pub(crate) fn status_worker_readiness(backend: &mut Backend, id: &str, row: &serde_json::Value) -> Result<(bool, bool), BackendError> {
+    let Some(seat) = backend.store.seat(&SeatId::new(id)?)? else { return Ok((false, false)); };
+    if !matches!(seat.status, SeatStatus::Starting | SeatStatus::Ready)
+        || row["contract_scope"].as_str() != Some(seat.identity.scope.as_str())
+        || row["contract_instance"].as_str() != Some(seat.identity.instance.as_str())
+        || row["generation"].as_u64() != Some(seat.identity.generation.0)
+    {
+        return Ok((false, false));
+    }
+    let protocol = host_send_protocol(backend, &seat, &RealClock::new())?;
+    if matches!(protocol.server.outcome, ProbeOutcome::Observed(s) if s.initialize_response_written && s.tools_list_response_written) {
+        return Ok((true, true));
+    }
+
+    // A committed resume plus its still-live replacement proves spawn, not a new MCP handshake.
+    let Some(session) = seat.session.as_ref().filter(|session| row["status"] == "running"
+        && session.source == seat.identity && row["session_id"].as_str() == Some(session.native_session.as_str()))
+    else { return Ok((false, false)); };
+    let preserved = backend.store.creation_receipt(&seat.identity.seat, Some(&seat.identity))?.is_some_and(|receipt|
+        receipt.kind == TransactionKind::Restart && receipt.outcome == Outcome::Committed
+        && receipt.native_launch == Some(Operation::Resume)
+        && receipt.parent.as_ref().and_then(|parent| parent.session.as_ref())
+            .is_some_and(|source| source.native_session == session.native_session));
+    let spawned = preserved && super::backend::validate_delivery_target(
+        &backend.binding, &seat, Duration::from_secs(2),
+    ).is_ok();
+    Ok((false, spawned))
+}
+
 pub(super) fn host_send_protocol(backend: &mut Backend, seat: &SeatRecord, clock: &RealClock) -> Result<ProtocolSnapshot, BackendError> {
     collect(backend, seat, clock, false)
 }

@@ -11,15 +11,12 @@ mod hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 
 use serde_json::{json, Value};
-use team_agent::lifecycle::{quick_start_with_transport, QuickStartReport};
-use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
 fn bin() -> &'static str {
     crate::lifecycle::tests::test_binary_path()
@@ -261,57 +258,24 @@ fn c1_runtime_commands_resolve_active_team_for_status_and_send() {
 #[test]
 #[ignore = "real-machine: command-file gate uses real team-agent binary/lifecycle"]
 fn c3_repeated_quick_start_uses_requested_team_identity_for_session_names() {
-    let root = tmp_dir("c3-multiteam");
-    seed_healthy_coordinator(&root);
-    let teamdir = write_fake_team_dir(&root, "command-harness-template");
-    let transport = SessionRecordingTransport::default();
-
-    let first = quick_start_with_transport(
-        &teamdir,
-        Some("command-harness-parent"),
-        true,
-        Some("parent"),
-        &transport,
-    );
-    let second = quick_start_with_transport(
-        &teamdir,
-        Some("command-harness-child"),
-        true,
-        Some("child"),
-        &transport,
-    );
-
-    assert!(
-        first.is_ok(),
-        "CR-040/042 fixture sanity: first quick-start should succeed; got {first:?}"
-    );
-    assert!(
-        second.is_ok(),
-        "CR-040/042: second quick-start from the same template with --name/--team-id child must not collide on the template-derived tmux session; got {second:?}"
-    );
-    let sessions = transport.spawned_sessions();
-    assert_eq!(
-        sessions.len(),
-        2,
-        "two requested teams should produce two spawned sessions"
-    );
-    assert_ne!(
-        sessions[0], sessions[1],
-        "CR-040/042: session names must derive from requested team identity, not reused template name"
-    );
-    assert!(
-        sessions.iter().any(|s| s.contains("parent"))
-            && sessions.iter().any(|s| s.contains("child")),
-        "session names should carry requested team ids/names; got {sessions:?}"
-    );
-    let report = second.unwrap();
-    match report {
-        QuickStartReport::Ready { session_name, .. } => assert!(
-            session_name.as_str().contains("child"),
-            "reported child session should carry requested child identity; got {session_name}"
-        ),
-        other => panic!("second quick-start should reach Ready; got {other:?}"),
+    let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader("separate-teams");
+    let root = env.workspace("roster-owner");
+    let roster = write_fake_team_dir(&root, "shared-roster");
+    let mut sessions = Vec::new();
+    for team in ["parent", "child"] {
+        let mut args = vec!["start", "--from", roster.to_str().unwrap(), "--workspace",
+            root.to_str().unwrap(), "--team", team, "--json"];
+        if team == "child" { args.push("--fresh-roster"); }
+        let output = env.run_cli(&root, &args);
+        let receipt = stdout_json(&output);
+        let state = team_agent::state::persist::load_runtime_state(&root).unwrap();
+        let row = &state["teams"][team];
+        let session = row["session_name"].as_str().expect("spawned team has its own session").to_owned();
+        assert!(session.contains(team), "{team}: {session}");
+        sessions.push(session);
+        assert!(output.status.success(), "{team} started a distinct session but reported failure: {receipt}");
     }
+    assert_ne!(sessions[0], sessions[1]);
 }
 
 #[test]
@@ -561,113 +525,4 @@ fn seed_healthy_coordinator(workspace: &Path) {
         pid.to_string(),
     )
     .unwrap();
-}
-
-#[derive(Debug, Default)]
-struct SessionRecordingTransport {
-    sessions: Mutex<HashSet<String>>,
-    spawned: Mutex<Vec<String>>,
-}
-
-impl SessionRecordingTransport {
-    fn spawned_sessions(&self) -> Vec<String> {
-        self.spawned.lock().unwrap().clone()
-    }
-
-    fn spawn_result(
-        &self,
-        session: &SessionName,
-        window: &WindowName,
-        kind: &'static str,
-    ) -> SpawnResult {
-        self.sessions
-            .lock()
-            .unwrap()
-            .insert(session.as_str().to_string());
-        let mut spawned = self.spawned.lock().unwrap();
-        spawned.push(session.as_str().to_string());
-        SpawnResult {
-            pane_id: PaneId::new(format!("%{}-{kind}", spawned.len())),
-            session: session.clone(),
-            window: window.clone(),
-            child_pid: None,
-        }
-    }
-}
-
-impl Transport for SessionRecordingTransport {
-    fn kind(&self) -> BackendKind {
-        BackendKind::Tmux
-    }
-
-    fn spawn_first(
-        &self,
-        session: &SessionName,
-        window: &WindowName,
-        _argv: &[String],
-        _cwd: &Path,
-        _env: &BTreeMap<String, String>,
-    ) -> Result<SpawnResult, TransportError> {
-        Ok(self.spawn_result(session, window, "first"))
-    }
-
-    fn spawn_into(
-        &self,
-        session: &SessionName,
-        window: &WindowName,
-        _argv: &[String],
-        _cwd: &Path,
-        _env: &BTreeMap<String, String>,
-    ) -> Result<SpawnResult, TransportError> {
-        Ok(self.spawn_result(session, window, "into"))
-    }
-
-
-    fn send_keys(&self, _target: &Target, _keys: &[Key]) -> Result<(), TransportError> {
-        Ok(())
-    }
-
-    fn capture(
-        &self,
-        _target: &Target,
-        range: CaptureRange,
-    ) -> Result<CapturedText, TransportError> {
-        Ok(CapturedText {
-            text: String::new(),
-            range,
-        })
-    }
-
-    fn query(&self, _target: &Target, _field: PaneField) -> Result<Option<String>, TransportError> {
-        Ok(None)
-    }
-
-    fn liveness(
-        &self,
-        _pane: &PaneId,
-    ) -> Result<team_agent::transport::PaneLiveness, TransportError> {
-        Ok(team_agent::transport::PaneLiveness::Live)
-    }
-
-    fn list_targets(&self) -> Result<Vec<PaneInfo>, TransportError> {
-        Ok(Vec::new())
-    }
-
-    fn has_session(&self, session: &SessionName) -> Result<bool, TransportError> {
-        Ok(self.sessions.lock().unwrap().contains(session.as_str()))
-    }
-
-    fn list_windows(&self, _session: &SessionName) -> Result<Vec<WindowName>, TransportError> {
-        Ok(Vec::new())
-    }
-
-
-    fn kill_session(&self, _session: &SessionName) -> Result<(), TransportError> {
-        Ok(())
-    }
-
-    fn kill_window(&self, _target: &Target) -> Result<(), TransportError> {
-        Ok(())
-    }
-
 }

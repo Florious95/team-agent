@@ -80,6 +80,7 @@ pub enum LeaseSource {
 pub enum LeaseReason {
     VacantAcquired,
     PreviousOwnerPaneDead,
+    ConfirmedTakeover,
     PreviousOwnerAliveRefused,
     OwnerEpochAdvanced,
     ForceConfirmRequired,

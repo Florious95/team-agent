@@ -30,16 +30,7 @@ pub(super) fn compact_ready(full: &Value, not_ready: &Value) -> bool {
             .and_then(|r| r.get("ready"))
             .and_then(Value::as_bool)
             .unwrap_or(false)
-        && full
-            .get("coordinator")
-            .and_then(|c| c.get("status"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| s == "running" || s == "ok")
-        && full
-            .get("coordinator")
-            .and_then(|c| c.get("schema_ok"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true)
+
 }
 
 /// Returns `Value::Null` when fully ready, otherwise an object:
@@ -83,23 +74,14 @@ pub(super) fn compact_not_ready(full: &Value) -> Value {
 
 pub(super) fn not_ready_reasons(full: &Value) -> Vec<String> {
     let mut reasons = Vec::new();
-    let coord = full.get("coordinator");
-    let coord_status = coord
-        .and_then(|c| c.get("status"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if coord_status != "running" && coord_status != "ok" {
-        reasons.push("coordinator_not_running".to_string());
-    }
-    if coord
-        .and_then(|c| c.get("schema_ok"))
-        .and_then(Value::as_bool)
-        == Some(false)
-    {
-        reasons.push("coordinator_schema_not_ok".to_string());
-    }
     if full.get("tmux_session_present").and_then(Value::as_bool) == Some(false) {
         reasons.push("tmux_session_missing".to_string());
+    }
+    if let Some(issues) = full.pointer("/runtime/issues").and_then(Value::as_array) {
+        reasons.extend(issues.iter().filter_map(|issue| issue["id"].as_str()).map(str::to_owned));
+    }
+    if full["agents"].as_object().is_some_and(|agents| agents.values().any(|row| row["stale_reason"] == "worker_provider_exited")) {
+        reasons.push("worker_provider_exited".into());
     }
     let readiness = full.get("readiness");
     if readiness
@@ -137,7 +119,10 @@ pub(super) fn not_ready_reasons(full: &Value) -> Vec<String> {
     let grok_consistent = grok_slot
         .and_then(|slot| slot.get("consistent"))
         .and_then(Value::as_bool);
-    if grok_readable != Some(true) || grok_consistent != Some(true) {
+    let has_grok = full["agents"].as_object().is_some_and(|rows| rows.values().any(|row|
+        matches!(row["provider"].as_str(), Some("grok" | "grok_build"))
+            && !matches!(row["status"].as_str(), Some("stopped" | "failed" | "removed"))));
+    if has_grok && (grok_readable != Some(true) || grok_consistent != Some(true)) {
         if grok_readable == Some(false) || grok_slot.is_none() || grok_slot == Some(&Value::Null) {
             reasons.push("grok_slot_unjudgeable".to_string());
         } else {

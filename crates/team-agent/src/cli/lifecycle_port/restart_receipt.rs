@@ -43,8 +43,14 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
                 "owner_conflict" | "previous_owner_alive_refused" |
                 "force_confirm_required" | "caller_not_leader_shaped"
             ));
+            let start_mode = agents.first().map(|first| {
+                if agents.iter().all(|agent| agent.restart_mode == first.restart_mode) {
+                    json!(first.restart_mode)
+                } else { json!("mixed") }
+            });
             let mut value = json!({
                 "ok": ok,
+                "start_mode": start_mode,
                 "status": if !ok { "restarted_binding_incomplete" } else if leader_bind_ok { "restarted" } else { "restarted_binding_pending" },
                 "leader_bind_ok": leader_bind_ok,
                 "session_name": session_name.as_str(),
@@ -155,13 +161,7 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
             allow_fresh,
             error,
         } => {
-            // Unit 5 + Layer 2 wire-through (leader directive 2026-06-22):
-            // `unresumable` JSON shape is now `[{agent_id, reason,
-            // session_id?, checked_paths?, recovery_hint?}, ...]` so the
-            // structured refusal class is visible to CLI consumers. The
-            // legacy string-array shape (single agent_id per entry) is
-            // available under `unresumable_ids` for tooling that still
-            // wants the cheap list.
+            // Keep structured reasons alongside the flat list of affected seat IDs.
             let unresumable_detail: Vec<Value> = unresumable
                 .iter()
                 .map(|w| {
@@ -334,7 +334,7 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
                     "no_persisted_session_id" => (
                         "refused_no_session_id".to_string(),
                         format!(
-                            "restart refused: no persisted session_id for {} worker(s) ({}). Pass --allow-fresh to start fresh.",
+                            "restart refused: no persisted session_id for {} worker(s) ({}).",
                             unresumable.len(),
                             unresumable_ids.join(", "),
                         ),

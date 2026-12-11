@@ -89,6 +89,50 @@ fn r_fresh_codex_start_leaves_the_composer_available_and_binds_only_its_own_sess
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "contract Codex input profile is declared for macOS")]
+fn member_readiness_counts_a_running_contract_worker_with_a_captured_session() {
+    use contract_tui::{SESSION, TEAM};
+    use serde_json::Value;
+    use std::{fs, process::Command};
+    let lab = Lab::new("mcp-ready", Composer::Ready, History::Worked);
+    let resumed = lab.restart();
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    let seat = lab.seat().unwrap();
+    assert_eq!(seat.session.unwrap().native_session.as_str(), OWN);
+    let live = seat.physical.unwrap();
+    assert_eq!(sample_process(&live.process), ProcessState::Alive);
+    assert_eq!(lab.server.ok(&["display-message", "-p", "-t", &live.pane, "#{pane_dead}"]).trim(), "0");
+
+    let leader = lab.root.join("generic-cli");
+    std::os::unix::fs::symlink("/bin/cat", &leader).unwrap();
+    let pane = lab.server.ok(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", SESSION, "-c", lab.root.to_str().unwrap(), leader.to_str().unwrap()]);
+    let pid = lab.server.ok(&["display-message", "-p", "#{pid}"]);
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        cmd.env_clear().env("HOME", lab.root.join("home")).env("PATH", std::env::var_os("PATH").unwrap())
+            .env("TMPDIR", &lab.root).env("TMUX_TMPDIR", &lab.root).current_dir(&lab.root);
+        cmd
+    };
+    let claim = cli().env("TMUX", format!("{},{},0", lab.server.socket.display(), pid.trim()))
+        .env("TMUX_PANE", pane.trim()).args(["claim-leader", "--team", TEAM, "--json"]).output().unwrap();
+    assert!(claim.status.success(), "{}", String::from_utf8_lossy(&claim.stdout));
+    let request = lab.root.join("status-request.jsonl");
+    fs::write(&request, format!("{}\n", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_team_status","arguments":{}}}))).unwrap();
+    let out = cli().env("TEAM_AGENT_OWNER_TEAM_ID", TEAM).env("TEAM_AGENT_ID", SEAT)
+        .arg("mcp-tool-once").stdin(fs::File::open(request).unwrap()).output().unwrap();
+    assert!(out.status.success());
+    let wire: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let status: Value = serde_json::from_str(wire["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(status["team_key"], TEAM);
+    assert_eq!(status["teams"][TEAM]["leader_receiver"]["status"], "attached");
+    assert_eq!(status["teams"][TEAM]["leader_receiver"]["pane_id"], pane.trim());
+    assert_eq!(status["teams"][TEAM]["agents"][SEAT]["session_id"], OWN);
+    assert_eq!(status["agents"][SEAT]["status"], "running");
+    assert_eq!(status["ready"], true, "live worker with captured session; not_ready={}", status["not_ready"]);
+    assert!(status["not_ready"].is_null());
+}
+
+#[test]
 fn r_executed_start_distinguishes_role_from_task_in_cli_receipts() {
     let lab = Lab::new("note", Composer::Ready, History::Worked);
     for machine in [false, true] {

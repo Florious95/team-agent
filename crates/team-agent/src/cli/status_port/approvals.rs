@@ -13,8 +13,8 @@ pub fn approvals_scoped(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
     let mut approvals = Vec::new();
-    if let (Some(session), Some(agents)) = (session, state.get("agents").and_then(Value::as_object))
-    {
+    let mut uninspected = Vec::new();
+    if let Some(agents) = state.get("agents").and_then(Value::as_object) {
         let run_ws = crate::model::paths::canonical_run_workspace(workspace)
             .unwrap_or_else(|_| workspace.to_path_buf());
         // 0.5.x Phase 1d Batch 3: use the factory-resolved backend
@@ -26,24 +26,15 @@ pub fn approvals_scoped(
             Some(state),
             crate::transport_factory::TransportPurpose::Status,
         );
-        let backend: Box<dyn crate::transport::Transport> = match resolved {
-            Ok(r) => r.backend,
-            Err(_) => {
-                // Read-path fallback: refused factory means we don't
-                // try to inspect approval prompts. Empty vec = no
-                // waiting approvals, honest.
-                return Ok(json!({
-                    "ok": true,
-                    "waiting": false,
-                    "waiting_count": 0,
-                    "approvals": [],
-                }));
-            }
-        };
+        let backend = resolved.ok().map(|r| r.backend);
         for (agent_id, agent_state) in agents {
             if agent.is_some_and(|wanted| wanted != agent_id) {
                 continue;
             }
+            let (Some(session), Some(backend)) = (session, &backend) else {
+                uninspected.push(agent_id);
+                continue;
+            };
             let window = agent_window(agent_id, agent_state);
             let target = crate::transport::Target::SessionWindow {
                 session: crate::transport::SessionName::new(session.to_string()),
@@ -51,6 +42,7 @@ pub fn approvals_scoped(
             };
             let Ok(captured) = backend.capture(&target, crate::transport::CaptureRange::Tail(120))
             else {
+                uninspected.push(agent_id);
                 continue;
             };
             if let Some(prompt) = crate::provider::extract_approval_prompt(agent_id, &captured.text)
@@ -60,15 +52,16 @@ pub fn approvals_scoped(
         }
     }
     let waiting_count = approvals.len();
+    let mut scan = json!({"mode": "tail", "lines": 120, "raw_output": false});
+    if !uninspected.is_empty() {
+        scan["complete"] = json!(false);
+        scan["uninspected_agents"] = json!(uninspected);
+    }
     Ok(json!({
-        "ok": true,
+        "ok": uninspected.is_empty(),
         "waiting": waiting_count > 0,
         "waiting_count": waiting_count,
         "approvals": approvals,
-        "scan": {
-            "mode": "tail",
-            "lines": 120,
-            "raw_output": false,
-        },
+        "scan": scan,
     }))
 }

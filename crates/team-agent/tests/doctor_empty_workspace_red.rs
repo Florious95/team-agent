@@ -22,7 +22,7 @@ fn bin() -> &'static str {
 }
 
 #[test]
-fn doctor_empty_workspace_without_spec_or_runtime_passes_static_checks() {
+fn doctor_empty_workspace_without_runtime_reports_failure_and_no_writes() {
     let workspace = tmp_dir("empty-workspace");
     let home = tmp_dir("home");
 

@@ -1271,13 +1271,13 @@ fn start_existing(
                     if resume.native_launch()
                         != team_agent_contract::contract::types::Operation::Resume
                     {
-                        return Err(refused("session_preserve_unavailable: this provider requires a new native session; repeat start with --session fresh"));
+                        return Err(refused(format!("session_preserve_unavailable: this provider requires a new native session; only with approval to start fresh run `{}`", fresh_command(request))));
                     }
                 } else if selected.state["agents"][request.agent.as_str()]["contract_instance"]
                     .as_str()
                     .is_some()
                 {
-                    return Err(refused("session_preserve_unavailable: the prior native identity is unavailable; repeat start with --session fresh only after reviewing retained history"));
+                    return Err(refused(format!("session_preserve_unavailable: the prior native identity is unavailable; only with approval to start fresh run `{}`", fresh_command(request))));
                 }
             }
             if crate::contract_runtime::backend::preflight_start_role(
@@ -1430,7 +1430,7 @@ fn native_continuation_admission(
             && (row["native_recovery_archive"].is_string()
                 || !super::restart::restart_agent_never_captured(row, None))
         {
-            return Err(refused("session_preserve_unavailable: prior launch context has no native continuation authority; choose --session fresh explicitly"));
+            return Err(refused(format!("session_preserve_unavailable: prior launch context has no native continuation authority; only with approval to start fresh run `{}`", fresh_command(request))));
         }
         return Ok(None);
     }
@@ -1451,7 +1451,7 @@ fn native_continuation_admission(
             command_arg(request.agent.as_str()), command_arg(&selected.run_workspace.to_string_lossy()), command_arg(&selected.team_key))));
     }
     if request.session == SessionPolicy::Preserve {
-        let current = current.as_ref().ok_or_else(|| refused("session_preserve_unavailable: incomplete native startup has no verified continuation; recover with explicit --session fresh"))?;
+        let current = current.as_ref().ok_or_else(|| refused(format!("session_preserve_unavailable: incomplete native startup has no verified continuation; only with approval to start fresh run `{}`", fresh_command(request))))?;
         if current.status != SeatStatus::Ready
             || !current.physical.as_ref().is_some_and(|target| {
                 matches!(sample_process(&target.process), ProcessState::Alive)
@@ -1465,7 +1465,7 @@ fn native_continuation_admission(
             )
             .map_err(rejected)?;
             if resume.native_launch() != team_agent_contract::contract::types::Operation::Resume {
-                return Err(refused("session_preserve_unavailable: native continuation requires fresh; choose --session fresh explicitly"));
+                return Err(refused(format!("session_preserve_unavailable: native continuation requires fresh; only with approval to start fresh run `{}`", fresh_command(request))));
             }
         }
     }

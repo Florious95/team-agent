@@ -383,9 +383,10 @@ fn preflight_transition(
         )
         && session.is_none()
     {
-        return Err(refusal(
-            "resume_not_ready before stop: captured session is missing for existing task context",
-        ));
+        return Err(refusal(format!(
+            "resume_not_ready before stop: {id} has no captured session for its existing task context; restore its session, or with approval run `team-agent agent reset {} --discard-session --workspace {} --team {}`",
+            shell_quote(id), shell_quote(&selected.run_workspace.to_string_lossy()), shell_quote(&selected.team_key)
+        )));
     }
     let rollout = row
         .get("rollout_path")

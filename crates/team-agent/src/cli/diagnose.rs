@@ -2,12 +2,31 @@
 
 use serde_json::{json, Value};
 
+pub(crate) fn scoped_readiness(state: &Value, _workspace: &std::path::Path, _team: &str) -> Value {
+    #[cfg(unix)]
+    if crate::contract_runtime::framework::has_contract(state) {
+        use crate::contract_runtime::{backend::Backend, framework::is_contract, pump::status_worker_readiness};
+        let mut native = Backend::open_readonly(_workspace, _team).ok();
+        return readiness_with(state, |id, agent| {
+            if is_contract(agent) {
+                native.as_mut().and_then(|backend| status_worker_readiness(backend, id, agent).ok()).unwrap_or_default()
+            } else { legacy_worker_readiness(agent) }
+        });
+    }
+    wait_readiness(state)
+}
+
 /// Shared status facts, independent of any polling command.
 pub(crate) fn wait_readiness(state: &Value) -> Value {
+    readiness_with(state, |_, agent| legacy_worker_readiness(agent))
+}
+
+fn readiness_with(state: &Value, mut evidence_for: impl FnMut(&str, &Value) -> (bool, bool)) -> Value {
     let agents = state.get("agents").and_then(Value::as_object);
     let mut process_started = false;
     let mut cli_prompt_ready = false;
     let mut mcp_ready = false;
+    let mut workers_spawned = false;
     let mut task_prompt_delivered = false;
     let mut awaiting_trust_prompt = false;
     let mut incomplete_sessions = Vec::new();
@@ -39,7 +58,14 @@ pub(crate) fn wait_readiness(state: &Value) -> Value {
                         Some("running" | "busy" | "ready")
                     )
             });
-        mcp_ready = !agents.is_empty() && agents.values().all(agent_mcp_ready);
+        mcp_ready = !agents.is_empty();
+        workers_spawned = !agents.is_empty();
+        for (id, agent) in agents {
+            let (server_ready, spawned) = evidence_for(id, agent);
+            mcp_ready &= server_ready;
+            workers_spawned &= spawned;
+            if !workers_spawned { break; }
+        }
         task_prompt_delivered = !agents.is_empty()
             && (message_counts_positive(state.get("messages"))
                 || agents.values().all(|agent| {
@@ -59,7 +85,7 @@ pub(crate) fn wait_readiness(state: &Value) -> Value {
     }
     let all_resumable_have_session = incomplete_sessions.is_empty();
     let session_capture_incomplete = !all_resumable_have_session;
-    let all_spawned = process_started && cli_prompt_ready && mcp_ready;
+    let all_spawned = process_started && cli_prompt_ready && workers_spawned;
     let ready = all_spawned && all_attached_receiver && all_resumable_have_session;
     json!({
         "all_attached_receiver": all_attached_receiver,
@@ -115,8 +141,8 @@ fn fake_agent_started(agent: &Value) -> bool {
         )
 }
 
-fn agent_mcp_ready(agent: &Value) -> bool {
-    agent
+fn legacy_worker_readiness(agent: &Value) -> (bool, bool) {
+    let ready = agent
         .get("mcp_config")
         .and_then(Value::as_str)
         .filter(|path| !path.is_empty())
@@ -124,5 +150,6 @@ fn agent_mcp_ready(agent: &Value) -> bool {
         .unwrap_or_else(|| {
             agent.get("mcp_ready").and_then(Value::as_bool) == Some(true)
                 || agent.get("mcp").and_then(Value::as_str) == Some("ready")
-        })
+        });
+    (ready, ready)
 }

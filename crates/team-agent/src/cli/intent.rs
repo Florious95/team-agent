@@ -163,7 +163,7 @@ pub(super) fn help(command: &str) -> String {
             "[AGENT] [--workspace PATH] [--team KEY] [--json]",
             "Without an agent, use the original team shutdown and its residual-resource checks.\nAn agent target uses the original single-agent stop.\nUse --workspace for another directory; a positional path is rejected.\nNo reset, force, role edits or automatic takeover is performed.",
             "  team-agent stop --workspace . --json\n  team-agent stop reviewer --workspace . --json",
-            "Use team-agent agent start ID to explicitly reactivate a stopped seat.",
+            "Use team-agent agent start ID to reactivate a stopped seat. To intentionally discard its session, see team-agent agent reset --help.",
         ),
         "team" => (
             "Select a team lifecycle operation explicitly.",
@@ -380,7 +380,7 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
         }
     }
     let has_explicit_team = intent.team.is_some();
-    if matches!(intent.subject, Subject::Agent(_)) {
+    if matches!(intent.subject, Subject::Agent(_)) || intent.verb == Verb::Restart {
         (intent.workspace, intent.team) = crate::state::selector::seat_input_scope(
             &intent.workspace, intent.team.as_deref(),
         )?;
@@ -870,7 +870,27 @@ fn execute_plan(
         // worker receipt (and may contain the leader's private pane nonce).
         let mut public_receipt = receipt.clone();
         if let Some(fields) = public_receipt.as_object_mut() { fields.remove("leader_claim_receipt"); }
-        results.push(json!({"action":step.name(),"agent":step.agent(),"ok":success,"phase":if stop_unconfirmed {"stop_not_confirmed"} else {"handler"},"mode":receipt.get("start_mode").or_else(||receipt.get("mode")).cloned().unwrap_or(json!("unknown")),"receipt":public_receipt}));
+        let mode = receipt.get("start_mode").or_else(|| receipt.get("mode")).and_then(Value::as_str)
+            .unwrap_or_else(|| match step {
+                Step::StopAgent(_) | Step::Shutdown(_) | Step::RestoreSpec { .. } => "not_applicable",
+                _ if receipt["status"] == "already_running" => "not_applicable",
+                Step::UnifiedStart { .. } | Step::StartAgent(_) if success => match receipt["op"].as_str() {
+                    Some("created" | "adopted" | "provider_changed" | "fresh") => "fresh",
+                    Some("resumed") => "resumed",
+                    _ => "unknown",
+                },
+                Step::RestartTeam(_) => {
+                    let mut modes = receipt["agents"].as_array().into_iter().flatten()
+                        .map(|row| row.get("restart_mode").and_then(Value::as_str));
+                    match modes.next().flatten() {
+                        Some(first) => modes.try_fold(first, |common, mode|
+                            mode.map(|mode| if common == mode { common } else { "mixed" })).unwrap_or("unknown"),
+                        None => "unknown",
+                    }
+                }
+                _ => "unknown",
+            });
+        results.push(json!({"action":step.name(),"agent":step.agent(),"ok":success,"phase":if stop_unconfirmed {"stop_not_confirmed"} else {"handler"},"mode":mode,"receipt":public_receipt}));
         if let Step::UnifiedStart { description, .. } = step {
             if let Some(result) = results.last_mut() {
                 result["op"] = receipt.get("op").cloned().unwrap_or(json!(description.op));

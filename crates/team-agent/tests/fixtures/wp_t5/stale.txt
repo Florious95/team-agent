@@ -1,6 +1,6 @@
 doctor: needs attention; issues=1; repairs=0
-issue: fail_failed
-details: {"status":"fail","issues":["fail_failed"],"suggested_repairs":[]}
+issue: receiver_pane_stale
+details: {"status":"fail","issues":["receiver_pane_stale"],"suggested_repairs":[]}
 
 [Advisory: do not poll]
 Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live

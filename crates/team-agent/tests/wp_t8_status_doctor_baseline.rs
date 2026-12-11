@@ -389,6 +389,18 @@ fn endpoint_batches_and_classification() {
         json!(token(&out, f.ws.to_str().unwrap(), "<WS>")),
     );
     assert_tree(&b, &f.inputs());
+
+    // A shell on an observed live Pi pane is idle independently of turn history.
+    f.seed(json!({"worker":seat("b","%1","pi")}), false);
+    let before = f.inputs();
+    let (rc, out, err) = f.cli(&["status", "worker", "--json"]);
+    assert_eq!((rc, err), (0, String::new()));
+    let result: Value = serde_json::from_str(&out).unwrap();
+    let node = &result["nodes"][0];
+    assert_eq!(node["runtime_status"], "running");
+    assert_eq!(node["activity"], "idle");
+    assert_eq!(node["health"], "normal");
+    assert_tree(&before, &f.inputs());
 }
 
 const RPC:&str="{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"get_team_status\",\"arguments\":{}}}\n";
@@ -523,10 +535,7 @@ fn mcp_status_scope_and_readiness() {
                         .unwrap();
                 assert_eq!(body["ready"], false);
                 assert_eq!(body["agents"]["amber"]["status"], "running");
-                assert!(body["not_ready"]["reasons"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("coordinator_not_running")));
+                assert_eq!(body["not_ready"]["reasons"], json!(["leader_receiver_unbound"]));
             }
             *new = prefix.to_vec();
             assert_tree(&before, &after);

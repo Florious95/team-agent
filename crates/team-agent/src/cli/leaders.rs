@@ -66,13 +66,23 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
             }
         })
         .collect::<Vec<_>>();
+    let mut names = BTreeMap::new();
+    for row in &rows {
+        *names.entry(row.entry.delivery_name.clone()).or_insert(0usize) += 1;
+    }
     let rows = filter_rows(rows, LeadersView::All, args.query.as_deref());
     let hidden = rows.iter().filter(|r| r.status == "STALE").count() + unreadable.len();
     if args.view == LeadersView::Live { unreadable.clear(); }
     let rows = filter_rows(rows, args.view, None);
 
+    let ambiguous_names: std::collections::BTreeSet<_> = rows.iter()
+        .filter(|r| r.status == "LIVE" && names[&r.entry.delivery_name] > 1)
+        .map(|r| &r.entry.delivery_name).collect();
     if !args.json {
         let mut text = format_leaders_human(&rows, args.view);
+        for row in rows.iter().filter(|r| r.status == "LIVE" && ambiguous_names.contains(&r.entry.delivery_name)) {
+            text.push_str(&format!("Ambiguous short name '{}'; use {}.\n", row.entry.delivery_name, row.send_hint));
+        }
         if !unreadable.is_empty() {
             if rows.is_empty() { text = "status\taddress\n".to_string(); }
             for file in &unreadable {
@@ -84,11 +94,6 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
         }
         return Ok(CmdResult::human(text));
     }
-    let mut names = BTreeMap::new();
-    for row in rows.iter().filter(|r| r.status == "LIVE") {
-        *names.entry(&row.entry.delivery_name).or_insert(0usize) += 1;
-    }
-    let ambiguous_names: Vec<_> = names.into_iter().filter_map(|(name, n)| (n > 1).then_some(name)).collect();
     Ok(CmdResult::from_json(json!({
         "schema": "team-agent.leaders.v2", "ok": true, "registry_dir": dir,
         "leaders": unreadable.iter().map(|file| json!({

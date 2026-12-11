@@ -1098,7 +1098,13 @@ impl<R: CommandRunner> TmuxHost<R> {
                 else { Err(HostError::new("spawn recovery absent socket with unresolved process", HostErrorKind::Ownership)) };
         }
         let panes = host.command(vec!["list-panes".into(), "-a".into(), "-F".into(), "#{pane_id}".into()], None, clock, deadline)?;
-        if !panes.success() { return Err(command_error(&panes, "spawn recovery pane inventory")); }
+        if !panes.success() {
+            if state == ProcessState::Exited && !observation.shared_endpoint && confirms_no_server(&panes, &host.endpoint) {
+                host.recover_dead_private_socket(observation, clock, deadline)?;
+                return Ok(None);
+            }
+            return Err(command_error(&panes, "spawn recovery pane inventory"));
+        }
         let inventory = std::str::from_utf8(&panes.stdout)
             .map_err(|_| HostError::new("spawn recovery inventory encoding", HostErrorKind::Unknown))?;
         if inventory.lines().any(|pane| !numbered(pane, '%')) {
@@ -1126,6 +1132,10 @@ impl<R: CommandRunner> TmuxHost<R> {
                         return Err(HostError::new("spawn recovery cleanup socket changed", HostErrorKind::Ownership));
                     }
                     let after = host.command(vec!["list-panes".into(), "-a".into(), "-F".into(), "#{pane_id}".into()], None, clock, deadline)?;
+                    if !observation.shared_endpoint && confirms_no_server(&after, &host.endpoint) {
+                        host.recover_dead_private_socket(observation, clock, deadline)?;
+                        return Ok(None);
+                    }
                     let panes = std::str::from_utf8(&after.stdout).ok();
                     if !after.success() || panes.is_none_or(|panes| panes.lines()
                         .any(|pane| !numbered(pane, '%') || pane == observation.pane)) {
@@ -1183,6 +1193,17 @@ impl<R: CommandRunner> TmuxHost<R> {
         target.native_session = Some(binding.native_session.clone());
         self.target = Some(target.clone());
         Ok(target)
+    }
+
+    fn recover_dead_private_socket(&mut self, observation: &SpawnObservation, clock: &dyn Clock, deadline: Duration) -> Result<(), HostError> {
+        let lane = self.directory.try_lane()?;
+        let receipt = self.command(vec!["-N".into(), "list-sessions".into()], None, clock, deadline)?;
+        if !confirms_no_server(&receipt, &self.endpoint)
+            || super::process::sample_spawn_birth(observation.pane_pid, observation.birth_identity.as_deref()) != ProcessState::Exited {
+            return Err(HostError::new("spawn recovery server absence unconfirmed", HostErrorKind::Unknown));
+        }
+        let result = self.directory.remove_quiescent_socket("tmux.sock", observation.socket_device, observation.socket_inode, &lane);
+        match result.error { Some(error) => Err(error), None => Ok(()) }
     }
 
     fn cleanup_dead_socket(

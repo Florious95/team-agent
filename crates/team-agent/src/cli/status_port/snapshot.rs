@@ -86,11 +86,11 @@ impl RuntimeSnapshot {
                 serde_json::json!(tmux_present),
             );
         }
-        let mut readiness = crate::cli::diagnose::wait_readiness(&readiness_state);
         let team_key = owner_team_id
             .filter(|team| !team.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| crate::state::projection::team_state_key(state));
+        let mut readiness = crate::cli::diagnose::scoped_readiness(&readiness_state, workspace, &team_key);
         if !team_key.is_empty() {
             let class = crate::lifecycle::launch::classify_leader_binding(workspace, &team_key);
             if class != crate::lifecycle::launch::LeaderBindingClass::Attached {

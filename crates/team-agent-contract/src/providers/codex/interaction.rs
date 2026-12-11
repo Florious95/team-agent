@@ -109,7 +109,7 @@ pub fn complete_composer_status(text: &str) -> Option<(bool, String)> {
     let tail = &lines[index + 1..];
     let end = match lines[..index].last() {
         Some(border) if !border.is_empty() && border.chars().all(|c| c == '─') => tail.iter().position(|row| row == border),
-        _ => tail.iter().rposition(|row| composer_footer(row)),
+        _ => tail.iter().position(|row| composer_footer(row)),
     }?;
     let mut input = if empty(&first) { String::new() } else { first };
     for row in &tail[..end] {
@@ -128,7 +128,12 @@ pub fn surface(text: &str) -> InputSurface {
     }
     if starting(&lines, index) { return InputSurface::Starting; }
     if !empty(&first) { return InputSurface::ComposerContainsPaste; }
-    if busy(&lines, index) { InputSurface::Busy } else { InputSurface::ComposerReady }
+    match complete_composer_status(text) {
+        None => InputSurface::ShellOrUnknown,
+        Some((_, input)) if !input.is_empty() => InputSurface::ComposerContainsPaste,
+        Some((true, _)) => InputSurface::Busy,
+        Some((false, _)) => InputSurface::ComposerReady,
+    }
 }
 fn uuid(text: &str) -> bool {
     text.len() == 36 && text.bytes().enumerate().all(|(i, byte)| if [8, 13, 18, 23].contains(&i) { byte == b'-' } else { byte.is_ascii_hexdigit() })

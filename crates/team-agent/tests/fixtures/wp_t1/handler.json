@@ -16,7 +16,7 @@
     {
       "action": "stop_agent",
       "agent": "worker",
-      "mode": "unknown",
+      "mode": "not_applicable",
       "ok": false,
       "phase": "handler",
       "receipt": {

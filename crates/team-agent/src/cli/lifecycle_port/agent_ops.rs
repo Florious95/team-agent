@@ -354,7 +354,8 @@ fn remove_agent_command(
 ) -> String {
     let mut parts = vec![
         "team-agent".to_string(),
-        "remove-agent".to_string(),
+        "agent".to_string(),
+        "remove".to_string(),
         shell_arg(agent),
         "--workspace".to_string(),
         shell_arg(&workspace.to_string_lossy()),
