@@ -2233,9 +2233,9 @@ fn d6r8_escaped_pid_alive(pid: u32) -> bool {
 
 #[test]
 fn d6r8_escaped_team_process_outside_every_pane_tree_is_a_residual_and_never_signalled() {
-    let ws = tmp_shutdown_workspace("d6r8-escaped-team-process");
+    // Public stop resolves the workspace before entering the shutdown port.
+    let ws = tmp_shutdown_workspace("d6r8-escaped-team-process").canonicalize().unwrap();
     let _cleanup = ShutdownWorkspaceCleanup(ws.clone());
-    let canonical = ws.canonicalize().unwrap_or_else(|_| ws.clone());
     let team_row = json!({
         "team_key": "current",
         "generation": "current",
@@ -2256,7 +2256,7 @@ fn d6r8_escaped_team_process_outside_every_pane_tree_is_a_residual_and_never_sig
     // Claude worker's --mcp-config). It has no recorded spawn identity.
     let argv = format!(
         "claude --mcp-config {{\"mcpServers\":{{\"team_orchestrator\":{{\"command\":\"team-agent\",\"args\":[\"mcp-server\",\"--workspace\",\"{ws}\"],\"env\":{{\"TEAM_AGENT_WORKSPACE\":\"{ws}\",\"TEAM_AGENT_TEAM_ID\":\"current\"}}}}}}}} --model claude-haiku-5-5",
-        ws = canonical.display()
+        ws = ws.display()
     );
     *D6R8_ESCAPED_TABLE.lock().unwrap() =
         vec![format!("{p} 1 {p} {p} {argv}", p = D6R8_ESCAPED_PID)];

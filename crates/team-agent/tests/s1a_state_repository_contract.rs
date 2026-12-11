@@ -23,14 +23,10 @@ use state_save_allowlist::{
 };
 
 const REPOSITORY_PATH: &str = "state/repository.rs";
-const FORBIDDEN_INTENT_VARIANTS: &[&str] = &[
-    "Other",
-    "Unknown",
-    "RawSave",
-    "LegacySave",
-    "SaveRuntimeState",
-    "SaveTeamScopedState",
-];
+#[path = "support/rust_lex.rs"]
+mod rust_lex;
+#[path = "support/hermetic.rs"]
+mod hermetic;
 
 /// G0 frozen row keys (path::fn::callee, one entry per baseline row, sorted).
 /// Ratchet invariant (external writers): the live allowlist may only DELETE
@@ -286,97 +282,75 @@ fn red2_new_direct_state_saves_are_blocked_outside_repository_or_allowlist() {
 
 #[test]
 fn red3_state_write_intent_has_no_escape_bucket_and_covers_allowlist_intents() {
-    let repository = repository_source_or_panic("RED3");
-    let enum_block = block_after(&repository, "enum StateWriteIntent").unwrap_or_else(|| {
-        panic!(
-            "RED3: repository must declare `StateWriteIntent`; source={}",
-            repository
-        )
-    });
-    let normalized_enum = normalize(&enum_block);
-    let mut failures = Vec::new();
-
-    for forbidden in FORBIDDEN_INTENT_VARIANTS {
-        if normalized_enum.contains(&normalize(forbidden)) {
-            failures.push(format!(
-                "StateWriteIntent must not expose escape bucket/helper-name variant `{forbidden}`; enum={enum_block}"
-            ));
+    let source = rust_lex::mask_rust(&repository_source_or_panic("RED3"));
+    let body = block_after(&source, "enum StateWriteIntent").unwrap();
+    let mut braces = 0;
+    let mut variants = BTreeSet::new();
+    for part in body.split_once('{').unwrap().1.trim_end().trim_end_matches('}').split(',') {
+        if braces == 0 {
+            let name = part.trim_start().split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap();
+            if !name.is_empty() { variants.insert(name.to_owned()); }
         }
+        braces += part.bytes().filter(|c| *c == b'{').count() as i32
+            - part.bytes().filter(|c| *c == b'}').count() as i32;
     }
-    for intent in required_intents() {
-        if !normalized_enum.contains(&normalize(&intent)) {
-            failures.push(format!(
-                "StateWriteIntent is missing allowlist intent variant `{intent}`"
-            ));
-        }
-    }
-
-    assert!(
-        failures.is_empty(),
-        "RED3: StateWriteIntent must be a closed semantic catalog, with no Other/Unknown/RawSave escape and all non-internal allowlist intents covered.\n{}",
-        failures.join("\n")
-    );
+    let expected = [
+        "LaunchTeam", "AddAgent", "AnnotateTeamDepth", "ShutdownTeam", "PromoteLiveSiblingAfterShutdown", "RestartTeam", "RestartSessionRepair", "StartAgent", "StopAgent", "ResetAgent", "RemoveAgent", "ForkAgent", "AgentRollback", "ForceRecreateRollback", "ClaimLeader", "ClaimLeaderFreshCaller", "ClearExactTeamOwner", "ClearExactTeamOwnerAndReceiver", "RestoreExactTeamOwnerAndReceiver", "ScopedClaimLeaderFreshCaller", "QuickStartBindingCleanup", "LeaderStartBinding", "CoordinatorConptyShim", "MessagingDeliveryState"
+    ].map(str::to_owned).into_iter().collect();
+    assert_eq!(variants, expected, "unclassified, missing, or generic state-write authority");
+    for required in required_intents() { assert!(variants.contains(&required), "{required}"); }
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn red4_repository_dispatches_representative_intents_to_existing_helpers() {
-    let repository = repository_source_or_panic("RED4");
-    let expectations = [
-        (
-            "ClaimLeader",
-            "helper_write_root",
-            "ClaimLeader must dispatch to the existing root helper",
-        ),
-        (
-            "CoordinatorConptyShim",
-            "helper_write_root",
-            "ConPTY shim must dispatch to the existing root helper",
-        ),
-        (
-            "StopAgent",
-            "save_team_scoped_state_with_lifecycle_topology_authority",
-            "stop-agent must keep lifecycle topology-authority scoped save behavior",
-        ),
-        (
-            "ResetAgent",
-            "save_team_scoped_state_with_tombstone_lifecycle_topology_authority",
-            "reset-agent discard-session must keep tombstone topology behavior",
-        ),
-        (
-            "ForkAgent",
-            "helper_write_team_scoped_with_lifecycle_topology_authority",
-            "fork-agent must persist the selected team projection with topology authority",
-        ),
-        (
-            "AgentRollback",
-            "helper_write_team_scoped_with_deleted_agents",
-            "team-scoped agent rollback must preserve sibling teams",
-        ),
-        (
-            "MessagingDeliveryState",
-            "helper_write_team_scoped",
-            "messaging delivery with a team must keep scoped save behavior",
-        ),
-        (
-            "MessagingDeliveryState",
-            "helper_write_root",
-            "messaging delivery without a team must keep root save behavior",
-        ),
-    ];
-    let mut failures = Vec::new();
-    for (intent, helper, reason) in expectations {
-        if !source_mentions_helper_near_intent(&repository, intent, helper) {
-            failures.push(format!(
-                "{reason}: repository must include intent `{intent}` and helper `{helper}`"
-            ));
+    use team_agent::state::{persist::{load_runtime_state, runtime_state_path}, projection::project_top_level_view,
+        repository::{StateRepository, StateWriteIntent as Intent}};
+    use serde_json::json;
+    let env = hermetic::HermeticTestEnv::enter("repository-intents");
+    let workspace = env.workspace("project");
+    let ws = workspace.as_path();
+    let path = runtime_state_path(ws);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let agent = json!({"agent_id":"worker","status":"running","provider":"pi","session_id":"original","pane_id":"%2"});
+    let a = json!({"session_name":"team-a","agents":{"worker":agent}});
+    let b = json!({"session_name":"team-b","agents":{"worker":agent}});
+    let base = json!({"active_team_key":"a","session_name":"team-a","agents":{"worker":agent},"teams":{"a":a,"b":b}});
+    for (intent, action) in [
+        (Intent::StopAgent {team_key:"b",agent_id:"worker"}, "stop"),
+        (Intent::ResetAgent {team_key:"b",agent_id:"worker",discard_session:true}, "reset"),
+        (Intent::ForkAgent {team_key:"b",agent_id:"forked"}, "fork"),
+        (Intent::AgentRollback {team_key:Some("b"),agent_id:"worker"}, "rollback"),
+        (Intent::MessagingDeliveryState {owner_team_id:Some("b")}, "message"),
+    ] {
+        fs::write(&path, serde_json::to_vec(&base).unwrap()).unwrap();
+        let before = load_runtime_state(ws).unwrap();
+        let mut view = project_top_level_view(&before, "b");
+        match action {
+            "stop" => view["agents"]["worker"]["status"] = json!("stopped"),
+            "reset" => view["agents"]["worker"]["session_id"] = json!(null),
+            "fork" => view["agents"]["forked"] = json!({"agent_id":"forked","status":"running","provider":"pi","session_id":"fork-session"}),
+            "rollback" => { view["agents"].as_object_mut().unwrap().remove("worker"); },
+            _ => view["agents"]["worker"]["last_result_at"] = json!("2025-01-01T00:00:00Z"),
+        }
+        view["teams"]["b"]["agents"] = view["agents"].clone();
+        StateRepository::new(ws).save(intent, &view).unwrap();
+        let saved = load_runtime_state(ws).unwrap();
+        assert_eq!(saved["teams"]["a"], before["teams"]["a"], "{action}: sibling changed");
+        let workers = &saved["teams"]["b"]["agents"];
+        match action {
+            "stop" => assert_eq!(workers["worker"]["status"], "stopped"),
+            "reset" => assert!(workers["worker"]["session_id"].is_null(), "{workers}"),
+            "fork" => assert_eq!(workers["forked"]["session_id"], "fork-session"),
+            "rollback" => assert!(workers.get("worker").is_none(), "{workers}"),
+            _ => assert_eq!(workers["worker"]["last_result_at"], "2025-01-01T00:00:00Z"),
         }
     }
-
-    assert!(
-        failures.is_empty(),
-        "RED4: S1a repository must be behavior-neutral for representative intents by dispatching to the same legacy helper families.\n{}",
-        failures.join("\n")
-    );
+    for intent in [Intent::CoordinatorConptyShim {team_key:None}, Intent::MessagingDeliveryState {owner_team_id:None}] {
+        fs::write(&path, b"{}").unwrap();
+        StateRepository::new(ws).save(intent, &json!({"session_name":"root-only","agents":{}})).unwrap();
+        assert_eq!(load_runtime_state(ws).unwrap()["session_name"], "root-only");
+    }
 }
 
 #[test]
@@ -625,19 +599,6 @@ fn block_after(source: &str, marker: &str) -> Option<String> {
     let after = &source[start..];
     let end = after.find("\n}\n").map(|offset| start + offset + 3)?;
     Some(source[start..end].to_string())
-}
-
-fn source_mentions_helper_near_intent(source: &str, intent: &str, helper: &str) -> bool {
-    let mut offset = 0;
-    while let Some(found) = source[offset..].find(intent) {
-        let start = offset + found;
-        let end = source.len().min(start + 1400);
-        if normalize(&source[start..end]).contains(&normalize(helper)) {
-            return true;
-        }
-        offset = start + intent.len();
-    }
-    false
 }
 
 fn repo_root() -> PathBuf {

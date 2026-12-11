@@ -174,8 +174,8 @@ impl PersistenceCase {
         let run_id = N.fetch_add(1, Ordering::Relaxed);
         let workspace = tmp_dir(tag, run_id);
         std::fs::create_dir_all(workspace.join("home")).expect("create isolated home");
-        let old_socket = format!("/private/tmp/tmux-501/ta-0516-persist-old-{run_id}");
-        let new_socket = format!("/private/tmp/tmux-501/ta-0516-persist-new-{run_id}");
+        let old_socket = workspace.join("old.sock").display().to_string();
+        let new_socket = workspace.join("new.sock").display().to_string();
         let team_session = format!("team-0516-persist-{run_id}");
         let leader_session = format!("leader-0516-persist-{run_id}");
         let fake_bin = fake_tmux_bin(

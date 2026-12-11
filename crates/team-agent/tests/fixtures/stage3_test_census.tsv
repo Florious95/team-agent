@@ -1586,6 +1586,7 @@ missing_legacy_session_keeps_live_and_unknown_process_identity	1	1	P
 missing_legacy_session_moves_without_destroying_foreign_resources	1	1	P	
 missing_legacy_session_refuses_foreign_namespaced_target	1	1	P	
 missing_metadata_keeps_legacy_leader_default	1	1	P	
+missing_named_profile_before_launch_reports_no_session_mode	1	1	P	tests/start_receipt_creation_mode_red.rs
 missing_named_team_advises_creation_without_writing_files	1	1	P	
 missing_native_authority_has_typed_receipts_and_recovery_actions	1	1	P	
 missing_plist_never_discards_live_or_unreadable_work	1	1	P	
@@ -2183,7 +2184,7 @@ red2_live_worker_tuple_still_refuses_self_promotion	1	1	P
 red2_new_direct_state_saves_are_blocked_outside_repository_or_allowlist	1	1	P	
 red2_restart_empty_workspace_still_reports_missing	1	1	P	
 red2_restart_finds_runtime_spec_not_missing_when_user_dir_has_no_spec	1	1	P	
-red2_takeover_inherits_dead_old_endpoint_convergence	1	1	P	
+red2_takeover_inherits_dead_old_endpoint_convergence	0	0	DUP	red1_claim_converges_dead_old_endpoint_then_restart_succeeds
 red2_worker_prompts_and_skills_do_not_teach_fallback_commands	1	1	P	
 red2still_entry_gate_resolves_parent_dot_team_form_a	1	1	P	
 red2still_entry_gate_same_dir_dot_team_form_b	1	1	P	
@@ -2517,7 +2518,7 @@ rules_t02_inline_server_map_preserves_unknown_and_non_object_values	1	1	P
 rules_t02_non_copilot_writer_keeps_canonical_schema	1	1	P	
 run_comms_selftest_nonzero_provider_sdk_fails_gate	1	1	P	
 run_comms_selftest_zero_provider_sdk_passes_and_locks_scope	1	1	P	
-run_dispatches_quick_start_compiles_spec	1	0	P	
+run_dispatches_quick_start_compiles_spec	1	1	P	src/cli/tests/run_delegation.rs
 run_dispatches_send_to_handler_returns_ok	1	1	P	
 run_dispatches_status_to_handler_returns_ok	1	1	P	
 run_leader_passthrough_flag_after_dashdash_renders_error_not_silent_swallow	1	1	P	
@@ -3134,7 +3135,7 @@ worker_mcp_rpc_arguments_cannot_widen_team_scope_or_bypass_owner_gate	1	1	P
 worker_mcp_send_ignores_or_refuses_scope_arg_and_cannot_self_route_to_sibling_team	1	1	P	
 worker_named_leader_is_not_a_leader_launcher_and_non_tmux_refuses	1	1	P	
 worker_occupancy_is_socket_and_pid_qualified	1	1	P	
-worker_pane_seeded_as_leader_still_dropped	1	0	P	
+worker_pane_seeded_as_leader_still_dropped	1	1	P	src/lifecycle/tests/team_in_team_sibling_quick_start_red.rs
 worker_recipient_mcp_uses_physical_directory_not_sqlite_delivery	1	1	P	
 worker_send_cannot_follow_leader_into_other_teams_or_impersonate_leader	1	1	P	
 worker_session_new_accepts_team_prefixed	1	1	P	

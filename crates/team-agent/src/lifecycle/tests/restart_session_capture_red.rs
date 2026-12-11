@@ -1,126 +1,171 @@
-//! Restart must preserve provider session context before destructive teardown.
-//!
-//! #240 root cause: `restart`/`shutdown` decide or kill from runtime state before
-//! force-refreshing missing provider `session_id`s. A real provider session can exist under the
-//! provider home while `state.agents[*].session_id` is still null; destructive lifecycle must capture
-//! it first and resume from that durable id.
-//!
-//! The Codex-home rollout fixtures left with the legacy Codex worker runtime;
-//! the remaining checks are source guards over the capture/convergence seams.
+//! Verify capture, attribution and bounded convergence through their observable results.
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
+use crate::provider::{
+    CaptureVia, CapturedSession, CapturedSessionCandidate, Confidence, Provider, ProviderAdapter,
+    RolloutPath, SessionId,
+};
+use crate::session_capture::{
+    capture_missing_provider_sessions_once, converge_missing_provider_sessions,
+    test_support::CaptureCandidatesAdapter,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
 #[path = "../../../tests/support/hermetic.rs"]
 mod hermetic_guard;
-#[allow(dead_code)]
-fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
+use hermetic_guard::HermeticTestEnv;
 
-#[path = "../../../tests/support/composite_source.rs"]
-mod composite_source;
+fn row(ws: &Path) -> Value {
+    json!({"provider":"claude","status":"running","spawn_cwd":ws,"pane_id":"%2",
+        "mcp_ready":true,"first_send_at":"2025-01-01T00:00:00Z"})
+}
 
-#[test]
-fn status_and_quick_start_surfaces_include_session_capture_completeness() {
-    let diagnose =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cli/diagnose.rs"))
-            .unwrap();
-    let status = composite_source::composite_source("src/cli/status_port.rs");
-    let launch = composite_source::composite_source("src/lifecycle/launch.rs");
-    let adapters =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cli/adapters.rs"))
-            .unwrap();
+fn candidate(ws: &Path, id: &str, owner: Option<&str>) -> CapturedSessionCandidate {
+    let path = ws.join(format!("{id}.jsonl"));
+    std::fs::write(
+        &path,
+        b"{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n",
+    )
+    .unwrap();
+    CapturedSessionCandidate {
+        captured: CapturedSession {
+            session_id: Some(SessionId::new(id)),
+            rollout_path: Some(RolloutPath::new(path)),
+            captured_via: CaptureVia::FsWatch,
+            attribution_confidence: Confidence::High,
+            spawn_cwd: ws.into(),
+        },
+        embedded_agent_id: owner.map(str::to_owned),
+        positive_agent_id_match: owner.is_some(),
+        agent_path_match: false,
+    }
+}
 
-    for (name, source) in [
-        ("status readiness formula", diagnose.as_str()),
-        ("status --json", status.as_str()),
-        ("quick-start readiness", launch.as_str()),
-        ("quick-start --json", adapters.as_str()),
-    ] {
-        assert!(
-            source.contains("session_capture_incomplete")
-                && source.contains("all_resumable_have_session"),
-            "C6-C8: {name} must expose readiness = all spawned + attached receiver + all resumable agents have sessions; source lacks session completeness guard"
-        );
+fn adapters(
+    map: BTreeMap<String, Vec<CapturedSessionCandidate>>,
+) -> impl FnMut(Provider) -> Box<dyn ProviderAdapter> {
+    move |provider| {
+        Box::new(CaptureCandidatesAdapter::new(provider, None, "").with_candidates(map.clone()))
     }
 }
 
 #[test]
+#[serial_test::serial(env)]
+fn status_and_quick_start_surfaces_include_session_capture_completeness() {
+    let env = HermeticTestEnv::enter("capture-readiness");
+    let ws = env.workspace("project");
+    let mut state = json!({"leader_receiver":{"status":"attached"},"agents":{"one":row(&ws)}});
+    let pending = crate::cli::diagnose::wait_readiness(&state);
+    assert_eq!(pending["all_spawned"], true, "{pending}");
+    assert_eq!(pending["ready"], false);
+    assert_eq!(pending["incomplete_session_capture_agents"], json!(["one"]));
+    let transcript = candidate(&ws, "own-session", Some("one"));
+    capture_missing_provider_sessions_once(
+        &mut state,
+        &mut adapters(BTreeMap::from([("one".into(), vec![transcript])])),
+        true,
+        0,
+    )
+    .unwrap();
+    let ready = crate::cli::diagnose::wait_readiness(&state);
+    assert_eq!(ready["ready"], true, "{ready}");
+    assert_eq!(ready["session_capture_incomplete"], false);
+    assert_eq!(ready["incomplete_session_capture_agents"], json!([]));
+    std::fs::remove_file(ws.join("own-session.jsonl")).unwrap();
+    assert_eq!(crate::cli::diagnose::wait_readiness(&state)["ready"], false);
+}
+
+#[test]
+#[serial_test::serial(env)]
 fn restart_session_convergence_deadline_is_configurable_and_bounded() {
-    let restart = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/lifecycle/restart/rebuild.rs"
-    ))
-    .unwrap();
-    let types =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cli/types.rs")).unwrap();
-    let emit =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cli/emit.rs")).unwrap();
-
-    assert!(
-        restart.contains("session_converge_deadline")
-            || restart.contains("SessionConvergenceDeadline"),
-        "C14: restart must have a bounded session convergence deadline, not one opportunistic pass or an unbounded wait"
-    );
-    assert!(
-        restart.contains("10") || restart.contains("15"),
-        "C14: default convergence deadline should be a bounded 10-15s class value; restart={restart}"
-    );
-    assert!(
-        types.contains("session_converge_deadline")
-            && emit.contains("--session-converge-deadline")
-            && emit.contains("deadline"),
-        "C14: tests/scenarios need an explicit deadline knob; CLI types/parser must expose --session-converge-deadline for restart"
-    );
+    let env = HermeticTestEnv::enter("capture-budget");
+    let ws = env.workspace("project");
+    for budget in [Duration::ZERO, Duration::from_millis(40)] {
+        let mut state = json!({"agents":{"one":row(&ws)}});
+        let mut progress = Vec::new();
+        let start = Instant::now();
+        let result = converge_missing_provider_sessions(
+            &mut state,
+            &mut adapters(BTreeMap::new()),
+            budget,
+            Duration::from_millis(5),
+            crate::lifecycle::restart::restart_required_missing_session_agent_ids,
+            |p| {
+                progress.push(p);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!result.converged);
+        assert_eq!(result.missing, ["one"]);
+        assert_eq!(result.deadline, budget);
+        assert!(result.elapsed >= budget && start.elapsed() < Duration::from_secs(3));
+        assert_eq!(progress.last().unwrap().deadline_ms, budget.as_millis());
+        if budget.is_zero() {
+            assert_eq!(progress.len(), 1)
+        } else {
+            assert!(progress.len() > 1)
+        }
+    }
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn attribution_ambiguous_is_final_only_after_convergence_deadline() {
-    let common = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/lifecycle/restart/common.rs"
-    ))
-    .unwrap();
-
-    assert!(
-        !common.contains(r#""attribution_ambiguous""#)
-            || common.contains("deadline_expired")
-            || common.contains("final_ambiguous"),
-        "C9-C11/C16: restart capture must not durably write attribution_ambiguous during an in-window poll; final ambiguous is allowed only after deadline with unallocatable candidates"
+    let env = HermeticTestEnv::enter("capture-ambiguous");
+    let ws = env.workspace("project");
+    let mut state = json!({"agents":{"one":row(&ws)}});
+    let mut scan = adapters(BTreeMap::from([(
+        "one".into(),
+        vec![candidate(&ws, "old-a", None), candidate(&ws, "old-b", None)],
+    )]));
+    let observed = capture_missing_provider_sessions_once(&mut state, &mut scan, false, 0).unwrap();
+    assert_eq!(observed.candidate_count_by_agent["one"], 2);
+    assert!(observed.assigned.is_empty());
+    assert!(state["agents"]["one"]["session_id"].is_null());
+    assert_ne!(state["agents"]["one"]["attribution_ambiguous"], true);
+    let finalized = capture_missing_provider_sessions_once(&mut state, &mut scan, true, 0).unwrap();
+    assert!(finalized.assigned.is_empty());
+    assert_eq!(
+        state["agents"]["one"]["attribution_ambiguous"], true,
+        "{state}"
     );
-    // M3 excision: the coordinator tick and its opportunistic capture are retired (duty 8 moved to
-    // the spawn receipt plus lazy capture), so the former "tick capture must not be deleted" clause
-    // has no subject.
+    assert!(state["agents"]["one"]["session_id"].is_null());
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn session_capture_enumerates_candidates_and_carries_per_agent_context_grep_guard() {
-    let adapter = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/provider/adapter.rs"
-    ))
-    .unwrap();
-    let restart = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/lifecycle/restart/common.rs"
-    ))
-    .unwrap();
-    let launch = composite_source::composite_source("src/lifecycle/launch.rs");
-
-    assert!(
-        adapter.contains("capture_session_candidates")
-            || adapter.contains("matching_session_candidates")
-            || adapter.contains("SessionAttributionContext"),
-        "C9: provider capture must expose/enumerate all cwd-matching session candidates instead of returning only the first path-ordered candidate"
-    );
-    assert!(
-        !restart.contains(".capture_session_id("),
-        "C9/C10 (M3: the coordinator tick is retired): restart refresh must allocate across all candidates with per-agent context, not call capture_session_id(agent,cwd) one agent at a time"
-    );
-    assert!(
-        adapter.contains("pane_pid") && adapter.contains("spawned_at") && adapter.contains("TEAM_AGENT_ID"),
-        "C10/C11: attribution context/decision must include pane_pid, per-agent spawned_at/process time, and positive MCP env TEAM_AGENT_ID before bounded fallback"
-    );
-    assert!(
-        launch.contains("spawned_at") && !launch.contains("let spawned_at = spawn_timestamp();"),
-        "C10: launch must persist a per-agent spawned_at/process time, not one shared timestamp for the whole launch"
-    );
+    let env = HermeticTestEnv::enter("capture-per-seat");
+    let ws = env.workspace("project");
+    let mut state = json!({"agents":{"one":row(&ws),"two":row(&ws)}});
+    let mut scan = adapters(BTreeMap::from([
+        (
+            "one".into(),
+            vec![
+                candidate(&ws, "sibling", None),
+                candidate(&ws, "first", Some("one")),
+            ],
+        ),
+        (
+            "two".into(),
+            vec![
+                candidate(&ws, "first", None),
+                candidate(&ws, "sibling", Some("two")),
+            ],
+        ),
+    ]));
+    let report = capture_missing_provider_sessions_once(&mut state, &mut scan, true, 0).unwrap();
+    assert_eq!(report.assigned.len(), 2, "{report:?}");
+    for (agent, id) in [("one", "first"), ("two", "sibling")] {
+        assert_eq!(state["agents"][agent]["session_id"], id);
+        assert_eq!(
+            state["agents"][agent]["rollout_path"],
+            json!(ws.join(format!("{id}.jsonl")))
+        );
+    }
 }

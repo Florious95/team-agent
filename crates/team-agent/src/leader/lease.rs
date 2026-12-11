@@ -2692,6 +2692,10 @@ fn readable_team_snapshot_path(w: &BP, n: &str) -> BF /* B0_DIAGNOSTIC_LEGACY_SN
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/hermetic.rs"]
+mod lease_hermetic;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2840,9 +2844,14 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn claim_authority_preserves_recorded_absolute_observation() {
-        let workspace = Path::new("/tmp/workspace-a");
-        let absolute = "/tmp/tmux-501/ta-live";
+        let env = super::lease_hermetic::HermeticTestEnv::enter("recorded-endpoint");
+        env.scrub_tmux();
+        let directory = env.workspace("project");
+        let workspace = directory.as_path();
+        let endpoint = workspace.join("seat.sock");
+        let absolute = endpoint.to_str().unwrap();
         let state = json!({
             "leader_receiver": {"pane_id": "%9", "tmux_socket": absolute}
         });

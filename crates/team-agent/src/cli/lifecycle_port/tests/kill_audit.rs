@@ -320,7 +320,7 @@ fn dead_anchor_scoped_shutdown_reaps_worker_wrapper_and_spares_other_team() {
         "agents": {"assistant": {
             "status": "running", "provider": "pi", "model": "openai-codex/gpt-6-luna", "effort": "max",
             "window": "assistant", "pane_id": worker.pane_id.as_str(), "pane_pid": worker_pid,
-            "spawned_at": "new-worker-birth-after-start"
+            "pane_birth_identity": crate::platform::reaper::current_birth(worker_pid).expect("live worker birth")
         }}
     });
     crate::state::persist::save_runtime_state(&workspace, &state).unwrap();
