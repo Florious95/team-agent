@@ -120,19 +120,19 @@ fn catalog_keeps_listed_ids_and_their_own_team_efforts_without_fallback() {
     }
 }
 #[test]
-fn owned_server_overrides_are_toml_values_with_a_per_generation_key() {
+fn owned_server_overrides_are_toml_values_with_the_fixed_server_name() {
     let owner = identity();
     let key = server_key(&owner);
     let values: Vec<String> = adapter().mcp_overrides(&owner).unwrap().into_iter().map(|value| value.into_string().unwrap()).collect();
     assert!(values.chunks(2).all(|pair| pair[0] == "-c"));
     let values: Vec<&str> = values.iter().skip(1).step_by(2).map(String::as_str).collect();
     assert_eq!(values, [
-        format!("mcp_servers.{key}.command=\"/fake/candidate\""),
-        format!("mcp_servers.{key}.args=[\"contract-mcp\", \"a b/中文\"]"),
-        format!("mcp_servers.{key}.env={{ \"OWNED_VALUE\" = \"quoted \\\"text\\\"\\nnext\" }}"),
-        format!("mcp_servers.{key}.tool_timeout_sec=600.0"),
-        format!("mcp_servers.{key}.default_tools_approval_mode=\"approve\""),
-        format!("mcp_servers.{key}.omit_tools_from=[\"deferred\"]"),
+        "mcp_servers.team_orchestrator.command=\"/fake/candidate\"",
+        "mcp_servers.team_orchestrator.args=[\"contract-mcp\", \"a b/中文\"]",
+        "mcp_servers.team_orchestrator.env={ \"OWNED_VALUE\" = \"quoted \\\"text\\\"\\nnext\" }",
+        "mcp_servers.team_orchestrator.tool_timeout_sec=600.0",
+        "mcp_servers.team_orchestrator.default_tools_approval_mode=\"approve\"",
+        "mcp_servers.team_orchestrator.omit_tools_from=[\"deferred\"]",
     ]);
     let mut other = owner.clone(); other.generation = Generation(2); assert_ne!(key, server_key(&other));
     other = owner; other.seat = SeatId::new("peer").unwrap(); assert_ne!(key, server_key(&other));
@@ -265,12 +265,11 @@ fn plan_carries_model_effort_bypass_mcp_and_exact_resume_without_startup_keys() 
     r.role_effort = Some("max".into());
     let (_, plan) = plan(&a, &r, &catalog).unwrap();
     let args = strings(&plan);
-    let key = server_key(&r.identity);
     assert!(args.windows(2).any(|pair| pair == ["-c", "shell_environment_policy.inherit=\"all\""]));
     assert_eq!(&args[..6], ["--no-alt-screen", "--no-daemon", "-c", "check_for_update_on_startup=false", "--model", "gpt-6-luna"]);
     assert_eq!(plan.cwd, r.paths.cwd.path);
     assert!(!args.iter().any(|arg| arg == "--add-dir" || arg.starts_with("developer_instructions=")));
-    assert_eq!(args[7], format!("mcp_servers.{key}.command=\"/fake/candidate\""));
+    assert_eq!(args[7], "mcp_servers.team_orchestrator.command=\"/fake/candidate\"");
     assert!(args.ends_with(&["--dangerously-bypass-approvals-and-sandbox".into(), "-c".into(), "model_reasoning_effort=max".into()]));
     assert!(!args.iter().any(|arg| arg == "resume" || arg == "--last" || arg.contains("projects.") || arg == "--sandbox"));
     let trusted_cwd = format!("projects={{{}={{trust_level=\"trusted\"}}}}", serde_json::to_string(r.paths.cwd.path.to_str().unwrap()).unwrap());

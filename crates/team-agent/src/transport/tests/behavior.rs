@@ -172,15 +172,31 @@ fn wezterm_list_targets_forward_registration_real_machine() {
 }
 
 #[test]
-#[ignore = "real-machine-gated (B1): kill_window/kill_session liveness transition needs a live mux"]
+#[ignore = "real-machine: needs tmux on PATH; kills a window on a private tmux server"]
 fn kill_window_then_target_dead_real_machine() {
-    // contracts-rust-native test_kill_window_stops_agent_parity:
-    // kill_window 后 liveness=Dead 且 list_targets 不再列出。实现期真机校验。
-    let t = tmux();
-    t.kill_window(&Target::Pane(PaneId::new("%7")))
-        .expect("kill_window ok");
-    assert_eq!(
-        t.liveness(&PaneId::new("%7")).expect("liveness ok"),
-        PaneLiveness::Dead
+    // kill_window ends the pane: liveness reads Dead and list_targets no longer lists it, while a
+    // second window keeps the endpoint answering.
+    use crate::tmux_backend::{RealCommandRunner, TmuxBackend};
+    let dir = std::env::temp_dir().join(format!("ta-kill-window-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("s");
+    let tmux = |args: &[&str]| {
+        std::process::Command::new("tmux").arg("-f").arg("/dev/null").arg("-S").arg(&socket).args(args).output().unwrap()
+    };
+    let created = tmux(&["new-session", "-d", "-s", "probe", "-n", "seat", "-P", "-F", "#{pane_id}", "sleep 600"]);
+    assert!(created.status.success(), "fixture: {}", String::from_utf8_lossy(&created.stderr));
+    assert!(tmux(&["new-window", "-d", "-t", "probe", "-n", "peer", "sleep 600"]).status.success());
+    let pane = PaneId::new(String::from_utf8(created.stdout).unwrap().trim());
+    let t = TmuxBackend::with_runner_for_tmux_endpoint(Box::new(RealCommandRunner), socket.to_str().unwrap());
+    let killed = t.kill_window(&Target::Pane(pane.clone()));
+    let liveness = t.liveness(&pane);
+    let listed = t.list_targets();
+    let _ = tmux(&["kill-server"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    killed.expect("kill_window ok");
+    assert_eq!(liveness.expect("liveness ok"), PaneLiveness::Dead);
+    assert!(
+        listed.expect("list_targets ok").iter().all(|info| info.pane_id != pane),
+        "a killed window's pane is no longer listed"
     );
 }

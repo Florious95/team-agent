@@ -29,6 +29,7 @@ pub mod paths;
 pub mod persist;
 pub mod projection;
 pub mod repository;
+pub(crate) mod roster_siblings;
 pub mod selector;
 pub(crate) mod typed_view;
 

@@ -265,14 +265,12 @@ pub fn cmd_status_for_team(args: &StatusArgs, team: Option<&str>) -> Result<CmdR
     // fields. `--summary` and `--detail` remain parser-compatible but do not
     // re-enable history, runtime diagnostics, or reminder text.
     if args.json {
-        return Ok(CmdResult::from_json(
-            status_port::status_brief_scoped(
-                &selected.run_workspace,
-                &selected.state,
-                args.agent.as_deref(),
-            ),
-            true,
-        ));
+        let mut brief = status_port::status_brief_scoped(&selected.run_workspace, &selected.state, args.agent.as_deref());
+        let team = &selected.team_key;
+        brief["team_key"] = serde_json::json!(team);
+        brief["shares_roster_with"] = serde_json::json!(crate::state::roster_siblings::shares_roster_with(&selected.run_workspace, &selected.state, team));
+        brief["sibling_warning"] = crate::state::roster_siblings::sibling_warning(&selected.run_workspace, &selected.state, team);
+        return Ok(CmdResult::from_json(brief, true));
     }
     Ok(CmdResult::human(status_port::format_status_brief(
         &selected.run_workspace,
@@ -421,7 +419,7 @@ pub fn cmd_restart(args: &RestartArgs) -> Result<CmdResult, CliError> {
     if !args.detail {
         lifecycle_port::compact_restart_value(&mut value);
     }
-    Ok(CmdResult::from_json(value, args.json))
+    Ok(super::intent::append_roster_warning(CmdResult::from_json(value, args.json), &args.workspace, args.team.as_deref()))
 }
 
 /// `cmd_start_agent`(`commands.py:348`)。

@@ -90,7 +90,7 @@ pub static CURSOR_DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
         native_new_seat: Support::Unsupported(FORK),
         allowed_auth: &[],
     },
-    input: InputFacet { profiles: Support::Supported(&interaction::PROFILES) },
+    input: InputFacet { busy_submit: BusySubmit::EnterAgain { on_pre_submit_busy: true }, profiles: Support::Supported(&interaction::PROFILES) },
     startup: StartupFacet {
         interactive: true,
         authorized_consent: Support::Unverified(UNVERIFIED),

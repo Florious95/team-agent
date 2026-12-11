@@ -90,7 +90,7 @@ pub static KIRO_DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
         native_new_seat: Support::Unsupported(SNAPSHOT_UNSUPPORTED),
         allowed_auth: &[AuthMode::NativeSubscription],
     },
-    input: InputFacet {
+    input: InputFacet { busy_submit: BusySubmit::SingleEnter,
         profiles: Support::Supported(interaction::PROFILES),
     },
     startup: StartupFacet {

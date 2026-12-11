@@ -273,7 +273,7 @@ fn current_cursor_composer_and_braille_busy_status_do_not_use_kiro_grammar() {
 }
 
 #[test]
-fn recipe_is_single_enter_but_metadata_or_echo_cannot_admit_business_acceptance() {
+fn recipe_is_one_enter_plus_one_busy_enter_but_metadata_or_echo_cannot_admit_business_acceptance() {
     let policy = submit_policy(InputTiming {
         capture_interval: Duration::from_millis(100), stable_window: Duration::from_millis(200),
         paste_to_submit_floor: Duration::from_millis(100), deadline: Duration::from_secs(30),
@@ -281,9 +281,11 @@ fn recipe_is_single_enter_but_metadata_or_echo_cannot_admit_business_acceptance(
     assert_eq!(policy.paste_mode, PasteMode::Bracketed);
     assert_eq!(policy.payload_trailer, PayloadTrailer::None);
     assert_eq!(policy.initial_submit, PhysicalKey::Enter);
-    assert_eq!(policy.key_upper_bound().unwrap(), 1);
+    // Busy-submit Category 2: one Enter when idle, at most one more when busy; never a retry.
+    assert_eq!(policy.key_upper_bound().unwrap(), 2);
+    assert_eq!(policy.max_submit_keys, 2);
     assert_eq!(policy.retry_budget, RetryBudget::Never);
-    assert!(policy.queue_flush.is_empty());
+    assert!(policy.confirmation_steps.is_empty());
     assert!(CONTROLS.is_empty());
     assert_eq!(PROFILES[0].policy.require("policy").unwrap(), &policy);
     let mut capture = frame("  [team-agent-token:msg-1]\n  → Add a follow-up");

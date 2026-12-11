@@ -426,6 +426,16 @@ impl ProjectionStore {
     pub fn assert_current(&self, identity: &InstanceIdentity) -> Result<SeatRecord, Error> {
         current(&self.files, &self.scope, identity)
     }
+    pub fn mark_first_business_used(&mut self, identity: &InstanceIdentity) -> Result<(), Error> {
+        let key = Key::new("seats", identity.seat.as_str());
+        let mut tx = self.files.write([key.clone()])?;
+        let mut seat = current(&tx, &self.scope, identity)?;
+        seat.bootstrap_used = true;
+        tx.put(key, &seat)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn leased(&self, seat: &SeatId) -> Result<bool, Error> {
         Ok(self
             .files

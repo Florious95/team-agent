@@ -239,7 +239,7 @@ pub fn run() {
                 match mode {
                     "confirm" if keys == 1 => surface("CONFIRM1", &message),
                     "retry" if keys <= 3 => surface("RETRY", &message),
-                    "queue" if keys <= 2 => surface("QUEUE", &message),
+                    "queue" if keys == 1 => surface("QUEUE", &message),
                     _ => {
                         event(
                             &mut log,

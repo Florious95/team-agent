@@ -97,6 +97,7 @@ pub fn descriptor() -> ProviderDescriptor {
             allowed_auth: &[AuthMode::NativeSubscription],
         },
         input: InputFacet {
+            busy_submit: BusySubmit::SingleEnter,
             profiles: Support::Supported(&PROFILES),
         },
         startup: StartupFacet {

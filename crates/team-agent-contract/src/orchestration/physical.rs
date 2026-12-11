@@ -750,7 +750,7 @@ impl DeliveryHost for PhysicalRuntime<'_> {
                 operation: job.operation,
                 policy: &policy,
                 protocol,
-                protocol_requirement: ProtocolRequirement::ServerAndClientBinding,
+                protocol_requirement: ProtocolRequirement::HostSend,
                 server_key: &job.target.server_key,
                 deadline,
                 freshness: self.settings.freshness,

@@ -127,7 +127,6 @@ pub enum ToolErrorReason {
     NameNotResolvable,
     NameAmbiguous,
     NameInvalid,
-    NameNotLive,
     TeamKeyNotFound,
     EmptyTargetList,
     /// Worker-origin RPC attempted to widen spawn-time owner scope.

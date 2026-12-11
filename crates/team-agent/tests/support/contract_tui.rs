@@ -63,7 +63,18 @@ fn append(path: &Path, bytes: &[u8]) {
 
 fn codex_tui(state: &Path, args: &[String]) -> ! {
     let _ = std::process::Command::new("stty").args(["raw", "-echo"]).status();
-    let busy = args.first().is_some_and(|arg| arg == "busy");
+    // A served lab: like a provider, the seat process itself starts its Team tool server (once).
+    let serve = state.join("serve.run");
+    if std::fs::rename(state.join("serve"), &serve).is_ok() {
+        let _ = std::process::Command::new("/bin/sh")
+            .arg(&serve)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    // A busy stand-in ignores Enter, like a turn in progress; Ctrl-G ends the turn.
+    let mut busy = args.first().is_some_and(|arg| arg == "busy");
     let session = match args.first().map(String::as_str) {
         Some("resume") => args.last().cloned().unwrap_or_default(),
         Some("own") | Some("busy") => OWN.to_owned(),
@@ -75,7 +86,13 @@ fn codex_tui(state: &Path, args: &[String]) -> ! {
     let mut history: Vec<String> = Vec::new();
     let mut input = String::new();
     // Like Codex, ask the terminal for bracketed paste: a pasted newline stays in the composer.
-    let render = |history: &[String], input: &str| {
+    // Like Codex 0.174, the composer sits between two full-width rules, with a status line below
+    // the closing rule; the shortcut hint shows only while the composer is empty. An
+    // `older-layout` file in the state directory switches to the earlier layout: no rules, and a
+    // hint row one blank row below the composer.
+    let render = |history: &[String], input: &str, busy: bool| {
+        let older = state.join("older-layout").exists();
+        let rule = "─".repeat(120);
         let mut out = String::from("\x1b[?2004h\x1b[2J\x1b[H");
         let skip = history.len().saturating_sub(30);
         for line in &history[skip..] {
@@ -83,7 +100,11 @@ fn codex_tui(state: &Path, args: &[String]) -> ! {
             out.push_str("\r\n");
         }
         if busy {
-            out.push_str("• Working (3s • esc to interrupt)\r\n");
+            out.push_str(if older { "• Working (3s • esc to interrupt)\r\n" } else { "• Working (3s • esc to interrupt)\r\n\r\n" });
+        }
+        if !older {
+            out.push_str(&rule);
+            out.push_str("\r\n");
         }
         if input.is_empty() {
             out.push_str(READY)
@@ -93,11 +114,21 @@ fn codex_tui(state: &Path, args: &[String]) -> ! {
                 out.push_str(line);
             }
         }
+        if older {
+            out.push_str("\r\n\r\n  ? for shortcuts                                        100% context left");
+        } else {
+            out.push_str("\r\n");
+            out.push_str(&rule);
+            out.push_str("\r\n  first-model default · work");
+            if input.is_empty() {
+                out.push_str("\r\n  ← for agents · ? for shortcuts");
+            }
+        }
         let mut stdout = std::io::stdout().lock();
         stdout.write_all(out.as_bytes()).unwrap();
         stdout.flush().unwrap();
     };
-    render(&history, &input);
+    render(&history, &input, busy);
     let mut stdin = std::io::stdin().lock();
     let mut buffer = [0u8; 512];
     let (start, end) = ("\x1b[200~", "\x1b[201~");
@@ -145,6 +176,7 @@ fn codex_tui(state: &Path, args: &[String]) -> ! {
                     }
                     input.clear();
                 }
+                '\u{7}' => busy = false,
                 '\u{7f}' | '\u{8}' => {
                     input.pop();
                 }
@@ -152,7 +184,7 @@ fn codex_tui(state: &Path, args: &[String]) -> ! {
                 _ => {}
             }
         }
-        render(&history, &input);
+        render(&history, &input, busy);
     }
 }
 
@@ -250,6 +282,8 @@ pub struct Lab {
     pub process: team_agent_contract::host::process::ProcessStamp,
     // Field order is drop order: the server (and its panes) go before the environment and lock.
     pub server: TmuxServer,
+    /// A served lab's live tool-server connection (request writer, response reader).
+    pub mcp: Option<(std::fs::File, std::io::BufReader<std::fs::File>)>,
     _env: RestoreEnv,
     _serial: std::sync::MutexGuard<'static, ()>,
 }
@@ -263,6 +297,18 @@ impl Drop for Lab {
 
 impl Lab {
     pub fn new(label: &str, composer: Composer, history: History) -> Self {
+        Self::build(label, composer, history, false)
+    }
+
+    /// The same lab, except that the seat's pane process starts the shipped `team-agent
+    /// contract-mcp` as its own child, exactly as a provider starts its Team tool server, and the
+    /// lab completes `initialize` and `tools/list` on that connection. The seat's record carries
+    /// the provider's per-generation server key; its native session stays unbound.
+    pub fn served(label: &str, composer: Composer, history: History) -> Self {
+        Self::build(label, composer, history, true)
+    }
+
+    fn build(label: &str, composer: Composer, history: History, served: bool) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         // PATH, HOME and TMPDIR are process-wide: one lab at a time.
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -343,6 +389,27 @@ impl Lab {
         )
         .unwrap();
         let server = TmuxServer { tmux, socket: sockets.join("s"), config };
+        if served {
+            for fifo in ["mcp-in", "mcp-out"] {
+                let made = std::process::Command::new("mkfifo").arg(state.join(fifo)).status().unwrap();
+                assert!(made.success(), "mkfifo {fifo}");
+            }
+            let quote = |path: &Path| format!("'{}'", path.display());
+            std::fs::write(
+                state.join("serve"),
+                format!(
+                    "while [ ! -f {go} ]; do sleep 0.05; done\n: > {serving}\nexec {bin} contract-mcp --workspace {root} --team {TEAM} --seat {SEAT} --instance instance-first --generation 1 < {input} > {output} 2> {error}\n",
+                    go = quote(&state.join("go")),
+                    serving = quote(&state.join("serving")),
+                    bin = quote(Path::new(env!("CARGO_BIN_EXE_team-agent"))),
+                    root = quote(&root),
+                    input = quote(&state.join("mcp-in")),
+                    output = quote(&state.join("mcp-out")),
+                    error = quote(&state.join("mcp-err")),
+                ),
+            )
+            .unwrap();
+        }
         let mode = if composer == Composer::Busy { "busy" } else { "own" };
         let command = format!("exec {helper} {mode}");
         let created = server.ok(&[
@@ -411,7 +478,7 @@ impl Lab {
             pane: pane.clone(),
             binding_key: binding_key.clone(),
             profile: "codex-tui-v1".into(),
-            server_key: "fixture".into(),
+            server_key: if served { team_agent_contract::providers::codex::server_key(&identity) } else { "fixture".into() },
             evidence_kind: EvidenceKind::Native,
             // A live contract start commits its seat as Starting and leaves it there.
             status: SeatStatus::Starting,
@@ -488,7 +555,29 @@ impl Lab {
         std::fs::create_dir_all(&runtime).unwrap();
         std::fs::write(runtime.join("state.json"), serde_json::to_vec_pretty(&file).unwrap()).unwrap();
 
-        Self { root, cwd, binding, state, pane, pid, process, server, _env: env, _serial: one_at_a_time }
+        let mcp = served.then(|| {
+            std::fs::write(state.join("go"), b"").unwrap();
+            wait_for("the seat's tool server", || state.join("serving").exists());
+            let writer = std::fs::OpenOptions::new().write(true).open(state.join("mcp-in")).unwrap();
+            let reader = std::io::BufReader::new(std::fs::File::open(state.join("mcp-out")).unwrap());
+            let mut mcp = (writer, reader);
+            for (id, method, params) in [
+                (1, "initialize", json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "lab", "version": "1"}})),
+                (2, "tools/list", json!({})),
+                // Facts are recorded after each flushed response; one more answer settles them.
+                (3, "tools/list", json!({})),
+            ] {
+                let response = mcp_request(&mut mcp, id, method, params);
+                assert!(
+                    response.get("result").is_some(),
+                    "served lab {method}: {response} server stderr: {}",
+                    std::fs::read_to_string(state.join("mcp-err")).unwrap_or_default()
+                );
+            }
+            mcp
+        });
+
+        Self { root, cwd, binding, state, pane, pid, process, server, mcp, _env: env, _serial: one_at_a_time }
     }
 
     /// The handler `team restart --session preserve` reaches (no fresh permission).
@@ -573,4 +662,19 @@ impl Lab {
             self.server.panes(),
         )
     }
+}
+
+/// One JSON-RPC request on a served lab's tool-server connection; returns the response object.
+pub fn mcp_request(
+    mcp: &mut (std::fs::File, std::io::BufReader<std::fs::File>),
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Value {
+    use std::io::BufRead;
+    writeln!(mcp.0, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).unwrap();
+    mcp.0.flush().unwrap();
+    let mut line = String::new();
+    mcp.1.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap_or_else(|_| json!({"no_response": line}))
 }

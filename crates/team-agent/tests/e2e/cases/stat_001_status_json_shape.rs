@@ -10,10 +10,11 @@ fn assert_brief_shape(value: &serde_json::Value, names: &[&str]) {
         .cloned()
         .collect::<Vec<_>>();
     root_keys.sort();
-    // 5f0bc003: the brief carries exactly one advisory beside the nodes.
+    // 5f0bc003: the brief carries exactly one advisory beside the nodes. The top level also
+    // carries the contract-seat map and the shared-roster keys, never per-node diagnostics.
     assert_eq!(
         root_keys,
-        vec!["nodes", "polling_advisory"],
+        vec!["contract_seats", "nodes", "polling_advisory", "shares_roster_with", "sibling_warning", "team_key"],
         "status brief must not carry diagnostics: {value}"
     );
     assert!(

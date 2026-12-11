@@ -306,6 +306,53 @@ pub fn authorize_direct_call(
     Ok(())
 }
 
+/// Journal a host-handled call before handing it to the business plane. A
+/// refused tool result is not an invocation, and a pending call is not replayed.
+pub fn host_call(store: &mut ContractStore, context: &CallContext, request: &Value,
+    handler: impl FnOnce() -> Result<Option<Value>, Error>) -> Result<Option<Value>, Error> {
+    authorize_direct_call(store, context, request)?;
+    let params = &request["params"];
+    if !matches!(params["name"].as_str(), Some("send_message" | "report_result" | "get_team_status")) {
+        return handler();
+    }
+    let key = format!("{}:{}", context.connection_id.as_str(), request["id"]);
+    let address = call_address(&context.identity, &key)?;
+    let call_key = Key::new("calls", &address);
+    let fact_key = Key::new("facts", &address);
+    let mut tx = store.files.write([call_key.clone(), fact_key.clone()])?;
+    if let Some(previous) = tx.get::<CallRecord>(&call_key)? {
+        if previous.request != *params || previous.response.is_null() { return Err(Error::Conflict); }
+        return Ok(Some(previous.response));
+    }
+    let mut facts = tx.get::<FactRecord>(&fact_key)?.unwrap_or_else(|| FactRecord {
+        caller:context.identity.clone(), key:key.clone(), facts:BTreeSet::new(),
+    });
+    facts.facts.insert("invocation_received".into());
+    let mut call = CallRecord { caller:context.identity.clone(), key, request:params.clone(), response:Value::Null };
+    tx.put(call_key.clone(), &call)?;
+    tx.put(fact_key.clone(), &facts)?;
+    tx.commit()?;
+    let result = handler();
+    let mut tx = store.files.write([call_key.clone(), fact_key.clone()])?;
+    if let Ok(Some(response)) = &result {
+        if successful_response(response) {
+            call.response = response.clone();
+            tx.put(call_key, &call)?;
+            tx.commit()?;
+            return result;
+        }
+    }
+    tx.delete(call_key)?;
+    facts.facts.remove("invocation_received");
+    if facts.facts.is_empty() { tx.delete(fact_key)?; } else { tx.put(fact_key, &facts)?; }
+    tx.commit()?;
+    result
+}
+
+fn successful_response(response: &Value) -> bool {
+    response.get("error").is_none() && response.pointer("/result/isError") != Some(&Value::Bool(true))
+}
+
 /// Bounded newline-delimited stdio transport. A failed/partial write preserves
 /// durable results but cannot produce ResponseWritten. No implicit retry loop.
 pub fn serve<R: BufRead, W: Write>(
@@ -406,14 +453,7 @@ where
             serde_json::to_writer(&mut writer, &response)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
-            // Direct business tools have durable inbox receipts. A response must
-            // not reacquire a SQLite write transaction after physical delivery.
-            if success
-                && !matches!(
-                    request.pointer("/params/name").and_then(Value::as_str),
-                    Some("send_message" | "report_result")
-                )
-            {
+            if success && successful_response(&response) {
                 response_written(store, &context?, &request)?;
             }
         }

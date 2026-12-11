@@ -128,7 +128,11 @@ fn current_subject(frame: &CaptureFrame) -> bool {
         && before.scope.endpoint == frame.scope.endpoint && before.scope.pane == frame.scope.pane
         && before.scope.binding == frame.scope.binding && before.scope.session == frame.scope.session
         && before.scope.sequence < frame.scope.sequence && before.scope.observed_at <= frame.scope.observed_at
-        && surface(&before.text) == InputSurface::ComposerReady)
+        && match surface(&before.text) {
+            InputSurface::ComposerReady => true,
+            InputSurface::Busy | InputSurface::Queued => matches!(frame.operation, Operation::FirstBusiness | Operation::OrdinarySend),
+            _ => false,
+        })
 }
 fn folded_identity(frame: &CaptureFrame) -> Option<String> {
     let input = frame.input.as_ref()?;

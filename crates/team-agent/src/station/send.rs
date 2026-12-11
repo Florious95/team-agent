@@ -74,10 +74,15 @@ impl Serialize for AddressRefusal<'_> {
 /// Escape terminal control bytes only in the live presentation. The inbox retains
 /// the original string and envelope, including every newline and unknown field.
 pub fn render(sender: &str, content: &str, message_id: &str, result: bool) -> String {
+    render_with_body(sender, content, message_id, result).0
+}
+
+fn render_with_body(sender: &str, content: &str, message_id: &str, result: bool) -> (String, usize) {
     const MAX: usize = 65_536;
     let kind = if result { "result" } else { "message" };
-    let mut text =
-        format!("Team Agent {kind} from {sender}:\n\n{content}").replace('\u{001b}', "␛");
+    let mut text = format!("Team Agent {kind} from {sender}:\n\n").replace('\u{001b}', "␛");
+    let body_at = text.len();
+    text.push_str(&content.replace('\u{001b}', "␛"));
     if text.len() > MAX {
         let notice = format!("\n[truncated; full message {message_id} is stored in inbox]\n");
         let mut end = MAX - notice.len();
@@ -87,7 +92,7 @@ pub fn render(sender: &str, content: &str, message_id: &str, result: bool) -> St
         text.truncate(end);
         text.push_str(&notice);
     }
-    text
+    (text, body_at)
 }
 
 fn same_workspace(left: &Path, right: &Path) -> bool {
@@ -138,11 +143,6 @@ fn sender_in_directory(authority: Authority<'_>, directory: &crate::direct_deliv
                 .is_ok_and(|workspace| same_workspace(&workspace, &directory.workspace)) => entity,
         _ => authority.sender().to_string(),
     }
-}
-
-fn permitted_peer(_authority: Authority<'_>, directory: &crate::direct_delivery::Directory, recipient: &str) -> bool {
-    // Liveness is a physical-delivery concern, not a durable-ingress gate.
-    recipient == "leader" || directory.state.get("agents").and_then(|agents| agents.get(recipient)).is_some()
 }
 
 pub fn validate_bare_payload(content: &str) -> Result<(), String> {
@@ -232,7 +232,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
             let broadcast = recipient == "*";
             let sender = sender_in_directory(authority, &directory);
             let recipients = if broadcast {
-                directory.agents().into_iter().filter(|id| id != &sender && permitted_peer(authority, &directory, id)).collect()
+                directory.agents().into_iter().filter(|id| id != &sender).collect()
             } else { vec![recipient] };
             if recipients.is_empty() { return Err(AddressError::new("empty_target_list", "no eligible recipients")); }
             for recipient in &recipients {
@@ -240,7 +240,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                     use crate::model::name_similarity::{rank, Candidate};
                     let mut error = AddressError::new("name_not_resolvable", format!("recipient {recipient:?} is not resolvable"));
                     let peers: Vec<_> = directory.agents().into_iter()
-                        .filter(|id| id != &sender && permitted_peer(authority, &directory, id))
+                        .filter(|id| id != &sender)
                         .map(|id| Candidate { match_key: id.clone(), stable_key: id.clone(), payload: id }).collect();
                     error.candidates = rank(recipient, &peers).into_iter().map(|id| {
                         let name = directory.team.as_ref().map_or_else(|| id.clone(), |team| format!("{team}/{id}"));
@@ -257,9 +257,6 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                         if sender == "operator" || message_source(authority, req.workspace).0 == "leader") {
                     return Err(AddressError::new("self_target", "explicit self target"));
                 }
-                if !permitted_peer(authority, &directory, recipient) {
-                    return Err(AddressError::new("name_not_live", format!("recipient {recipient:?} is stopped or dead")));
-                }
             }
             Ok((directory, recipients, broadcast))
         })();
@@ -275,7 +272,9 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 if let Some(bound) = &authorized {
                     error.candidates.retain(|candidate| candidate["team_key"].as_str() == bound.team.as_deref());
                 }
-                let available: Vec<_> = error.candidates.iter().filter_map(|candidate| candidate["team_key"].as_str().map(str::to_string)).collect();
+                let mut seen_teams = std::collections::HashSet::new();
+                let available = error.candidates.iter().filter_map(|candidate| candidate["team_key"].as_str())
+                    .filter(|key| seen_teams.insert(*key)).map(str::to_owned).collect();
                 let mut requested_team = None;
                 if matches!(error.code, "team_key_not_found" | "name_ambiguous") {
                     if let Ok(parsed) = crate::messaging::parse_logical_address(address) {
@@ -522,8 +521,8 @@ fn send_one(
             return Ok(result);
         }
     };
-    let text = if framing == Framing::Bare { req.content.to_owned() }
-        else { render(&sender_label(sender, origin.as_ref().map(|(ws, team)| (ws.as_path(), team.as_str())), &directory.workspace, directory.team.as_deref()), req.content, id, req.envelope.is_some()) };
+    let (text, body_at) = if framing == Framing::Bare { (req.content.to_owned(), 0) }
+        else { render_with_body(&sender_label(sender, origin.as_ref().map(|(ws, team)| (ws.as_path(), team.as_str())), &directory.workspace, directory.team.as_deref()), req.content, id, req.envelope.is_some()) };
     // Presence of leader_receiver alone predates the native protocol. It is
     // not a capability: a running pre-upgrade Pi must still receive via tmux.
     let observe_sender = || {
@@ -560,14 +559,20 @@ fn send_one(
         return Ok(result);
     }
     let mut followup = None;
-    match directory.send_with_framing(recipient, &text, framing, || {
+    let content = text.get(body_at..).unwrap_or("");
+    match directory.send_with_framing(recipient, &text, framing, Some((id, &source_sender, content, req.task_id)), || {
         if req.envelope.is_none() {
             if let Some(task) = req.task_id {
                 remember_task(directory, recipient, task, id)?;
             }
         }
         Ok(())
-    }, (!followup_notice && !req.mailbox).then_some(&mut followup)) {
+    }, (!followup_notice && !req.mailbox).then_some(&mut followup)).and_then(|delivery| {
+        if delivery["route"] == "contract_executor" {
+            result.contract_accepted = Some(delivery["accepted"] == true);
+        }
+        if let Some(error) = delivery["delivery_error"].as_str() { Err(error.to_owned()) } else { Ok(delivery) }
+    }) {
         Ok(delivery) => {
             result.delivered(Delivery::Physical, req.envelope.is_some());
             if let Err(error) = observe_native_history(recipient, false) {

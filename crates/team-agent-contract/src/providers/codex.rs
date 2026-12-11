@@ -34,8 +34,8 @@ impl CodexAdapter {
     /// `supports_search_tool`, Codex otherwise defers every MCP tool behind its
     /// own `tool_search`, whose `limit: Option<usize>` rejects a model's `5.0`
     /// before any search runs, so the team tools are never found (#394).
-    pub fn mcp_overrides(&self, owner: &InstanceIdentity) -> Result<Vec<OsString>, ContractError> {
-        let key = server_key(owner);
+    pub fn mcp_overrides(&self, _owner: &InstanceIdentity) -> Result<Vec<OsString>, ContractError> {
+        let key = "team_orchestrator";
         let args = self.mcp.arguments.iter().map(|arg| toml_string(arg)).collect::<Result<Vec<_>, _>>()?.join(", ");
         let mut values = vec![
             format!("mcp_servers.{key}.command={}", toml_string(self.mcp.executable.to_str().ok_or(ContractError::Invalid("Codex MCP path UTF-8"))?)?),

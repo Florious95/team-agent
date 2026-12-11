@@ -12,6 +12,18 @@ pub(crate) struct Target {
     lock_dir: PathBuf,
     birth: Option<String>,
     pub submitted_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native: Option<NativeSubmission>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct NativeSubmission {
+    instance: String,
+    generation: u64,
+    header: String,
+    token: String,
+    prompt: bool,
+    fingerprint: String,
 }
 
 pub(super) fn eligible(agent: &str, info: &Value) -> bool {
@@ -26,21 +38,23 @@ pub(crate) fn fingerprint(text: &str) -> String {
     format!("{:x}", Sha256::digest(visible.trim().as_bytes()))
 }
 
+enum RowMatch { Complete, Prefix, Different }
+
 // A display row may end inside a word or at whitespace the editor stripped.
 // Consume the entire paste in order; each logical newline still needs its own
 // row break. Never compare whitespace-free strings or a visible suffix.
-fn matches_wrapped_rows(input: &str, paste: &str) -> bool {
+fn compare_wrapped_rows(input: &str, paste: &str) -> RowMatch {
     let mut rows = input.lines().map(str::trim);
     for mut line in paste.trim().lines().map(str::trim) {
         loop {
-            let Some(row) = rows.next() else { return false };
-            let Some(rest) = line.strip_prefix(row) else { return false };
+            let Some(row) = rows.next() else { return RowMatch::Prefix };
+            let Some(rest) = line.strip_prefix(row) else { return RowMatch::Different };
             if rest.is_empty() { break; }
-            if row.is_empty() { return false; }
+            if row.is_empty() { return RowMatch::Different; }
             line = rest.trim_start();
         }
     }
-    rows.next().is_none()
+    if rows.next().is_none() { RowMatch::Complete } else { RowMatch::Different }
 }
 
 // Fixed classes only: no frame, message, command output or path enters a sidecar.
@@ -69,18 +83,50 @@ impl Target {
         let pid = expected_pid.or_else(|| identity.split('|').nth(1)?.parse().ok()).unwrap_or(0);
         let birth = crate::lifecycle::carrier::birth_identity(pid);
         Self { endpoint: endpoint.clone(), identity, pid, birth, lock_dir: std::env::temp_dir(), submitted_at_ms: chrono::Utc::now().timestamp_millis(),
-            provider: canonical_dialect(info["provider"].as_str().unwrap_or(&endpoint.dialect)) }
+            provider: canonical_dialect(info["provider"].as_str().unwrap_or(&endpoint.dialect)), native: None }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn native(endpoint: &Endpoint, identity: String, seat: &team_agent_contract::orchestration::store::SeatRecord,
+        rendered: &str, content: &str) -> Result<Self, String> {
+        let carrier = &seat.physical_target().map_err(|e| e.to_string())?.process.identity;
+        let (header, rest) = rendered.split_once(":\n\n").ok_or("native submission header missing")?;
+        let (body, token) = rest.rsplit_once("\n\n").ok_or("native submission token missing")?;
+        Ok(Self { endpoint: endpoint.clone(), identity, pid: carrier.pid, birth: Some(carrier.birth_identity.clone()),
+            lock_dir: std::env::temp_dir(), submitted_at_ms: chrono::Utc::now().timestamp_millis(),
+            provider: canonical_dialect(seat.provider.as_str()),
+            native: Some(NativeSubmission { instance: seat.identity.instance.as_str().into(), generation: seat.identity.generation.0,
+                header: header.into(), token: token.into(), prompt: body != content, fingerprint: fingerprint(rendered) }) })
     }
 
     pub(crate) fn check(&self, workspace: &Path, team: &str, message: SubmittedMessage<'_>,
         deadline: Instant, journal: impl FnOnce() -> Result<(), String>,
     ) -> Result<Verdict, String> {
         let endpoint = &self.endpoint;
-        let original = message.rendered.filter(|text| fingerprint(text) == message.fingerprint);
+        let mut expected = message.fingerprint;
+        let mut reconstructed = None;
+        if let Some(native) = &self.native {
+            expected = &native.fingerprint;
+            reconstructed = message.rendered.and_then(|text| {
+                let (_, body) = text.split_once(":\n\n")?;
+                let prompt = if native.prompt {
+                    #[cfg(unix)] {
+                        let (_, seat) = directory(workspace, Some(team)).ok()?.native_seat(&endpoint.agent).ok()??;
+                        if seat.identity.instance.as_str() != native.instance || seat.identity.generation.0 != native.generation { return None; }
+                        let receipt = seat.resources.iter().find(|r| r.kind == team_agent_contract::contract::descriptor::ResourceKind::Prompt
+                            && r.owner == seat.identity && r.exclusive)?;
+                        format!("{}\n\n", std::fs::read_to_string(receipt.path.path()).ok()?)
+                    }
+                    #[cfg(not(unix))] { return None; }
+                } else { String::new() };
+                Some(format!("{}:\n\n{prompt}{body}\n\n{}", native.header, native.token))
+            });
+        }
+        let original = reconstructed.as_deref().or(message.rendered).filter(|text| fingerprint(text) == expected);
         if let Some(original) = original {
             let consumed = directory(workspace, Some(team)).ok().is_some_and(|dir| {
                 dir.recipient(&endpoint.agent).is_ok_and(|row| {
-                    crate::provider::session::capture::recorded_user_turn(row, &self.provider, original, self.submitted_at_ms)
+                    (self.native.is_none() || row["session_id"].as_str().is_some_and(|id| !id.is_empty())) && crate::provider::session::capture::recorded_user_turn(row, &self.provider, original, self.submitted_at_ms)
                 })
             });
             if consumed { return Ok(("not_needed(consumed)", "native_user_turn")); }
@@ -96,9 +142,18 @@ impl Target {
         let verify = || {
             let live = pane_identity(socket, pane, deadline).map_err(|e| probe_error(&e))?;
             if live != self.identity || self.birth.is_none()
-                || crate::lifecycle::carrier::birth_identity(self.pid) != self.birth { return Err((CHANGED, "identity_changed")); }
+                || (self.native.is_none() && crate::lifecycle::carrier::birth_identity(self.pid) != self.birth) { return Err((CHANGED, "identity_changed")); }
             let changed = (CHANGED, "registration_changed");
             let dir = directory(workspace, Some(team)).map_err(|_| changed)?;
+            #[cfg(unix)]
+            if let Some(native) = &self.native {
+                let (_, seat) = dir.native_seat(&endpoint.agent).map_err(|_| changed)?.ok_or(changed)?;
+                let carrier = &seat.physical_target().map_err(|_| changed)?.process.identity;
+                if seat.identity.instance.as_str() != native.instance || seat.identity.generation.0 != native.generation
+                    || carrier.pid != self.pid || Some(&carrier.birth_identity) != self.birth.as_ref()
+                    || seat.pane != *pane || seat.endpoint != endpoint.socket { return Err(changed); }
+                return dir.verify_endpoint(&endpoint.agent, endpoint, deadline).map_err(|_| changed);
+            }
             let row = dir.recipient(&endpoint.agent).map_err(|_| changed)?;
             let (current, legacy) = dir.resolved_endpoint(&endpoint.agent).map_err(|_| changed)?;
             if crate::lifecycle::carrier::pane_pid(row).is_some_and(|pid| pid != self.pid)
@@ -122,17 +177,29 @@ impl Target {
             Ok(_) => return Ok((UNREADABLE, "tmux_capture_failed")),
             Err(e) => return Ok(probe_error(&e)),
         };
-        let (busy, input) = match current_input(&self.provider, &frame.stdout) {
+        if self.native.is_some() && self.provider == "claude" && !matches!(claude::interaction::surface(&frame.stdout),
+            InputSurface::Busy | InputSurface::ComposerReady | InputSurface::ComposerContainsPaste) {
+            return Ok((UNREADABLE, "composer_not_found"));
+        }
+        let native_codex = self.native.is_some() && self.provider == "codex";
+        let view = if native_codex {
+            codex::interaction::complete_composer_status(&frame.stdout).ok_or("composer_incomplete")
+        } else { current_input(&self.provider, &frame.stdout) };
+        let (busy, input) = match view {
             Ok(view) => view,
             Err(detail) => return Ok((UNREADABLE, detail)),
         };
-        if fingerprint(&input) != message.fingerprint {
+        if fingerprint(&input) != expected {
             if ["[Pasted ", "[Pasted: ", "[paste #", "^[[Pasted "].iter().any(|prefix| input.starts_with(prefix)) {
                 return Ok(("unconfirmed(folded_paste)", "capsule_identity_unproven"));
             }
-            if !input.contains('\n') { return Ok(("not_needed", "different_input")); }
+            if input.is_empty() || (!native_codex && !input.contains('\n')) { return Ok(("not_needed", "different_input")); }
             let Some(original) = original else { return Ok((UNREADABLE, "original_unavailable")); };
-            if !matches_wrapped_rows(&input, original) { return Ok(("not_needed", "different_input")); }
+            match compare_wrapped_rows(&input, original) {
+                RowMatch::Complete => {}
+                RowMatch::Prefix if native_codex => return Ok((UNREADABLE, "composer_incomplete")),
+                _ => return Ok(("not_needed", "different_input")),
+            }
         }
         // Only a positive, still-bound observation can authorize a key or an alert.
         if let Err(verdict) = verify() { return Ok(verdict); }

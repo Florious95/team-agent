@@ -69,15 +69,36 @@ fn rows(text: &str) -> Vec<&str> { text.lines().map(str::trim_end).collect() }
 pub fn composer_text(text: &str) -> Option<String> {
     composer_status(text).and_then(|(busy, input)| (!busy).then_some(input))
 }
+fn composer_footer(row: &str) -> bool { row.contains("? for shortcuts") || row.contains("% context left") }
 pub fn composer_status(text: &str) -> Option<(bool, String)> {
     let lines = rows(text);
     let (index, first) = composer(&lines)?;
     if starting(&lines) || numbered(&first) { return None; }
     let mut input = if empty(&first) { String::new() } else { first };
     for row in lines[index + 1..].iter().take_while(|row| row.starts_with("  ")
-        && !row.trim().is_empty() && !row.contains("? for shortcuts") && !row.contains("% context left")) {
+        && !row.trim().is_empty() && !composer_footer(row)) {
         input.push_str(row.trim());
     }
+    Some((busy(&lines, index), input))
+}
+
+/// Read through the closing border or legacy footer; a capture without its
+/// closing boundary may end inside the draft.
+pub fn complete_composer_status(text: &str) -> Option<(bool, String)> {
+    let lines = rows(text);
+    let (index, first) = composer(&lines)?;
+    if starting(&lines) || numbered(&first) { return None; }
+    let tail = &lines[index + 1..];
+    let end = match lines[..index].last() {
+        Some(border) if !border.is_empty() && border.chars().all(|c| c == '─') => tail.iter().position(|row| row == border),
+        _ => tail.iter().rposition(|row| composer_footer(row)),
+    }?;
+    let mut input = if empty(&first) { String::new() } else { first };
+    for row in &tail[..end] {
+        input.push('\n');
+        input.push_str(row.strip_prefix("  ").unwrap_or(row));
+    }
+    input.truncate(input.trim_end().len());
     Some((busy(&lines, index), input))
 }
 
@@ -122,7 +143,12 @@ fn current_subject(frame: &CaptureFrame) -> bool {
         && before.scope.endpoint == frame.scope.endpoint && before.scope.pane == frame.scope.pane
         && before.scope.binding == frame.scope.binding && before.scope.session == frame.scope.session
         && before.scope.sequence < frame.scope.sequence && before.scope.observed_at <= frame.scope.observed_at
-        && surface(&before.text) == InputSurface::ComposerReady)
+        && match surface(&before.text) {
+            InputSurface::ComposerReady => true,
+            InputSurface::Busy | InputSurface::Queued => matches!(frame.operation, Operation::FirstBusiness | Operation::OrdinarySend)
+                && complete_composer_status(&before.text).is_some_and(|(busy, input)| busy && input.is_empty()),
+            _ => false,
+        })
 }
 fn folded_identity(frame: &CaptureFrame) -> Option<String> {
     let input = frame.input.as_ref()?;

@@ -793,8 +793,7 @@ impl AddressCase {
                 "name": "send_message",
                 "arguments": {
                     "to": target,
-                    "content": content,
-                    "requires_ack": false
+                    "content": content
                 }
             }
         });

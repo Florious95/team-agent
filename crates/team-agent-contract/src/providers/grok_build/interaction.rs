@@ -186,7 +186,12 @@ fn current_subject(frame: &CaptureFrame) -> bool {
         && before.scope.endpoint == frame.scope.endpoint && before.scope.pane == frame.scope.pane
         && before.scope.binding == frame.scope.binding && before.scope.session == frame.scope.session
         && before.scope.sequence < frame.scope.sequence && before.scope.observed_at <= frame.scope.observed_at
-        && surface(&before.text) == InputSurface::ComposerReady)
+        && match surface(&before.text) {
+            InputSurface::ComposerReady => true,
+            InputSurface::Busy | InputSurface::Queued => matches!(frame.operation, Operation::FirstBusiness | Operation::OrdinarySend)
+                && composer_status(&before.text).is_some_and(|(busy, input)| busy && input.is_empty()),
+            _ => false,
+        })
 }
 fn folded_identity(frame: &CaptureFrame) -> Option<String> {
     let input = frame.input.as_ref()?;
@@ -282,7 +287,21 @@ impl InteractionHook for GrokAdapter {
             let swallowed_fold = frame.after_step == Some(StepKind::InitialSubmit)
                 && observation.surface != InputSurface::NativeAccepted
                 && folded_capsule_still_owned(frame);
-            if queued_owned || swallowed_fold {
+            let queued_fold = frame.after_step == Some(StepKind::InitialSubmit) && queue_visible(&frame.text)
+                && matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } if folded_identity(frame).as_ref() == Some(native_identity))
+                && current_subject(frame) && composer(&frame.text).is_some_and(|(_, input)| input.is_empty())
+                && frame.input.as_ref().zip(frame.baseline.as_ref()).is_some_and(|(input, before)| {
+                    if input.lines < 2 { return false; }
+                    let suffix = format!(" (+{} lines)", input.lines - 1);
+                    let count = |text: &str| text.lines().filter_map(|row| {
+                        let (number, preview) = row.trim().strip_prefix('#')?.split_once(' ')?;
+                        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) { return None; }
+                        preview.strip_suffix(suffix.as_str())
+                    }).filter(|preview| visible_prefix(preview, &input.first_line)
+                        && input.first_line.starts_with(preview.trim_end_matches('…'))).count();
+                    count(&frame.text) == count(&before.text) + 1
+                });
+            if queued_owned || swallowed_fold || queued_fold {
                 observation.surface = InputSurface::Queued; observation.predicate = Some(QUEUE.into());
                 observation.current_message = frame.message.clone(); observation.current_attempt = frame.attempt.clone();
             }

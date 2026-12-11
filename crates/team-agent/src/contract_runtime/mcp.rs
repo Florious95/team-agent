@@ -296,12 +296,14 @@ pub(super) fn direct_request(
     store: &mut ContractStore, context: &CallContext, request: &Value,
     tools: &crate::mcp_server::TeamOrchestratorTools,
 ) -> Result<Option<Value>, Error> {
-    if request.get("method").and_then(Value::as_str) == Some("tools/call") {
-        authorize_direct_call(store, context, request)?;
-    }
-    crate::mcp_server::handle_mcp(tools, request)
+    let answer = || crate::mcp_server::handle_mcp(tools, request)
         .map_err(|_| Error::Invalid("framework MCP request"))?
-        .map(|response| serde_json::to_value(response).map_err(Error::from)).transpose()
+        .map(|response| serde_json::to_value(response).map_err(Error::from)).transpose();
+    if request.get("method").and_then(Value::as_str) == Some("tools/call") {
+        host_call(store, context, request, answer)
+    } else {
+        answer()
+    }
 }
 
 #[cfg(test)]

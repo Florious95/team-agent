@@ -130,12 +130,13 @@ fn retry_wrap_and_queue_are_bounded_separate_single_key_actions() {
     assert_eq!(report.counts.wrap_gap.confirmed, 1);
     assert_eq!(transport.keys.len(), 4);
     assert_eq!(transport.pasted.len(), 1);
+    // A business queue flush is the busy-submit Category 2 second Enter: exactly one, never a third key.
     let (report, transport, _, _) = execute("queue", |_, _, _| {});
     assert_eq!(report.disposition, InjectionDisposition::NativeAccepted);
     assert_eq!(report.counts.initial.confirmed, 1);
-    assert_eq!(report.counts.queue.confirmed, 2);
+    assert_eq!(report.counts.queue.confirmed, 1);
     assert_eq!(report.counts.retry.issued, 0);
-    assert_eq!(transport.keys.len(), 3);
+    assert_eq!(transport.keys.len(), 2);
 }
 
 #[test]

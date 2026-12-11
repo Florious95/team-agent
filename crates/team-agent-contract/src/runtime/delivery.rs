@@ -413,6 +413,7 @@ struct Run<'a, 'bootstrap: 'a> {
     last_key_at: Option<Duration>,
     journal_started: bool,
     execution_seen: bool,
+    pre_submit_busy: bool,
 }
 
 /// The business caller seam delegates to exactly the same executor as native controls.
@@ -470,6 +471,7 @@ pub fn inject_with_contract<'a, 'bootstrap: 'a>(
         last_key_at: None,
         journal_started: false,
         execution_seen: false,
+        pre_submit_busy: false,
     };
     let result = run.execute();
     if let Err(problem) = result {
@@ -670,6 +672,10 @@ impl Run<'_, '_> {
         if self.baseline.is_none() {
             self.baseline = self.last_capture.clone();
         }
+        if matches!(self.request.input.purpose, InputPurpose::Business) && self.report.counts.initial.issued == 0
+            && matches!(observation.surface, InputSurface::Busy | InputSurface::Queued) {
+            self.pre_submit_busy = true;
+        }
         if observation.surface == InputSurface::Busy {
             self.execution_seen = true;
         }
@@ -731,6 +737,26 @@ impl Run<'_, '_> {
     }
 
     fn guard_matches(&self, observation: &InteractionObservation, guard: &Guard) -> bool {
+        if matches!(self.request.input.purpose, InputPurpose::Business) {
+            let foreign = observation.current_attempt.as_ref().is_some_and(|a| a != self.request.attempt)
+                || observation.current_message.as_ref().is_some_and(|m| Some(m) != self.request.input.message());
+            if foreign { return false; }
+            let busy = matches!(observation.surface, InputSurface::Busy | InputSurface::Queued);
+            if matches!(guard, Guard::Pasted) {
+                // A confirmed paste into a busy composer need not produce an idle draft.
+                return self.after_step == Some(StepKind::Paste) && (busy || (self.correlated(observation)
+                    && observation.surface == InputSurface::ComposerContainsPaste
+                    && matches!(observation.paste_latch, PasteLatch::Seen { .. })));
+            }
+            if let Guard::Queue(predicate) = guard {
+                let crate::contract::descriptor::BusySubmit::EnterAgain { on_pre_submit_busy } = self.request.policy.busy_submit
+                    else { return false; };
+                return self.after_step == Some(StepKind::InitialSubmit)
+                    && ((on_pre_submit_busy && self.pre_submit_busy && matches!(observation.surface, InputSurface::Busy | InputSurface::ComposerReady | InputSurface::Queued))
+                        || (observation.surface == InputSurface::Queued && observation.predicate.as_ref() == Some(predicate)
+                            && self.correlated(observation)));
+            }
+        }
         if self.execution_seen || !self.correlated(observation) {
             return false;
         }
@@ -958,7 +984,7 @@ impl Run<'_, '_> {
             return Err(ExecutionProblem::code("existing-composer-input"));
         }
         let surface_ok = match &self.request.input.purpose {
-            InputPurpose::Business => observation.surface == InputSurface::ComposerReady,
+            InputPurpose::Business => matches!(observation.surface, InputSurface::ComposerReady | InputSurface::Busy | InputSurface::Queued),
             InputPurpose::Control { .. } => {
                 control_surface_allowed(self.request.operation, observation.surface)
             }

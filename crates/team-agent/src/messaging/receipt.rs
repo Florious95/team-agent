@@ -50,6 +50,7 @@ pub(crate) struct SendReceipt {
     duplicate: bool,
     bare: bool,
     pub(crate) ok: bool,
+    pub(crate) contract_accepted: Option<bool>,
     pub(crate) lock_error: Option<String>,
     pub(crate) submission: Option<SubmissionPhase>,
     delivery: Option<Delivery>,
@@ -72,6 +73,7 @@ impl SendReceipt {
             duplicate,
             bare,
             ok: !bare,
+            contract_accepted: None,
             lock_error: None,
             submission: None,
             delivery: None,
@@ -89,7 +91,7 @@ impl SendReceipt {
         self.ok = true;
     }
     pub(crate) fn accepted(&self) -> bool {
-        matches!(self.delivery, Some(Delivery::Native))
+        matches!(self.delivery, Some(Delivery::Native)) || self.contract_accepted == Some(true)
     }
     pub(crate) fn note(&mut self, note: Diagnostic) {
         if matches!(note, Diagnostic::NoRetry)
@@ -126,6 +128,7 @@ impl<R: ReportFields> Serialize for ReceiptWire<'_, R> {
         wire.serialize_entry("recipient", &r.recipient)?;
         wire.serialize_entry("message_id", &r.id)?;
         wire.serialize_entry("accepted", &r.accepted().then_some(true))?;
+        if r.contract_accepted.is_some() { wire.serialize_entry("route", "contract_executor")?; }
         wire.serialize_entry("duplicate", &r.duplicate)?;
         wire.serialize_entry("live", &r.delivery.is_some())?;
         wire.serialize_entry("record_ref", &r.reference)?;

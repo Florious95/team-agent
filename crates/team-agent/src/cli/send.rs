@@ -63,6 +63,7 @@ fn refused_outcome(
 ) -> Result<CmdResult, CliError> {
     let mut first_error = None;
     for (index, detail) in value["invalid_details"].as_array_mut().into_iter().flatten().enumerate() {
+        if matches!(detail["reason"].as_str(), Some("workspace_not_found" | "state_not_found")) { continue; }
         let raw = detail["target"].as_str().unwrap_or_default().to_string();
         if let Err(mut error) = crate::cli::named_address::resolve_name_for_cli(workspace, &raw, team) {
             if error.kind.as_str() != detail["reason"].as_str().unwrap_or_default() { continue; }

@@ -68,10 +68,12 @@ fn fresh_folded_block_uses_an_attempt_receipt_not_a_claim_of_visible_token() {
         frame.paste_latch = observed.paste_latch.clone(); frame.scope = scope(3);
         assert_eq!(adapter().interpret(&frame).paste_latch, observed.paste_latch);
     }
+    // Busy-submit Category 2: one initial Enter and at most one more, never a retry or confirmation.
     let policy = PROFILES[0].policy.require("fixture submit").unwrap();
-    assert_eq!(policy.max_submit_keys, 1);
+    assert_eq!(policy.max_submit_keys, 2);
     assert_eq!(policy.retry_budget, RetryBudget::Never);
-    assert!(policy.confirmation_steps.is_empty() && policy.queue_flush.is_empty());
+    assert!(policy.confirmation_steps.is_empty());
+    assert!(policy.queue_flush.len() == 1 && policy.queue_flush[0].max_presses == 1 && policy.queue_flush[0].key == PhysicalKey::Enter);
 }
 
 #[test]

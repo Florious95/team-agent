@@ -265,8 +265,13 @@ impl Store {
         }
         self.write(&job)?;
         supervisor::mark_pending(self)?;
-        let activation =
-            supervisor::activate(self).and_then(|()| runtime::wake(self, Some(&job.id)));
+        let activation = supervisor::activate(self).and_then(|()| {
+            runtime::wake(self, Some(&job.id)).inspect_err(|error| {
+                if error == "agenda activation was not acknowledged" {
+                    let _ = supervisor::retire(self);
+                }
+            })
+        });
         let mut receipt = job.view();
         receipt["stored"] = json!(true);
         match activation {

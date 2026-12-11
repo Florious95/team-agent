@@ -2138,7 +2138,7 @@ impl Transport for TmuxBackend {
         ]);
         let output = self.runner.run(&argv)?;
         if output.success {
-            return Ok(PaneLiveness::Live);
+            return Ok(if output.stdout.trim() == pane.as_str() { PaneLiveness::Live } else { PaneLiveness::Dead });
         }
         if output
             .stderr

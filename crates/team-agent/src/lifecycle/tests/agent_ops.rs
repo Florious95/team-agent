@@ -565,6 +565,15 @@ case "$*" in
     printf '%s\n' "$pane"
     exit 0
     ;;
+  # Like tmux, a live pane answers the probe with its own id.
+  *"display-message -p -t %9288 #{pane_id}"*)
+    if [ -f "$spawned_marker" ]; then
+      printf '%%9288\n'
+      exit 0
+    fi
+    echo "can't find pane: %9288" >&2
+    exit 1
+    ;;
   *"list-windows -t =$session: -F #{window_name}"*)
     exit 0
     ;;

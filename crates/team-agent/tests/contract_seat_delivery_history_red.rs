@@ -34,8 +34,9 @@ fn stamped(row: &Value, key: &str) -> bool {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "physical Codex input requires its macOS profile")]
 fn r_a_business_message_delivered_to_an_unbound_contract_seat_records_its_first_send() {
-    let lab = Lab::new("send", Composer::Ready, History::None);
+    let lab = Lab::served("send", Composer::Ready, History::None);
     let receipt = lab.send(TASK, false);
     let rows = lab.rows();
     assert!(

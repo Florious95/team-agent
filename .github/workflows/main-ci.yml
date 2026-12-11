@@ -102,5 +102,7 @@ jobs:
             -- --include-ignored --skip native_terminal_fixture --skip proc_guard_child
       - name: Run the macOS-only contract seat cases
         run: |
-          cargo test -p team-agent --locked --test contract_restart_preserve_red --test contract_restart_capture_first_red -- --test-threads=1
+          cargo test -p team-agent --locked --test contract_restart_preserve_red --test contract_restart_capture_first_red \
+            --test contract_seat_delivery_history_red --test contract_seat_executor_route_red --test contract_seat_rescue_red \
+            --test native_send_tmux_resolution_trace_red -- --test-threads=1
           cargo test -p team-agent --lib --locked contract_runtime::start_by_name_seat_red -- --test-threads=1

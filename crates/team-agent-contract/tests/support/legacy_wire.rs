@@ -22,11 +22,11 @@ pub fn expected() -> Vec<Value> {
         McpTool::GetTeamStatus,
     ]
     .into_iter()
-    .map(tool_contract)
+    .map(|tool| tool_contract(tool, None))
     .collect()
 }
 // BEGIN FROZEN EXCERPT
-fn tool_contract(tool: McpTool) -> Value {
+fn tool_contract(tool: McpTool, team: Option<&str>) -> Value {
     let (description, required) = match tool {
         McpTool::SendMessage => (
             "Send a message to a teammate, the leader, or '*' for all other team members. mailbox=true stores durably without live injection; the default is live delivery.",
@@ -40,7 +40,7 @@ fn tool_contract(tool: McpTool) -> Value {
     };
     serde_json::json!({
         "name": tool.wire_name(),
-        "description": description,
+        "description": team.map_or_else(|| description.to_owned(), |key| format!("{description} Team Agent team: {key}.")),
         "inputSchema": {
             "type": "object",
             "properties": tool_properties(tool),

@@ -156,8 +156,10 @@ enum MatchResult<'a> {
 /// The CLI's concise JSON projection. `agent` filters the registered list but
 /// never synthesizes an unregistered node.
 pub(crate) fn status_brief_scoped(workspace: &Path, state: &Value, agent: Option<&str>) -> Value {
-    let nodes = project_status_nodes(workspace, state, agent);
+    let mut seats = Map::new();
+    let nodes = project_status_nodes(workspace, state, agent, Some(&mut seats));
     json!({
+        "contract_seats": seats,
         "nodes": nodes
             .into_iter()
             .map(|(node, _)| scoped_node_json(node, workspace, state))
@@ -168,7 +170,7 @@ pub(crate) fn status_brief_scoped(workspace: &Path, state: &Value, agent: Option
 /// Human output keeps the legacy single-node form and groups shared attach
 /// context only when multiple nodes make that repetition useful.
 pub(crate) fn format_status_brief(workspace: &Path, state: &Value, agent: Option<&str>) -> String {
-    let nodes = project_status_nodes(workspace, state, agent);
+    let nodes = project_status_nodes(workspace, state, agent, None);
     let diagnostics = nodes.iter().filter(|(node, _)| node.observation_reason.is_some())
         .map(|(node, _)| {
             let value = scoped_node_json(node.clone(), workspace, state);
@@ -184,6 +186,16 @@ pub(crate) fn format_status_brief(workspace: &Path, state: &Value, agent: Option
         output.push('\n');
         output.push_str(&diagnostics.join("\n"));
     }
+    if let Some(team) = state["active_team_key"].as_str() {
+        let shared = crate::state::roster_siblings::shares_roster_with(workspace, state, team);
+        if !shared.is_empty() {
+            if !output.is_empty() { output.push('\n'); }
+            output.push_str(&format!("shares roster with: {} (this team: {team})", shared.join(", ")));
+            if let Some(message) = crate::state::roster_siblings::sibling_warning(workspace, state, team)["message"].as_str() {
+                output.push_str(&format!("\nwarning: {message}"));
+            }
+        }
+    }
     output
 }
 
@@ -191,7 +203,10 @@ fn project_status_nodes(
     _workspace: &Path,
     state: &Value,
     agent: Option<&str>,
+    mut contract_seats: Option<&mut Map<String, Value>>,
 ) -> Vec<(BriefNode, Option<AttachContext>)> {
+    #[cfg(not(unix))]
+    let _ = &mut contract_seats;
     let registered = registered_nodes(state, agent);
     #[cfg(unix)]
     let is_native = |node: &RegisteredNode| registered_scope(state).get("agents")
@@ -208,6 +223,8 @@ fn project_status_nodes(
         .cloned()
         .collect();
     let probes = probe_registered_endpoints(&legacy);
+    #[cfg(unix)]
+    let mut native_panes = BTreeMap::<String, Option<BTreeSet<String>>>::new();
     registered
         .iter()
         .map(|node| {
@@ -220,7 +237,24 @@ fn project_status_nodes(
                     &node.name,
                     registered_scope(state).get("agents").and_then(|agents| agents.get(&node.name)),
                 );
+                let pane_missing = native.as_ref().ok().filter(|row| row["status"] != "stopped").and_then(|row|
+                    row["native_endpoint"].as_str().zip(row["native_pane"].as_str())
+                ).is_some_and(|(endpoint, pane)| {
+                    !endpoint.is_empty() && !pane.is_empty() && native_panes.entry(endpoint.to_owned()).or_insert_with(|| {
+                        run_native_tmux_list_panes(endpoint)?.lines()
+                            .map(|line| native_pane_fields(line).map(|fields| fields[2].to_owned())).collect()
+                    }).as_ref().is_some_and(|panes| !panes.contains(pane))
+                });
+                if let Some(seats) = contract_seats.as_deref_mut() {
+                    let fields = native.as_ref().ok().filter(|row| !pane_missing && row["bootstrap_used"].is_boolean())
+                        .map(|row| json!({"mcp_binding":row["mcp_binding"], "mcp_binding_source":row["mcp_binding_source"],
+                            "mcp_tools":row["mcp_tools"], "bootstrap_used":row["bootstrap_used"]})).unwrap_or(Value::Null);
+                    seats.insert(node.name.clone(), fields);
+                }
                 if let Ok(native) = &native {
+                    brief.model = native["model"].as_str().map(str::to_owned);
+                    brief.effort = native["effort"].as_str().map(str::to_owned);
+                    if pane_missing { return (brief.with_reason("pane_missing"), None); }
                     brief.runtime_status = native["status"].as_str().unwrap_or("unknown").into();
                     brief.activity = native["activity"].as_str().unwrap_or("unknown").into();
                     brief.health = native["health"].as_str().unwrap_or("unknown").into();
@@ -230,8 +264,6 @@ fn project_status_nodes(
                         "stopped" => None,
                         _ => Some("native_runtime_not_ready"),
                     };
-                    brief.model = native["model"].as_str().map(str::to_owned);
-                    brief.effort = native["effort"].as_str().map(str::to_owned);
                     if brief.runtime_status == "running" {
                         brief.tmux_command = native["native_endpoint"].as_str().map(|endpoint| {
                             format!("tmux -S {} attach-session", shell_quote(endpoint))
@@ -1477,6 +1509,12 @@ fn scoped_node_json(node: BriefNode, workspace: &Path, state: &Value) -> Value {
     if value["observation_reason"] == "native_authority_missing" {
         value["next_action"] = json!(crate::contract_runtime::backend::authority_recovery_action(
             workspace, &crate::state::projection::team_state_key(state), value["name"].as_str().unwrap_or_default()));
+        return value;
+    }
+    if value["observation_reason"] == "pane_missing" {
+        value["next_action"] = json!(format!("team-agent restart {} --workspace {} --team {} --json",
+            shell_quote(value["name"].as_str().unwrap_or_default()), shell_quote(&workspace.to_string_lossy()),
+            shell_quote(&crate::state::projection::team_state_key(state))));
         return value;
     }
     if let Some(reason) = value["observation_reason"].as_str() {

@@ -153,8 +153,8 @@ pub(super) fn help(command: &str) -> String {
     let (purpose, usage, options, examples, next) = match command {
         "start" => (
             "Start a team or one agent without replacing verified running processes.",
-            "[AGENT [PROMPT...]|./TEAMDIR] [--from TEAMDIR] [--workspace PATH] [--team NAME] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--profile PROFILE] [--bypass true|false] [--role-file PATH] [--prompt TEXT] [--session preserve|auto|fresh] [--allow-fresh] [--dry-run] [--json]\n       --team NAME creates the team if it does not exist.",
-            "--team NAME selects a team and creates it if it does not exist (for example: team-agent start reviewer --team release-review --provider pi).\n--provider PROVIDER, --model MODEL, --effort EFFORT, --profile PROFILE, --bypass true|false, --role-file PATH and --prompt TEXT configure a direct agent start.\n--from selects TEAM.md and agents/; all relative paths use the calling directory.\nAgent IDs such as reviewer.v2 stay agent IDs even when a same-named directory exists.\nTeam start preserves explicitly stopped seats; use agent start ID to reactivate one seat.\nMissing agents are created automatically (leader provider, pi if unknown; native default model; bypass=false); an uninitialized workspace uses team current.\n--role-file and explicit provider/model/effort/bypass/prompt/profile fields resolve one declaration; receipts identify defaulted fields.\nStopped seats may change provider with --session fresh; their identity and history are retained. Running seats refuse configuration changes or fresh sessions until stopped.\nSession defaults to preserve for existing resumable context. Contextless seats and legacy providers without resume support start fresh and report op=fresh; launch/pending metadata alone is not context. Auto permits legal fresh fallback; fresh explicitly starts a new native session. --allow-fresh cannot be combined with preserve or fresh.\n--dry-run performs no lifecycle action; final locked admission remains deferred.\nAlready running does not claim role-file synchronization or business readiness.",
+            "[AGENT [PROMPT...]|./TEAMDIR] [--from TEAMDIR] [--workspace PATH] [--team NAME] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--profile PROFILE] [--bypass true|false] [--role-file PATH] [--prompt TEXT] [--session preserve|auto|fresh] [--allow-fresh] [--fresh-roster] [--dry-run] [--json]\n       --team NAME creates the team if it does not exist.",
+            "--team NAME selects a team and creates it if it does not exist (for example: team-agent start reviewer --team release-review --provider pi).\n--provider PROVIDER, --model MODEL, --effort EFFORT, --profile PROFILE, --bypass true|false, --role-file PATH and --prompt TEXT configure a direct agent start.\n--fresh-roster permits a new team beside one with captured sessions on the same roster.\n--from selects TEAM.md and agents/; all relative paths use the calling directory.\nAgent IDs such as reviewer.v2 stay agent IDs even when a same-named directory exists.\nTeam start preserves explicitly stopped seats; use agent start ID to reactivate one seat.\nMissing agents are created automatically (leader provider, pi if unknown; native default model; bypass=false); an uninitialized workspace uses team current.\n--role-file and explicit provider/model/effort/bypass/prompt/profile fields resolve one declaration; receipts identify defaulted fields.\nStopped seats may change provider with --session fresh; their identity and history are retained. Running seats refuse configuration changes or fresh sessions until stopped.\nSession defaults to preserve for existing resumable context. Contextless seats and legacy providers without resume support start fresh and report op=fresh; launch/pending metadata alone is not context. Auto permits legal fresh fallback; fresh explicitly starts a new native session. --allow-fresh cannot be combined with preserve or fresh.\n--dry-run performs no lifecycle action; final locked admission remains deferred.\nAlready running does not claim role-file synchronization or business readiness.",
             "  team-agent start --from . --dry-run --json\n  team-agent start reviewer --dry-run --json\n  team-agent start reviewer --provider cursor --model composer-2.5 --session fresh",
             "Wait for pushed replies. Use team-agent status and team-agent inbox leader -n 3 only for a deliberate one-shot inspection; do not poll.",
         ),
@@ -379,6 +379,7 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
             }
         }
     }
+    let has_explicit_team = intent.team.is_some();
     if matches!(intent.subject, Subject::Agent(_)) {
         (intent.workspace, intent.team) = crate::state::selector::seat_input_scope(
             &intent.workspace, intent.team.as_deref(),
@@ -386,13 +387,24 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
     }
     // Pin the physical caller before any claim, recovery or migration. A bare
     // selector would otherwise address the last writer's root projection.
-    let caller_team = if !intent.pinned_workspace || crate::state::persist::runtime_state_path(&intent.workspace).is_file() {
-        crate::state::selector::lifecycle_caller_team(&intent.workspace)?
+    let (caller_team, unverified_caller) = if !intent.pinned_workspace || crate::state::persist::runtime_state_path(&intent.workspace).is_file() {
+        match crate::state::selector::lifecycle_caller_team(&intent.workspace) {
+            Ok(team) => (team, false),
+            Err(crate::state::StateError::TeamSelect(_)) if has_explicit_team => (None, true),
+            Err(error) => return Err(error.into()),
+        }
     } else {
-        None
+        (None, false)
     };
     if intent.team.is_none() {
         intent.team.clone_from(&caller_team);
+    }
+    if !super::arguments::has_flag(schema, args, "--fresh-roster") {
+        if let Some(value) = runtime::roster_refusal(&intent, args)? {
+            let mut result = CmdResult::from_json(value.clone(), intent.json);
+            if !intent.json { result.output = CmdOutput::Human(intent_human(&value)); }
+            return Ok(result);
+        }
     }
     // Planning must not mistake a creator's provisional spec or roster for a committed team.
     let _creation = match &intent.subject {
@@ -416,7 +428,7 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
                 if serde_json::from_str::<Value>(&reason).ok()
                     .is_some_and(|refusal| refusal["reason"] == "team_owner_mismatch")
                 {
-                    if caller_team.as_deref().is_some_and(|own| own != selected.team_key) {
+                    if unverified_caller || caller_team.as_deref().is_some_and(|own| own != selected.team_key) {
                         // An explicit foreign selector grants no takeover authority.
                         return Err(refusal(reason));
                     }
@@ -432,7 +444,7 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
         if let Some(result) = crate::contract_runtime::recovery::restart(
             &intent.workspace, intent.team.as_deref(),
             checked.tokens.iter().any(|token| token == "--allow-fresh"), intent.dry_run, intent.json,
-        )? { return Ok(result); }
+        )? { return Ok(append_roster_warning(result, &intent.workspace, intent.team.as_deref())); }
     }
     #[cfg(unix)]
     if !intent.dry_run {
@@ -467,6 +479,7 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
             }
         }
     }
+    let team_receipt = matches!(plan.intent.subject, Subject::Team { .. }) && plan.intent.verb != Verb::Stop;
     let concise_start = plan.intent.verb == Verb::Start && !plan.intent.json && !plan.intent.dry_run;
     let mut result = execute_plan(plan, &mut |step| step.execute(), &mut runtime::recheck)?;
     if upgrade {
@@ -480,15 +493,39 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
             result.exit = ExitCode::Error;
         }
     }
+    let team = match &result.output {
+        CmdOutput::Json(value) => value.pointer("/scope/team").and_then(Value::as_str).map(str::to_owned),
+        _ => None,
+    };
     if concise_start {
         if let CmdOutput::Json(value) = &result.output {
             result.output = CmdOutput::Human(intent_human(value));
         }
     }
-    Ok(result)
+    Ok(if team_receipt { append_roster_warning(result, &upgrade_workspace, team.as_deref()) } else { result })
+}
+
+pub(super) fn append_roster_warning(mut result: CmdResult, workspace: &Path, team: Option<&str>) -> CmdResult {
+    let warning = crate::state::selector::resolve_active_team_readonly(workspace, team, crate::state::selector::SelectorMode::RuntimeOnly)
+        .ok().map_or(Value::Null, |s| crate::state::roster_siblings::sibling_warning(&s.run_workspace, &s.state, &s.team_key));
+    if result.as_json {
+        if let CmdOutput::Json(value) = &mut result.output { value["sibling_warning"] = warning; }
+    } else if let Some(message) = warning["message"].as_str() {
+        let text = super::emit(&result.output, false).unwrap_or_default();
+        result.output = CmdOutput::Human(format!("{text}\nwarning: {message}"));
+    }
+    result
 }
 
 fn intent_human(value: &Value) -> String {
+    if value["reason"] == "roster_shared_with_captured_sibling" {
+        let first = &value["siblings"][0];
+        let seats = first["seats"].as_array().into_iter().flatten().filter_map(|s| s["agent"].as_str()).collect::<Vec<_>>();
+        let mut lines = vec![format!("Blocked: roster folder {} is also the roster of team {}, whose seats {} hold captured sessions",
+            first["roster"].as_str().unwrap_or(""), first["team"].as_str().unwrap_or(""), seats.join(", "))];
+        lines.extend(value["next_actions"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|s| format!("Next: {s}")));
+        return lines.join("\n");
+    }
     let action = value.get("action").and_then(Value::as_str).unwrap_or("Lifecycle");
     let status = value.get("status").and_then(Value::as_str).unwrap_or("unknown");
     let status = if status == "actions_completed" { "completed" } else { status };
@@ -579,6 +616,9 @@ fn lifecycle_intent(
     } else {
         Subject::Team { source: None }
     };
+    if flags.contains_key("--fresh-roster") && matches!(subject, Subject::Agent(_)) {
+        return Err(usage("--fresh-roster applies only to team start"));
+    }
     let session = match flags.get("--session").map(String::as_str) {
         Some("preserve" | "fresh") if flags.contains_key("--allow-fresh") => {
             return Err(usage("--allow-fresh conflicts with explicit preserve/fresh session policy"))

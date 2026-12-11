@@ -277,7 +277,9 @@ c1_dead_coordinator_is_ignored_and_snapshot_is_immutable	1	1	P
 c1_grep_guard_no_conpty_or_pty_to_tmux_fallback_branch	1	1	P	
 c1_launcher_failure_persists_bounded_redacted_child_stderr	1	1	P	
 c1_lifecycle_commands_resolve_active_teamdir_from_root_workspace_selector	1	0	P	
-c1_runtime_commands_resolve_active_team_for_status_send_and_collect	1	0	P	
+# Real-machine command-file cases (2026-12-09): rename; `collect` is no longer a command, so the case covers status and send only.
+c1_runtime_commands_resolve_active_team_for_status_send_and_collect	0	0	P	
+c1_runtime_commands_resolve_active_team_for_status_and_send	1	0	P	
 c2_load_bearing_kill_calls_have_pre_call_audit	1	1	P	
 c2_persist_rs_fallback_removed_after_batch_2	1	1	P	
 c2_positional_alias_and_real_mcp_share_physical_delivery	1	1	P	
@@ -293,7 +295,8 @@ c4_no_top_level_status_json_backend_kind_leak	1	1	P
 c4_send_generates_distinct_ids_for_repeated_payloads	1	0	P	
 c5_fanout_reports_physical_failure_without_manufacturing_queued_obligations	1	1	P	
 c5_grep_guard_no_side_effects_in_factory	1	1	P	
-c5_send_without_target_reports_routing_ambiguous_not_target_not_in_team	1	0	P	
+# Real-machine command-file cases (2026-12-09): retire; a send without a recipient is a usage error, and there is no default route to report as routing_ambiguous.
+c5_send_without_target_reports_routing_ambiguous_not_target_not_in_team	0	0	P	
 c6_gate_ordering_batch_0_tests_present_and_grep_guards_present	1	1	P	
 c6_invalid_workspace_status_returns_shaped_error_without_polluting_invalid_path	1	0	P	
 caller_context_absent_empty_and_malformed_cases_are_distinct	1	1	P	

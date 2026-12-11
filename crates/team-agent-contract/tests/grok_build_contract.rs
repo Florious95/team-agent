@@ -95,14 +95,18 @@ fn exact_catalog_never_falls_back_or_invents_luna() {
     for bad in [CATALOG.replace("logged in", "not logged in"), CATALOG.replace("  - grok-4.6", "  - grok-4.5"), CATALOG.replace("Default model: grok-4.7", "Default model: absent"), CATALOG.replace(" (default)", ""), format!("{CATALOG}auth error")] { assert!(parse_catalog(bad.as_bytes()).is_err()); }
 }
 #[test]
-fn owned_toml_has_exact_stdio_env_and_per_generation_unique_key() {
+fn owned_toml_has_exact_stdio_env_and_a_per_seat_entry_name() {
     let identity = scope(1).identity;
     let resource = adapter().mcp_resource(identity.clone(), "/owned/cwd".into()).unwrap();
     assert_eq!(resource.path.relative(), Path::new(".grok/config.toml"));
     let text = String::from_utf8(resource.contents).unwrap();
     let key = server_key(&identity);
-    assert!(text.contains(&format!("[mcp_servers.{key}]")));
-    assert!(text.contains(&format!("[mcp_servers.{key}.env]")));
+    let name = text.lines().next().and_then(|line| line.strip_prefix("[mcp_servers.")).and_then(|line| line.strip_suffix(']')).unwrap().to_owned();
+    assert!(name.starts_with("team_") && name.len() == 37, "{name}");
+    assert!(text.contains(&format!("[mcp_servers.{name}.env]")));
+    let mut next = identity.clone(); next.generation = Generation(2); next.instance = InstanceId::new("instance-2").unwrap();
+    let again = String::from_utf8(adapter().mcp_resource(next, "/owned/cwd".into()).unwrap().contents).unwrap();
+    assert!(again.starts_with(&format!("[mcp_servers.{name}]")), "the entry name is stable across generations: {again}");
     assert!(text.contains("command = \"/fake/candidate\""));
     assert!(text.contains("enabled = true")); assert!(text.contains("a b/中文"));
     assert!(text.contains("\\\"text\\\"\\nnext"));
