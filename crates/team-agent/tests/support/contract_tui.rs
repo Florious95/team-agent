@@ -33,7 +33,7 @@ pub const TEAM: &str = "deferred";
 pub const SEAT: &str = "worker";
 pub const SESSION: &str = "team-deferred";
 pub const GENERATION: &str = "deferred-generation-1";
-pub const VERSION: &str = "0.167.2";
+pub const VERSION: &str = "0.174.0";
 /// The native session the seat really holds; its startup observation never bound it.
 pub const OWN: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 /// The session a fresh launch of the stand-in creates.
@@ -83,6 +83,8 @@ fn codex_tui(state: &Path, args: &[String]) -> ! {
     let pid = std::process::id();
     append(&state.join("launches.log"), format!("pid={pid} session={session} args={args:?}\n").as_bytes());
     let cwd = std::env::current_dir().unwrap();
+    let session_footer = args.windows(2).any(|pair|
+        pair[0] == "-c" && pair[1] == r#"tui.status_line=["session-id"]"#);
     let mut history: Vec<String> = Vec::new();
     let mut input = String::new();
     // Like Codex, ask the terminal for bracketed paste: a pasted newline stays in the composer.
@@ -119,7 +121,11 @@ fn codex_tui(state: &Path, args: &[String]) -> ! {
         } else {
             out.push_str("\r\n");
             out.push_str(&rule);
-            out.push_str("\r\n  first-model default · work");
+            if session_footer {
+                out.push_str(&format!("\r\n  {session}"));
+            } else {
+                out.push_str("\r\n  first-model default · work");
+            }
             if input.is_empty() {
                 out.push_str("\r\n  ← for agents · ? for shortcuts");
             }
@@ -161,6 +167,14 @@ fn codex_tui(state: &Path, args: &[String]) -> ! {
                     match input.as_str() {
                         "" => {}
                         "/exit" => std::process::exit(0),
+                        "/status" if state.join("tabbed-status").exists() => {
+                            print!("\x1b[2J\x1b[H>_ Session status   v0.174.0\r\nOverview  Configuration  Session\r\n↔  ↑/↓/j/k  c all  u usage  esc");
+                            std::io::stdout().flush().unwrap();
+                            let mut key = [0];
+                            while key != [27] {
+                                if stdin.read_exact(&mut key).is_err() { std::process::exit(0); }
+                            }
+                        }
                         "/status" => history.extend([
                             "› /status".to_owned(),
                             String::new(),
@@ -411,7 +425,8 @@ impl Lab {
             .unwrap();
         }
         let mode = if composer == Composer::Busy { "busy" } else { "own" };
-        let command = format!("exec {helper} {mode}");
+        let footer = if composer == Composer::Ready { r#" -c 'tui.status_line=["session-id"]'"# } else { "" };
+        let command = format!("exec {helper} {mode}{footer}");
         let created = server.ok(&[
             "new-session", "-d", "-s", SESSION, "-n", SEAT, "-x", "120", "-y", "40", "-c",
             root.to_str().unwrap(), "-P", "-F", "#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_pid}", &command,

@@ -169,7 +169,7 @@
    "--json"
   ],
   "code": 2,
-  "stdout": "{\"ok\": false, \"error\": \"usage error: action_required: whole-team start needs --from TEAMDIR containing TEAM.md and agents/*.md. Nothing was written or started.\\n\\nNo files are required for direct command-line start:\\n  team-agent start reviewer --team release-review --provider pi --prompt \\\"Review the changes\\\"\\nOptional --from TEAMDIR layout (three-line templates; the role ID is its filename):\\nTEAM.md:\\n---\\nname: release-review\\n---\\nagents/reviewer.md:\\n---\\nprovider: pi\\n---\\nAppend role instructions after the closing ---; other fields are optional.\", \"action\": \"Use team-agent start --help to correct the command arguments.\", \"log\": \"\"}\n",
+  "stdout": "{\"ok\": false, \"error\": \"usage error: action_required: whole-team start needs --from TEAMDIR containing TEAM.md and agents/*.md. Nothing was written or started.\\n\\nNo files are required for direct command-line start:\\n  team-agent start reviewer --team release-review --provider pi --prompt \\\"You are a code reviewer.\\\"\\n  team-agent send reviewer \\\"Review this change.\\\" --team release-review\\nOptional --from TEAMDIR layout (three-line templates; the role ID is its filename):\\nTEAM.md:\\n---\\nname: release-review\\n---\\nagents/reviewer.md:\\n---\\nprovider: pi\\n---\\nAppend role instructions after the closing ---; other fields are optional.\", \"action\": \"Use team-agent start --help to correct the command arguments.\", \"log\": \"\"}\n",
   "stderr": ""
  },
  {
@@ -178,7 +178,7 @@
    "--json"
   ],
   "code": 2,
-  "stdout": "{\"ok\": false, \"error\": \"usage error: action_required: whole-team start needs --from TEAMDIR containing TEAM.md and agents/*.md. Nothing was written or started.\\n\\nNo files are required for direct command-line start:\\n  team-agent start reviewer --team release-review --provider pi --prompt \\\"Review the changes\\\"\\nOptional --from TEAMDIR layout (three-line templates; the role ID is its filename):\\nTEAM.md:\\n---\\nname: release-review\\n---\\nagents/reviewer.md:\\n---\\nprovider: pi\\n---\\nAppend role instructions after the closing ---; other fields are optional.\", \"action\": \"Use team-agent start --help to correct the command arguments.\", \"log\": \"\"}\n",
+  "stdout": "{\"ok\": false, \"error\": \"usage error: action_required: whole-team start needs --from TEAMDIR containing TEAM.md and agents/*.md. Nothing was written or started.\\n\\nNo files are required for direct command-line start:\\n  team-agent start reviewer --team release-review --provider pi --prompt \\\"You are a code reviewer.\\\"\\n  team-agent send reviewer \\\"Review this change.\\\" --team release-review\\nOptional --from TEAMDIR layout (three-line templates; the role ID is its filename):\\nTEAM.md:\\n---\\nname: release-review\\n---\\nagents/reviewer.md:\\n---\\nprovider: pi\\n---\\nAppend role instructions after the closing ---; other fields are optional.\", \"action\": \"Use team-agent start --help to correct the command arguments.\", \"log\": \"\"}\n",
   "stderr": ""
  },
  {

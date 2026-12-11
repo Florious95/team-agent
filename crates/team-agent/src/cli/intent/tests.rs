@@ -179,6 +179,23 @@ fn plan(verb: Verb, actions: &[&str]) -> Plan {
         topology: None,
     }
 }
+fn role_guidance(text: &str) {
+    let lower = text.to_ascii_lowercase();
+    assert!(lower.contains("role") && lower.contains("team-agent send")
+        && (lower.contains("not sent") || lower.contains("no task") || lower.contains("no message")
+            || lower.contains("does not send") || lower.contains("not a task") || lower.contains("not a message")
+            || lower.contains("does not deliver")),
+        "start must distinguish the role definition from task delivery and name team-agent send: {text}");
+}
+
+#[test]
+fn r_start_help_calls_both_text_forms_role_definitions_and_shows_a_separate_send() {
+    let help = help("start");
+    let usage = help.split_once("Usage:").unwrap().1.split_once("Options:").unwrap().0;
+    assert!(usage.contains("ROLE_DEFINITION...") && usage.contains("--prompt ROLE_DEFINITION"), "{usage}");
+    role_guidance(&help);
+}
+
 #[test]
 fn registered_truth_table_keeps_physics_configuration_and_intent_separate() {
     use Observation::*;

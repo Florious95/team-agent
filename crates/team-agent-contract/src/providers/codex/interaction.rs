@@ -7,8 +7,8 @@ use crate::runtime::delivery::{ControlDefinition, ControlInputMode, ControlKind}
 use std::{path::Path, time::Duration};
 
 pub const PROFILE: &str = "codex-tui-v1";
-pub const POLICY_RECIPE: &str = "codex-tui-v1/r1:runtime-native-image-or-env-node+wrapper;--no-alt-screen;--no-daemon;check_for_update_on_startup=false;private-non-git-cwd:no-trust-screen;owned-argv-server-ambient-coexistence;120x40;paste-bracketed;enter-once;retry-never;queue-preserve;composer:last-row-›|»;empty:Ask Codex to do anything;busy:row-ends-to-interrupt);starting:header-loading|resuming|forking;selection-row:startup-modal-or-unknown:no-key;fold:>1000-chars:[Pasted Content N chars]:empty-baseline+confirmed-paste+N<=bytes+attempt->confirmed-enter+empty-composer+token-in-history+busy-or-ready;inline:token-in-composer->token-in-history;status:direct+/status+new-card+Session-uuid+Directory-cwd+v-version;exit:direct+/exit+native-exited+dead-pane-close;capture100ms;stable200ms;paste-floor100ms;deadline30s";
-pub const POLICY: Digest = Digest([218, 195, 166, 140, 161, 0, 254, 248, 74, 243, 8, 64, 110, 5, 163, 80, 232, 124, 204, 160, 240, 165, 202, 188, 103, 5, 70, 18, 200, 70, 214, 242]);
+pub const POLICY_RECIPE: &str = "codex-tui-v1/r1:runtime-native-image-or-env-node+wrapper;--no-alt-screen;--no-daemon;check_for_update_on_startup=false;private-non-git-cwd:no-trust-screen;owned-argv-server-ambient-coexistence;120x40;paste-bracketed;enter-once;retry-never;queue-preserve;composer:last-row-›|»;empty:Ask Codex to do anything;busy:row-ends-to-interrupt);starting:header-loading|resuming|forking|startup-footer;selection-row:startup-modal-or-unknown:no-key;fold:>1000-chars:[Pasted Content N chars]:empty-baseline+confirmed-paste+N<=bytes+attempt->confirmed-enter+empty-composer+token-in-history+busy-or-ready;inline:token-in-composer->token-in-history;session:passive-closed-composer+session-id-footer+live-cwd;exit:direct+/exit+native-exited+dead-pane-close;capture100ms;stable200ms;paste-floor100ms;deadline30s";
+pub const POLICY: Digest = Digest([84, 119, 105, 204, 165, 129, 130, 55, 172, 207, 106, 89, 92, 8, 74, 249, 8, 167, 87, 244, 240, 20, 217, 167, 157, 89, 7, 234, 214, 131, 190, 15]);
 const PLACEHOLDER: &str = "Ask Codex to do anything";
 /// Codex folds a paste longer than this many characters into a placeholder.
 const FOLD_CHARS: usize = 1000;
@@ -26,9 +26,6 @@ pub static PROFILES: &[InputProfile] = &[InputProfile {
     }),
 }];
 pub static CONTROLS: &[ControlDefinition] = &[ControlDefinition {
-    profile_id: PROFILE, policy_sha256: POLICY, operation: Operation::SessionInspect,
-    kind: ControlKind::InspectSession, command: "/status", input_mode: ControlInputMode::DirectTyping,
-}, ControlDefinition {
     profile_id: PROFILE, policy_sha256: POLICY, operation: Operation::Stop,
     kind: ControlKind::Exit, command: "/exit", input_mode: ControlInputMode::DirectTyping,
 }];
@@ -56,9 +53,30 @@ fn modal(lines: &[&str], index: usize) -> Option<&'static str> {
     else if above.iter().any(|line| line.trim() == "Hooks need review") { Some("codex-hooks-review-modal") }
     else { None }
 }
-fn starting(lines: &[&str]) -> bool {
+fn horizontal_rule(row: &str) -> bool { !row.is_empty() && row.chars().all(|c| c == '─') }
+
+fn bordered_footer<'a>(lines: &'a [&'a str], index: usize) -> Option<&'a [&'a str]> {
+    let border = *lines.get(index.checked_sub(1)?)?;
+    if !horizontal_rule(border) { return None; }
+    lines[index + 1..].strip_prefix(&[border])
+}
+
+fn navigation_hint(row: &str) -> bool {
+    let Some(hint) = row.strip_prefix("  ") else { return false; };
+    let (nav, badge) = hint.split_once("  ").unwrap_or((hint, ""));
+    if !matches!(nav, "← for agents · ? for shortcuts" | "← for agents" | "? for shortcuts") { return false; }
+    if badge.is_empty() { return true; }
+    let Some(warning) = badge.trim_start().strip_prefix("⚠ ") else { return false; };
+    let (count, suffix) = warning.split_once(' ').unwrap_or((warning, ""));
+    count.parse::<usize>().is_ok_and(|n| n > 0 && (suffix.is_empty() || suffix == "· f2"
+        || suffix == if n == 1 { "warning · f2 to view" } else { "warnings · f2 to view" }))
+}
+
+fn starting(lines: &[&str], index: usize) -> bool {
     lines.windows(2).any(|pair| pair[0].contains(">_ OpenAI Codex (v") && pair[1].trim() == "loading")
         || lines.iter().any(|line| matches!(line.trim(), "Resuming session…" | "Forking session…"))
+        || lines[index + 1..].iter().rev().take_while(|row| !horizontal_rule(row))
+            .any(|line| line.trim() == "Waiting for startup · esc cancel")
 }
 /// The status indicator sits just above the composer: `Working (3s • esc to interrupt)`.
 fn busy(lines: &[&str], index: usize) -> bool {
@@ -73,7 +91,7 @@ fn composer_footer(row: &str) -> bool { row.contains("? for shortcuts") || row.c
 pub fn composer_status(text: &str) -> Option<(bool, String)> {
     let lines = rows(text);
     let (index, first) = composer(&lines)?;
-    if starting(&lines) || numbered(&first) { return None; }
+    if starting(&lines, index) || numbered(&first) { return None; }
     let mut input = if empty(&first) { String::new() } else { first };
     for row in lines[index + 1..].iter().take_while(|row| row.starts_with("  ")
         && !row.trim().is_empty() && !composer_footer(row)) {
@@ -87,7 +105,7 @@ pub fn composer_status(text: &str) -> Option<(bool, String)> {
 pub fn complete_composer_status(text: &str) -> Option<(bool, String)> {
     let lines = rows(text);
     let (index, first) = composer(&lines)?;
-    if starting(&lines) || numbered(&first) { return None; }
+    if starting(&lines, index) || numbered(&first) { return None; }
     let tail = &lines[index + 1..];
     let end = match lines[..index].last() {
         Some(border) if !border.is_empty() && border.chars().all(|c| c == '─') => tail.iter().position(|row| row == border),
@@ -108,7 +126,7 @@ pub fn surface(text: &str) -> InputSurface {
     if numbered(&first) {
         return if modal(&lines, index).is_some() { InputSurface::StartupRiskWarning } else { InputSurface::ShellOrUnknown };
     }
-    if starting(&lines) { return InputSurface::Starting; }
+    if starting(&lines, index) { return InputSurface::Starting; }
     if !empty(&first) { return InputSurface::ComposerContainsPaste; }
     if busy(&lines, index) { InputSurface::Busy } else { InputSurface::ComposerReady }
 }
@@ -128,8 +146,7 @@ fn field<'a>(rows: &[&'a str], label: &str) -> Result<&'a str, ContractError> {
     if values.next().is_some() { return Err(ContractError::Invalid("Codex status card field")); }
     Ok(value)
 }
-/// Only a `/status` card for this exact owned cwd binds a native ID. A UUID in
-/// chat output or a requested `resume` argument cannot. Returns (id, version).
+/// Inspect an older inline `/status` card. It is not evidence of the current launch.
 pub fn session_id(text: &str, cwd: &Path) -> Result<(NativeSessionId, String), ContractError> {
     let lines = rows(text);
     let (version, card) = status_card(&lines).ok_or(ContractError::Invalid("Codex status card"))?;
@@ -236,8 +253,14 @@ impl SessionHook for CodexAdapter {
             || evidence.origin != CaptureOrigin::CurrentNativeSession || evidence.evidence_sha256 != crate::host::digest(&evidence.record)
         { return Err(ContractError::Mismatch("Codex session provenance")); }
         let text = std::str::from_utf8(&evidence.record).map_err(|_| ContractError::Invalid("Codex session UTF-8"))?;
-        let (native_session, version) = session_id(text, &evidence.cwd.path)?;
-        if version != evidence.native.version { return Err(ContractError::Mismatch("Codex status card version")); }
+        let lines = rows(text);
+        let native_session = composer(&lines).and_then(|(index, first)| {
+            if !empty(&first) || starting(&lines, index) { return None; }
+            let [row, hint, tail @ ..] = bordered_footer(&lines, index)? else { return None; };
+            let id = row.strip_prefix("  ")?;
+            (uuid(id) && navigation_hint(hint) && tail.iter().all(|row| row.is_empty())).then_some(id)
+        }).ok_or(PENDING_NATIVE_SESSION)?;
+        let native_session = NativeSessionId::new(native_session)?;
         Ok(ResumeBinding { provider: evidence.provider.clone(), native_session,
             storage: SessionStorage::Local, cwd: evidence.cwd.clone(), native: evidence.native.clone(),
             source: evidence.scope.identity.clone(), origin: evidence.origin, evidence_kind: evidence.evidence_kind,

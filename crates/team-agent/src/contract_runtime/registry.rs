@@ -434,7 +434,7 @@ mod tests {
         assert!(NativeProvider::Codex.session_panel().is_none());
         assert!(NativeProvider::Codex.uses_tool_roundtrips());
         let kinds: Vec<_> = NativeProvider::Codex.controls().iter().map(|control| control.command).collect();
-        assert_eq!(kinds, ["/status", "/exit"]);
+        assert_eq!(kinds, ["/exit"]);
     }
 
     #[test]

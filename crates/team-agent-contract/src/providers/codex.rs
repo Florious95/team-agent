@@ -84,7 +84,8 @@ impl PlanHook for CodexAdapter {
         // The update modal is disabled for this invocation; --no-daemon keeps
         // the engine in the owned pane.
         let mut arguments: Vec<OsString> = session.map(|(subcommand, _)| OsString::from(subcommand)).into_iter().collect();
-        arguments.extend(["--no-alt-screen".into(), "--no-daemon".into(), "-c".into(), "check_for_update_on_startup=false".into()]);
+        arguments.extend(["--no-alt-screen".into(), "--no-daemon".into(), "-c".into(), "check_for_update_on_startup=false".into(),
+            "-c".into(), "tui.status_line=[\"session-id\"]".into()]);
         // A verified ResumeBinding owns the launch CWD, including a relocated
         // authority workspace. Never reopen the obsolete cwd saved in the native
         // thread or persist an "Always" preference in the user's configuration.

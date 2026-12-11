@@ -147,16 +147,16 @@ pub(super) struct Plan {
     topology: Option<Value>,
 }
 
-const START_SOURCE_HELP: &str = "\n\nNo files are required for direct command-line start:\n  team-agent start reviewer --team release-review --provider pi --prompt \"Review the changes\"\nOptional --from TEAMDIR layout (three-line templates; the role ID is its filename):\nTEAM.md:\n---\nname: release-review\n---\nagents/reviewer.md:\n---\nprovider: pi\n---\nAppend role instructions after the closing ---; other fields are optional.";
+const START_SOURCE_HELP: &str = "\n\nNo files are required for direct command-line start:\n  team-agent start reviewer --team release-review --provider pi --prompt \"You are a code reviewer.\"\n  team-agent send reviewer \"Review this change.\" --team release-review\nOptional --from TEAMDIR layout (three-line templates; the role ID is its filename):\nTEAM.md:\n---\nname: release-review\n---\nagents/reviewer.md:\n---\nprovider: pi\n---\nAppend role instructions after the closing ---; other fields are optional.";
 
 pub(super) fn help(command: &str) -> String {
     let (purpose, usage, options, examples, next) = match command {
         "start" => (
-            "Start a team or one agent without replacing verified running processes.",
-            "[AGENT [PROMPT...]|./TEAMDIR] [--from TEAMDIR] [--workspace PATH] [--team NAME] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--profile PROFILE] [--bypass true|false] [--role-file PATH] [--prompt TEXT] [--session preserve|auto|fresh] [--allow-fresh] [--fresh-roster] [--dry-run] [--json]\n       --team NAME creates the team if it does not exist.",
-            "--team NAME selects a team and creates it if it does not exist (for example: team-agent start reviewer --team release-review --provider pi).\n--provider PROVIDER, --model MODEL, --effort EFFORT, --profile PROFILE, --bypass true|false, --role-file PATH and --prompt TEXT configure a direct agent start.\n--fresh-roster permits a new team beside one with captured sessions on the same roster.\n--from selects TEAM.md and agents/; all relative paths use the calling directory.\nAgent IDs such as reviewer.v2 stay agent IDs even when a same-named directory exists.\nTeam start preserves explicitly stopped seats; use agent start ID to reactivate one seat.\nMissing agents are created automatically (leader provider, pi if unknown; native default model; bypass=false); an uninitialized workspace uses team current.\n--role-file and explicit provider/model/effort/bypass/prompt/profile fields resolve one declaration; receipts identify defaulted fields.\nStopped seats may change provider with --session fresh; their identity and history are retained. Running seats refuse configuration changes or fresh sessions until stopped.\nSession defaults to preserve for existing resumable context. Contextless seats and legacy providers without resume support start fresh and report op=fresh; launch/pending metadata alone is not context. Auto permits legal fresh fallback; fresh explicitly starts a new native session. --allow-fresh cannot be combined with preserve or fresh.\n--dry-run performs no lifecycle action; final locked admission remains deferred.\nAlready running does not claim role-file synchronization or business readiness.",
-            "  team-agent start --from . --dry-run --json\n  team-agent start reviewer --dry-run --json\n  team-agent start reviewer --provider cursor --model composer-2.5 --session fresh",
-            "Wait for pushed replies. Use team-agent status and team-agent inbox leader -n 3 only for a deliberate one-shot inspection; do not poll.",
+            "Start a team or configure an agent’s role. Start does not send a task.",
+            "[AGENT [ROLE_DEFINITION...]|./TEAMDIR] [--from TEAMDIR] [--workspace PATH] [--team NAME] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--profile PROFILE] [--bypass true|false] [--role-file PATH] [--prompt ROLE_DEFINITION] [--session preserve|auto|fresh] [--allow-fresh] [--fresh-roster] [--dry-run] [--json]\n       --team NAME creates the team if it does not exist.",
+            "--team NAME selects a team and creates it if it does not exist (for example: team-agent start reviewer --team release-review --provider pi).\n--provider PROVIDER, --model MODEL, --effort EFFORT, --profile PROFILE, --bypass true|false and --role-file PATH configure a direct agent start. --prompt ROLE_DEFINITION or trailing role text defines the agent’s role, not a task.\n--fresh-roster permits a new team beside one with captured sessions on the same roster.\n--from selects TEAM.md and agents/; all relative paths use the calling directory.\nAgent IDs such as reviewer.v2 stay agent IDs even when a same-named directory exists.\nTeam start preserves explicitly stopped seats; use agent start ID to reactivate one seat.\nMissing agents are created automatically (leader provider, pi if unknown; native default model; bypass=false); an uninitialized workspace uses team current.\n--role-file and explicit provider/model/effort/bypass/prompt/profile fields resolve one declaration; receipts identify defaulted fields.\nStopped seats may change provider with --session fresh; their identity and history are retained. Running seats refuse configuration changes or fresh sessions until stopped.\nSession defaults to preserve for existing resumable context. Contextless seats and legacy providers without resume support start fresh and report op=fresh; launch/pending metadata alone is not context. Auto permits legal fresh fallback; fresh explicitly starts a new native session. --allow-fresh cannot be combined with preserve or fresh.\n--dry-run performs no lifecycle action; final locked admission remains deferred.\nAlready running does not claim role-file synchronization or business readiness.",
+            "  team-agent start --from . --dry-run --json\n  team-agent start reviewer --dry-run --json\n  team-agent start reviewer --provider cursor --model composer-2.5 --session fresh \"You are a code reviewer.\"\n  team-agent send reviewer \"Review this change.\"",
+            "Assign the first task with team-agent send, then wait for pushed replies. Use team-agent status and team-agent inbox leader -n 3 only for a deliberate one-shot inspection; do not poll.",
         ),
         "stop" => (
             "Stop the selected team or one registered agent while retaining session associations.",
@@ -175,7 +175,7 @@ pub(super) fn help(command: &str) -> String {
         "agent" => (
             "Select an agent lifecycle operation explicitly without guessing a team directory.",
             "<start|stop|restart|remove|reset|clone|fork> AGENT [OPTIONS]",
-            "--workspace PATH and --team KEY select the team.\nstart creates, adopts or resumes a seat with explicit defaults and session policy; matching live seats are unchanged.\nrestart defaults to --session auto; --session preserve keeps the original refusal policy.\nSingle-agent restart checks roles and capabilities before stop, then uses original stop/start.\n--dry-run on start/restart is read-only; role patches are not accepted by restart.\nremove/reset/clone/fork retain their capability and confirmation flags.\nreset requires --discard-session; fork requires --as NEW_ID; --in-place is not supported.",
+            "--workspace PATH and --team KEY select the team.\nstart creates, adopts or resumes a seat; --prompt ROLE_DEFINITION or trailing role text defines its role without sending a task. Matching live seats are unchanged.\nrestart defaults to --session auto; --session preserve keeps the original refusal policy.\nSingle-agent restart checks roles and capabilities before stop, then uses original stop/start.\n--dry-run on start/restart is read-only; role patches are not accepted by restart.\nremove/reset/clone/fork retain their capability and confirmation flags.\nreset requires --discard-session; fork requires --as NEW_ID; --in-place is not supported.",
             "  team-agent agent start reviewer --dry-run --json\n  team-agent agent restart reviewer --session preserve --dry-run --json",
             "Inspect team-agent status before using agent start after a partial result; an unknown replacement must not be retried blindly.",
         ),
@@ -480,7 +480,8 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
         }
     }
     let team_receipt = matches!(plan.intent.subject, Subject::Team { .. }) && plan.intent.verb != Verb::Stop;
-    let concise_start = plan.intent.verb == Verb::Start && !plan.intent.json && !plan.intent.dry_run;
+    let executed_start = plan.intent.verb == Verb::Start && !plan.intent.dry_run;
+    let concise_start = executed_start && !plan.intent.json;
     let mut result = execute_plan(plan, &mut |step| step.execute(), &mut runtime::recheck)?;
     if upgrade {
         if let Err(error) = crate::coordinator::retire_legacy_coordinator(&upgrade_workspace) {
@@ -491,6 +492,11 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
                 value["current_state"] = json!("legacy_coordinator_not_retired");
             }
             result.exit = ExitCode::Error;
+        }
+    }
+    if executed_start && result.exit == ExitCode::Ok {
+        if let CmdOutput::Json(value) = &mut result.output {
+            value["task_note"] = json!("On start, --prompt and trailing text only configure the agent’s role. No task message was sent. Assign the first task with team-agent send.");
         }
     }
     let team = match &result.output {
@@ -534,7 +540,11 @@ fn intent_human(value: &Value) -> String {
     if let Some(summary) = value.get("summary").and_then(Value::as_str) { lines.push(summary.into()); }
     let steps = value.get("steps").and_then(Value::as_array).into_iter().flatten().collect::<Vec<_>>();
     let completed = steps.iter().filter(|step| step.get("ok").and_then(Value::as_bool) == Some(true)).count();
-    if !steps.is_empty() { lines.push(format!("{completed}/{} actions completed; task completion is not implied.", steps.len())); }
+    if let Some(note) = value["task_note"].as_str() {
+        lines.push(format!("{completed}/{} actions completed. {note}", steps.len()));
+    } else if !steps.is_empty() {
+        lines.push(format!("{completed}/{} actions completed; task completion is not implied.", steps.len()));
+    }
     let binding = value.get("leader_bind_ok").and_then(Value::as_bool).or_else(|| steps.iter().find_map(|step| step.pointer("/receipt/leader_bind_ok").and_then(Value::as_bool)));
     if let Some(bound) = binding {
         lines.push(if bound { "Leader: bound." } else { "Leader: binding pending; live replies are not attached." }.into());

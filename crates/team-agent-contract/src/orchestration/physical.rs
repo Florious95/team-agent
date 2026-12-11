@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::{lifecycle::*, store::{SeatRecord, StopReceipt}, supervisor::*, Error};
 use crate::contract::{
-    delivery::*, descriptor::*, fork::NativeControl, hooks::*, plan::*, session::CaptureOrigin,
+    delivery::*, descriptor::*, fork::NativeControl, hooks::*, plan::*, session::{CaptureOrigin, PENDING_NATIVE_SESSION},
     types::*,
 };
 use crate::host::{
@@ -579,9 +579,10 @@ impl LifecycleHost for PhysicalRuntime<'_> {
     fn session_evidence(&mut self, seat: &SeatRecord) -> Result<ScopedSessionEvidence, Error> {
         // A provider must explicitly register this control. Passive-only adapters
         // retain their existing capture path. Never query newest/global sessions.
-        if self.registration.controls.iter().any(|control| {
+        let inspect = self.registration.controls.iter().any(|control| {
             control.profile_id == seat.profile && control.kind == ControlKind::InspectSession
-        }) {
+        });
+        if inspect {
             let deadline = self.deadline()?;
             loop {
                 let ready = self.readiness(seat)?;
@@ -603,9 +604,41 @@ impl LifecycleHost for PhysicalRuntime<'_> {
         let deadline = self.deadline()?;
         let mut host = self.reopen(&target, deadline)?;
         let lane = host.acquire_lane(&target).map_err(host_error)?;
-        let frame = host
-            .capture(&target, self.clock, deadline, self.settings.freshness)
-            .map_err(host_error)?;
+        let scoped = |scope, record: Vec<u8>, origin| ScopedSessionEvidence {
+            scope, provider: seat.provider.clone(), native: seat.native.clone(), cwd: seat.cwd.clone(),
+            origin, evidence_kind: seat.evidence_kind, evidence_sha256: digest(&record), record,
+        };
+        let capture = |host: &mut TmuxHost<RealCommandRunner>| {
+            host.capture(&target, self.clock, deadline, self.settings.freshness)
+        };
+        let passive = !inspect && self.registration.descriptor.session.fresh == FreshSession::CaptureAfterLaunch;
+        if passive {
+            let hook = self.registration.hooks.session.require("H4 current session")?;
+            loop {
+                let frame = capture(&mut host).map_err(|error| {
+                    if error.kind == crate::host::HostErrorKind::Deadline { Error::SessionInspectNotReady }
+                    else { host_error(error) }
+                })?;
+                if frame.mode != PaneMode::Normal { return Err(Error::SessionInspectNotReady); }
+                let evidence = scoped(frame.scope, frame.text.into_bytes(), CaptureOrigin::CurrentNativeSession);
+                match hook.bind(&evidence) {
+                    Ok(_) => {
+                        if !crate::host::process::process_cwd_matches(target.process.identity.pid, &seat.cwd.path) {
+                            return Err(Error::SessionInspectNotReady);
+                        }
+                        host.validate_target(&target, self.clock, deadline).map_err(host_error)?;
+                        return Ok(evidence);
+                    }
+                    Err(PENDING_NATIVE_SESSION) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                if self.clock.now().saturating_add(self.settings.limits.poll_interval) >= deadline {
+                    return Err(Error::SessionInspectNotReady);
+                }
+                self.clock.sleep(self.settings.limits.poll_interval);
+            }
+        }
+        let frame = capture(&mut host).map_err(host_error)?;
         let (record, origin, scope) = if self.registration.descriptor.session.fresh == FreshSession::Preassigned {
             let id = self.explicit_session.as_ref().ok_or(Error::Invalid("native session allocation receipt missing"))?;
             // The allocated exact-ID argv is paired with a live image-fenced
@@ -648,16 +681,7 @@ impl LifecycleHost for PhysicalRuntime<'_> {
         } else {
             (frame.text.into_bytes(), CaptureOrigin::CurrentNativeSession, frame.scope)
         };
-        let evidence = ScopedSessionEvidence {
-            scope,
-            provider: seat.provider.clone(),
-            native: seat.native.clone(),
-            cwd: seat.cwd.clone(),
-            origin,
-            evidence_kind: seat.evidence_kind,
-            evidence_sha256: digest(&record),
-            record,
-        };
+        let evidence = scoped(scope, record, origin);
         if let Some(panel) = self.registration.session_panel {
             let policy = self.policy(&target, &seat.profile, Operation::SessionInspect)?;
             if panel.profile_id != seat.profile || panel.policy_sha256 != policy.profile().policy_sha256 { return Err(Error::Fence); }
