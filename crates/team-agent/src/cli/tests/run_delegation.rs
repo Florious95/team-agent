@@ -3,39 +3,6 @@ use super::*;
 #[path = "../../../tests/support/hermetic.rs"]
 mod hermetic_guard;
 
-struct EnvGuard {
-    previous: Vec<(&'static str, Option<String>)>,
-}
-
-impl EnvGuard {
-    fn unset(keys: &[&'static str]) -> Self {
-        let previous = keys
-            .iter()
-            .map(|key| (*key, std::env::var(key).ok()))
-            .collect::<Vec<_>>();
-        for key in keys {
-            unsafe {
-                std::env::remove_var(key);
-            }
-        }
-        Self { previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in self.previous.drain(..).rev() {
-            unsafe {
-                if let Some(value) = value {
-                    std::env::set_var(key, value);
-                } else {
-                    std::env::remove_var(key);
-                }
-            }
-        }
-    }
-}
-
 // =========================================================================
 // (A) CLI dispatch — run(argv, cwd) parses each subcommand and routes to its (already-tested)
 // cmd_*, mapping the exit code. Today run() only handles codex/claude passthrough + help, else
@@ -113,48 +80,21 @@ fn run_unknown_subcommand_is_error_not_usage() {
 }
 
 #[test]
-#[ignore = "real-machine: quick-start --yes spawns a real team (tmux) + coordinator daemon"]
 fn run_dispatches_quick_start_compiles_spec() {
-    // The full quick-start path spawns workers + the coordinator; on a real machine we assert it
-    // dispatched to cmd_quick_start (team.spec.yaml compiled under the team dir). With no positive
-    // caller pane, honest-readiness reports leader_receiver_unbound and exits nonzero.
-    let _env = EnvGuard::unset(&[
-        "TMUX",
-        "TMUX_PANE",
-        "TEAM_AGENT_ID",
-        "TEAM_AGENT_TEAM_ID",
-        "TEAM_AGENT_LEADER_PANE_ID",
-        "TEAM_AGENT_LEADER_SESSION_UUID",
-        "TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE",
-        "TEAM_AGENT_LEADER_PROVIDER",
-    ]);
-    let dir = std::env::temp_dir().join(format!("ta-cli-qs-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("agents")).unwrap();
-    std::fs::write(
-        dir.join("TEAM.md"),
-        "---\nname: t\nobjective: o\nprovider: codex\n---\n\nteam.\n",
-    )
-    .unwrap();
-    std::fs::write(
-            dir.join("agents").join("implementer.md"),
-            "---\nname: implementer\nrole: Impl\nprovider: fake\nmodel: fake\nauth_mode: subscription\ndangerously_skip_permissions: false\ntools:\n  - mcp_team\n---\n\nImpl.\n",
-        )
-        .unwrap();
-    let argv = vec![
-        "start".to_string(),
-        "--from".to_string(),
-        dir.to_string_lossy().to_string(),
-    ];
-    let exit = run(&argv, Path::new("."));
-    assert!(
-        dir.join("team.spec.yaml").exists(),
-        "quick-start must compile the spec under the team dir"
-    );
-    assert_eq!(
-            exit,
-            ExitCode::Error,
-            "quick-start must still dispatch and compile, but an unbound leader receiver is an honest-readiness failure, not ExitCode::Ok"
-        );
+    let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader("dispatch-start");
+    let ws = env.workspace("project");
+    let team = ws.join("roles");
+    std::fs::create_dir_all(team.join("agents")).unwrap();
+    std::fs::write(team.join("TEAM.md"), DELEG_TEAM_MD).unwrap();
+    std::fs::write(team.join("agents/implementer.md"), DELEG_VALID_ROLE).unwrap();
+    let out = env.run_cli(&ws, &["start", "--from", team.to_str().unwrap(), "--workspace", ws.to_str().unwrap(), "--team", "named", "--json"]);
+    let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success(), "{receipt}");
+    assert_eq!(receipt["scope"]["team"], "named");
+    let readiness = &receipt["steps"][0]["receipt"]["readiness"];
+    assert_eq!(readiness["session_capture_incomplete"], false, "{receipt}");
+    assert!(crate::model::paths::runtime_spec_path(&ws, "named").is_file(), "{receipt}");
+    assert!(!team.join("team.spec.yaml").exists());
 }
 
 // =========================================================================

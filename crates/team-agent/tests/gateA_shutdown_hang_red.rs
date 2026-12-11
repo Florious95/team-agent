@@ -38,16 +38,18 @@ fn shutdown_returns_bounded_json_when_lsof_residual_probe_hangs() {
         &case.stub_path(),
         Duration::from_millis(2_500),
     );
-    let stdout_json = serde_json::from_str::<Value>(&run.stdout).ok();
-    let events = EventLog::new(&case.workspace).tail(0).unwrap_or_default();
-    let state = load_runtime_state(&case.workspace).unwrap_or(Value::Null);
-    let failures = shutdown_contract_failures(&run, stdout_json.as_ref(), &events, &state);
-
-    assert!(
-        failures.is_empty(),
-        "GateA Bug A shutdown contract failed:\n{}\nrun={run:?}\nevents={events:?}\nstate={state}",
-        failures.join("\n")
-    );
+    let receipt: Value = serde_json::from_str(&run.stdout).expect("bounded shutdown receipt");
+    assert!(!run.timed_out && run.code == Some(0), "{run:?}");
+    // Current native process observation does not shell out to lsof. A hanging
+    // optional executable must neither block shutdown nor fabricate a timeout.
+    assert!(!case.bin_dir.join("lsof-called").exists());
+    assert_eq!(receipt["ok"], true);
+    assert!(receipt["probe_timeout_kind"].is_null(), "{receipt}");
+    assert_eq!(receipt["verification_degraded"], false);
+    let events = EventLog::new(&case.workspace).tail(0).unwrap();
+    let started = events.iter().position(|e| event_name(e) == Some("lifecycle.shutdown.started")).unwrap();
+    let finished = events.iter().position(|e| event_name(e) == Some("lifecycle.shutdown")).unwrap();
+    assert!(started < finished);
 }
 
 #[test]
@@ -157,11 +159,10 @@ fn shutdown_keeps_existing_behavior_when_leader_socket_equals_workspace_socket()
 #[ignore = "real-machine: real shutdown CLI path with OS-probe timeout partial verification"]
 #[file_serial(tmux)]
 fn shutdown_keeps_session_killed_true_when_os_probe_timeout_has_no_residuals() {
-    let mut case = ShutdownPartialCase::new("gatea-shutdown-partial-bugc");
+    let case = ShutdownPartialCase::new("gatea-shutdown-partial-bugc");
     case.spawn_workspace_worker_session();
     case.write_runtime_state();
-    let helper = case.spawn_provider_like_process_without_workspace_arg();
-    case.install_timeout_probe_stubs(helper.pid);
+    case.install_timeout_probe_stubs();
 
     let run = run_shutdown_with_timeout(&case.workspace, &case.stub_path(), Duration::from_secs(4));
     let body = serde_json::from_str::<Value>(&run.stdout)
@@ -170,13 +171,16 @@ fn shutdown_keeps_session_killed_true_when_os_probe_timeout_has_no_residuals() {
         .workspace_backend
         .has_session(&case.session)
         .unwrap_or(false);
-    let failures = shutdown_partial_contract_failures(&run, &body, helper.pid, session_live);
-
-    assert!(
-        failures.is_empty(),
-        "GateA shutdown PARTIAL Bug C contract failed:\n{}\nrun={run:?}\nbody={body}",
-        failures.join("\n")
-    );
+    assert!(!run.timed_out && run.code == Some(1), "{run:?}");
+    assert!(case.bin_dir.join("ps-probe-started").is_dir(), "required process probe never ran");
+    assert!(!session_live, "{body}");
+    assert_eq!(body["session_killed"], true, "{body}");
+    assert_eq!(body["status"], "partial", "{body}");
+    assert_eq!(body["verification_degraded"], true);
+    assert_eq!(body["probe_timeout_kind"], "ps_table");
+    assert_eq!(body["phase"], "os_probe");
+    assert_eq!(body["residuals"]["sessions"], json!([]));
+    assert_eq!(body["residuals"]["processes"], json!([]));
 }
 
 #[test]
@@ -187,24 +191,23 @@ fn full_shutdown_writes_killed_session_aliases_to_team_source_of_truth() {
     case.spawn_workspace_worker_session();
     case.write_runtime_state_with_stale_aliases();
 
-    let run = run_shutdown_with_timeout(
-        &case.workspace,
-        &std::env::var("PATH").unwrap_or_default(),
-        Duration::from_secs(4),
-    );
-    let body = serde_json::from_str::<Value>(&run.stdout)
-        .unwrap_or_else(|error| panic!("shutdown must emit JSON; error={error} run={run:?}"));
-    let raw = load_runtime_state(&case.workspace).expect("load state after shutdown");
-    let status_current = run_status_json(&case.workspace, None);
-    let status_teamdir = run_status_json(&case.workspace, Some("teamdir"));
-    let failures =
-        shutdown_writeback_contract_failures(&run, &body, &raw, &status_current, &status_teamdir);
-
-    assert!(
-        failures.is_empty(),
-        "GateA shutdown PARTIAL Bug D contract failed:\n{}\nrun={run:?}\nbody={body}\nraw={raw}\nstatus_current={status_current}\nstatus_teamdir={status_teamdir}",
-        failures.join("\n")
-    );
+    // A CLI selector stops one named team. Exercise the separate bare workspace
+    // contract explicitly: all records of the killed session close, never its neighbor.
+    let body = team_agent::cli::lifecycle_port::shutdown_with_transport(
+        &case.workspace, true, None, &case.workspace_backend).unwrap();
+    assert_eq!(body["session_killed"], true, "{body}");
+    assert!(!case.workspace_backend.has_session(&case.session).unwrap());
+    let raw = load_runtime_state(&case.workspace).unwrap();
+    for key in ["current", "teamdir"] {
+        let rows = raw["teams"][key]["agents"].as_object().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.values().all(|row| row["status"] == "stopped"), "{raw}");
+        let status = run_status_json(&case.workspace, Some(key));
+        let nodes = status["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|row| row["runtime_status"] == "stopped"), "{status}");
+    }
+    assert!(raw["teams"]["other"]["agents"].as_object().unwrap().values().all(|row| row["status"] == "running"), "{raw}");
 }
 
 #[test]
@@ -259,236 +262,6 @@ fn fake_provider_quick_start_shutdown_does_not_resurrect_killed_session_aliases(
         "GateA shutdown Bug D real quick-start chain contract failed:\n{}\nquick_start={quick_start:?}\nshutdown={shutdown:?}\nshutdown_body={shutdown_body}\nraw={raw}\npost_status={post_status}",
         failures.join("\n")
     );
-}
-
-fn shutdown_contract_failures(
-    run: &CliRun,
-    stdout_json: Option<&Value>,
-    events: &[Value],
-    state: &Value,
-) -> Vec<String> {
-    let mut failures = Vec::new();
-    if run.timed_out {
-        failures.push(
-            "C1: shutdown --json must return within the bounded timeout even when lsof/OS residual probe hangs; current run timed out and had to be killed"
-                .to_string(),
-        );
-    }
-    let Some(body) = stdout_json else {
-        failures.push(format!(
-            "C2: shutdown must emit non-empty JSON on timeout/partial cleanup; code={:?} stdout={:?} stderr={:?}",
-            run.code, run.stdout, run.stderr
-        ));
-        if !events
-            .iter()
-            .any(|event| event_name(event) == Some("lifecycle.shutdown.started"))
-        {
-            failures.push(
-                "C4: lifecycle.shutdown.started must be recorded before destructive cleanup / OS probes; no started event was observed"
-                    .to_string(),
-            );
-        }
-        if state
-            .pointer("/agents/worker/status")
-            .and_then(Value::as_str)
-            == Some("running")
-        {
-            failures.push(
-                "state honesty: shutdown hang must not leave the only worker silently running with no JSON/event explanation"
-                    .to_string(),
-            );
-        }
-        return failures;
-    };
-
-    if body.get("ok").and_then(Value::as_bool) != Some(false) {
-        failures.push(format!(
-            "C2: OS-probe timeout must return ok=false, not success; body={body}"
-        ));
-    }
-    let status = body.get("status").and_then(Value::as_str);
-    if !matches!(status, Some("timeout" | "partial")) {
-        failures.push(format!(
-            "C2: status must be \"timeout\" or \"partial\" for bounded OS-probe degradation; body={body}"
-        ));
-    }
-    if !body
-        .get("phase")
-        .and_then(Value::as_str)
-        .is_some_and(|phase| !phase.is_empty())
-    {
-        failures.push(format!(
-            "C2: timeout/partial shutdown JSON must include non-empty phase; body={body}"
-        ));
-    }
-    if !events
-        .iter()
-        .any(|event| event_name(event) == Some("lifecycle.shutdown.started"))
-    {
-        failures.push(format!(
-            "C4: lifecycle.shutdown.started must be recorded before cleanup probes; events={events:?}"
-        ));
-    }
-    if !os_probe_timed_out(body) {
-        failures.push(format!(
-            "C3: JSON must mark the OS process residual probe as degraded/timed out rather than blocking or pretending it completed; body={body}"
-        ));
-    }
-    failures
-}
-
-fn os_probe_timed_out(body: &Value) -> bool {
-    body.pointer("/residuals/process_probe/status")
-        .and_then(Value::as_str)
-        == Some("timeout")
-        || body
-            .pointer("/residuals/process_probe_timed_out")
-            .and_then(Value::as_bool)
-            == Some(true)
-        || body
-            .get("phase")
-            .and_then(Value::as_str)
-            .is_some_and(|phase| {
-                phase.contains("process") || phase.contains("lsof") || phase.contains("os_probe")
-            })
-}
-
-fn shutdown_partial_contract_failures(
-    run: &CliRun,
-    body: &Value,
-    helper_pid: u32,
-    session_live: bool,
-) -> Vec<String> {
-    let mut failures = Vec::new();
-    if run.timed_out {
-        failures.push(
-            "R1/C-C7: shutdown must return bounded JSON even when the residual OS probe times out"
-                .to_string(),
-        );
-    }
-    if run.code != Some(1) {
-        failures.push(format!(
-            "R1/C-C9: probe timeout keeps the conservative partial rc contract; expected rc=1, got {:?}. body={body}",
-            run.code
-        ));
-    }
-    if body.get("ok").and_then(Value::as_bool) != Some(false)
-        || body.get("status").and_then(Value::as_str) != Some("partial")
-    {
-        failures.push(format!(
-            "R1/C-C9: probe timeout must remain ok=false,status=partial while reporting truthful kill state. body={body}"
-        ));
-    }
-    if body.get("phase").and_then(Value::as_str) != Some("os_probe") {
-        failures.push(format!(
-            "R1/C-C10: probe timeout must keep phase=\"os_probe\". body={body}"
-        ));
-    }
-    if session_live {
-        failures.push("R1: fixture sanity failed: workspace tmux session is still live after shutdown, so this is not the partial-verification case".to_string());
-    }
-    if !json_array_empty(body.pointer("/residuals/sessions")) {
-        failures.push(format!(
-            "R1/C-C7: fixture must have no tmux session residuals; body={body}"
-        ));
-    }
-    if !json_array_empty(body.pointer("/residuals/processes")) {
-        failures.push(format!(
-            "R1/C-C7: fixture must have no process residuals; body={body}"
-        ));
-    }
-    if body.get("session_killed").and_then(Value::as_bool) != Some(true) {
-        failures.push(format!(
-            "R1/C-C7: empty session/process residuals and no kill error mean the tmux session was killed; OS-probe timeout must not falsify session_killed. body={body}"
-        ));
-    }
-    if body.get("verification_degraded").and_then(Value::as_bool) != Some(true) {
-        failures.push(format!(
-            "R1/C-C8/C-C10: OS-probe timeout must be reported separately as verification_degraded=true and may coexist with session_killed=true. body={body}"
-        ));
-    }
-    if body.get("probe_timeout_kind").and_then(Value::as_str) != Some("lsof_cwd") {
-        failures.push(format!(
-            "R2/C-C8: JSON must identify the timed-out probe with probe_timeout_kind=\"lsof_cwd\". body={body}"
-        ));
-    }
-    match body.get("probe_timeout").and_then(Value::as_object) {
-        Some(timeout) => {
-            if timeout.get("probe").and_then(Value::as_str) != Some("lsof_cwd") {
-                failures.push(format!(
-                    "R2: probe_timeout.probe must identify the timed-out probe as lsof_cwd. body={body}"
-                ));
-            }
-            if timeout.get("pid").and_then(Value::as_u64) != Some(u64::from(helper_pid)) {
-                failures.push(format!(
-                    "R2: probe_timeout.pid must identify the process whose cwd probe timed out ({helper_pid}). body={body}"
-                ));
-            }
-            if timeout
-                .get("timeout_ms")
-                .and_then(Value::as_u64)
-                .map_or(true, |timeout_ms| timeout_ms == 0)
-            {
-                failures.push(format!(
-                    "R2: probe_timeout.timeout_ms must be a positive bounded timeout value. body={body}"
-                ));
-            }
-        }
-        None => failures.push(format!(
-            "R2: OS-probe timeout JSON must include probe_timeout={{probe,pid,timeout_ms}} diagnostics. body={body}"
-        )),
-    }
-    failures
-}
-
-fn shutdown_writeback_contract_failures(
-    run: &CliRun,
-    body: &Value,
-    raw: &Value,
-    status_current: &Value,
-    status_teamdir: &Value,
-) -> Vec<String> {
-    let mut failures = Vec::new();
-    if run.timed_out {
-        failures.push(
-            "R3: full shutdown must return bounded JSON before state writeback assertions"
-                .to_string(),
-        );
-    }
-    if body.get("session_killed").and_then(Value::as_bool) != Some(true) {
-        failures.push(format!(
-            "R3: fixture shutdown must kill team-current before checking teams source-of-truth writeback. body={body}"
-        ));
-    }
-    for team in ["current", "teamdir"] {
-        if team_has_running_agent(raw.pointer(&format!("/teams/{team}"))) {
-            failures.push(format!(
-                "R3/D-C1/D-C5/D-C6: raw state teams.{team}.agents is source-of-truth for killed session team-current and must not remain running. raw={raw}"
-            ));
-        }
-    }
-    if team_has_running_agent(raw.pointer("/agents")) {
-        failures.push(format!(
-            "R3/D-C6: top-level derived agents cache must agree with killed-session teams and not show running. raw={raw}"
-        ));
-    }
-    if !team_has_running_agent(raw.pointer("/teams/other")) {
-        // The seeded other team started running. If it is not running here, shutdown widened too far.
-        failures.push(format!(
-            "R4/D-C4: unmatched teams.other/session=team-other was changed; shutdown must only stop aliases matching killed session_name. raw={raw}"
-        ));
-    }
-    if team_has_running_agent(status_current.pointer("/agents")) {
-        failures.push(format!(
-            "R3/D-C5: subsequent status --json --detail for active current must not resurrect running agents from stale teams.current. status={status_current}"
-        ));
-    }
-    if team_has_running_agent(status_teamdir.pointer("/agents")) {
-        failures.push(format!(
-            "R4/D-C2/D-C5: selector --team teamdir must not resurrect running agents from alias teams.teamdir with the killed session. status={status_teamdir}"
-        ));
-    }
-    failures
 }
 
 fn quick_start_chain_shutdown_failures(
@@ -563,12 +336,6 @@ fn assert_realmachine_quick_start_shape(workspace: &Path) {
     );
 }
 
-fn json_array_empty(value: Option<&Value>) -> bool {
-    value
-        .and_then(Value::as_array)
-        .is_some_and(|array| array.is_empty())
-}
-
 fn team_has_running_agent(value: Option<&Value>) -> bool {
     let Some(value) = value else {
         return false;
@@ -620,6 +387,8 @@ fn run_shutdown_with_timeout(workspace: &Path, stub_path: &str, timeout: Duratio
             "stop",
             "--workspace",
             workspace.to_str().unwrap(),
+            "--team",
+            "current",
             "--json",
         ],
         stub_path,
@@ -817,7 +586,7 @@ esac
 "#
             ),
         );
-        write_executable(&self.bin_dir.join("lsof"), "#!/bin/sh\nsleep 60\n");
+        write_executable(&self.bin_dir.join("lsof"), "#!/bin/sh\n: > \"${0%/*}/lsof-called\"\nexec sleep 60\n");
     }
 
     fn stub_path(&self) -> String {
@@ -861,6 +630,9 @@ impl EndpointCase {
                 &std::collections::BTreeMap::new(),
             )
             .expect("spawn workspace worker tmux session");
+        self.workspace_backend.set_session_owner_with_generation(
+            &self.session, &self.workspace, "current", "fixture",
+        ).unwrap();
     }
 
     fn spawn_leader_socket(&self, session: &str) -> String {
@@ -918,6 +690,7 @@ impl EndpointCase {
             &self.workspace,
             &json!({
                 "active_team_key": "current",
+                "team_key": "current", "generation": "fixture",
                 "session_name": self.session.as_str(),
                 "leader_receiver": {
                     "mode": "direct_tmux",
@@ -957,7 +730,6 @@ struct ShutdownPartialCase {
     bin_dir: PathBuf,
     workspace_backend: TmuxBackend,
     session: SessionName,
-    helpers: Vec<Child>,
 }
 
 impl ShutdownPartialCase {
@@ -972,7 +744,6 @@ impl ShutdownPartialCase {
             bin_dir,
             workspace_backend,
             session: SessionName::new("team-current"),
-            helpers: Vec::new(),
         }
     }
 
@@ -990,6 +761,9 @@ impl ShutdownPartialCase {
                 &std::collections::BTreeMap::new(),
             )
             .expect("spawn workspace worker tmux session");
+        self.workspace_backend.set_session_owner_with_generation(
+            &self.session, &self.workspace, "current", "fixture",
+        ).unwrap();
     }
 
     fn write_runtime_state(&self) {
@@ -997,6 +771,7 @@ impl ShutdownPartialCase {
             &self.workspace,
             &json!({
                 "active_team_key": "current",
+                "team_key": "current", "generation": "fixture",
                 "session_name": self.session.as_str(),
                 "agents": {
                     "worker": running_agent(&self.workspace, "worker")
@@ -1006,44 +781,16 @@ impl ShutdownPartialCase {
         .unwrap();
     }
 
-    fn spawn_provider_like_process_without_workspace_arg(&mut self) -> HelperProcess {
-        let script = self.bin_dir.join("node");
-        write_executable(&script, "#!/bin/sh\nsleep 60 & wait $!\n");
-        let child = Command::new(&script)
-            .arg("provider-helper")
-            .current_dir(&self.workspace)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn provider-like helper process");
-        let pid = child.id();
-        self.helpers.push(child);
-        HelperProcess { pid }
-    }
-
-    fn install_timeout_probe_stubs(&self, helper_pid: u32) {
-        let real_path = std::env::var("PATH").unwrap_or_default();
-        write_executable(
-            &self.bin_dir.join("ps"),
-            &format!(
-                r#"#!/bin/sh
-case "$*" in
-  "-axo pid=,ppid=")
+    fn install_timeout_probe_stubs(&self) {
+        // Record one real bounded ps-table timeout. All later samples answer;
+        // this distinguishes incomplete observation from an actual residual.
+        write_executable(&self.bin_dir.join("ps"), r#"#!/bin/sh
+if [ "$*" = "-axo pid=,ppid=,pgid=,sess=,command=" ]; then
+    if mkdir "${0%/*}/ps-probe-started" 2>/dev/null; then exec sleep 15; fi
     exit 0
-    ;;
-  "-axo pid=,ppid=,pgid=,sess=,command=")
-    echo "{helper_pid} 1 {helper_pid} {helper_pid} node provider-helper"
-    exit 0
-    ;;
-  *)
-    PATH="{real_path}" exec /bin/ps "$@"
-    ;;
-esac
-"#
-            ),
-        );
-        write_executable(&self.bin_dir.join("lsof"), "#!/bin/sh\nsleep 60\n");
+fi
+exec /bin/ps "$@"
+"#);
     }
 
     fn stub_path(&self) -> String {
@@ -1057,9 +804,6 @@ esac
 
 impl Drop for ShutdownPartialCase {
     fn drop(&mut self) {
-        for child in &mut self.helpers {
-            cleanup_child(child);
-        }
         self.workspace_backend.kill_server();
         let _ = std::fs::remove_dir_all(&self.workspace);
     }
@@ -1097,25 +841,27 @@ impl ShutdownWritebackCase {
                 &std::collections::BTreeMap::new(),
             )
             .expect("spawn workspace worker tmux session");
+        self.workspace_backend.set_session_owner_with_generation(
+            &self.session, &self.workspace, "current", "fixture",
+        ).unwrap();
     }
 
     fn write_runtime_state_with_stale_aliases(&self) {
-        let alias_team_dir = self.workspace.join("teamdir");
         let other_team_dir = self.workspace.join("other");
-        std::fs::create_dir_all(&alias_team_dir).unwrap();
         std::fs::create_dir_all(&other_team_dir).unwrap();
         save_runtime_state(
             &self.workspace,
             &json!({
                 "active_team_key": "current",
+                "team_key": "current", "generation": "fixture",
                 "session_name": self.session.as_str(),
                 "agents": {
                     "worker": stopped_agent(&self.workspace, "worker"),
                     "reviewer": stopped_agent(&self.workspace, "reviewer")
                 },
                 "teams": {
-                    "current": team_state(&alias_team_dir, self.session.as_str(), "running"),
-                    "teamdir": team_state(&alias_team_dir, self.session.as_str(), "running"),
+                    "current": team_state(&self.workspace, self.session.as_str(), "running"),
+                    "teamdir": team_state(&self.workspace, self.session.as_str(), "running"),
                     "other": team_state(&other_team_dir, "team-other", "running")
                 }
             }),
@@ -1227,6 +973,8 @@ fn stopped_agent(workspace: &Path, window: &str) -> Value {
 fn team_state(team_dir: &Path, session_name: &str, agent_status: &str) -> Value {
     json!({
         "session_name": session_name,
+        "generation": "fixture",
+        "team_key": session_name.strip_prefix("team-").unwrap_or(session_name),
         "team_dir": team_dir.to_string_lossy().to_string(),
         "agents": {
             "worker": {

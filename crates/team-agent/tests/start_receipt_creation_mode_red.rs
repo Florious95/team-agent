@@ -147,6 +147,25 @@ fn removal_refusal_offers_canonical_command_for_the_selected_seat() {
 }
 
 #[test]
+fn missing_named_profile_before_launch_reports_no_session_mode() {
+    let env = HermeticTestEnv::for_subprocess_with_leader("missing-profile-mode");
+    let ws = env.workspace("project");
+    let roster = ws.join("roster");
+    write_team_docs(&roster);
+    fs::write(roster.join("agents/worker.md"),
+        "---\nprovider: claude\nmodel: sonnet\nprofile: absent-profile\n---\nWorker.\n").unwrap();
+    let out = env.run_cli(&ws, &["start", "--from", roster.to_str().unwrap(),
+        "--team", "named", "--workspace", ws.to_str().unwrap(), "--json"]);
+    let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{body}");
+    let step = &body["steps"][0];
+    assert_eq!(step["action"], "quick_start", "{body}");
+    assert!(step["receipt"]["error"].as_str().unwrap().contains("profile absent-profile not found"), "{body}");
+    assert!(!ws.join(".team/runtime/state.json").exists());
+    assert_eq!(step["mode"], "not_applicable", "{step}");
+}
+
+#[test]
 fn whole_team_stop_reports_no_session_mode_applies() {
     let team = named_team("team-stop-mode");
     let stop = team.env.run_cli(

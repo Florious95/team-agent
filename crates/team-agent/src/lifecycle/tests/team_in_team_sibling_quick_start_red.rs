@@ -584,7 +584,6 @@ fn delivery_grep_guard_no_owner_mutation() {
 }
 
 #[test]
-#[ignore = "real-machine: quick-start/session lifecycle gate"]
 #[serial(env)]
 fn worker_pane_seeded_as_leader_still_dropped() {
     let _env = EnvGuard::set([
@@ -601,26 +600,15 @@ fn worker_pane_seeded_as_leader_still_dropped() {
     let team = fake_team_dir(&root, "workerseed", "worker_a");
     let transport = SessionRecordingTransport::default();
 
-    team_agent::lifecycle::quick_start_with_transport_in_workspace(
-        &root,
-        &team,
-        Some("workerseed"),
-        true,
-        Some("workerseed"),
-        &transport,
-    )
-    .expect("quick-start should complete with recording transport");
-
-    let state = load_runtime_state(&root).expect("state after worker-pane quick-start");
-    let receiver = state
-        .pointer("/teams/workerseed/leader_receiver")
-        .or_else(|| state.pointer("/leader_receiver"))
-        .unwrap_or_else(|| panic!("leader_receiver must exist; state={state}"));
-    assert_eq!(
-        receiver.get("status").and_then(Value::as_str),
-        Some("unbound"),
-        "C6: bare worker pane seeding must still be dropped; only a positive caller leader pane can bind. receiver={receiver} state={state}"
-    );
+    let report = team_agent::lifecycle::quick_start_with_transport_in_workspace(
+        &root, &team, Some("workerseed"), true, Some("workerseed"), &transport,
+    ).expect("typed preflight refusal");
+    let QuickStartReport::PreflightBlocked { blockers, .. } = report else {
+        panic!("an unverified worker pane must not become leader: {report:?}");
+    };
+    assert!(blockers.iter().any(|b| b == "stage=command_observation reason=command_unobservable"), "{blockers:?}");
+    assert!(transport.sessions.lock().unwrap().is_empty(), "refusal must precede spawn");
+    assert!(!crate::state::persist::runtime_state_path(&root).exists());
 }
 
 fn assert_ready_team(label: &str, report: &QuickStartReport, expected_session: &str) {

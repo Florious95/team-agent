@@ -299,6 +299,10 @@ fn long_brief() -> String {
 /// One ordinary Team send of the long brief through the shared executor, with the leaf's own
 /// descriptor, profile and reader, to a seat whose screen reads `before`.
 fn send(leaf: &Leaf<'_>, before: Before) -> (InjectionReport, Pane) {
+    send_on_screen(leaf, before, leaf.screens)
+}
+
+fn send_on_screen(leaf: &Leaf<'_>, before: Before, screens: fn(Stage<'_>) -> String) -> (InjectionReport, Pane) {
     let mut target = target();
     target.provider = ProviderId::new(leaf.id).unwrap();
     target.native.harness = leaf.harness.into();
@@ -337,7 +341,7 @@ fn send(leaf: &Leaf<'_>, before: Before) -> (InjectionReport, Pane) {
     let attempt = AttemptId::new("attempt-one").unwrap();
     let clock = FakeClock::default();
     let proto = protocol(&target, clock.now());
-    let mut pane = Pane { inner: FakeTransport::new(target.clone(), "single", "message-one"), before, screens: leaf.screens };
+    let mut pane = Pane { inner: FakeTransport::new(target.clone(), "single", "message-one"), before, screens };
     let mut journal = MemoryJournal::default();
     let report = deliver_envelope(
         &mut pane,
@@ -402,6 +406,39 @@ fn with_grok<R>(run: impl FnOnce(&Leaf<'_>) -> R) -> R {
         screens: grok,
         session: Some("1a021870-30bc-4a89-984c-f61fab7b5269"),
     })
+}
+
+// The old title scrolls away; a distinct earlier reply stays above the new turn.
+fn grok_scrolled(stage: Stage<'_>, taken: bool) -> String {
+    let anchor = "    Previous reply is complete.";
+    let old = format!("    {GROK_FIRST}           9:00 AM\n{anchor}");
+    match stage {
+        Stage::Before(b) => grok_screen(&old, b != Before::Idle, ""),
+        Stage::Pasted(b, text) => grok_screen(&format!("{old}\n{}", grok_preview(text)),
+            b != Before::Idle, &format!("[Pasted: {} lines]", text.lines().count())),
+        Stage::Entered(b, text, _) => {
+            let history = if taken {
+                format!("{anchor}\n    {}           9:01 AM", text.lines().next().unwrap())
+            } else { old };
+            grok_screen(&history, b != Before::Idle, "")
+        }
+    }
+}
+
+#[test]
+fn grok_scrolled_own_turn_is_confirmed_with_or_without_a_progress_row() {
+    for before in [Before::Idle, Before::Busy] {
+        with_grok(|leaf| {
+            for (render, expected) in [
+                ((|s| grok_scrolled(s, false)) as fn(Stage<'_>) -> String, InjectionDisposition::Unresolved),
+                ((|s| grok_scrolled(s, true)) as fn(Stage<'_>) -> String, InjectionDisposition::NativeAccepted),
+            ] {
+                let (report, pane) = send_on_screen(leaf, before, render);
+                assert_eq!((pane.inner.pasted.len(), pane.inner.keys, report.disposition),
+                    (1, vec![PhysicalKey::Enter], expected), "busy={}", before == Before::Busy);
+            }
+        });
+    }
 }
 
 fn assert_one_paste_one_enter_accepted(leaf: &Leaf<'_>, before: Before, state: &str) {

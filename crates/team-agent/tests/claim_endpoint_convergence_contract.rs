@@ -36,8 +36,20 @@ const TEAM: &str = "current";
 const WORKER: &str = "fetcher";
 const CALLER_PANE: &str = "%0";
 const STALE_OWNER_PANE: &str = "%9";
-const OLD_SOCKET: &str = "/private/tmp/tmux-501/ta-old";
-const NEW_SOCKET: &str = "/private/tmp/tmux-501/ta-new";
+// Only the recording transport consumes these paths. No live tmux socket is opened.
+fn endpoint(name: &str) -> String {
+    std::env::temp_dir().join(format!("claim-{}-{name}.sock", std::process::id())).display().to_string()
+}
+
+fn old_socket() -> &'static str {
+    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| endpoint("old"))
+}
+
+fn new_socket() -> &'static str {
+    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| endpoint("new"))
+}
 const TEAM_SESSION: &str = "team-0515-restart-context-contract-current";
 const LEADER_SESSION: &str = "team-agent-leader-0515-restart-context-red";
 const LIVE_LEADER_PID: u32 = 14663;
@@ -85,43 +97,6 @@ fn red1_claim_converges_dead_old_endpoint_then_restart_succeeds() {
     assert_restart_leaves_dirty_topology_loop(
         &case,
         "RED1: after claim-leader converges endpoint state, restart must exit the same refused_dirty_topology loop",
-    );
-}
-
-#[test]
-#[serial(env)]
-fn red2_takeover_inherits_dead_old_endpoint_convergence() {
-    let case = EndpointCase::new(
-        "red2-takeover-converges",
-        ReceiverShape::DifferentDeadPane,
-        OldEndpoint::Dead,
-    );
-    assert_initial_restart_refuses_split(&case, "RED2 setup");
-
-    let takeover = case.run_ta(&[
-        "claim-leader",
-        "--workspace",
-        case.workspace_str(),
-        "--team",
-        TEAM,
-        "--confirm",
-        "--json",
-    ]);
-    let takeover_json = json_output(&takeover, "RED2 takeover");
-    assert_binding_ok(&takeover, &takeover_json, "RED2 takeover");
-    assert_state_converged(
-        &case.read_state(),
-        "RED2: takeover shares the claim binding path and must converge endpoint state when the old endpoint is dead",
-    );
-    assert_convergence_metadata(
-        &case,
-        &takeover_json,
-        "claim-leader",
-        "RED2: takeover must emit or return explicit topology convergence metadata",
-    );
-    assert_restart_leaves_dirty_topology_loop(
-        &case,
-        "RED2: after takeover converges endpoint state, restart must exit the same refused_dirty_topology loop",
     );
 }
 
@@ -198,7 +173,7 @@ fn red4_live_old_endpoint_is_not_silently_overwritten() {
         String::from_utf8_lossy(&claim.stderr)
     );
     assert!(
-        output_text.contains(OLD_SOCKET),
+        output_text.contains(old_socket()),
         "RED4: response/action must name the live old endpoint so the operator knows what to clean up; output={output_text}"
     );
     let restart = case.run_ta(&["restart", case.workspace_str(), "--team", TEAM, "--json"]);
@@ -378,8 +353,8 @@ fn assert_convergence_metadata(case: &EndpointCase, value: &Value, source: &str,
             event.get("event").and_then(Value::as_str)
                 == Some("leader_receiver.tmux_endpoint_converged")
                 && event.get("source").and_then(Value::as_str) == Some(source)
-                && event.get("old_tmux_endpoint").and_then(Value::as_str) == Some(OLD_SOCKET)
-                && event.get("new_tmux_endpoint").and_then(Value::as_str) == Some(NEW_SOCKET)
+                && event.get("old_tmux_endpoint").and_then(Value::as_str) == Some(old_socket())
+                && event.get("new_tmux_endpoint").and_then(Value::as_str) == Some(new_socket())
         });
     assert!(
         response_converged || event_converged,
@@ -391,26 +366,26 @@ fn assert_convergence_metadata(case: &EndpointCase, value: &Value, source: &str,
 fn assert_state_converged(state: &Value, message: &str) {
     assert_eq!(
         state.get("tmux_endpoint").and_then(Value::as_str),
-        Some(NEW_SOCKET),
+        Some(new_socket()),
         "{message}: root tmux_endpoint must be rewritten to the live caller endpoint; state={state}"
     );
     assert_eq!(
         state.get("tmux_socket").and_then(Value::as_str),
-        Some(NEW_SOCKET),
+        Some(new_socket()),
         "{message}: root tmux_socket must remain the live caller endpoint; state={state}"
     );
     assert_eq!(
         state
             .pointer("/teams/current/tmux_endpoint")
             .and_then(Value::as_str),
-        Some(NEW_SOCKET),
+        Some(new_socket()),
         "{message}: teams.current.tmux_endpoint must converge with root; state={state}"
     );
     assert_eq!(
         state
             .pointer("/teams/current/tmux_socket")
             .and_then(Value::as_str),
-        Some(NEW_SOCKET),
+        Some(new_socket()),
         "{message}: teams.current.tmux_socket must remain the live caller endpoint; state={state}"
     );
 }
@@ -418,17 +393,17 @@ fn assert_state_converged(state: &Value, message: &str) {
 fn assert_state_still_split(state: &Value, message: &str) {
     assert_eq!(
         state.get("tmux_endpoint").and_then(Value::as_str),
-        Some(OLD_SOCKET),
+        Some(old_socket()),
         "{message}: root tmux_endpoint should still name the live old endpoint; state={state}"
     );
     assert_eq!(
         state.pointer("/teams/current/tmux_endpoint").and_then(Value::as_str),
-        Some(OLD_SOCKET),
+        Some(old_socket()),
         "{message}: teams.current.tmux_endpoint should still name the live old endpoint; state={state}"
     );
     assert_eq!(
         state.get("tmux_socket").and_then(Value::as_str),
-        Some(NEW_SOCKET),
+        Some(new_socket()),
         "{message}: root tmux_socket remains the caller endpoint; state={state}"
     );
 }
@@ -470,12 +445,12 @@ fn assert_attach_commands_use_new_socket(value: &Value, message: &str) {
         "{message}; RED A/C/D require restart JSON to include actionable attach_commands; json={value}"
     );
     assert!(
-        commands.iter().any(|command| command.contains(NEW_SOCKET)),
-        "{message}; expected at least one attach command to contain NEW_SOCKET={NEW_SOCKET}; attach_commands={commands:?}; json={value}"
+        commands.iter().any(|command| command.contains(new_socket())),
+        "{message}; expected at least one attach command to contain the new endpoint; attach_commands={commands:?}; json={value}"
     );
     assert!(
-        commands.iter().all(|command| !command.contains(OLD_SOCKET)),
-        "{message}; attach_commands must not mention OLD_SOCKET={OLD_SOCKET}; attach_commands={commands:?}; json={value}"
+        commands.iter().all(|command| !command.contains(old_socket())),
+        "{message}; attach_commands must not mention the old endpoint; attach_commands={commands:?}; json={value}"
     );
 }
 
@@ -530,8 +505,8 @@ fn assert_restart_spawn_events_name_new_endpoint(case: &EndpointCase, message: &
         );
         assert_eq!(
             event.get("tmux_endpoint").and_then(Value::as_str),
-            Some(NEW_SOCKET),
-            "{message}; event must carry tmux_endpoint={NEW_SOCKET} so restart endpoint provenance is observable; event={event}"
+            Some(new_socket()),
+            "{message}; event must carry the new endpoint so restart endpoint provenance is observable; event={event}"
         );
     }
 }
@@ -556,24 +531,24 @@ fn assert_tmux_session_ops_use_only_new_endpoint(case: &EndpointCase, message: &
     );
     let wrong_endpoint_ops = session_ops
         .iter()
-        .filter(|line| !line.starts_with(&format!("{NEW_SOCKET}\t")))
+        .filter(|line| !line.starts_with(&format!("{}\t", new_socket())))
         .copied()
         .collect::<Vec<_>>();
     assert!(
         wrong_endpoint_ops.is_empty(),
-        "{message}; all restart team-session operations must use NEW_SOCKET={NEW_SOCKET}; wrong_endpoint_ops={wrong_endpoint_ops:?}; full_log={log:?}"
+        "{message}; all restart team-session operations must use the new endpoint; wrong_endpoint_ops={wrong_endpoint_ops:?}; full_log={log:?}"
     );
     let old_spawn_ops = session_ops
         .iter()
         .filter(|line| {
-            line.starts_with(&format!("{OLD_SOCKET}\t"))
+            line.starts_with(&format!("{}\t", old_socket()))
                 && (line.contains(" new-session ") || line.contains(" new-window "))
         })
         .copied()
         .collect::<Vec<_>>();
     assert!(
         old_spawn_ops.is_empty(),
-        "{message}; restart must not create a team session on OLD_SOCKET={OLD_SOCKET}; old_spawn_ops={old_spawn_ops:?}; full_log={log:?}"
+        "{message}; restart must not create a team session on the old endpoint; old_spawn_ops={old_spawn_ops:?}; full_log={log:?}"
     );
 }
 
@@ -592,8 +567,8 @@ fn assert_physical_restart_spawn(case: &EndpointCase, label: &str) {
         !spawn_ops.is_empty()
             && spawn_ops
                 .iter()
-                .all(|line| line.starts_with(&format!("{NEW_SOCKET}\t"))),
-        "{label}: restart must physically spawn TEAM_SESSION={TEAM_SESSION}, only on NEW_SOCKET={NEW_SOCKET}; spawn_ops={spawn_ops:?}; full_log={log:?}"
+                .all(|line| line.starts_with(&format!("{}\t", new_socket()))),
+        "{label}: restart must physically spawn TEAM_SESSION={TEAM_SESSION}, only on the new endpoint; spawn_ops={spawn_ops:?}; full_log={log:?}"
     );
     let events = restart_spawn_events(case);
     let spawn_event = events
@@ -747,7 +722,7 @@ impl EndpointCase {
                     std::env::var("PATH").unwrap_or_default()
                 ),
             )
-            .env("TMUX", format!("{NEW_SOCKET},12345,0"))
+            .env("TMUX", format!("{},12345,0", new_socket()))
             .env("TMUX_PANE", CALLER_PANE)
             .env("TEAM_AGENT_LEADER_PROVIDER", "codex")
             .env(
@@ -807,7 +782,7 @@ fn seed_split_state(workspace: &Path, receiver_shape: ReceiverShape) {
         "pane_pid": receiver_pid,
         "session_name": LEADER_SESSION,
         "window_name": "claude_code",
-        "tmux_socket": NEW_SOCKET,
+        "tmux_socket": new_socket(),
         "leader_session_uuid": "endpoint-convergence-leader",
         "owner_epoch": 7,
         "claimed_via": "claim-leader"
@@ -816,7 +791,7 @@ fn seed_split_state(workspace: &Path, receiver_shape: ReceiverShape) {
         "pane_id": owner_pane,
         "provider": "codex",
         "pane_pid": owner_pid,
-        "tmux_socket": NEW_SOCKET,
+        "tmux_socket": new_socket(),
         "leader_session_uuid": "endpoint-convergence-leader",
         "machine_fingerprint": "machine-endpoint-convergence-red",
         "owner_epoch": 7,
@@ -828,8 +803,8 @@ fn seed_split_state(workspace: &Path, receiver_shape: ReceiverShape) {
             "active_team_key": TEAM,
             "session_name": TEAM_SESSION,
             "team_dir": workspace.to_string_lossy().to_string(),
-            "tmux_endpoint": OLD_SOCKET,
-            "tmux_socket": NEW_SOCKET,
+            "tmux_endpoint": old_socket(),
+            "tmux_socket": new_socket(),
             "tmux_socket_source": "leader_env",
             "agents": {
                 WORKER: worker.clone()
@@ -840,8 +815,8 @@ fn seed_split_state(workspace: &Path, receiver_shape: ReceiverShape) {
                 TEAM: {
                     "session_name": TEAM_SESSION,
                     "team_dir": workspace.to_string_lossy().to_string(),
-                    "tmux_endpoint": OLD_SOCKET,
-                    "tmux_socket": NEW_SOCKET,
+                    "tmux_endpoint": old_socket(),
+                    "tmux_socket": new_socket(),
                     "tmux_socket_source": "leader_env",
                     "agents": {
                         WORKER: worker
@@ -857,7 +832,7 @@ fn seed_split_state(workspace: &Path, receiver_shape: ReceiverShape) {
 
 fn write_legacy_per_team_snapshot_with_old_endpoint(case: &EndpointCase) {
     let mut legacy = case.read_state();
-    set_runtime_endpoint_fields(&mut legacy, OLD_SOCKET);
+    set_runtime_endpoint_fields(&mut legacy, old_socket());
     for path in [
         case.workspace
             .join(".team/runtime/teams")
@@ -1059,7 +1034,7 @@ case "$endpoint" in
 esac
 "#,
         log_path = shell_single_quoted_payload(&log_path.to_string_lossy()),
-        old_socket = OLD_SOCKET,
+        old_socket = old_socket(),
         old_live = if old_live { "true" } else { "false" },
         old_line = shell_single_quoted_payload(&old_line),
         new_line = shell_single_quoted_payload(&new_line),

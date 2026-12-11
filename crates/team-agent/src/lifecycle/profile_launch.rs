@@ -128,8 +128,20 @@ fn yaml_profile_input(agent_id: &str, agent: &YamlValue, profile_dir: Option<&Pa
     }
 }
 
+// A mounted create is synchronous. Sample its own thread's preflight events
+// without changing the handler's public receipt or interpreting error text.
+thread_local! { static PROFILE_REFUSALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+
+pub(crate) fn observe_profile_preflight<T>(create: impl FnOnce() -> T) -> (T, bool) {
+    PROFILE_REFUSALS.with(|events| {
+        let before = events.get();
+        (create(), events.get() != before)
+    })
+}
+
 pub(super) fn preflight_role_profile(workspace: &Path, agent: &YamlValue, dir: &Path) -> Result<(), LifecycleError> {
     load_role_profile(workspace, &yaml_profile_input("", agent, Some(dir))).map(|_| ())
+        .inspect_err(|_| PROFILE_REFUSALS.with(|events| events.set(events.get().wrapping_add(1))))
 }
 
 /// ---

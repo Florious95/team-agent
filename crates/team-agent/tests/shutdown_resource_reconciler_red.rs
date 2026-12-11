@@ -16,12 +16,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/hermetic.rs"]
+mod hermetic;
 #[path = "support/cli_surface.rs"]
 mod cli_surface;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -32,7 +33,7 @@ use team_agent::cli::lifecycle_port::shutdown_with_transport;
 use team_agent::coordinator::{coordinator_pid_path, WorkspacePath};
 use team_agent::event_log::EventLog;
 use team_agent::state::persist::save_runtime_state;
-use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
+use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
 #[test]
 #[ignore = "real-machine: shutdown process/session reconciliation gate"]
@@ -40,8 +41,9 @@ use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStag
 fn shutdown_reports_partial_when_kill_session_ok_but_session_still_present() {
     let workspace = tmp_dir("session-still-present");
     let session = SessionName::new("team-resource-still-present");
-    seed_state(&workspace, session.as_str());
-    let transport = ShutdownTransport::new(&workspace, [session.as_str()], false, Vec::new());
+    seed_state(&workspace, session.as_str(), None);
+    let transport = ShutdownTransport::new(&workspace, [session.as_str()], false,
+        vec![pane_info("%1", &session, "w1", None)]);
 
     let report = shutdown_with_transport(&workspace, true, None, &transport)
         .expect("shutdown should return a typed report, not throw away residue evidence");
@@ -75,31 +77,33 @@ fn shutdown_reports_partial_when_kill_session_ok_but_session_still_present() {
 #[ignore = "real-machine: shutdown process/session reconciliation gate"]
 #[serial(env)]
 fn shutdown_reaps_pane_pid_process_tree_before_reporting_session_killed() {
-    let workspace = tmp_dir("pane-process-tree");
+    let env = hermetic::HermeticTestEnv::enter("process-tree");
+    let workspace = env.workspace("owned");
+    let endpoint = hermetic::short_tmux_socket("reap-tree");
+    assert!(!endpoint.exists());
+    let transport = team_agent::tmux_backend::TmuxBackend::with_runner_for_tmux_endpoint(
+        Box::new(team_agent::tmux_backend::RealCommandRunner), endpoint.to_str().unwrap());
     let session = SessionName::new("team-resource-process-tree");
-    seed_state(&workspace, session.as_str());
-
-    let process_tree = ProcessTree::spawn();
-    let child_pid = process_tree.wait_for_child();
-    let pane = pane_info("%1", &session, "w1", Some(process_tree.pid()));
-    let transport = ShutdownTransport::new(&workspace, [session.as_str()], true, vec![pane]);
-
-    let report = shutdown_with_transport(&workspace, true, None, &transport)
-        .expect("shutdown should complete after reconciling pane process trees");
-    let pane_alive = pid_is_alive(process_tree.pid());
-    let child_alive = pid_is_alive(child_pid);
-
-    assert_eq!(
-        report.get("session_killed").and_then(Value::as_bool),
-        Some(true),
-        "shutdown may report session_killed=true only after session and pane process tree are gone; report={report}"
-    );
-    assert!(
-        !pane_alive && !child_alive,
-        "shutdown must recursively reap the pane pid process tree before claiming success; \
-         pane_pid={} pane_alive={pane_alive} child_pid={child_pid} child_alive={child_alive} report={report}",
-        process_tree.pid()
-    );
+    let worker = transport.spawn_first(&session, &WindowName::new("w1"),
+        &["/bin/sh".into(), "-c".into(), "/bin/sh -c 'echo $$ > child.pid; exec sleep 90'; :".into()],
+        &workspace, &BTreeMap::new()).unwrap();
+    env.register_owned_tmux_socket(&endpoint);
+    transport.set_session_owner_with_generation(&session, &workspace, session.as_str(), "fixture").unwrap();
+    let parent = worker.child_pid.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let child = loop {
+        if let Some(pid) = std::fs::read_to_string(workspace.join("child.pid")).ok()
+            .and_then(|value| value.trim().parse::<u32>().ok()) {break pid;}
+        assert!(Instant::now() < deadline, "child did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(pid_is_alive(parent) && pid_is_alive(child));
+    seed_state(&workspace, session.as_str(), Some((worker.pane_id.as_str(), parent)));
+    let report = shutdown_with_transport(&workspace, true, Some(session.as_str()), &transport).unwrap();
+    assert_eq!(report["session_killed"], true, "{report}");
+    assert_eq!(report["residuals"]["processes"], json!([]));
+    assert!(!transport.has_session(&session).unwrap());
+    assert!(!pid_is_alive(parent) && !pid_is_alive(child), "parent={parent}, child={child}; {report}");
 }
 
 #[test]
@@ -130,7 +134,7 @@ fn shutdown_entrypoint_uses_stored_tmux_endpoint_for_legacy_live_runtime() {
 #[serial(env)]
 fn stale_coordinator_pid_file_does_not_create_false_kill_failed_when_process_is_gone() {
     let workspace = tmp_dir("stale-pid");
-    seed_state(&workspace, "");
+    seed_state(&workspace, "", None);
     let pid_path = coordinator_pid_path(&WorkspacePath::new(workspace.clone()));
     std::fs::create_dir_all(pid_path.parent().unwrap()).unwrap();
     let stale_pid = nonexistent_pid();
@@ -359,45 +363,6 @@ impl Transport for ShutdownTransport {
 
 }
 
-struct ProcessTree {
-    child: Child,
-}
-
-impl ProcessTree {
-    fn spawn() -> Self {
-        let child = Command::new("/bin/sh")
-            .args(["-lc", "sleep 300 & wait"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn disposable pane process tree");
-        Self { child }
-    }
-
-    fn pid(&self) -> u32 {
-        self.child.id()
-    }
-
-    fn wait_for_child(&self) -> u32 {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            if let Some(pid) = child_pid_of(self.pid()) {
-                return pid;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("pane process {} did not spawn a child process", self.pid());
-    }
-}
-
-impl Drop for ProcessTree {
-    fn drop(&mut self) {
-        reap_process_tree(self.pid());
-        let _ = self.child.wait();
-    }
-}
-
 fn pane_info(
     pane_id: &str,
     session: &SessionName,
@@ -419,27 +384,20 @@ fn pane_info(
     }
 }
 
-fn seed_state(workspace: &Path, session_name: &str) {
-    std::fs::create_dir_all(team_agent::model::paths::runtime_dir(workspace)).unwrap();
-    save_runtime_state(
-        workspace,
-        &json!({
-            "session_name": session_name,
-            "team_key": session_name,
-            "generation": "fixture",
-            "agents": {
-                "w1": {
-                    "agent_id": "w1",
-                    "status": "running",
-                    "provider": "fake",
-                    "window": "w1",
-                    "pane_id": "%1"
-                }
-            },
-            "tasks": []
-        }),
-    )
-    .unwrap();
+fn seed_state(workspace: &Path, session_name: &str, pane_pid: Option<(&str, u32)>) {
+    let mut agent = json!({"agent_id":"w1","status":"running","provider":"fake",
+        "window":"w1","pane_id":"%1","spawn_cwd":workspace});
+    if let Some((pane, pid)) = pane_pid {
+        agent["pane_id"] = json!(pane);
+        agent["pane_pid"] = json!(pid);
+        agent["pane_birth_identity"] = json!(team_agent_contract::host::process::process_birth_identity(pid).unwrap());
+    }
+    let team = json!({"team_key":session_name,"session_name":session_name,
+        "generation":"fixture","agents":{"w1":agent},"tasks":[]});
+    let mut state = team.clone();
+    state["active_team_key"] = json!(session_name);
+    state["teams"] = json!({session_name:team});
+    save_runtime_state(workspace, &state).unwrap();
 }
 
 fn seed_state_with_leader_anchor(
@@ -519,19 +477,6 @@ fn tmp_dir(tag: &str) -> PathBuf {
     std::fs::canonicalize(dir).unwrap()
 }
 
-fn child_pid_of(parent: u32) -> Option<u32> {
-    let output = Command::new("pgrep")
-        .args(["-P", &parent.to_string()])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| line.trim().parse::<u32>().ok())
-}
-
 fn pid_is_alive(pid: u32) -> bool {
     let Ok(pid_t) = libc::pid_t::try_from(pid) else {
         return false;
@@ -544,17 +489,3 @@ fn nonexistent_pid() -> u32 {
         .find(|pid| !pid_is_alive(*pid))
         .expect("test host should have at least one non-live high pid")
 }
-
-fn reap_process_tree(pid: u32) {
-    let pid_arg = pid.to_string();
-    let _ = Command::new("pkill")
-        .args(["-TERM", "-P", &pid_arg])
-        .status();
-    let _ = Command::new("kill").args(["-TERM", &pid_arg]).status();
-    std::thread::sleep(Duration::from_millis(50));
-    let _ = Command::new("pkill")
-        .args(["-KILL", "-P", &pid_arg])
-        .status();
-    let _ = Command::new("kill").args(["-KILL", &pid_arg]).status();
-}
-

@@ -801,7 +801,11 @@ fn execute_plan(
                 break;
             }
         };
-        let result = execute(step);
+        let (result, profile_refused) = match step {
+            Step::CreateTeam(_) => crate::lifecycle::profile_launch::observe_profile_preflight(|| execute(step)),
+            _ => (execute(step), false),
+        };
+        let profile_refused = profile_refused && result.is_ok();
         let (success, receipt) = match result {
             Ok(result) => (
                 result.exit == ExitCode::Ok,
@@ -872,6 +876,7 @@ fn execute_plan(
         if let Some(fields) = public_receipt.as_object_mut() { fields.remove("leader_claim_receipt"); }
         let mode = receipt.get("start_mode").or_else(|| receipt.get("mode")).and_then(Value::as_str)
             .unwrap_or_else(|| match step {
+                Step::CreateTeam(_) if !success && profile_refused && receipt["status"] != "partial" => "not_applicable",
                 Step::StopAgent(_) | Step::Shutdown(_) | Step::RestoreSpec { .. } => "not_applicable",
                 _ if receipt["status"] == "already_running" => "not_applicable",
                 Step::UnifiedStart { .. } | Step::StartAgent(_) if success => match receipt["op"].as_str() {

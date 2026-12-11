@@ -252,10 +252,11 @@ fn folded(frame: &CaptureFrame, observation: &mut InteractionObservation) -> boo
     if !matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } if native_identity == &identity) { return owned; }
     if matches!(frame.after_step, Some(StepKind::InitialSubmit | StepKind::QueueFlush)) && current.is_empty() {
         let history = |text: &str| -> Vec<String> {
-            let boundary = composer(text).map_or(0, |(i, _)| i.saturating_sub(1));
-            text.lines().take(boundary).map(str::trim)
-                .filter(|row| !row.is_empty() && boxed(row).is_none() && !row.starts_with('#'))
-                .map(str::to_owned).collect()
+            let Some((index, _)) = composer(text) else { return Vec::new(); };
+            let mut rows: Vec<_> = text.lines().take(index - 1).map(str::trim).filter(|row| !row.is_empty()).collect();
+            // The final native progress row belongs to the UI, not to the conversation.
+            if status_above_composer(text, index) == InputSurface::Busy { rows.pop(); }
+            rows.into_iter().filter(|row| boxed(row).is_none() && !row.starts_with('#')).map(str::to_owned).collect()
         };
         let old = history(&before.text);
         let now = history(&frame.text);
