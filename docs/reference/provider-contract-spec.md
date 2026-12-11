@@ -45,7 +45,7 @@
 
 | Provider | 已接入的主要载体 | 必须保留的限制 |
 |---|---|---|
-| Codex（契约叶 `codex_tui`；`codex`/`codex_cli`/`codex-cli` 均为声明名） | 公开 `codex`、私有非 Git cwd（无信任屏）、按代 owned MCP、native catalog、`codex fork` 原生新席；leader 另有 app-server | 旧 Codex worker 引擎（argv/resume/fork 物化、rollout 扫描、`/fast`、profile `-c` 覆盖）已移除；仅订阅登录；须显式 catalog 模型；旧 state 行只准 stop/remove；`team-agent codex` leader 与 `codex_app_server` 不变 |
+| Codex（契约叶 `codex_tui`；`codex`/`codex_cli`/`codex-cli` 均为声明名） | 通过 PATH 调用公开 `codex`，工作目录为项目目录；通过本次调用的 `-c` 覆盖项设置信任与专属 MCP server、native catalog、`codex fork` 原生新席；leader 另有 app-server | 旧 Codex worker 引擎（argv/resume/fork 物化、rollout 扫描、`/fast`、profile `-c` 覆盖）已移除；仅订阅登录；须显式 catalog 模型；旧 state 行只准 stop/remove；`team-agent codex` leader 与 `codex_app_server` 不变 |
 | Claude / ClaudeCode | prompt/permission flags、inline/file/managed MCP、projects root、JSONL | 两个 wire 值同一 executable；native/compatible 的会话与 profile 门不同 |
 | Pi | owned extension、runtime MCP、live exact catalog、exact-path resume、完整快照新席 fork | 旧 adapter launch/resume 不适用；没有专用 semantic turn reader；单 Enter helper 未生产接线 |
 | Cursor（契约叶 `cursor`；`cursor-agent`/`agent`/`cursor_agent` 均为声明名） | 公开 `cursor-agent`、私有 cwd 的 owned `.cursor/mcp.json` + `--approve-mcps`、`create-chat` 精确 chatId | 旧 `cursor_agent` 引擎已移除；所有 role effort 拒绝；旧 state 行只准 stop/remove |

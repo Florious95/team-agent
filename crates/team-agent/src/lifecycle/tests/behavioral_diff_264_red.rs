@@ -218,8 +218,8 @@ fn d8_launch_session_name_fallback_derives_from_team_name() {
     );
 }
 
-/// D9: provider_env.py:82-90 + providers.py:142-145 — profile env_unset keys (gemini_cli
-/// compatible_api → GEMINI_API_KEY) must be REALLY unset in the worker
+/// D9: provider_env.py:82-90 + providers.py:142-145 — profile env_unset keys (Claude
+/// compatible_api → ANTHROPIC_API_KEY) must be REALLY unset in the worker
 /// shell line (Python sources the env file whose first lines are `unset <KEY>`), because the
 /// tmux server environment can still carry stale values that plain map-removal cannot clear.
 #[test]
@@ -227,39 +227,10 @@ fn d8_launch_session_name_fallback_derives_from_team_name() {
 fn d9_profile_env_unset_reaches_worker_shell_line() {
     let _guard = EnvGuard::set(&[
         (ANCESTRY_KEY, NEUTRAL_ANCESTRY),
-        ("GEMINI_API_KEY", "stale-parent-key"),
+        ("ANTHROPIC_API_KEY", "stale-parent-key"),
     ]);
     let ws = tmp_dir("d9-env-unset");
-    let team_dir = write_team(
-        &ws,
-        &TeamFixture {
-            name: "d9team",
-            provider: "codex",
-            agents: &[AgentDoc {
-                id: "worker_a",
-                role: "Unset Worker",
-                provider: "gemini_cli",
-                auth_mode: "compatible_api",
-                model: Some("gemini-2.5-pro"),
-                profile: Some("relay-nokey"),
-                tools: &["mcp_team"],
-                body: "Unset worker.",
-            }],
-        },
-    );
-    // No API_KEY on purpose: GEMINI_API_KEY lands in env_unset (provider_env.py:51-52) and is
-    // never re-exported, so the stale tmux-server/parent value leaks unless the shell really
-    // unsets it. (With API_KEY present the overlay re-export would mask the missing unset.)
-    let profiles = team_dir.join("profiles");
-    std::fs::create_dir_all(&profiles).unwrap();
-    std::fs::write(
-        profiles.join("relay-nokey.env"),
-        "AUTH_MODE=compatible_api\nBASE_URL=https://relay.example/v1\n",
-    )
-    .unwrap();
-    let spec = team_agent::compiler::compile_team(&team_dir).expect("compile fixture team");
-    let spec_path = team_dir.join("team.spec.yaml");
-    std::fs::write(&spec_path, team_agent::model::yaml::dumps(&spec)).unwrap();
+    let spec_path = compatible_worker_spec(&ws, "claude", "ANTHROPIC_AUTH_TOKEN=fixture-relay-token\n");
 
     let runner = RecordingRunner::new();
     let argv_log = runner.argv_log();
@@ -281,17 +252,17 @@ fn d9_profile_env_unset_reaches_worker_shell_line() {
     let env_file = ws.join(".team/runtime/provider-env/worker_a.env");
     let mut failures = Vec::new();
     let env_file_text = std::fs::read_to_string(&env_file).unwrap_or_default();
-    if !env_file_text.contains("unset GEMINI_API_KEY") {
-        failures.push(format!(
-            "D9: provider env file must contain `unset GEMINI_API_KEY` (Python provider_env.py:86); path={} content={env_file_text:?}",
-            env_file.display()
-        ));
+    if !env_file_text.lines().any(|line| line == "unset ANTHROPIC_API_KEY")
+        || env_file_text.contains("export ANTHROPIC_API_KEY=")
+        || !env_file_text.contains("export ANTHROPIC_AUTH_TOKEN=")
+    {
+        failures.push("the relay must export its token and unset, not re-export, the inherited API key".to_owned());
     }
-    let unsets_inline = shell_line.contains("unset GEMINI_API_KEY");
+    let unsets_inline = shell_line.contains("unset ANTHROPIC_API_KEY");
     let sources_env_file = shell_line.contains(&*env_file.to_string_lossy());
     if !(unsets_inline || sources_env_file) {
         failures.push(format!(
-            "D9: worker shell line must really unset GEMINI_API_KEY — either inline `unset GEMINI_API_KEY` \
+            "D9: worker shell line must really unset ANTHROPIC_API_KEY — either inline `unset ANTHROPIC_API_KEY` \
 or by sourcing the env file `{}` before exec (Python providers.py:142-145); shell_line={shell_line:?}",
             env_file.display()
         ));
@@ -303,9 +274,49 @@ or by sourcing the env file `{}` before exec (Python providers.py:142-145); shel
     );
 }
 
+#[test]
+#[serial(env)]
+fn gemini_compatible_api_refuses_unforwarded_credentials() {
+    let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("gemini-relay-refusal");
+    let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
+    for key in ["API_KEY", "GEMINI_API_KEY"] {
+        let ws = tmp_dir("gemini-relay");
+        let spec = compatible_worker_spec(&ws, "gemini_cli", &format!("{key}=fixture-relay-secret\n"));
+        let transport = RecordingTransport::new();
+        let error = launch_with_transport(&spec, false, true, true, &transport)
+            .err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(transport.spawns.lock().unwrap().is_empty(), "no relay credential may reach a worker");
+        assert!(!error.contains("fixture-relay-secret"), "refusal disclosed the supplied credential");
+        let why = error.to_ascii_lowercase();
+        assert!(why.contains("relay-worker") && why.contains("key")
+            && ["forward", "drop", "remove", "unset", "strip", "not pass", "not used", "not supported", "unsupported", "ignored"]
+                .iter().any(|reason| why.contains(reason)),
+            "refusal must identify the profile and explain why the supplied {key} is unusable: {error}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // fixtures
 // ---------------------------------------------------------------------------
+
+fn compatible_worker_spec(ws: &Path, provider: &str, credentials: &str) -> PathBuf {
+    let team_dir = write_team(ws, &TeamFixture {
+        name: "d9team",
+        provider: "codex",
+        agents: &[AgentDoc {
+            id: "worker_a", role: "Unset Worker", provider, auth_mode: "compatible_api",
+            model: Some("fixture-model"), profile: Some("relay-worker"), tools: &["mcp_team"], body: "Unset worker.",
+        }],
+    });
+    let profiles = team_dir.join("profiles");
+    std::fs::create_dir_all(&profiles).unwrap();
+    std::fs::write(profiles.join("relay-worker.env"),
+        format!("AUTH_MODE=compatible_api\nBASE_URL=http://127.0.0.1:9\n{credentials}")).unwrap();
+    let compiled = team_agent::compiler::compile_team(&team_dir).expect("compile fixture team");
+    let spec = team_dir.join("team.spec.yaml");
+    std::fs::write(&spec, team_agent::model::yaml::dumps(&compiled)).unwrap();
+    spec
+}
 
 struct TeamFixture<'a> {
     name: &'a str,

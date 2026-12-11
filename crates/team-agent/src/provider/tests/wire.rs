@@ -14,6 +14,12 @@ fn capture_via_wire_strings_are_exact_python() {
     assert_eq!(ser(&CaptureVia::FsWatch), "\"fs_watch\"");
     assert_eq!(ser(&CaptureVia::FsMtimeFallback), "\"fs_mtime_fallback\"");
     assert_eq!(ser(&CaptureVia::FsRepair), "\"fs_repair\"");
+    for spelling in ["fs_repair", "event_log_repair", "session_scan", "fork_snapshot"] {
+        let source: CaptureVia = serde_json::from_value(serde_json::json!(spelling))
+            .unwrap_or_else(|err| panic!("stored capture provenance {spelling}: {err}"));
+        assert_eq!(serde_json::to_value(source).unwrap(), spelling);
+    }
+    assert!(serde_json::from_value::<CaptureVia>(serde_json::json!("unknown_repair")).is_err());
 }
 
 #[test]

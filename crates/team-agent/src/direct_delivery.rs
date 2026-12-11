@@ -761,7 +761,7 @@ fn guard_bare_composer(socket: &str, pane: &str, dialect: &str, expected: Option
     let frame = native_output(tmux(socket).args(["capture-pane", "-p", "-t", pane]), deadline)?;
     if !frame.success { return Err(format!("bare_composer_refused: capture failed: {}", frame.stderr)); }
     let (surface, input) = match canonical_dialect(dialect).as_str() {
-        "claude" => (claude::interaction::surface(&frame.stdout),
+        "claude" => (legacy_business_surface(&frame.stdout)?,
             claude::interaction::inspect_legacy_composer(&frame.stdout).and_then(|(surface, input)|
                 matches!(surface, InputSurface::ComposerReady | InputSurface::ComposerContainsPaste).then_some(input))),
         "codex" => (codex::interaction::surface(&frame.stdout), codex::interaction::composer_text(&frame.stdout)),
@@ -840,14 +840,23 @@ fn verify_identity(socket: &str, pane: &str, observed: &str, expected_pid: Optio
 }
 
 fn reject_non_composer(text: &str) -> Result<(), String> {
+    legacy_business_surface(text).map(|_| ())
+}
+
+fn legacy_business_surface(text: &str) -> Result<team_agent_contract::contract::delivery::InputSurface, String> {
+    use crate::provider::{classify_claude_startup_screen, StartupScreenDecision};
     use team_agent_contract::contract::delivery::InputSurface;
-    let surface = team_agent_contract::providers::claude::interaction::surface(text);
+    let surface = if classify_claude_startup_screen(text) == StartupScreenDecision::AnswerWorkspaceTrust {
+        InputSurface::StartupRiskWarning
+    } else {
+        team_agent_contract::providers::claude::interaction::surface(text)
+    };
     if matches!(surface, InputSurface::StartupRiskWarning | InputSurface::Starting | InputSurface::Fault) {
         // A trust decision is not text input. Never select, cancel, or confirm it
         // on the caller's behalf; the durable sender can return immediately.
         return Err(format!("non_composer: {surface:?}; input withheld; resolve the surface manually before a new send"));
     }
-    Ok(())
+    Ok(surface)
 }
 
 fn guard_non_composer(socket: &str, pane: &str, deadline: Instant) -> Result<(), String> {

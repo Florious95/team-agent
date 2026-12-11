@@ -50,6 +50,7 @@ pub enum CaptureVia {
     FsWatch,
     FsMtimeFallback,
     FsRepair,
+    EventLogRepair,
     SessionScan,
     ForkSnapshot,
 }

@@ -426,6 +426,23 @@ fn a_proven_no_effect_result_and_complete_receipt_are_not_an_unresolved_intent()
 }
 
 #[test]
+fn interrupted_native_panel_control_is_not_a_proven_business_submission() {
+    let directory = scope();
+    let mut metadata = metadata(&directory);
+    metadata.operation = Operation::SessionInspect;
+    metadata.correlation = Correlation::NativeControl(OperationId::new("inspect").unwrap());
+    metadata.payload_bytes = 0;
+    let mut journal = FileJournal::new(ScopedDirectory::reopen(directory.receipt().clone()).unwrap(), 65536).unwrap();
+    journal.begin(&metadata).unwrap();
+    assert_eq!(journal.recover(&metadata), RecoveryState::NoInputIntent);
+    let mut intent = record(JournalKind::ActionIntent, 0, DeliveryEffect::NoEffect, None, None);
+    intent.code = Some("session-panel-escape-once");
+    journal.append(&intent).unwrap();
+    assert!(matches!(journal.recover(&metadata), RecoveryState::MayHaveEffect(_) | RecoveryState::UnknownMayHaveEffect { .. }),
+        "an interrupted control with an intent is neither absent nor a completed business submission");
+}
+
+#[test]
 fn torn_journal_keeps_a_prior_submitted_floor_and_never_becomes_replayable() {
     let directory = scope();
     let metadata = metadata(&directory);

@@ -67,6 +67,51 @@ fn all_four_layers_retain_whole_documents_and_exact_hash_ranges() {
 }
 
 #[test]
+fn implicit_pi_instructions_are_local_to_pi_in_a_mixed_roster() {
+    // Re-exec in an isolated HOME: no mutation of this test process's environment.
+    const CHILD: &str = "PROMPT_SOURCE_CHILD_HOME";
+    if std::env::var_os(CHILD).is_none() {
+        let sandbox = support::Sandbox::new();
+        let home = &sandbox.parent;
+        std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
+        std::fs::write(home.join(".pi/agent/AGENTS.md"), "implicit-pi-marker").unwrap();
+        std::fs::write(home.join("general.md"), "selected-user-marker").unwrap();
+        for explicit in [true, false] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", "implicit_pi_instructions_are_local_to_pi_in_a_mixed_roster", "--nocapture"])
+                .env(CHILD, home).env("HOME", home).env_remove("TEAM_AGENT_USER_INSTRUCTIONS");
+            if explicit { cmd.env("TEAM_AGENT_USER_INSTRUCTIONS", home.join("general.md")); }
+            assert!(cmd.status().unwrap().success(), "explicit global selection: {explicit}");
+        }
+        return;
+    }
+    let home = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
+    let ws = home.join("project");
+    let roster = ws.join("roster");
+    std::fs::create_dir_all(roster.join("agents")).unwrap();
+    std::fs::write(roster.join("TEAM.md"), "---\nname: mixed\n---\nteam-marker\n").unwrap();
+    std::fs::write(ws.join("AGENTS.md"), "project-marker").unwrap();
+    for (id, provider) in [("p", "pi_tui"), ("c", "codex"), ("a", "claude_tui")] {
+        std::fs::write(roster.join(format!("agents/{id}.md")), format!("---\nprovider: {provider}\nmodel: fixture/model\n---\nrole-{id}\n")).unwrap();
+    }
+    let args = QuickStartArgs { workspace: ws, agents_dir: roster, name: None, team_id: None,
+        yes: false, json: true, detail: false, backend: None };
+    let cfg = team_agent::contract_runtime::config::read_team(&args).unwrap().unwrap();
+    assert_eq!(cfg.roles.len(), 3);
+    let explicit = std::env::var_os("TEAM_AGENT_USER_INSTRUCTIONS").is_some();
+    let mut mismatches = Vec::new();
+    for r in cfg.roles {
+        let id = r.id.as_str();
+        let prompt = r.prompt.text;
+        assert!(prompt.contains("project-marker") && prompt.contains("team-marker") && prompt.contains(&format!("role-{id}")));
+        assert_eq!(prompt.contains("selected-user-marker"), explicit, "explicit source: {id}");
+        let found = prompt.contains("implicit-pi-marker");
+        if found != (!explicit && id == "p") { mismatches.push((id.to_owned(), found)); }
+    }
+    assert!(mismatches.is_empty(), "wrong Pi-home inclusion (role, present): {mismatches:?}");
+}
+
+#[test]
 fn fixed_contract_prompts_use_send_message_in_all_communication_modes() {
     // Contract-role L2 (ruling 2026-12-05): the three-sentence teammate core with the
     // logical names, one blank line, the advertised-names notice, then the layers.

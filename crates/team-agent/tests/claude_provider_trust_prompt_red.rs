@@ -15,8 +15,9 @@ mod mcp_sim_harness;
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+#[path = "support/temp_workspace.rs"]
+mod temp_workspace;
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
@@ -189,8 +190,28 @@ fn claude_ready_idle_shape_is_not_confused_with_numbered_trust_menu() {
 }
 
 
+#[test]
+fn rejected_copilot_startup_key_is_not_reported_as_handled() {
+    let dialog = "Confirm folder trust\nDo you trust the files in this folder?\n❯ 1. Yes\n2. Yes, and remember this folder for future sessions\n3. No (Esc)";
+    for rejected in [false, true] {
+        let transport = ScriptedTransport { reject_key: rejected, ..ScriptedTransport::new([dialog]) };
+        let outcome = get_adapter(Provider::Copilot).handle_startup_prompts_outcome(
+            &transport, &Target::Pane(PaneId::new("%1")), 1, 0.0);
+        assert_eq!(transport.sent_keys(), vec![vec![Key::Enter]]);
+        let actions: Vec<_> = outcome.handled.iter().map(|a| a.action.as_str()).collect();
+        if rejected {
+            assert!(actions.is_empty() && outcome.capture_error.as_deref().is_some_and(|e| e.contains("fixture key refused")),
+                "rejected startup key: handled={actions:?} error={:?}", outcome.capture_error);
+        } else {
+            assert_eq!(actions, ["sent_enter_yes_session"]);
+            assert!(outcome.capture_error.is_none());
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct ScriptedTransport {
+    reject_key: bool,
     screens: std::sync::Arc<Mutex<Vec<String>>>,
     sent: std::sync::Arc<Mutex<Vec<Vec<Key>>>>,
     injects: std::sync::Arc<Mutex<Vec<(Target, String)>>>,
@@ -202,6 +223,7 @@ struct ScriptedTransport {
 impl Clone for ScriptedTransport {
     fn clone(&self) -> Self {
         Self {
+            reject_key: self.reject_key,
             screens: self.screens.clone(),
             sent: self.sent.clone(),
             injects: self.injects.clone(),
@@ -215,6 +237,7 @@ impl Clone for ScriptedTransport {
 impl ScriptedTransport {
     fn new<const N: usize>(screens: [&str; N]) -> Self {
         Self {
+            reject_key: false,
             screens: std::sync::Arc::new(Mutex::new(
                 screens.into_iter().map(str::to_string).collect(),
             )),
@@ -266,6 +289,9 @@ impl Transport for ScriptedTransport {
 
     fn send_keys(&self, _target: &Target, keys: &[Key]) -> Result<(), TransportError> {
         self.sent.lock().unwrap().push(keys.to_vec());
+        if self.reject_key {
+            return Err(TransportError::NativeInputNotReady { reason: "fixture key refused".into() });
+        }
         Ok(())
     }
 
@@ -340,26 +366,26 @@ const CLAUDE_TRUST_ACCESSING_WORKSPACE: &str = "Accessing workspace:\nQuick safe
 /// durable in the C3 inbox, reports `non_composer`, and never pastes or presses Enter.
 #[test]
 fn station_send_withholds_input_from_claude_trust_prompt_and_keeps_the_message_durable() {
-    assert_station_send_withholds_input(CLAUDE_TRUST_ACCESSING_WORKSPACE);
+    assert_station_send_surface(CLAUDE_TRUST_ACCESSING_WORKSPACE, false);
 }
 
 /// Same oracle on the numbered menu that the Claude adapter's own trust recognizer
 /// accepts (`claude_trust_recognizer_public_shape_exists_and_is_provider_specific`).
 #[test]
-#[ignore = "P-6 (pre-existing since ea7572b3): the station surface guard does not recognize the numbered Claude trust menu, so send pastes and presses Enter; see STAGE4-M4-TEST-EXCISION-CLASSIFICATION.md"]
 fn station_send_withholds_input_from_the_numbered_claude_trust_menu() {
-    assert_station_send_withholds_input(CLAUDE_TRUST_YES_ACTIVE);
+    assert_station_send_surface(CLAUDE_TRUST_YES_ACTIVE, false);
+    assert_station_send_surface(CLAUDE_TRUST_NO_ACTIVE, false);
 }
 
-fn assert_station_send_withholds_input(screen: &str) {
+#[test]
+fn normal_claude_composer_is_not_a_trust_dialog() {
+    assert_station_send_surface("Claude Code\n\n❯ ", true);
+}
+
+fn assert_station_send_surface(screen: &str, ready: bool) {
     use std::os::unix::fs::PermissionsExt;
-    static N: AtomicU64 = AtomicU64::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "claude-trust-station-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = temp_workspace::TempWorkspace::new("claude-trust", "surface");
+    let root = workspace.path();
     std::fs::create_dir_all(root.join("bin")).unwrap();
     std::fs::create_dir_all(root.join(".team/runtime")).unwrap();
     // Synthetic tmux: every capture shows the trust menu; every call is traced.
@@ -374,11 +400,13 @@ action = args[2] if args[0] in ('-S', '-L') else args[0]
 with (root / 'trace.jsonl').open('a') as log:
     log.write(json.dumps(action) + '\n')
 if action == 'display-message':
-    print('0|1|2|' + str(root / 'tmux.sock'))
+    print('0' if args[-1] == '#{pane_in_mode}' else '0|1|2|' + str(root / 'tmux.sock') + '|')
 elif action == 'capture-pane':
     print(os.environ['TRUST_FIXTURE_SCREEN'])
 elif action == 'load-buffer':
     sys.stdin.buffer.read()
+elif action == 'send-keys':
+    sys.exit(1)  # Observer only: never acknowledge a submit to a trust screen.
 "#,
     )
     .unwrap();
@@ -398,14 +426,15 @@ elif action == 'load-buffer':
     let content = "do not paste this task into the trust menu";
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_team-agent"))
         .args(["send", "clauder", content, "--team", "alpha", "--json"])
-        .current_dir(&root)
+        .current_dir(root)
         .env("PATH", path)
         .env_remove("TEAM_AGENT_ID")
         .env_remove("TEAM_AGENT_OWNER_TEAM_ID")
         .env_remove("TEAM_AGENT_AGENT_ID")
         .env_remove("TEAM_AGENT_TEAM_ID")
         .env_remove("TEAM_AGENT_WORKSPACE")
-        .env("TRUST_FIXTURE_ROOT", &root)
+        .env("HOME", root)
+        .env("TRUST_FIXTURE_ROOT", root)
         .env("TRUST_FIXTURE_SCREEN", screen)
         .output()
         .unwrap();
@@ -417,21 +446,21 @@ elif action == 'load-buffer':
     let receipt: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("send must answer with a JSON receipt: {diagnostic}"));
     assert_eq!(receipt["status"], "stored", "{diagnostic}");
-    assert_ne!(receipt["delivery"], "physical", "{diagnostic}");
-    assert!(
-        receipt["delivery_error"].as_str().unwrap_or_default().contains("non_composer"),
-        "{diagnostic}"
-    );
-    let inbox = team_agent::inbox_store::read(&root, "clauder", 10, Some("alpha")).unwrap();
+    // Only the observer sees input; it always refuses the final submit key.
+    let inbox = team_agent::inbox_store::read(root, "clauder", 10, Some("alpha")).unwrap();
     assert_eq!(inbox["messages"][0]["content"], content, "message must stay durable");
     let actions: Vec<String> = std::fs::read_to_string(root.join("trace.jsonl"))
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert!(
-        !actions.iter().any(|a| a == "paste-buffer" || a == "send-keys"),
-        "trust menu must get no paste and no Enter: {actions:?}"
-    );
-    let _ = std::fs::remove_dir_all(&root);
+    if ready {
+        assert!(actions.iter().any(|a| a == "paste-buffer") && actions.iter().any(|a| a == "send-keys"),
+            "ready control never reached the observer: {actions:?}; {diagnostic}");
+    } else {
+        assert!(!actions.iter().any(|a| a == "load-buffer" || a == "paste-buffer" || a == "send-keys"),
+            "active trust menu got business input: {actions:?}; {diagnostic}");
+        assert_ne!(receipt["delivery"], "physical", "{diagnostic}");
+        assert!(receipt["delivery_error"].as_str().unwrap_or_default().contains("non_composer"), "{diagnostic}");
+    }
 }

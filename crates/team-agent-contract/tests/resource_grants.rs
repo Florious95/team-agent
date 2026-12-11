@@ -438,6 +438,68 @@ fn seat_entries_join_and_leave_a_shared_json_file_without_touching_the_users() {
 }
 
 #[test]
+fn shared_file_existence_survives_the_last_seat_stopping() {
+    // A separate stop command must work from the durable receipt, not process memory.
+    const STOP: &str = "SHARED_FILE_STOP_FIXTURE_RECEIPT";
+    if let Ok(json) = std::env::var(STOP) {
+        let receipt: OwnedResourceReceipt = serde_json::from_str(&json).unwrap();
+        let root = resolve_cwd(receipt.path.root()).unwrap();
+        assert!(remove_quiescent(&root, &receipt.owner, &receipt).unwrap());
+        return;
+    }
+    let stop = |receipt: &OwnedResourceReceipt| {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "shared_file_existence_survives_the_last_seat_stopping"])
+            .env(STOP, serde_json::to_string(receipt).unwrap())
+            .output().unwrap();
+        assert!(output.status.success(), "stop: {}", String::from_utf8_lossy(&output.stdout));
+    };
+    let sandbox = Sandbox::new();
+    std::fs::create_dir(&sandbox.root).unwrap();
+    let mut differences = Vec::new();
+    for (format, path, existing) in [("json", ".cursor/mcp.json", "{}\n"),
+        ("servers", ".cursor/mcp.json", "{\"mcpServers\":{}}"), ("toml", ".grok/config.toml", "")] {
+        for present in [false, true] {
+            for reversed in [false, true] {
+                let project = sandbox.parent.join(format!("{format}-{present}-{reversed}"));
+                let file = project.join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                if present { std::fs::write(&file, existing).unwrap(); }
+                let entry = |k: &str| if format == "toml" { format!("[mcp_servers.{k}]\ncommand = \"/candidate\"\n").into_bytes() } else { json_entry(k) };
+                let (mut a, ea) = shared_entry_seat(&sandbox, &project, "alpha", path, entry);
+                let (mut b, eb) = shared_entry_seat(&sandbox, &project, "beta", path, entry);
+                let ra = a.merge_shared_entry(&ea).unwrap();
+                let rb = b.merge_shared_entry(&eb).unwrap();
+                let active = std::fs::read_to_string(&file).unwrap();
+                if format == "toml" {
+                    assert_eq!(active.lines().filter(|line| line.starts_with('#')).count(), 4,
+                        "the only comments in a newly populated empty TOML are the seat entry delimiters");
+                } else {
+                    let json: serde_json::Value = serde_json::from_str(&active).unwrap();
+                    assert_eq!(json.as_object().unwrap().len(), 1);
+                    assert_eq!(json["mcpServers"].as_object().unwrap().len(), 2);
+                }
+                assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1,
+                    "shared provider directory must not acquire a provenance sidecar");
+                let (first, remaining, last) = if reversed { (&rb, &ea, &ra) } else { (&ra, &eb, &rb) };
+                stop(first);
+                team_agent_contract::host::materialize::verify_shared_entry(remaining).unwrap();
+                stop(last);
+                if file.exists() != present { differences.push((format, present, reversed, file.exists())); }
+                if file.exists() {
+                    let bytes = std::fs::read(&file).unwrap();
+                    if format == "toml" { assert!(bytes.is_empty()); } else {
+                        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        assert!(json.as_object().unwrap().is_empty() || json == serde_json::json!({"mcpServers":{}}));
+                    }
+                }
+            }
+        }
+    }
+    assert!(differences.is_empty(), "(format, existed before seats, reverse stop order, exists after): {differences:?}");
+}
+
+#[test]
 fn a_file_created_for_a_seat_entry_is_removed_with_it_and_invalid_user_files_are_kept() {
     let sandbox = Sandbox::new();
     std::fs::create_dir(&sandbox.root).unwrap();
