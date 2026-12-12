@@ -8,6 +8,7 @@ use std::io::{pipe, PipeReader, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::process::{Command, Output};
 
+const CLI: &str = env!("CARGO_BIN_EXE_team-agent");
 const PATH: &str = "message with spaces 文.txt";
 const TEXT: &str =
     "  `echo $VAR` 'single quotes' \"double quotes\"\n--stdin --file $HOME 🙂 \u{fffd}  \n\n";
@@ -31,7 +32,7 @@ fn team() -> Rig {
 }
 
 fn command(rig: &Rig, args: &[&str]) -> Command {
-    let mut cmd = rig.operator_command(None);
+    let mut cmd = rig.operator_command(CLI, None);
     cmd.args(["send", "--team", TEAM, "--json"]).args(args);
     cmd
 }
@@ -191,7 +192,7 @@ fn reject_invalid_text_with_the_shared_leader_prompt_validation_message() {
     let rig = team();
     fs::write(rig.root.join(PATH), b"").unwrap();
     let reference = rig
-        .operator_command(None)
+        .operator_command(CLI, None)
         .args(["leader-prompt", "set", "--file", PATH, "--json"])
         .output()
         .unwrap();

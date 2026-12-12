@@ -135,9 +135,9 @@ fn member_readiness_counts_a_running_contract_worker_with_a_captured_session() {
 #[test]
 #[cfg_attr(not(target_os = "macos"), ignore = "contract Codex input profile is declared for macOS")]
 fn reset_cannot_discard_a_live_seat_after_a_confirmed_takeover_during_admission() {
-    use contract_tui::{wait_for, write_executable, SESSION, TEAM};
+    use contract_tui::{write_executable, SESSION, TEAM};
     use serde_json::Value;
-    use std::{fs, process::{Command, Stdio}};
+    use std::{fs, process::{Command, Output, Stdio}, time::{Duration, Instant}};
 
     let lab = Lab::new("reset-claim", Composer::Ready, History::None);
     let leader = || lab.server.ok(&[
@@ -153,45 +153,64 @@ fn reset_cannot_discard_a_live_seat_after_a_confirmed_takeover_during_admission(
             .args(args).args(["--team", TEAM, "--json"]);
         cmd
     };
-    let claim = |pane: &str| {
-        let out = cli(pane, &["claim-leader", "--confirm"]).output().unwrap();
+    let claim = |pane: &str| cli(pane, &["claim-leader", "--confirm"]).output();
+    let confirmed = |out: Output| {
         let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert!(out.status.success() && receipt["ok"] == true, "{receipt}");
         receipt
     };
-    claim(&first);
+    confirmed(claim(&first).unwrap());
+    let original_seat = lab.seat().unwrap().identity;
 
-    // Native replacement admission runs after reset's first ownership and idle checks,
-    // but before its second idle check or any destructive action.
+    // Hold the first version probe after reset's initial idle check. A marker alone
+    // lets reset finish admission and pin ownership before the takeover commits.
     let wrapper = lab.root.join("wrappers/codex");
     let marker = lab.root.join("admitting");
+    let release = lab.root.join("resume-admission");
     let original = fs::read_to_string(&wrapper).unwrap();
-    write_executable(&wrapper, &format!("#!/bin/sh\n: > '{}'\n{original}", marker.display()));
+    write_executable(&wrapper, &format!(r#"#!/bin/sh
+if [ "$1" = --version ] && [ ! -f '{release}' ]; then
+    : > '{marker}'
+    n=0
+    while [ ! -f '{release}' ]; do
+        n=$((n + 1))
+        [ "$n" -lt 400 ] || exit 1
+        sleep 0.05
+    done
+fi
+{original}"#, marker = marker.display(), release = release.display()));
     let mut child = cli(&first, &["agent", "reset", SEAT, "--discard-session"])
         .stdout(Stdio::piped()).spawn().unwrap();
-    wait_for("native reset admission", || marker.exists() || child.try_wait().unwrap().is_some());
-    let takeover = claim(&next);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !marker.is_file() && Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Even if the claim fails, unblock and reap reset before checking either result.
+    let takeover = marker.is_file().then(|| claim(&next));
+    let released = fs::write(&release, []);
     let out = child.wait_with_output().unwrap();
+    released.unwrap();
+    let takeover = confirmed(takeover.expect("reset never reached admission").unwrap());
+    assert_eq!(takeover["reason"], "confirmed_takeover", "{takeover}");
     let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(marker.exists() && takeover["reason"] == "confirmed_takeover", "fixture: {receipt} {takeover}");
+    assert!(!out.status.success() && receipt["ok"] == false
+        && receipt["error"].as_str().is_some_and(|s| s.contains("workspace topology caller ownership")),
+        "reset must refuse the previous owner: {receipt}");
 
     let state: Value = serde_json::from_slice(&fs::read(lab.root.join(".team/runtime/state.json")).unwrap()).unwrap();
     for key in ["team_owner", "leader_receiver"] {
         assert_eq!(state["teams"][TEAM][key]["pane_id"], next, "confirmed takeover must persist");
     }
+    assert_eq!(sample_process(&lab.process), ProcessState::Alive);
+    let seat = lab.seat().unwrap();
+    assert_eq!(seat.identity, original_seat);
+    assert_eq!(seat.physical.unwrap().pane, lab.pane);
     let rows = lab.rows();
-    let live = sample_process(&lab.process) == ProcessState::Alive;
-    // Serialization may let reset finish first. An ownership refusal, however,
-    // must leave the old worker live and keep its generation and pane.
-    let committed = receipt["ok"] == true;
-    let consistent = !rows.is_empty() && rows.iter().all(|(_, row)| {
-        row["status"] == "running" && if committed {
-            row["generation"] == 2 && row["pane_id"].is_string() && !live
-        } else {
-            row["generation"] == 1 && row["pane_id"] == lab.pane && live
-        }
-    });
-    assert!(consistent, "reset and claim must serialize without losing the worker: live={live} receipt={receipt} rows={rows:?}");
+    assert_eq!(rows.len(), 2, "both worker projections must survive");
+    for (copy, row) in rows {
+        assert!(row["status"] == "running" && row["generation"] == 1 && row["pane_id"] == lab.pane,
+            "reset must preserve the original worker in {copy}: {row}");
+    }
 }
 
 #[test]

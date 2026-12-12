@@ -426,12 +426,12 @@ impl Rig {
 
     /// The operator's CLI, isolated from the caller: a cleared environment (no TMUX,
     /// TMUX_PANE or TEAM_AGENT_* identity), a private HOME and the workspace as cwd.
-    fn operator_command(&self, path_prefix: Option<&Path>) -> Command {
+    fn operator_command(&self, binary: &str, path_prefix: Option<&Path>) -> Command {
         let home = self.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let path = std::env::var("PATH").unwrap_or_default();
         let path = path_prefix.map_or(path.clone(), |prefix| format!("{}:{path}", prefix.display()));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        let mut command = Command::new(binary);
         command.env_clear().env("PATH", path).env("HOME", &home).env("TMPDIR", std::env::temp_dir())
             .env("LANG", "en_US.UTF-8").current_dir(&self.root);
         for key in ["USER", "TEAM_AGENT_TEST_TMP"] {
@@ -441,7 +441,7 @@ impl Rig {
     }
 
     fn cli(&self, args: &[&str], path_prefix: Option<&Path>, extra_env: &[(&str, String)]) -> (std::process::Output, Duration) {
-        let mut command = self.operator_command(path_prefix);
+        let mut command = self.operator_command(env!("CARGO_BIN_EXE_team-agent"), path_prefix);
         command.args(args).args(["--workspace", self.root.to_str().unwrap(), "--team", TEAM, "--json"]);
         for (key, value) in extra_env { command.env(key, value); }
         let started = Instant::now();
