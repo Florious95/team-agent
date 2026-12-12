@@ -58,6 +58,8 @@ fn schema(command: &str) -> Option<Schema> {
                 ("--socket", Token),
                 ("--dialect", Token),
                 ("--targets", Token),
+                ("--file", Path),
+                ("--stdin", Switch),
                 ("--pane", Token),
                 ("--to-name", Token),
                 ("--to-leader", Token),

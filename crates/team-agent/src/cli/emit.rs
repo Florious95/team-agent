@@ -62,6 +62,27 @@ fn emit_with_json_order(
     }
 }
 
+/// Reject malformed send input before lossy argv conversion can change the payload.
+pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>, cwd: &Path) -> ExitCode {
+    let mut invalid_utf8 = false;
+    let argv: Vec<_> = args
+        .map(|arg| {
+            arg.into_string().unwrap_or_else(|arg| {
+                invalid_utf8 = true;
+                arg.to_string_lossy().into_owned()
+            })
+        })
+        .collect();
+    if invalid_utf8
+        && argv.first().is_some_and(|name| name == "send")
+        && !super::arguments::has_flag("send", &argv[1..], "--help")
+    {
+        let error = CliError::Usage(crate::leader::prompt::TEXT_REQUIREMENT.into());
+        return emit_parser_usage("send", &argv[1..], &error);
+    }
+    run(&argv, cwd)
+}
+
 ///
 /// `main(argv)`(`parser.py:84`):**CLI 唯一进程入口**。codex/claude/copilot/grok passthrough 早返回 →
 /// 解析 argv 到 subcommand → 调对应 handler → 异常落盘 + 信封 + `ExitCode::Error` →
@@ -376,7 +397,8 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
                 if parsed.targets.is_some() || parsed.to_name.is_some() || parsed.to_leader.is_some() || parsed.mailbox {
                     return Err(CliError::Usage("raw send cannot be combined with semantic addressing or --mailbox".into()));
                 }
-                crate::direct_delivery::direct_send(socket, pane, dialect, &parsed.positionals.join(" ")).map_err(CliError::Runtime)?;
+                let message = send_message(&parsed, cwd, 0)?;
+                crate::direct_delivery::direct_send(socket, pane, dialect, &message.join(" ")).map_err(CliError::Runtime)?;
                 Ok(emit_result(CmdResult::from_json(serde_json::json!({"ok": true, "status": "sent", "delivery": "physical", "pane_id": pane, "accepted": null}), parsed.json)))
             } else {
                 let parsed = send_args(args, cwd)?;
@@ -535,7 +557,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         return super::leader_prompt::HELP.to_string();
     }
     let (details, examples, next) = match name {
-        "send" => ("<agent> is an agent name from the read-only endpoint snapshot; MESSAGE is the task text.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane %N --dialect PROVIDER sends directly without a workspace snapshot. Automatic snapshot provider aliases select the native sequence: Claude/Cursor 100ms, Grok 150ms, Pi/Codex no floor, then one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. No automatic retry or third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
+        "send" => ("<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane %N --dialect PROVIDER sends directly without a workspace snapshot. Automatic snapshot provider aliases select the native sequence: Claude/Cursor 100ms, Grok 150ms, Pi/Codex no floor, then one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. No automatic retry or third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
             "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send worker 'Read this when next available' --mailbox",
             "Physical submission is not acceptance or completion. Wait for pushed replies; use inbox/status/doctor only for a deliberate one-shot inspection, never polling or repeated sends."),
         "locate" => ("Read the endpoint snapshot and list live tmux panes without starting or contacting the coordinator.",
@@ -1000,6 +1022,7 @@ struct ParsedArgs {
     status_value: Option<String>,
     search: Option<String>,
     file: Option<PathBuf>,
+    stdin: bool,
     result: Option<String>,
     assignee: Option<String>,
     auth_mode: Option<String>,
@@ -1106,6 +1129,7 @@ fn parse_args(args: &[String]) -> ParsedArgs {
             "--status" => parsed.status_value = next_arg(args, &mut i),
             "--search" => parsed.search = next_arg(args, &mut i),
             "--file" => parsed.file = next_arg(args, &mut i).map(PathBuf::from),
+            "--stdin" => parsed.stdin = true,
             "--result" => parsed.result = next_arg(args, &mut i),
             "--assignee" => parsed.assignee = next_arg(args, &mut i),
             "--auth-mode" => parsed.auth_mode = next_arg(args, &mut i),
@@ -1283,30 +1307,62 @@ fn resolve_cli_path(cwd: &Path, path: &Path) -> PathBuf {
     }
 }
 
+fn send_message(parsed: &ParsedArgs, cwd: &Path, start: usize) -> Result<Vec<String>, CliError> {
+    use crate::leader::prompt;
+
+    let words = &parsed.positionals[start..];
+    let invalid = || CliError::Usage(prompt::TEXT_REQUIREMENT.into());
+    let read = |source: &str, input: std::io::Result<String>| {
+        input.map_err(|error| match error.kind() {
+            ErrorKind::InvalidData => invalid(),
+            _ => CliError::Usage(format!("cannot read {source}: {error}")),
+        })
+    };
+    let message = match (parsed.file.as_deref(), parsed.stdin, words) {
+        (None, false, [_, ..]) => words.to_vec(),
+        (Some(path), false, []) => {
+            let input = std::fs::read_to_string(resolve_cli_path(cwd, path));
+            vec![read(&format!("--file {}", path.display()), input)?]
+        }
+        (None, true, []) => vec![read("--stdin", std::io::read_to_string(std::io::stdin().lock()))?],
+        _ => {
+            return Err(CliError::Usage(
+                "Provide exactly one message source: MESSAGE..., --file PATH or --stdin".into(),
+            ))
+        }
+    };
+    let text = match message.as_slice() {
+        [text] => text,
+        _ => &message.join(" "),
+    };
+    if !prompt::valid_text(text) {
+        return Err(invalid());
+    }
+    Ok(message)
+}
+
 fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
     validate_send_flags(args)?;
     warn_send_legacy_delivery_flags(args);
     let parsed = parse_args(args);
-    if parsed.targets.is_none()
+    let positional_target = parsed.targets.is_none()
         && parsed.pane.is_none()
         && parsed.to_name.is_none()
-        && parsed.to_leader.is_none()
-        && parsed.positionals.len() < 2
-    {
+        && parsed.to_leader.is_none();
+    let message_start = usize::from(positional_target);
+    let has_message = parsed.stdin || parsed.file.is_some() || parsed.positionals.len() > message_start;
+    if positional_target && (parsed.positionals.is_empty() || !has_message) {
         return Err(CliError::Usage(
             "Provide a recipient agent name and task message, such as team-agent send worker 'Review the changes'".to_string(),
         ));
     }
-    let target = if parsed.targets.is_some()
-        || parsed.pane.is_some()
-        || parsed.to_name.is_some()
-        || parsed.to_leader.is_some()
-    {
-        None
+    let target = if positional_target { parsed.positionals.first().cloned() } else { None };
+    let message = if has_message {
+        send_message(&parsed, cwd, message_start)?
     } else {
-        parsed.positionals.first().cloned()
+        // Preserve the address-specific missing-message refusal for flag recipients.
+        Vec::new()
     };
-    let message_start = usize::from(target.is_some());
     let workspace = workspace(&parsed, cwd);
     let sender = trusted_cli_sender(cwd, &workspace, parsed.team.as_deref(), target.as_deref().or(parsed.to_name.as_deref()))?;
     let presentation_value = if parsed.presentation_sink.is_some()
@@ -1333,12 +1389,7 @@ fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
     let team = parsed.team.or_else(|| crate::state::selector::calling_leader_team(&workspace));
     Ok(SendArgs {
         target,
-        message: parsed
-            .positionals
-            .iter()
-            .skip(message_start)
-            .cloned()
-            .collect(),
+        message,
         targets: parsed.targets,
         workspace,
         team,

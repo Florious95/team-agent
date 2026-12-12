@@ -39,6 +39,8 @@ team-agent route show pi --json
 team-agent route status --json
 team-agent send reviewer "Review the current change and report the main risk." --workspace . --team project-team
 team-agent send reviewer "Review this change" --workspace . --team project-team
+team-agent send reviewer --workspace . --team project-team --file task.md
+team-agent send reviewer --workspace . --team project-team --stdin <<'EOF'
 team-agent send worker '/compact' --bare --workspace . --team project-team
 team-agent send --targets worker '/compact' --bare --workspace . --team project-team
 team-agent send worker --bare --workspace . --team project-team -- '/compact retain unresolved issues'
@@ -224,6 +226,20 @@ team-agent profile init my-api --auth-mode compatible_api --workspace .
 
 A role may explicitly reference `auth_mode: compatible_api` and `profile: my-api`, with the user's chosen provider/bypass. Profile model applies only when the role has no explicit override. Subscription and custom-API capabilities differ; follow actual provider admission, not a generic promise.
 
+## Send multi-line messages
+
+Choose exactly one source: positional `MESSAGE...`, `--file PATH` or `--stdin`. Files are read relative to the calling directory; stdin is read until EOF. Both require nonempty UTF-8 without NUL and preserve all whitespace, including trailing newlines. Framing, `--mailbox`, `--targets` and receipts work as for positional messages.
+
+For multi-line text, prefer a quoted heredoc so the shell does not expand variables or commands. Use the file form instead if the task is already saved:
+
+```sh
+team-agent send reviewer --workspace . --team project-team --file task.md
+team-agent send reviewer --workspace . --team project-team --stdin <<'EOF'
+Review the changes.
+Report the main risk and suggest a fix.
+EOF
+```
+
 ## Native REPL input: `--bare`
 
 `--bare` removes message framing, not addressing safeguards. It is only for a trusted leader/operator sending one live, roster-bound non-leader worker a native input line. It is not exposed by MCP. Ordinary tasks must continue to use framed send.
@@ -234,7 +250,9 @@ team-agent send --targets worker '/compact' --bare --workspace . --team project-
 team-agent send worker --bare --workspace . --team project-team -- '/compact retain unresolved issues'
 ```
 
-Only Claude, Codex and Pi are supported, including their existing canonical aliases. The content must be nonblank, one line, at most 512 UTF-8 bytes, without control characters or Unicode line separators. Admitted bytes, including surrounding spaces and a trailing semicolon, are preserved. The `--` terminator makes every following token payload, even `--socket`, `--json` or `--bare`. No `--raw` alias or message-file source is added.
+Only Claude, Codex and Pi are supported, including their existing canonical aliases. The content must be nonblank, one line, at most 512 UTF-8 bytes, without control characters or Unicode line separators. Admitted bytes, including surrounding spaces and a trailing semicolon, are preserved. The `--` terminator makes every following token payload, even `--socket`, `--json` or `--bare`. There is no `--raw` alias.
+
+`--bare` works with `--file PATH` or `--stdin` under the same rules. A trailing newline is rejected, not trimmed. To send `/compact` via stdin, pipe `printf %s /compact` rather than using `echo` or a heredoc.
 
 Bare refuses mailbox delivery, leader targets, fanout, unmanaged `--socket`/`--pane` addressing, `--dialect` overrides, and `--task`, `--presentation-sink`, `--message-class`, `--case-id`. Use the existing comma-based `--targets worker` syntax, not a JSON array. The lifecycle commands `/exit` and `/quit` are refused; use `team-agent stop <agent>` instead.
 

@@ -147,11 +147,19 @@ fn private_options() -> OpenOptions {
     }
     options
 }
+
+pub(crate) const TEXT_REQUIREMENT: &str =
+    "Text must be nonempty UTF-8 without NUL; use clear to remove it";
+
+pub(crate) fn valid_text(text: &str) -> bool {
+    !text.is_empty() && !text.contains('\0')
+}
+
 pub(crate) fn validate_input(text: &str, path: &Path) -> Result<(), PromptError> {
-    if text.is_empty() || text.contains('\0') {
+    if !valid_text(text) {
         return Err(PromptError::new(
             "leader_prompt_invalid_input",
-            "Text must be nonempty UTF-8 without NUL; use clear to remove it",
+            TEXT_REQUIREMENT,
             Some(path),
         ));
     }
