@@ -156,6 +156,12 @@ pub trait SemanticReader: Send + Sync {
 
 pub trait InteractionHook: Send + Sync {
     fn interpret(&self, frame: &CaptureFrame) -> InteractionObservation;
+
+    /// First nonblank body line from the same submitted bytes as `frame.input`.
+    /// Some native transcripts hide the token and show only a body excerpt.
+    fn interpret_with_body(&self, frame: &CaptureFrame, _body: Option<&str>) -> InteractionObservation {
+        self.interpret(frame)
+    }
 }
 
 pub trait ForkHook: Send + Sync {

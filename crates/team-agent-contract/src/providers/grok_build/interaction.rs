@@ -227,7 +227,78 @@ fn folded_marker_matches(current: &str, input: &InputShape) -> bool {
     let shown = whole * scale + fraction;
     shown > 0 && (input.bytes as u128 * scale + 512) / 1024 == shown
 }
-fn folded(frame: &CaptureFrame, observation: &mut InteractionObservation) -> bool {
+#[derive(PartialEq)]
+enum HistoryRow<'a> { Context(&'a str), Header, MatchingExcerpt, OtherExcerpt }
+
+fn header_rows(rows: &[&str], first: &str) -> Option<usize> {
+    let row = rows.first()?;
+    if row.starts_with(char::is_whitespace) { return None; }
+    let header = row.strip_prefix('❯').unwrap_or(row).trim_start();
+    if header.starts_with(first) { return Some(1); }
+    if let Some(next) = rows.get(1).filter(|line| line.starts_with(char::is_whitespace)) {
+        // The clock stays on row one, sometimes with only one space left.
+        // Match both parts of the immutable title, not just its shared prefix.
+        let fragment = header.split("  ").next().filter(|part| !part.is_empty())?;
+        if let Some(rest) = first.strip_prefix(fragment) {
+            return (next.trim() == rest.trim_start()).then_some(2);
+        }
+        if let Some(prefix) = first.strip_suffix(next.trim()).map(str::trim_end) {
+            let clock = fragment.strip_prefix(prefix).and_then(|tail| tail.strip_prefix(' '))
+                .and_then(|time| time.split_whitespace().next()?.split_once(':'));
+            if clock.is_some_and(|(hour, minute)| (1..=2).contains(&hour.len()) && minute.len() == 2
+                && hour.bytes().chain(minute.bytes()).all(|c| c.is_ascii_digit())) { return Some(2); }
+        }
+    }
+    visible_prefix(header, first).then_some(1)
+}
+
+fn folded_history<'a>(text: &'a str, first: &str, body: Option<&str>) -> Vec<HistoryRow<'a>> {
+    let Some((index, _)) = composer(text) else { return Vec::new(); };
+    let mut rows: Vec<_> = text.lines().take(index - 1).map(str::trim_end)
+        .filter(|row| !row.is_empty() && boxed(row).is_none() && !row.starts_with('#')).collect();
+    if status_above_composer(text, index) == InputSurface::Busy { rows.pop(); }
+    // At 120 columns both prompted and bare titles have a five-space gutter.
+    // Remove only the outer margin, retaining deeper indentation on quotes.
+    let margin = rows.iter().filter_map(|row| {
+        let title = row.trim_start_matches(' ');
+        if !title.starts_with('❯') && !title.starts_with("Team Agent message from ") { return None; }
+        row.strip_suffix(title)
+    }).filter(|pad| pad.len() <= 5).min_by_key(|pad| pad.len()).unwrap_or("");
+    for row in &mut rows { *row = row.strip_prefix(margin).unwrap_or(row); }
+    rows.iter().enumerate().map(|(i, row)| {
+        let Some(n) = header_rows(&rows[i..], first) else { return HistoryRow::Context(row); };
+        let excerpt = rows.get(i + n).filter(|line| line.starts_with(char::is_whitespace));
+        let Some((expected, shown)) = body.zip(excerpt) else { return HistoryRow::Header; };
+        let shown = shown.trim();
+        // A folded placeholder supplies no evidence for or against the body.
+        if shown == "…" { return HistoryRow::Header; }
+        if shown == expected || shown.strip_suffix('…').is_some_and(|prefix| {
+            let prefix = prefix.trim_end();
+            !prefix.is_empty() && expected.starts_with(prefix)
+        }) { HistoryRow::MatchingExcerpt } else { HistoryRow::OtherExcerpt }
+    }).collect()
+}
+
+fn new_folded_turn(before: &str, current: &str, first: &str, body: Option<&str>) -> bool {
+    use HistoryRow::*;
+    let old = folded_history(before, first, body);
+    let now = folded_history(current, first, body);
+    // Scrolling can replace the old header with an identical one. Only a
+    // newly visible excerpt of this input distinguishes that from a repaint.
+    if !old.contains(&MatchingExcerpt) && now.iter().filter(|row| **row == MatchingExcerpt).count() == 1 {
+        return true;
+    }
+    let fresh = if old.iter().all(|row| matches!(row, Context(_))) {
+        &now[..]
+    } else {
+        let Some(anchor @ Context(_)) = old.last() else { return false; };
+        let Some(i) = now.iter().rposition(|row| row == anchor) else { return false; };
+        &now[i + 1..]
+    };
+    fresh.iter().filter(|row| matches!(row, Header | MatchingExcerpt)).count() == 1
+}
+
+fn folded(frame: &CaptureFrame, observation: &mut InteractionObservation, body: Option<&str>) -> bool {
     let owned = matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } | PasteLatch::Gone { native_identity } if native_identity.starts_with("grok-owned-folded-v3:"));
     let Some(identity) = folded_identity(frame) else { return owned; };
     let Some(input) = &frame.input else { return owned; };
@@ -250,34 +321,20 @@ fn folded(frame: &CaptureFrame, observation: &mut InteractionObservation) -> boo
         observation.surface = InputSurface::ComposerContainsPaste; correlate(observation); return true;
     }
     if !matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } if native_identity == &identity) { return owned; }
-    if matches!(frame.after_step, Some(StepKind::InitialSubmit | StepKind::QueueFlush)) && current.is_empty() {
-        let history = |text: &str| -> Vec<String> {
-            let Some((index, _)) = composer(text) else { return Vec::new(); };
-            let mut rows: Vec<_> = text.lines().take(index - 1).map(str::trim).filter(|row| !row.is_empty()).collect();
-            // The final native progress row belongs to the UI, not to the conversation.
-            if status_above_composer(text, index) == InputSurface::Busy { rows.pop(); }
-            rows.into_iter().filter(|row| boxed(row).is_none() && !row.starts_with('#')).map(str::to_owned).collect()
-        };
-        let old = history(&before.text);
-        let now = history(&frame.text);
-        let matches = |row: &str| visible_prefix(row, &input.first_line);
-        // A timestamp or wrapping change is not a new turn for a header
-        // already matching this payload. Only the ordered append can distinguish it.
-        let distinct = !old.iter().any(|row| matches(row))
-            && now.iter().filter(|row| matches(row)).count() == 1;
-        let appended = now.iter().enumerate().any(|(i, row)| matches(row)
-            && old.last().is_some_and(|anchor| !matches(anchor) && now.get(i.wrapping_sub(1)) == Some(anchor)));
-        if (distinct || appended)
-            && !queue_visible(&frame.text) && matches!(observation.surface, InputSurface::Busy | InputSurface::ComposerReady)
-        {
-            observation.surface = InputSurface::NativeAccepted;
-            observation.paste_latch = PasteLatch::Gone { native_identity: identity }; correlate(observation);
-        }
+    if matches!(frame.after_step, Some(StepKind::InitialSubmit | StepKind::QueueFlush)) && current.is_empty()
+        && !queue_visible(&frame.text) && matches!(observation.surface, InputSurface::Busy | InputSurface::ComposerReady)
+        && new_folded_turn(&before.text, &frame.text, &input.first_line, body)
+    {
+        observation.surface = InputSurface::NativeAccepted;
+        observation.paste_latch = PasteLatch::Gone { native_identity: identity }; correlate(observation);
     }
     owned
 }
 impl InteractionHook for GrokAdapter {
     fn interpret(&self, frame: &CaptureFrame) -> InteractionObservation {
+        self.interpret_with_body(frame, None)
+    }
+    fn interpret_with_body(&self, frame: &CaptureFrame, body: Option<&str>) -> InteractionObservation {
         let mut observation = InteractionObservation { scope: frame.scope.clone(), surface: InputSurface::ShellOrUnknown,
             predicate: None, current_message: None, current_attempt: None, paste_latch: frame.paste_latch.clone(), control_paste: None };
         if frame.profile_id != PROFILE && !(frame.profile_id == STARTUP_PROFILE && frame.operation == Operation::StartupBypassAck) { return observation; }
@@ -289,7 +346,7 @@ impl InteractionHook for GrokAdapter {
         let panel = frame.cwd.as_ref().is_some_and(|cwd| session_id(&frame.text, cwd).is_ok());
         if panel { observation.surface = InputSurface::Starting; observation.predicate = Some(SESSION_PANEL.predicate.into()); }
         if matches!(frame.operation, Operation::FirstBusiness | Operation::OrdinarySend) {
-            if !folded(frame, &mut observation) {
+            if !folded(frame, &mut observation, body) {
                 let current = composer(&frame.text).map(|(_, input)| input);
                 correlate_business_input(frame, &mut observation, current.as_deref());
             }

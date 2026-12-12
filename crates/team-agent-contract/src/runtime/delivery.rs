@@ -604,11 +604,19 @@ impl Run<'_, '_> {
                 self.request.freshness,
             )
             .map_err(|error| {
-                let code = if self.report.counts.initial.issued != 0 && error.kind == HostErrorKind::Deadline {
+                let code = if error.kind == HostErrorKind::Deadline
+                    || (error.kind == HostErrorKind::Io(std::io::ErrorKind::TimedOut)
+                        && remaining(self.clock, deadline).is_none())
+                {
                     "observation-deadline"
-                } else { "capture-failed" };
+                } else {
+                    "capture-failed"
+                };
                 ExecutionProblem::host(code, error)
             })?;
+        if remaining(self.clock, deadline).is_none() {
+            return Err(ExecutionProblem::code("observation-deadline"));
+        }
         let next = self
             .last_scope
             .as_ref()
@@ -617,11 +625,18 @@ impl Run<'_, '_> {
         if sample.mode != PaneMode::Normal || !sample.scope.is_current(&self.expected(next)) {
             return Err(ExecutionProblem::code("stale-or-noninput-capture"));
         }
+        let payload = std::str::from_utf8(&self.request.input.bytes).ok();
+        let body = payload.filter(|_| self.request.input.message().is_some()).and_then(|text| {
+            let mut lines = text.lines();
+            lines.next()?; // protocol header
+            lines.next_back()?; // final token
+            lines.map(str::trim).find(|line| !line.is_empty())
+        });
         let frame = CaptureFrame {
             scope: sample.scope.clone(),
             text: sample.text,
             cwd: Some(self.request.target.cwd.path.clone()),
-            input: std::str::from_utf8(&self.request.input.bytes).ok().map(|text| InputShape {
+            input: payload.map(|text| InputShape {
                 sha256: digest(&self.request.input.bytes), bytes: self.request.input.bytes.len(), lines: text.lines().count(),
                 first_line: text.lines().next().unwrap_or_default().into(),
             }),
@@ -634,7 +649,7 @@ impl Run<'_, '_> {
             paste_latch: self.latch.clone(),
         };
         let observation = catch_unwind(AssertUnwindSafe(|| {
-            self.request.policy.interaction().interpret(&frame)
+            self.request.policy.interaction().interpret_with_body(&frame, body)
         }))
         .map_err(|_| ExecutionProblem::code("interaction-parser-panicked"))?;
         if observation.scope != frame.scope {

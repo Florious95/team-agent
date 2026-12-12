@@ -45,7 +45,10 @@ enum Before {
     Idle,
     IdleDraftBelow,
     AfterEnterDeadline,
+    AfterEnterTimedOut,
+    AfterEnterLate,
     AfterEnterFailure,
+    AfterEnterBrokenPipe,
     Busy,
     /// Busy, with an empty prompt row and a draft on the composer's continuation row.
     BusyDraftBelow,
@@ -165,7 +168,10 @@ fn grok_screen(history: &str, busy: bool, input: &str) -> String {
 /// The closed native preview box Grok draws above its composer for a folded paste: the payload's
 /// first line, an elision, and its last line (the token).
 fn grok_preview(pasted: &str) -> String {
-    let rows = [pasted.lines().next().unwrap(), "…", pasted.lines().last().unwrap()];
+    grok_preview_rows(&[pasted.lines().next().unwrap(), "…", pasted.lines().last().unwrap()])
+}
+
+fn grok_preview_rows(rows: &[&str]) -> String {
     let caption = " paste again or double-click to expand ";
     let mut text = format!("                ╭{}╮\n", "─".repeat(86));
     for row in rows {
@@ -225,13 +231,13 @@ fn grok(stage: Stage<'_>) -> String {
 }
 
 /// The seat's pane: the stage frames above, driven by what the shared executor has done.
-struct Pane {
+struct Pane<F = fn(Stage<'_>) -> String> {
     inner: FakeTransport,
     before: Before,
-    screens: fn(Stage<'_>) -> String,
+    screens: F,
 }
 
-impl PhysicalTransport for Pane {
+impl<F: Fn(Stage<'_>) -> String> PhysicalTransport for Pane<F> {
     fn acquire_lane(&mut self, target: &TargetReceipt) -> Result<Box<dyn InputLease>, HostError> {
         self.inner.acquire_lane(target)
     }
@@ -241,9 +247,15 @@ impl PhysicalTransport for Pane {
     fn capture(&mut self, target: &TargetReceipt, clock: &dyn Clock, deadline: Duration, freshness: Duration) -> Result<HostCapture, HostError> {
         if !self.inner.keys.is_empty() {
             use team_agent_contract::host::HostErrorKind;
+            // A subcommand can start in budget but finish on the deadline.
+            if matches!(self.before, Before::AfterEnterTimedOut | Before::AfterEnterLate) {
+                clock.sleep(deadline.saturating_sub(clock.now()));
+            }
             let kind = match self.before {
                 Before::AfterEnterDeadline => Some(HostErrorKind::Deadline),
+                Before::AfterEnterTimedOut => Some(HostErrorKind::Io(std::io::ErrorKind::TimedOut)),
                 Before::AfterEnterFailure => Some(HostErrorKind::Unknown),
+                Before::AfterEnterBrokenPipe => Some(HostErrorKind::Io(std::io::ErrorKind::BrokenPipe)),
                 _ => None,
             };
             if let Some(kind) = kind { return Err(HostError::new("post-submit capture", kind)); }
@@ -303,6 +315,12 @@ fn send(leaf: &Leaf<'_>, before: Before) -> (InjectionReport, Pane) {
 }
 
 fn send_on_screen(leaf: &Leaf<'_>, before: Before, screens: fn(Stage<'_>) -> String) -> (InjectionReport, Pane) {
+    send_prepared(leaf, before, screens, &envelope("message-one", &long_brief()))
+}
+
+fn send_prepared<F: Fn(Stage<'_>) -> String>(
+    leaf: &Leaf<'_>, before: Before, screens: F, envelope: &PreparedEnvelope,
+) -> (InjectionReport, Pane<F>) {
     let mut target = target();
     target.provider = ProviderId::new(leaf.id).unwrap();
     target.native.harness = leaf.harness.into();
@@ -336,8 +354,7 @@ fn send_on_screen(leaf: &Leaf<'_>, before: Before, screens: fn(Stage<'_>) -> Str
         },
     )
     .expect("the leaf's profile resolves for the fixture seat");
-    let envelope = envelope("message-one", &long_brief());
-    let input = PreparedInput::business(&envelope);
+    let input = PreparedInput::business(envelope);
     let attempt = AttemptId::new("attempt-one").unwrap();
     let clock = FakeClock::default();
     let proto = protocol(&target, clock.now());
@@ -438,6 +455,119 @@ fn grok_scrolled_own_turn_is_confirmed_with_or_without_a_progress_row() {
                     (1, vec![PhysicalKey::Enter], expected), "busy={}", before == Before::Busy);
             }
         });
+    }
+}
+
+// Grok Build 1.0.106 at 120x40: one unboxed ❯ turn, not a row per message.
+// The clock stays in the title row. The next row can complete a long title,
+// or hold just the beginning of the body. Neither view shows the token.
+const PRIOR_TURN: &str = "     ❯ Team Agent message from fixture-sender:          9:00 AM\n\n       Check the previous batch of invoices. …";
+const TAKEN_TURN: &str = "     ❯ Team Agent message from fixture-sender:          9:00 AM\n\n       Review the latest batch of invoices. …";
+
+fn native_grok(stage: Stage<'_>, prior: &str, taken: &str) -> String {
+    let clip = |s: &str, n: usize| if s.len() > n { format!("{}…", &s[..n]) } else { s.to_owned() };
+    match stage {
+        Stage::Before(b) => grok_screen(prior, b != Before::Idle, ""),
+        Stage::Pasted(b, text) => {
+            let title = clip(text.lines().next().unwrap(), 83);
+            let preview = grok_preview_rows(&[&title, "", text.lines().nth(2).unwrap(), "…", text.lines().last().unwrap()]);
+            grok_screen(&format!("{prior}\n{preview}"), b != Before::Idle, &format!("[Pasted: {} lines]", text.lines().count()))
+        }
+        Stage::Entered(Before::BusyQueuesOwnRow, text, 1) => {
+            let queued = grok_row(&clip(text.lines().next().unwrap(), 98), text.lines().count());
+            grok_screen(&format!("{prior}\n{queued}\n{GROK_BUSY}\n{GROK_FOOTER}"), false, "")
+        }
+        Stage::Entered(..) => grok_screen(taken, true, ""),
+    }
+}
+
+fn check_native_grok(before: Before, prior: &str, taken: &str, task: Option<String>, accepted: bool) {
+    let envelope = PreparedEnvelope::from_logical(&LogicalEnvelope {
+        message: MessageId::new("message-one").unwrap(),
+        sender: SeatId::new("fixture-sender").unwrap(),
+        task,
+        content: format!("Review the latest batch of invoices.\n{}", long_brief()),
+    }).unwrap();
+    with_grok(|leaf| {
+        let (report, pane) = send_prepared(leaf, before, |s| native_grok(s, prior, taken), &envelope);
+        assert_eq!(pane.inner.pasted, [envelope.rendered().as_bytes()]);
+        let keys = if before == Before::Idle { 1 } else { 2 };
+        assert_eq!(pane.inner.keys, vec![PhysicalKey::Enter; keys], "only the owned queue gets a second Enter");
+        let receipt = report.business_receipt().unwrap();
+        let facts: Vec<_> = receipt.events.iter().filter_map(|event| match event {
+            DeliveryEvent::NativeAcceptance { message, attempt, .. } => Some((message, attempt)),
+            _ => None,
+        }).collect();
+        if accepted {
+            assert_eq!(report.disposition, InjectionDisposition::NativeAccepted, "one current Grok turn: {taken}");
+            assert_eq!(receipt.effect_floor, DeliveryEffect::Submitted);
+            assert_eq!(facts, [(&receipt.message, &receipt.attempt)]);
+        } else {
+            assert_eq!(report.disposition, InjectionDisposition::Unresolved, "no attributable Grok turn: {taken}");
+            assert_eq!(receipt.effect_floor, DeliveryEffect::MayHaveSubmitted);
+            assert!(facts.is_empty());
+        }
+    });
+}
+
+fn check_wrapped_grok(before: Before, matching: bool) {
+    let task = format!("{}end", "task12-".repeat(14));
+    let title = format!("Team Agent message from fixture-sender for {task}:");
+    let (first, rest) = title.split_at(99);
+    let continuation = if matching { rest } else { "another-task:" };
+    let taken = format!("     ❯ {first}   9:00 AM\n       {continuation}\n        …");
+    check_native_grok(before, "", &taken, Some(task), matching);
+}
+
+#[test]
+fn idle_grok_takes_one_turn_with_a_wrapped_title() {
+    check_wrapped_grok(Before::Idle, true);
+}
+
+#[test]
+fn busy_grok_takes_one_turn_with_a_wrapped_title() {
+    check_wrapped_grok(Before::BusyQueuesOwnRow, true);
+}
+
+#[test]
+fn grok_does_not_credit_a_wrapped_title_with_a_foreign_continuation() {
+    for before in [Before::Idle, Before::BusyQueuesOwnRow] {
+        check_wrapped_grok(before, false);
+    }
+}
+
+#[test]
+fn grok_takes_a_new_two_row_turn_without_an_earlier_title() {
+    for before in [Before::Idle, Before::BusyQueuesOwnRow] {
+        check_native_grok(before, "", TAKEN_TURN, None, true);
+    }
+}
+
+#[test]
+fn idle_grok_takes_a_matching_body_when_the_previous_turn_scrolls_out() {
+    check_native_grok(Before::Idle, PRIOR_TURN, TAKEN_TURN, None, true);
+}
+
+#[test]
+fn busy_grok_takes_a_matching_body_when_the_previous_turn_scrolls_out() {
+    check_native_grok(Before::BusyQueuesOwnRow, PRIOR_TURN, TAKEN_TURN, None, true);
+}
+
+#[test]
+fn grok_does_not_credit_a_repaint_or_another_body_after_scrolling() {
+    for before in [Before::Idle, Before::BusyQueuesOwnRow] {
+        check_native_grok(before, TAKEN_TURN, TAKEN_TURN, None, false);
+        check_native_grok(before, TAKEN_TURN, &TAKEN_TURN.replace("9:00", "9:01"), None, false);
+        check_native_grok(before, PRIOR_TURN, &TAKEN_TURN.replace("invoices", "orders"), None, false);
+        check_native_grok(before, "", &format!("{TAKEN_TURN}\n\n{TAKEN_TURN}"), None, false);
+    }
+}
+
+#[test]
+fn grok_does_not_credit_a_matching_title_quoted_by_another_turn() {
+    let other = format!("     ❯ Team Agent message from another-sender:          9:00 AM\n\n       {GROK_FIRST} …");
+    for before in [Before::Idle, Before::BusyQueuesOwnRow] {
+        check_native_grok(before, "", &other, None, false);
     }
 }
 
@@ -557,21 +687,35 @@ fn idle_codex_continuation_draft_is_not_a_blank_editor() {
     });
 }
 
+fn check_post_submit_failure(before: Before, code: &'static str) {
+    with_grok(|leaf| {
+        let (report, pane) = send(leaf, before);
+        assert_eq!(pane.inner.pasted.len(), 1);
+        assert_eq!(pane.inner.keys, [PhysicalKey::Enter]);
+        assert_eq!(report.disposition, InjectionDisposition::Unresolved);
+        let receipt = report.business_receipt().unwrap();
+        assert_eq!(receipt.effect_floor, DeliveryEffect::MayHaveSubmitted);
+        assert!(!receipt.events.iter().any(|event| matches!(event, DeliveryEvent::NativeAcceptance { .. })));
+        assert_eq!(receipt.failure, Some(ContractError::Invalid(code)));
+        assert_eq!(report.problems[0].code, code);
+    });
+}
+
 #[test]
 fn post_submit_timeout_and_capture_error_are_distinguishable_without_another_key() {
-    with_grok(|leaf| {
-        let diagnosis = |before| {
-            let (report, pane) = send(leaf, before);
-            assert_eq!(pane.inner.pasted.len(), 1);
-            assert_eq!(pane.inner.keys, [PhysicalKey::Enter]);
-            assert_eq!(report.disposition, InjectionDisposition::Unresolved);
-            report.problems.iter().map(|p| p.code).collect::<Vec<_>>()
-        };
-        let timeout = diagnosis(Before::AfterEnterDeadline);
-        let failed = diagnosis(Before::AfterEnterFailure);
-        assert!(!timeout.is_empty() && !failed.is_empty());
-        assert_ne!(timeout, failed, "deadline and I/O failure collapsed to one diagnostic");
-    });
+    check_post_submit_failure(Before::AfterEnterDeadline, "observation-deadline");
+    check_post_submit_failure(Before::AfterEnterFailure, "capture-failed");
+    check_post_submit_failure(Before::AfterEnterBrokenPipe, "capture-failed");
+}
+
+#[test]
+fn a_capture_timing_out_at_the_observation_deadline_is_not_a_failed_capture() {
+    check_post_submit_failure(Before::AfterEnterTimedOut, "observation-deadline");
+}
+
+#[test]
+fn a_taken_turn_first_observed_outside_the_capture_budget_is_not_credited() {
+    check_post_submit_failure(Before::AfterEnterLate, "observation-deadline");
 }
 
 #[test]
