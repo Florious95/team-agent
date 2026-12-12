@@ -14,8 +14,6 @@ use mcp_sim_harness::{McpSimHarness, McpToolCall};
 use serde_json::json;
 use team_agent::event_log::EventLog;
 
-use team_agent::model::ids::TaskId;
-
 // #230 -> #236 N35 obsolete note:
 // OLD: idle_reminder_uses_same_leader_delivery_funnel counted idle reminder as one of the
 // leader-delivery callers.
@@ -35,12 +33,7 @@ fn assert_mcp_tool_success(call: &McpToolCall, context: &str) {
         "{context}: MCP tools/call must not return isError=true; body={} raw={}",
         call.body, call.raw
     );
-    assert!(
-        call.body.get("ok").and_then(|v| v.as_bool()) != Some(false),
-        "{context}: MCP tool body must not be an ok=false refusal; body={} raw={}",
-        call.body,
-        call.raw
-    );
+    assert_eq!(call.body["ok"], true, "{context}: expected success; body={}", call.body);
 }
 
 fn assert_deliver_to_leader_submit(events: &str, context: &str) {
@@ -161,22 +154,35 @@ fn mcp_harness_uses_same_binary_env_jsonrpc_trace_and_no_cli_fallback() {
 
 #[test]
 fn mcp_stdio_case_matrix_does_not_replace_subscription_cases() {
-    const MCP_STDIO_CASES: &[&str] = &[
-        "CR-012", "CR-013", "CR-014", "CR-025", "CR-038", "CR-059", "CR-068",
-    ];
-    const SUBSCRIPTION_CASES: &[&str] = &[
-        "CR-002", "CR-008", "CR-011", "CR-016", "CR-018", "CR-019", "CR-032", "CR-034", "CR-036",
-        "CR-041", "CR-043", "CR-044", "CR-045", "CR-046", "CR-048", "CR-049", "CR-050", "CR-060",
-    ];
-    let mcp = MCP_STDIO_CASES.iter().copied().collect::<BTreeSet<_>>();
-    let sub = SUBSCRIPTION_CASES.iter().copied().collect::<BTreeSet<_>>();
-    let overlap = mcp.intersection(&sub).copied().collect::<Vec<_>>();
+    // Check the actual seats exposed over stdio, not two lists of case IDs defined here.
+    let harness = McpSimHarness::new();
+    let mut worker = harness.spawn_mcp_client("worker_a", "teamA");
+    let status = worker.call_tool("get_team_status", json!({}));
+    assert_mcp_tool_success(&status, "simulated worker roster");
+    let agents = status.body["agents"].as_object().expect("team roster");
+    assert!(agents.contains_key("worker_a"));
+    for (name, agent) in agents {
+        assert_eq!(agent["provider"], "fake", "{name} must be a simulated worker");
+    }
+}
 
-    assert!(
-        overlap.is_empty(),
-        "I-8: MCP-stdio FREE coverage must not replace subscription/provider-behavior cases; overlap={overlap:?}"
-    );
+#[test]
+fn missing_identity_labels_status_refusals_but_blocks_reports() {
+    let harness = McpSimHarness::new();
+    let mut client = harness.spawn_mcp_client("", "teamA");
+    let status = client.call_tool("get_team_status", json!({"team_id": "teamB"}));
+    assert!(status.is_error, "{}", status.body);
+    assert_eq!(status.body["reason"], "mcp.scope_refused");
+    assert_eq!(status.body["agent_id"], "unknown");
+    let events = EventLog::new(harness.workspace_path()).tail(32).unwrap();
+    assert!(events.iter().any(|event| event["event"] == "mcp.scope_refused"
+        && event["tool"] == "get_team_status" && event["agent_id"] == "unknown"));
 
+    let report = client.call_tool("report_result", json!({"summary": "no identity"}));
+    assert!(report.is_error, "{}", report.body);
+    assert_eq!(report.body["exc_type"], "IdentityError");
+    assert_eq!(report.body["expected_agent_id"], "<missing>");
+    assert!(!harness.workspace_path().join(".team/inbox").exists());
 }
 
 #[test]
