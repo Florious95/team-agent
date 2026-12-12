@@ -1001,12 +1001,13 @@ impl<R: CommandRunner> TmuxHost<R> {
         if !set.success() {
             return Err(command_error(&set, "tmux owner binding"));
         }
+        let owner = super::process::process_parent_birth(pid).ok();
         let observation = SpawnObservation {
             directory: self.directory.receipt().clone(), endpoint: self.endpoint.clone(),
             socket_device: device, socket_inode: inode, shared_endpoint: self.shared.is_some(),
             created_session, session: initial.address.session.clone(), window: initial.address.window.clone(),
             pane: initial.address.pane.clone(), pane_pid: pid,
-            birth_identity: super::process::process_birth_identity(pid).ok(),
+            birth_identity: owner.as_ref().map(|(_, birth)| birth.clone()),
             columns: initial.columns, rows: initial.rows, binding: binding.clone(),
             executable: plan.executable.clone(), inputs: inputs.clone(),
             provider: resolved.provider().clone(), cwd: resolved.request().paths.cwd.clone(),
@@ -1046,6 +1047,11 @@ impl<R: CommandRunner> TmuxHost<R> {
                         "native identity deadline",
                         HostErrorKind::Deadline,
                     ));
+                }
+                if owner.as_ref().is_none_or(|(parent, birth)| {
+                    *parent != process.parent || *birth != process.identity.birth_identity
+                }) {
+                    return Err(HostError::new("spawn process incarnation", HostErrorKind::Ownership));
                 }
                 verify_executable_inputs(&inputs)?;
                 process.inputs = inputs;

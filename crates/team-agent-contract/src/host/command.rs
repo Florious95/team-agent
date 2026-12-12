@@ -61,6 +61,12 @@ impl CommandReceipt {
 
 pub trait CommandRunner {
     fn run(&mut self, request: &CommandRequest) -> CommandReceipt;
+
+    /// Observe only this invocation's direct child while it is still unreaped.
+    /// Runners without a physical child supply no process evidence.
+    fn run_observed(&mut self, request: &CommandRequest, _observe: &mut dyn FnMut(u32)) -> CommandReceipt {
+        self.run(request)
+    }
 }
 
 /// Nonblocking pipes: blocked stdin or inherited output handles cannot cause a reader join.
@@ -128,6 +134,10 @@ fn drain(reader: &mut impl Read, output: &mut Vec<u8>, limit: usize) -> Result<b
 
 impl CommandRunner for RealCommandRunner {
     fn run(&mut self, request: &CommandRequest) -> CommandReceipt {
+        self.run_observed(request, &mut |_| {})
+    }
+
+    fn run_observed(&mut self, request: &CommandRequest, observe: &mut dyn FnMut(u32)) -> CommandReceipt {
         let started = Instant::now();
         self.reap_owned();
         let Some(deadline) = started.checked_add(request.budget) else {
@@ -216,6 +226,7 @@ impl CommandRunner for RealCommandRunner {
                         break CommandEnd::TimedOut;
                     }
                     if !result.child_reaped {
+                        observe(child.id());
                         match child.try_wait() {
                             Ok(Some(status)) => {
                                 result.exit_code = status.code();

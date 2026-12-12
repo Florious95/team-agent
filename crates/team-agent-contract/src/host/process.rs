@@ -162,6 +162,13 @@ pub fn process_executable_path(pid: u32) -> Result<PathBuf, HostError> {
     Ok(path)
 }
 
+/// For a still-owned command probe, return its birth, kernel pathname and
+/// image handle path. Never walk descendants or adopt an unrelated process.
+pub(crate) fn child_image(pid: u32) -> Option<(String, PathBuf, PathBuf)> {
+    let (parent, birth, path, image, exited) = identity_parts(pid).ok()?;
+    (!exited && parent == std::process::id()).then_some((birth, path, image))
+}
+
 /// Observe the kernel birth of one live PID without authorizing its executable.
 /// Callers must separately bind ownership/image; this is only a PID-reuse fence.
 pub fn process_birth_identity(pid: u32) -> Result<String, HostError> {
