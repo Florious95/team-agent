@@ -250,6 +250,94 @@ fn launch_runs_the_user_wrapper_prepended_to_path_then_the_node_image() {
     assert!(echoed.starts_with(&format!("{} --no-alt-screen --no-daemon -c check_for_update_on_startup=false -c tui.status_line=[\"session-id\"] --model gpt-6-luna", bin.join("codex").display())), "{echoed}");
     assert!(echoed.contains("--dangerously-bypass-approvals-and-sandbox"));
 }
+/// The public npm launcher can replace itself with a native TUI at the same PID.
+/// The shell stands in for node; the final image stays alive on its private PTY.
+#[test]
+#[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); no installed provider or subscription"]
+fn npm_exec_handoff_keeps_the_spawn_recoverable_and_stoppable() {
+    use team_agent_contract::host::{
+        clock::{Clock, RealClock}, files::ScopedDirectory, materialize::ScopedMaterializer,
+        process::process_executable_path, tmux::{HostLimits, TmuxHost},
+    };
+    let tmux = PathBuf::from(std::env::var_os("CONTRACT_TMUX").expect("absolute tmux"));
+    assert!(tmux.is_absolute());
+    let lab = support::Sandbox::new();
+    // On macOS /bin/sh itself execs bash. Keep the simulated Node distinct
+    // from the wrapper and hold both version-probe stages long enough to sample.
+    let interpreter = if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" };
+    let (bin, runtime) = npm_install(&lab.parent, Path::new(interpreter));
+    let image = lab.parent.join("vendor/lib/codex");
+    let source = lab.parent.join("codex.rs");
+    std::fs::write(&source, r#"fn main() {
+        if std::env::args().nth(1).as_deref() == Some("--version") {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            println!("codex-cli 0.177.3");
+        } else {
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+    }"#).unwrap();
+    assert!(std::process::Command::new("rustc").arg(source).arg("-o").arg(&image).status().unwrap().success());
+    write_executable(&bin.join("codex"), format!(
+        "#!/usr/bin/env node\nif [ \"$1\" = --version ]; then /bin/sleep 0.05; fi\nexec '{}' \"$@\"\n",
+        image.display()).as_bytes());
+    let wrappers = lab.parent.join("user wrappers");
+    let path = std::env::join_paths([&wrappers, &bin, &runtime]).unwrap();
+    let marker = lab.parent.join("calls");
+    write_executable(&wrappers.join("codex"), format!(
+        "#!/bin/sh\nexport PATH='{}'\necho \"$1\" >> '{}'\nexec '{}' \"$@\"\n",
+        path.to_str().unwrap(), marker.display(), bin.join("codex").display()).as_bytes());
+    let command = PublicCommand::resolve("codex", &path).unwrap();
+    let bounds = ReadBounds { deadline: Duration::from_secs(5), max_output_bytes: 65536 };
+    let mut install = probe_runtime(&command, &lab.parent, &mut RealCommandRunner::default(), bounds).unwrap();
+    install.native.platform = Platform::MacOs;
+    let mut r = support::request(&lab.root, "worker");
+    let directory = ScopedDirectory::create(&lab.root, r.identity.clone()).unwrap();
+    r.provider = ID.into(); r.native = install.native.clone(); r.input_profile = Some(PROFILE.into());
+    r.paths.launcher = install.launcher(); r.paths.executable = install.engine.clone();
+    r.paths.cwd = resolve_cwd(&lab.parent).unwrap(); r.paths.candidate = std::env::current_exe().unwrap();
+    r.model = Some("gpt-6-luna".into());
+    let catalog = CatalogObservation { provider: ProviderId::new(ID).unwrap(), native: r.native.clone(),
+        schema: CATALOG_SOURCE.schema.into(), models: parse_catalog(CATALOG.as_bytes()).unwrap() };
+    let a = CodexAdapter::new(McpStdio { executable: r.paths.candidate.clone(), arguments: vec![], environment: BTreeMap::new() }).unwrap().with_runtime(install);
+    let (resolved, launch) = plan(&a, &r, &catalog).unwrap();
+    let mut io = ScopedMaterializer::new(&CODEX_DESCRIPTOR, &resolved, &launch, OperationId::new("spawn").unwrap(), RealCommandRunner::default()).unwrap();
+    let written = a.materialize(&launch.materialization, &mut io).unwrap();
+    let limits = HostLimits { command_output: OutputLimits { stdout: 262144, stderr: 65536, stdin: 2097152 },
+        max_script_bytes: 131072, max_capture_bytes: 262144, max_payload_bytes: 1048576,
+        max_executable_bytes: 536870912, poll_interval: Duration::from_millis(20), columns: 120, rows: 40 };
+    let mut host = TmuxHost::new(directory, tmux.clone(), limits, RealCommandRunner::default()).unwrap();
+    let clock = RealClock::new();
+    let deadline = || clock.now() + Duration::from_secs(5);
+    let mut observed = None;
+    let spawn = host.spawn_owned_observed(&CODEX_DESCRIPTOR, &resolved, &launch, &written, &clock, deadline(), &mut |obs| {
+        observed = Some(obs.clone());
+        Ok(())
+    });
+    let obs = observed.expect("the owned pane was journaled");
+    let expected = image.canonicalize().unwrap();
+    let until = deadline();
+    while clock.now() < until && process_executable_path(obs.pane_pid).as_ref().ok() != Some(&expected) {
+        clock.sleep(limits.poll_interval);
+    }
+    let running = process_executable_path(obs.pane_pid);
+    let mut foreign = obs.clone();
+    foreign.birth_identity = Some("another-birth".into());
+    let refused = TmuxHost::recover_spawn(&foreign, tmux.clone(), limits, RealCommandRunner::default(), &clock, deadline());
+    let recovered = TmuxHost::recover_spawn(&obs, tmux.clone(), limits, RealCommandRunner::default(), &clock, deadline());
+    let stop = spawn.target.as_ref().map(|t| TmuxHost::preflight_stop(t, tmux.clone(), limits, RealCommandRunner::default(), &clock, deadline()));
+    // Exercise both paths before cleanup, including on a red baseline with no usable target.
+    let cleanup = std::process::Command::new(&tmux).arg("-S").arg(&obs.endpoint).args(["kill-session", "-t", &obs.session]).output().unwrap();
+    assert!(cleanup.status.success());
+    assert_eq!(running.unwrap(), expected);
+    assert!(refused.is_err(), "a different birth cannot be adopted");
+    let calls = std::fs::read_to_string(marker).unwrap();
+    assert!(calls.contains("--version\n") && calls.matches("--no-alt-screen\n").count() == 1, "{calls}");
+    assert!(spawn.problem.is_none(), "a live native handoff was not admitted: {:?}; recovery: {recovered:?}", spawn.problem);
+    let target = spawn.target.unwrap();
+    assert_eq!(target.process.identity.pid, obs.pane_pid);
+    assert_eq!(recovered.unwrap().as_ref(), Some(&target));
+    stop.unwrap().expect("the same live seat must remain stoppable");
+}
 #[test]
 fn plan_carries_model_effort_bypass_mcp_and_exact_resume_without_startup_keys() {
     let sandbox = support::Sandbox::new();

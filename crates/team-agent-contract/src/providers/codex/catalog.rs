@@ -51,12 +51,16 @@ fn command(entry: &Path, args: &[&str], cwd: Option<PathBuf>, bounds: ReadBounds
 }
 /// Runs the PATH-selected entry itself, so a wrapper sees every probe too.
 pub fn probe_launcher<R: CommandRunner>(command: &PublicCommand, runner: &mut R, bounds: ReadBounds) -> Result<NativeIdentity, ProbeError> {
+    probe_version(command, bounds, |request| runner.run(request))
+}
+
+pub(super) fn probe_version(command: &PublicCommand, bounds: ReadBounds, run: impl FnOnce(&CommandRequest) -> CommandReceipt) -> Result<NativeIdentity, ProbeError> {
     bounds.validate().map_err(|_| HostError::new("Codex probe bounds", HostErrorKind::Invalid))?;
     let started = Instant::now();
     let hash = fingerprint_file(&command.entry, MAX_IMAGE, bounds.deadline)?;
     let remaining = bounds.deadline.saturating_sub(started.elapsed());
     if remaining.is_zero() { return Err(HostError::new("Codex version deadline", HostErrorKind::Deadline).into()); }
-    let output = runner.run(&self::command(&command.entry, &["--version"], None, ReadBounds { deadline: remaining, ..bounds }));
+    let output = run(&self::command(&command.entry, &["--version"], None, ReadBounds { deadline: remaining, ..bounds }));
     if !output.success() || output.elapsed > remaining || output.stdout.len() > bounds.max_output_bytes {
         return Err(HostError::new("Codex version command", HostErrorKind::Command).into());
     }
