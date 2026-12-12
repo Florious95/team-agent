@@ -1,3 +1,10 @@
+use super::{backend_with, fail, ok, svec, MockResp};
+use crate::tmux_backend::{RealCommandRunner, TmuxBackend};
+use crate::transport::{tmux_spawn_argv, PaneId, SessionName, Target, Transport, WindowName};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
 #[test]
 fn issue336_session_listing_accepts_tab_and_literal_escape_without_rewriting_names() {
     for separator in ["\t", "\\t"] {

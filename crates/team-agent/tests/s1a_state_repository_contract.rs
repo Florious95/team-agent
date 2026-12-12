@@ -23,8 +23,7 @@ use state_save_allowlist::{
 };
 
 const REPOSITORY_PATH: &str = "state/repository.rs";
-#[path = "support/rust_lex.rs"]
-mod rust_lex;
+use team_agent_test_lex::mask_rust;
 #[path = "support/hermetic.rs"]
 mod hermetic;
 
@@ -282,7 +281,7 @@ fn red2_new_direct_state_saves_are_blocked_outside_repository_or_allowlist() {
 
 #[test]
 fn red3_state_write_intent_has_no_escape_bucket_and_covers_allowlist_intents() {
-    let source = rust_lex::mask_rust(&repository_source_or_panic("RED3"));
+    let source = mask_rust(&repository_source_or_panic("RED3"));
     let body = block_after(&source, "enum StateWriteIntent").unwrap();
     let mut braces = 0;
     let mut variants = BTreeSet::new();

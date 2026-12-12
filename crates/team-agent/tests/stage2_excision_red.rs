@@ -465,9 +465,7 @@ fn relative(path: &Path) -> String {
 
 /// Blank comments, string/char literal contents and raw strings, keeping
 /// newlines so line numbers survive. Lifetimes and labels stay code.
-#[path = "support/rust_lex.rs"]
-mod rust_lex;
-use rust_lex::mask_rust;
+use team_agent_test_lex::mask_rust;
 
 fn masked(path: &Path) -> String {
     mask_rust(&std::fs::read_to_string(path).unwrap())

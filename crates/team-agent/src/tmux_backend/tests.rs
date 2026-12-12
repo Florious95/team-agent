@@ -12,8 +12,6 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
 use super::{ worker_shell_wrapper_command, CommandOutput, CommandRunner, RealCommandRunner, TmuxBackend, PANE_BINDING_NONCE_METADATA_KEY };
 use crate::layout::worker_env::{
     caller_provider_resolution_from_values, inject_current_caller_provider,
@@ -1328,7 +1326,7 @@ fn kill_session_and_kill_window_argv() {
     );
 }
 
-include!("tests/session_closure.rs");
+mod session_closure;
 
 // ── 8. ERROR MAPPING: non-zero tmux exit -> TransportError::Subprocess; runner io::Error -> Err ──
 #[test]
