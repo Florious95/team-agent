@@ -11,12 +11,37 @@ pub(super) fn user_id() -> u32 {
     unsafe { libc::geteuid() }
 }
 #[cfg(unix)]
+const RUNTIME_DIR: &str = "TEAM_AGENT_AGENDA_RUNTIME_DIR";
+
+#[cfg(unix)]
+fn runtime_override() -> Result<Option<String>, String> {
+    match std::env::var(RUNTIME_DIR) {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Ok(path)
+            if std::path::Path::new(&path).is_absolute()
+                && !path.chars().any(char::is_control)
+                && !std::path::Path::new(&path).components()
+                    .any(|part| part == std::path::Component::ParentDir) => Ok(Some(path)),
+        _ => Err(format!("{RUNTIME_DIR} must name an absolute directory")),
+    }
+}
+
+#[cfg(unix)]
 pub(super) fn runtime_dir() -> Result<PathBuf, String> {
-    // Short, stable across sessions, and outside a workspace that may disappear.
-    let dir = std::fs::canonicalize("/tmp")
-        .map_err(|e| e.to_string())?
-        .join(format!("ta-agenda-{}", user_id()));
+    // Use exactly the configured directory. Never fall back to a different
+    // activation lock namespace if an explicit path is invalid or unavailable.
+    let dir = match runtime_override()? {
+        Some(path) => PathBuf::from(path),
+        None => std::fs::canonicalize("/tmp")
+            .map_err(|e| e.to_string())?
+            .join(format!("ta-agenda-{}", user_id())),
+    };
     seat_store::private_dir(&dir)?;
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
+    if !metadata.is_dir() || metadata.uid() != user_id() || metadata.mode() & 0o077 != 0 {
+        return Err("agenda runtime directory must be owned and private".into());
+    }
     Ok(dir)
 }
 pub(super) fn activation_lock_path(store: &Store) -> Result<PathBuf, String> {
@@ -150,6 +175,22 @@ fn registration(expected_label: &str, snapshot: &str) -> Option<Registration> {
     };
     (label(&store) == expected_label).then_some(Registration { store, plist })
 }
+
+#[cfg(target_os = "macos")]
+fn scoped_registration(name: &str, data: &[u8]) -> Result<Option<Registration>, String> {
+    let snapshot = String::from_utf8_lossy(data);
+    let Some(loaded) = registration(name, &snapshot) else {
+        return Ok(None);
+    };
+    // The activation lock in one runtime cannot protect a service in another.
+    let expected = runtime_override()?.map(|dir| format!("{RUNTIME_DIR} => {dir}"));
+    let actual = snapshot.lines().map(str::trim).find(|line| line.starts_with(RUNTIME_DIR));
+    if actual != expected.as_deref() {
+        return Err("agenda service belongs to a different runtime directory".into());
+    }
+    Ok(Some(loaded))
+}
+
 #[cfg(target_os = "macos")]
 fn missing_directory(path: &std::path::Path) -> bool {
     match std::fs::metadata(path) {
@@ -203,7 +244,7 @@ fn sweep(current: &Store, domain: &str, snapshot: &[u8]) {
             let data = checked_output(
                 Command::new("launchctl").args(["print", &format!("{domain}/{name}")]),
             )?;
-            let Some(registration) = registration(name, &String::from_utf8_lossy(&data)) else {
+            let Some(registration) = scoped_registration(name, &data)? else {
                 return Ok(());
             };
             if !orphaned(&registration) {
@@ -246,7 +287,10 @@ pub(super) fn activate(store: &Store) -> Result<(), String> {
     .iter()
     .map(|s| format!("<string>{}</string>", xml(s)))
     .collect::<String>();
-    let config = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{}</string><key>ProgramArguments</key><array>{argv}</array><key>WorkingDirectory</key><string>{}</string><key>EnvironmentVariables</key><dict><key>PATH</key><string>{}</string></dict><key>KeepAlive</key><dict><key>PathState</key><dict><key>{}</key><true/></dict></dict></dict></plist>\n",
+    let runtime = runtime_override()?
+        .map(|dir| format!("<key>{RUNTIME_DIR}</key><string>{}</string>", xml(&dir)))
+        .unwrap_or_default();
+    let config = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{}</string><key>ProgramArguments</key><array>{argv}</array><key>WorkingDirectory</key><string>{}</string><key>EnvironmentVariables</key><dict><key>PATH</key><string>{}</string>{runtime}</dict><key>KeepAlive</key><dict><key>PathState</key><dict><key>{}</key><true/></dict></dict></dict></plist>\n",
         xml(&label), xml(&store.workspace.to_string_lossy()), xml(&std::env::var("PATH").unwrap_or_default()),
         xml(&store.root.join("pending.json").to_string_lossy()));
     let path = home()?
@@ -257,15 +301,16 @@ pub(super) fn activate(store: &Store) -> Result<(), String> {
     // A refused public manager must not overwrite a previously valid registration.
     let snapshot = checked_output(Command::new("launchctl").args(["print", &domain]))?;
     sweep(store, &domain, &snapshot);
-    publish(&path, config.as_bytes())?;
     let service = format!("{domain}/{label}");
-    if !Command::new("launchctl")
+    let loaded = Command::new("launchctl")
         .args(["print", &service])
         .output()
-        .map_err(|e| e.to_string())?
-        .status
-        .success()
-    {
+        .map_err(|e| e.to_string())?;
+    if loaded.status.success() {
+        scoped_registration(&label, &loaded.stdout)?;
+    }
+    publish(&path, config.as_bytes())?;
+    if !loaded.status.success() {
         checked(
             Command::new("launchctl")
                 .args(["bootstrap", &domain])
@@ -291,7 +336,10 @@ pub(super) fn activate(store: &Store) -> Result<(), String> {
     let label = label(store);
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = home()?.join(".config/systemd/user");
-    let service = format!("[Unit]\nDescription=Team Agent scoped agenda\n[Service]\nType=simple\nExecStart=:{} agenda-run --workspace {} --team {}\nEnvironment={}\nRestart=on-failure\nRestartSec=1\n",
+    let runtime = runtime_override()?
+        .map(|dir| format!("Environment={}\n", quote(&format!("{RUNTIME_DIR}={dir}"))))
+        .unwrap_or_default();
+    let service = format!("[Unit]\nDescription=Team Agent scoped agenda\n[Service]\nType=simple\nExecStart=:{} agenda-run --workspace {} --team {}\nEnvironment={}\n{runtime}Restart=on-failure\nRestartSec=1\n",
         quote(&executable.to_string_lossy()), quote(&store.workspace.to_string_lossy()), quote(&store.team),
         quote(&format!("PATH={}", std::env::var("PATH").unwrap_or_default())));
     let watcher = format!("[Unit]\nDescription=Team Agent pending jobs activation\n[Path]\nPathExists={}\nUnit={label}.service\n[Install]\nWantedBy=default.target\n", quote(&store.root.join("pending.json").to_string_lossy()));
@@ -326,7 +374,9 @@ pub(super) fn retire(store: &Store) -> Result<(), String> {
     let loaded =
         checked_output(Command::new("launchctl").args(["print", &format!("{domain}/{label}")]))
             .ok()
-            .and_then(|snapshot| registration(&label, &String::from_utf8_lossy(&snapshot)));
+            .map(|snapshot| scoped_registration(&label, &snapshot))
+            .transpose()?
+            .flatten();
     let plist = match loaded {
         Some(registration) => registration.plist,
         None => home()?

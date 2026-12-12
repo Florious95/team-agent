@@ -54,6 +54,8 @@ impl Job {
     }
 }
 
+type Entries = Vec<(String, Result<Job, String>)>;
+
 #[derive(Clone)]
 pub struct Store {
     pub(crate) workspace: PathBuf,
@@ -88,9 +90,11 @@ impl Store {
         self.read_path(id, &self.path(id)?)
     }
     fn read_path(&self, id: &str, path: &Path) -> Result<Option<Job>, String> {
-        let Some(value) = seat_store::read_json(path, MAX_JOB_BYTES)? else {
-            return Ok(None);
-        };
+        seat_store::read_json(path, MAX_JOB_BYTES)?
+            .map(|value| self.decode(id, value))
+            .transpose()
+    }
+    fn decode(&self, id: &str, value: Value) -> Result<Job, String> {
         codec::authorize_mutation(&value, CAPABILITIES)?;
         let job: Job = serde_json::from_value(value).map_err(|e| e.to_string())?;
         if job.id != id || job.team != self.team || Path::new(&job.workspace) != self.workspace {
@@ -115,7 +119,7 @@ impl Store {
             return Err("invalid recurring interval".into());
         }
         job.due()?;
-        Ok(Some(job))
+        Ok(job)
     }
     fn write(&self, job: &Job) -> Result<(), String> {
         seat_store::write_json(
@@ -136,29 +140,49 @@ impl Store {
         seat_store::open_file(&path, false)
     }
 
-    pub(crate) fn lock(&self, key: &str) -> Result<Lock, String> {
+    fn lock_for(&self, key: &str, timeout: StdDuration) -> Result<Option<Lock>, String> {
         let file = self.lock_file(key)?;
-        let deadline = std::time::Instant::now() + StdDuration::from_secs(10);
-        loop {
-            match crate::platform::file_lock::try_lock_once_nonblocking(&file)
-                .map_err(|e| e.to_string())?
-            {
-                true => return Ok(Lock(file)),
-                false if key == "runner" || std::time::Instant::now() >= deadline => {
-                    return Err("agenda_lock_busy".into())
-                }
-                false => std::thread::sleep(StdDuration::from_millis(10)),
-            }
-        }
-    }
-    pub(crate) fn try_activation_lock(&self) -> Result<Option<Lock>, String> {
-        let file = seat_store::open_file(&supervisor::activation_lock_path(self)?, false)?;
-        match crate::platform::file_lock::try_lock_once_nonblocking(&file)
+        let deadline = std::time::Instant::now() + timeout;
+        while !crate::platform::file_lock::try_lock_once_nonblocking(&file)
             .map_err(|e| e.to_string())?
         {
-            true => Ok(Some(Lock(file))),
-            false => Ok(None),
+            if std::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(StdDuration::from_millis(10));
         }
+        let lock = Lock(file);
+        #[cfg(unix)]
+        if key == "activation" {
+            use std::os::unix::fs::MetadataExt;
+            // Reuse an unlocked inode. Unlinking it could split the critical
+            // section with a producer already waiting on the old descriptor.
+            let held = lock.0.metadata().map_err(|e| e.to_string())?;
+            let entry = fs::symlink_metadata(supervisor::activation_lock_path(self)?)
+                .map_err(|e| e.to_string())?;
+            if !entry.is_file()
+                || entry.uid() != supervisor::user_id()
+                || entry.nlink() != 1
+                || (held.dev(), held.ino()) != (entry.dev(), entry.ino())
+            {
+                return Err("agenda activation lock is not the owned file".into());
+            }
+        }
+        Ok(Some(lock))
+    }
+
+    pub(crate) fn lock(&self, key: &str) -> Result<Lock, String> {
+        let timeout = if key == "runner" {
+            StdDuration::ZERO
+        } else {
+            StdDuration::from_secs(10)
+        };
+        self.lock_for(key, timeout)?
+            .ok_or_else(|| "agenda_lock_busy".into())
+    }
+
+    pub(crate) fn try_activation_lock(&self) -> Result<Option<Lock>, String> {
+        self.lock_for("activation", StdDuration::ZERO)
     }
     pub(crate) fn acknowledge(&self, id: &str) -> Result<(), String> {
         self.path(id)?;
@@ -173,7 +197,8 @@ impl Store {
         }
     }
     pub(crate) fn recover_interrupted(&self, id: &str) -> Result<Job, String> {
-        let _lock = self.lock(id)?;
+        let _lock = self.lock_for(id, StdDuration::ZERO)?
+            .ok_or("agenda_lock_busy")?;
         let mut job = self.read(id)?.ok_or("interrupted job disappeared")?;
         if job.status != "running" {
             return Ok(job);
@@ -205,26 +230,36 @@ impl Store {
         seat_store::sync_directory(&done)?;
         seat_store::sync_directory(&self.root.join("jobs"))
     }
-    pub(crate) fn entries(&self) -> Result<Vec<(String, Result<Job, String>)>, String> {
+    pub(crate) fn entries(&self) -> Result<Entries, String> {
+        self.scan().map(|(jobs, _)| jobs)
+    }
+    // An invalid envelope is inert. An I/O failure leaves the queue unknown
+    // and must not let the runner retire or wait indefinitely for a producer.
+    fn scan(&self) -> Result<(Entries, bool), String> {
         let entries = match fs::read_dir(self.root.join("jobs")) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), false)),
             Err(e) => return Err(e.to_string()),
         };
         let mut jobs = Vec::new();
+        let mut unavailable = false;
         for entry in entries {
             let entry = entry.map_err(|e| e.to_string())?;
             let name = entry.file_name();
             let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")) else {
                 continue;
             };
-            let result = self
-                .read(id)
-                .and_then(|job| job.ok_or_else(|| "job disappeared".into()));
+            let result = self.path(id).and_then(|path| {
+                let value = seat_store::read_json_io(&path, MAX_JOB_BYTES).map_err(|error| {
+                    unavailable |= error.kind() != std::io::ErrorKind::InvalidData;
+                    error.to_string()
+                })?;
+                self.decode(id, value.ok_or("job disappeared")?)
+            });
             jobs.push((id.to_owned(), result));
         }
         jobs.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(jobs)
+        Ok((jobs, unavailable))
     }
     pub fn list(&self) -> Result<Vec<Value>, String> {
         Ok(self
@@ -312,11 +347,9 @@ impl Store {
     }
     pub(crate) fn fire(&self, id: &str) -> Result<Value, String> {
         let mut job = {
-            let file = self.lock_file(id)?;
-            if !crate::platform::file_lock::try_lock_once_nonblocking(&file).map_err(|e| e.to_string())? {
+            let Some(_lock) = self.lock_for(id, StdDuration::ZERO)? else {
                 return Ok(json!({"claim_lock_busy":true}));
-            }
-            let _lock = Lock(file);
+            };
             let Some(mut job) = self.read(id)? else {
                 return Ok(json!({"cancelled":true}));
             };
@@ -357,6 +390,17 @@ impl Store {
             return Err("agenda claim changed during execution".into());
         }
         match result {
+            // A read-only admission failure proves no delivery was attempted.
+            // Stored and ambiguous outcomes must never be replayed.
+            Ok(receipt)
+                if receipt["status"] == "refused"
+                    && receipt["stored"] == false
+                    && receipt["reason"] == "internal_runtime_error" =>
+            {
+                job.status = "active".into();
+                self.write(&job)?;
+                return Err("agenda admission unavailable".into());
+            }
             Ok(receipt) => {
                 job.result = Some(receipt);
                 if let Some(ms) = job.interval_ms {
