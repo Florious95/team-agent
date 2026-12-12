@@ -735,6 +735,7 @@ dependencies = [
  "serial_test",
  "sha2",
  "team-agent-contract",
+ "team-agent-test-lex",
  "thiserror",
  "windows",
 ]
@@ -750,6 +751,10 @@ dependencies = [
  "sha2",
  "unicode-width",
 ]
+
+[[package]]
+name = "team-agent-test-lex"
+version = "0.1.0"
 
 [[package]]
 name = "thiserror"

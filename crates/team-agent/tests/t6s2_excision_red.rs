@@ -22,9 +22,7 @@ fn crate_root() -> PathBuf {
 }
 
 /// One output byte per input char. `keep_strings=false` blanks literals too.
-#[path = "support/rust_lex.rs"]
-mod rust_lex;
-use rust_lex::scrub;
+use team_agent_test_lex::scrub;
 
 fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'

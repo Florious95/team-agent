@@ -364,7 +364,7 @@ fn add_agent_joins_w2_into_running_roster_and_existing_session() {
     );
 }
 
-include!("agent_ops/socket_scope.rs");
+mod socket_scope;
 
 // ═════════════════════════════════════════════════════════════════════════
 // WAVE-2 · LANE A v2 — DEEPENED byte-parity REDs (stop / reset / remove / fork).

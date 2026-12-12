@@ -1,5 +1,4 @@
 //! Preserve source offsets while masking non-code for structural guards.
-#![allow(dead_code)]
 
 pub fn mask_rust(source: &str) -> String {
     let chars: Vec<char> = source.chars().collect();
