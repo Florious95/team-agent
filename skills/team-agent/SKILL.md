@@ -71,6 +71,16 @@ The first `start` creates a complete configured team through the original creati
 
 Accepted/queued send is **not** the worker's answer. Wait for a natural reply/result. `ok: true` with pending readiness is not business readiness. A live no-op does not synchronize edited role bodies or apply changed launch settings.
 
+Choose exactly one message source: positional `MESSAGE...`, `--file PATH` or `--stdin` (until EOF). File and stdin preserve trailing newlines and require nonempty UTF-8 without NUL. For multi-line tasks, prefer a quoted heredoc to prevent shell expansion, or send a saved file:
+
+```sh
+team-agent send reviewer --workspace . --team project-team --file task.md
+team-agent send reviewer --workspace . --team project-team --stdin <<'EOF'
+Review the changes.
+Report the main risk and suggest a fix.
+EOF
+```
+
 ## Native REPL maintenance: --bare
 
 Only a trusted leader/operator may send one live non-leader worker a native input line:
@@ -81,7 +91,7 @@ team-agent send worker '/compact' --bare --workspace . --team project-team
 
 Claude, Codex and Pi are supported. `--bare` preserves admitted content without message headers, tokens or added newlines and sends exactly one native Enter. Pi uses bracketed paste to avoid autocomplete consuming that Enter; Claude/Codex do not. It requires an empty idle composer, one nonblank line of at most 512 UTF-8 bytes, and no control characters. It refuses mailbox/fanout/raw endpoint/leader targets and task/presentation flags. `/exit` and `/quit` are refused: use `team-agent stop <agent>`. Ordinary tasks remain framed; MCP exposes no bare option.
 
-There is no `--raw` alias. Unmanaged raw addressing is separate from native-input framing.
+The same rules apply to `--bare` with `--file` or `--stdin`: a trailing newline is rejected, not trimmed. Pipe `printf %s /compact` instead of using a heredoc for bare input. There is no `--raw` alias. Unmanaged raw addressing is separate from native-input framing.
 
 Audit stays in the inbox JSONL with `framing: "bare"`; no `events.jsonl` is created. `--message-id` conflicts across framing use `request_id_conflict`; anonymous invocations remain separate sends. After any post-paste uncertainty, do not replay or clear input automatically. `accepted: null` and `session_binding: "not_reobserved"` mean submission is not native completion or session reconciliation. Bare never marks `first_send_at` or task attribution; session-changing commands may leave the previous observed session id stale. See the [operator reference](references/team-agent-operator.md) for byte, grammar and lifecycle boundaries.
 

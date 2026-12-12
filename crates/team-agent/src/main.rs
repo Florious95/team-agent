@@ -70,10 +70,6 @@ fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    let argv = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
     let cwd = std::env::current_dir()?;
-    std::process::exit(team_agent::cli::run(&argv, &cwd).code());
+    std::process::exit(team_agent::cli::run_os(std::env::args_os().skip(1), &cwd).code());
 }

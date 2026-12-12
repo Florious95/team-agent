@@ -470,6 +470,20 @@
       "plan": "Bind this exact documented argv to an isolated HermeticTestEnv result and an assertion/negative-twin pair before promotion. For lifecycle use an authorized owned team and verify scope, identity, outcome and cleanup; help or readonly plans alone do not establish lifecycle coverage."
     },
     {
+      "command": "team-agent send reviewer --workspace . --team project-team --file task.md",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:public-cli",
+      "plan": "Verify exact file bytes including trailing newlines in the inbox and refuse unreadable or invalid input before delivery."
+    },
+    {
+      "command": "team-agent send reviewer --workspace . --team project-team --stdin <<'EOF'",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:public-cli",
+      "plan": "Verify literal multi-line stdin through EOF, including the final newline, and refuse combinations with a file or positional message."
+    },
+    {
       "command": "team-agent start --from ./my-team --workspace . --team project-team",
       "bucket": "declared_gap",
       "covered": false,

@@ -35,6 +35,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "send/input_sources.rs"]
+mod send_input_sources;
+
 /// Rescue contract (#572): one check at about 90 s and one conclusion within
 /// 120 s, plus CLI/scheduling slack.
 const CONCLUSION_BUDGET: Duration = Duration::from_secs(140);
@@ -423,7 +426,7 @@ impl Rig {
 
     /// The operator's CLI, isolated from the caller: a cleared environment (no TMUX,
     /// TMUX_PANE or TEAM_AGENT_* identity), a private HOME and the workspace as cwd.
-    fn cli(&self, args: &[&str], path_prefix: Option<&Path>, extra_env: &[(&str, String)]) -> (std::process::Output, Duration) {
+    fn operator_command(&self, path_prefix: Option<&Path>) -> Command {
         let home = self.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let path = std::env::var("PATH").unwrap_or_default();
@@ -434,6 +437,11 @@ impl Rig {
         for key in ["USER", "TEAM_AGENT_TEST_TMP"] {
             if let Some(value) = std::env::var_os(key) { command.env(key, value); }
         }
+        command
+    }
+
+    fn cli(&self, args: &[&str], path_prefix: Option<&Path>, extra_env: &[(&str, String)]) -> (std::process::Output, Duration) {
+        let mut command = self.operator_command(path_prefix);
         command.args(args).args(["--workspace", self.root.to_str().unwrap(), "--team", TEAM, "--json"]);
         for (key, value) in extra_env { command.env(key, value); }
         let started = Instant::now();

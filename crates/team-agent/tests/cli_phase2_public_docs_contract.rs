@@ -292,6 +292,40 @@ fn local_skill_links_resolve_inside_the_packaged_single_source() {
 }
 
 #[test]
+#[serial_test::serial(env)]
+fn send_input_sources_are_public_in_help_skill_and_command_inventory() {
+    let output = Case::new().run(&["send", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    let compact = read(&skill().join("SKILL.md"));
+    let handbook = read(&repo().join("docs/reference/team-agent-operator.md"));
+    let coverage: Value =
+        serde_json::from_str(&read(&skill().join("command-coverage.json"))).unwrap();
+    for flag in ["--file", "--stdin"] {
+        assert!(help.contains(flag), "send --help omits {flag}");
+        assert!(
+            compact
+                .split("\n## ")
+                .any(|section| section.contains("send") && section.contains(flag)),
+            "the skill omits send {flag}"
+        );
+        assert!(
+            coverage["commands"].as_array().unwrap().iter().any(|entry| {
+                let command = entry["command"].as_str().unwrap();
+                command.starts_with("team-agent send ")
+                    && command
+                        .split_whitespace()
+                        .take_while(|t| *t != "--")
+                        .any(|t| t == flag)
+                    && handbook.contains(command)
+            }),
+            "the handbook and coverage inventory need a common send {flag} example"
+        );
+    }
+    assert!(!handbook.contains("or message-file source is added"));
+}
+
+#[test]
 fn existing_handbook_mirrors_and_new_coverage_promises_are_synchronized() {
     let canonical = fs::read(repo().join("docs/reference/team-agent-operator.md")).unwrap();
     assert!(
