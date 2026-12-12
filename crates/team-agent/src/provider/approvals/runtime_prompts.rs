@@ -97,8 +97,7 @@ pub fn runtime_approval_decision(
 ) -> RuntimeApprovalDecision {
     match awaiting_human_confirm_reason(prompt, leader_auto_approval_allowed) {
         Some(_) => RuntimeApprovalDecision::AwaitingHumanConfirm,
-        None if prompt.kind == ApprovalKind::McpTool => RuntimeApprovalDecision::AutoApprove,
-        None => RuntimeApprovalDecision::Ignore,
+        None => RuntimeApprovalDecision::AutoApprove,
     }
 }
 

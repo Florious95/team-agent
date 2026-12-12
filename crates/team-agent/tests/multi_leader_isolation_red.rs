@@ -39,7 +39,7 @@
 //! - K4: `leaders --json` carries verified physical locators and never the binding nonce.
 //!
 //! Hermetic fixture:
-//! - An isolated root under /private/tmp holds HOME, TMUX_TMPDIR, provider stubs and the
+//! - An isolated root holds HOME, TMUX_TMPDIR, provider stubs and the
 //!   workspace.
 //! - An outer tmux server plays the user's terminals. Each leader is launched with the
 //!   public `team-agent <provider>` from its own outer window, so the launcher has a real
@@ -236,7 +236,9 @@ exec sleep 600
 
 impl Rig {
     fn new(tag: &str) -> Self {
-        let base = if Path::new("/private/tmp").is_dir() { PathBuf::from("/private/tmp") } else { std::env::temp_dir() };
+        let base = std::env::var_os("TEAM_AGENT_TEST_TMP").map(PathBuf::from).unwrap_or_else(|| {
+            if Path::new("/private/tmp").is_dir() { PathBuf::from("/private/tmp") } else { std::env::temp_dir() }
+        });
         let root = base.join(format!("mlai-{tag}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
         let _ = fs::remove_dir_all(&root);
         for sub in ["ws", "home/.team-agent/leaders", "tmux", "stub", "log"] {
@@ -969,6 +971,37 @@ fn r05_bare_cli_send_from_each_leader_reaches_only_its_own_same_name_worker() {
         && rig.pane_text(&l2.socket, &p2.id).contains("R05-L2-TOKEN")), "both workers receive their own token");
     assert!(!rig.pane_text(&l1.socket, &p1.id).contains("R05-L2-TOKEN"), "L2's message leaked into L1's worker");
     assert!(!rig.pane_text(&l2.socket, &p2.id).contains("R05-L1-TOKEN"), "L1's message leaked into L2's worker");
+}
+
+#[test]
+fn managed_leader_bare_mcp_send_matches_scoped_cli_with_a_same_named_current_worker() {
+    let rig = Rig::new("599");
+    let (current, named) = rig.dual_pi();
+    let team = assert_auto_leader_team(&current, &named);
+    ok(&rig.start_fake(&named, "worker", None), "named worker");
+    ok(&rig.start_fake(&current, "worker", None), "current worker");
+    let own = rig.wait_worker_ready(&named.socket, &team, "worker");
+    let peer = rig.wait_worker_ready(&current.socket, "current", "worker");
+    assert_ne!(own.id, peer.id);
+    assert_eq!(rig.state()["active_team_key"], "current", "fixture: launch team is not active");
+
+    let control = ok(&rig.plain(&["send", "worker", "CLI-599", "--team", &team, "--json"]), "scoped send");
+    assert_live_receipt(&control, &own.id, "scoped CLI");
+    let (_, definition) = pi_extension_definition(&named);
+    let mut mcp = Mcp::spawn(&definition, &named.env, &rig.ws);
+    let status = mcp.tool("get_team_status", json!({}));
+    assert_eq!(status["team_key"], team, "{status}");
+    assert_eq!(status["teams"][&team]["agents"]["worker"]["pane_id"], own.id);
+    assert!(status["teams"].get("current").is_none());
+    let sent = mcp.tool("send_message", json!({"to": "worker", "content": "MCP-599"}));
+    assert_live_receipt(&sent, &own.id, "unqualified MCP");
+
+    for token in ["CLI-599", "MCP-599"] {
+        assert!(inbox_text(&rig.ws, &team, "worker").contains(token));
+        assert!(!inbox_text(&rig.ws, "current", "worker").contains(token));
+        assert!(wait_until(token, SETTLE, || rig.pane_text(&named.socket, &own.id).contains(token)));
+        assert!(!rig.pane_text(&current.socket, &peer.id).contains(token));
+    }
 }
 
 #[test]

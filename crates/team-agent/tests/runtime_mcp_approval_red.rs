@@ -95,6 +95,25 @@ fn allowlist_mcp_tool_auto_approved_by_runtime_prompt_step() {
 }
 
 #[test]
+fn unrecognized_live_prompt_always_requires_human_confirmation() {
+    let prompt = extract_approval_prompt("worker_a", "Approve?\nEnter to submit | Esc to cancel\n")
+        .expect("live approval prompt");
+    assert_eq!(prompt.kind, ApprovalKind::Unknown);
+    for bypass in [false, true] {
+        assert_eq!(awaiting_human_confirm_reason(&prompt, bypass), Some("approval_requires_human"));
+        assert_eq!(runtime_approval_decision(&prompt, bypass), RuntimeApprovalDecision::AwaitingHumanConfirm);
+    }
+}
+
+#[test]
+fn ignore_remains_a_public_approval_decision_wire_value() {
+    let wire = serde_json::json!("ignore");
+    let decision: RuntimeApprovalDecision = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(decision, RuntimeApprovalDecision::Ignore);
+    assert_eq!(serde_json::to_value(decision).unwrap(), wire);
+}
+
+#[test]
 fn non_allowlist_mcp_tool_is_not_auto_approved_and_is_reported() {
     let capture = custom_server_approval_prompt_capture("custom_server", "write_file");
     let prompt = extract_approval_prompt("worker_a", &capture)

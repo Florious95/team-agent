@@ -41,7 +41,7 @@ use super::types::{
 pub struct TeamOrchestratorTools {
     /// Resolved (`workspace.resolve()`) workspace root.
     workspace: PathBuf,
-    /// `TEAM_AGENT_ID` — the sender identity anchor (`None` when absent → `"unknown"`).
+    /// `TEAM_AGENT_ID` — the sender identity required for sends and reports.
     agent_id: Option<AgentId>,
     /// `TEAM_AGENT_OWNER_TEAM_ID` — the scope anchor (`None` → legacy single-team).
     owner_team_id: Option<TeamKey>,
@@ -370,12 +370,7 @@ impl TeamOrchestratorTools {
             }
             // The framework capture is authoritative even when a matching request
             // value was supplied; this also canonicalizes surrounding whitespace.
-            let resolved = self
-                .agent_id
-                .as_ref()
-                .map(|env_agent| env_agent.as_str().to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            obj.insert("agent_id".to_string(), Value::String(resolved));
+            obj.insert("agent_id".to_string(), Value::String(sender.to_string()));
             if !obj.contains_key("changes") {
                 obj.insert(
                     "changes".to_string(),
