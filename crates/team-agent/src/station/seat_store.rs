@@ -238,29 +238,34 @@ pub(super) fn open_file(path: &Path, exclusive: bool) -> Result<File, String> {
 }
 
 pub(super) fn read_json(path: &Path, limit: u64) -> Result<Option<Value>, String> {
+    read_json_io(path, limit).map_err(|e| e.to_string())
+}
+
+pub(super) fn read_json_io(path: &Path, limit: u64) -> std::io::Result<Option<Value>> {
+    use std::io::{Error, ErrorKind::InvalidData};
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
     }
     let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(error),
     };
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("invalid seat document".into());
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(std::io::ErrorKind::InvalidInput, "invalid seat document"));
     }
     let mut bytes = Vec::new();
-    file.take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err("seat document too large".into());
+        return Err(Error::new(InvalidData, "seat document too large"));
     }
-    codec::read(&bytes).map(Some)
+    codec::read(&bytes)
+        .map(Some)
+        .map_err(|e| Error::new(InvalidData, e))
 }
 
 pub(super) fn write_json(path: &Path, value: &Value, limit: u64) -> Result<(), String> {

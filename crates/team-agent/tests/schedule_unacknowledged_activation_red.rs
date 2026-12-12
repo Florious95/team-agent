@@ -7,37 +7,40 @@
 //! activation keeps its registration.
 //!
 //! Driven through the shipped `team-agent schedule add` with HOME in a scratch root and a recording
-//! `launchctl` first on PATH, so no real supervisor job is ever created. The recording manager
+//! `launchctl` or `systemctl` alone on PATH, so no real supervisor job is ever created. The manager
 //! loads and unloads in memory; on kickstart it either starts nothing (the runner never answers)
 //! or starts the runner the registration names, as the supervisor would. Every invocation runs in
 //! a test-owned process group (`support/proc_guard.rs`), so a runner the recording manager starts
 //! is killed with the group and bounded by its lifeline.
 //!
-//! `r_*` cases are RED on the baseline; `g_*` cases are guards that stay green.
-#![cfg(target_os = "macos")]
+//! The recovery cases also drive `agenda-run` directly in the fixture's runtime directory.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[path = "support/proc_guard.rs"]
 mod proc_guard;
+#[path = "schedule/recovery.rs"]
+mod recovery;
 
 use serde_json::{json, Value};
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
-const LAUNCHCTL: &str = r#"#!/bin/sh
-echo "$*" >> "$FAKE_DIR/launchctl.log"
+const MANAGER: &str = r#"#!/bin/sh
+echo "$*" >> "$FAKE_DIR/manager.log"
+[ -z "$FAKE_OFFLINE" ] || exit 1
 case "$1" in
   print) case "$2" in gui/*/*) [ -f "$FAKE_DIR/loaded" ] && exit 0; echo "Could not find service" >&2; exit 113;; esac; exit 0;;
-  bootstrap) touch "$FAKE_DIR/loaded"; exit 0;;
+  bootstrap) : > "$FAKE_DIR/loaded"; exit 0;;
   kickstart)
     if [ -n "$FAKE_RUNNER" ]; then
       "$FAKE_RUNNER" agenda-run --workspace "$FAKE_WORKSPACE" --team alpha </dev/null >/dev/null 2>&1 &
     fi
     exit 0;;
-  bootout) rm -f "$FAKE_DIR/loaded"; exit 0;;
+  bootout) /bin/rm -f "$FAKE_DIR/loaded"; exit 0;;
 esac
 exit 0
 "#;
@@ -51,27 +54,32 @@ struct Root {
 }
 
 impl Root {
-    fn new(tag: &str) -> Self {
+    fn new() -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        // Leave room for a full Unix socket name even with a long macOS TMPDIR.
         let path = std::env::temp_dir().join(format!(
-            "ta-agenda-ack-{tag}-{}-{}",
+            "a{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let path = std::path::absolute(path).unwrap();
+        std::fs::DirBuilder::new().mode(0o700).create(path.join("r")).unwrap();
         let (workspace, fake) = (path.join("ws"), path.join("fake"));
         std::fs::create_dir_all(workspace.join(".team/runtime")).unwrap();
         std::fs::create_dir_all(&fake).unwrap();
-        let team = json!({"team_key": "alpha", "team_id": "alpha",
-            "agents": {"c1": {"owner_team_id": "alpha", "status": "running"}}});
+        let team = |key: &str| json!({"team_key": key, "team_id": key,
+            "agents": {"c1": {"owner_team_id": key, "status": "running"}}});
         std::fs::write(
             workspace.join(".team/runtime/state.json"),
-            serde_json::to_vec(&json!({"active_team_key": "alpha", "teams": {"alpha": team}})).unwrap(),
+            serde_json::to_vec(&json!({"active_team_key": "alpha",
+                "teams": {"alpha": team("alpha"), "beta": team("beta")}})).unwrap(),
         )
         .unwrap();
-        let launchctl = fake.join("launchctl");
-        std::fs::write(&launchctl, LAUNCHCTL).unwrap();
-        std::fs::set_permissions(&launchctl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let manager = fake.join(if cfg!(target_os = "macos") { "launchctl" } else { "systemctl" });
+        std::fs::write(&manager, MANAGER).unwrap();
+        std::fs::set_permissions(&manager, std::fs::Permissions::from_mode(0o700)).unwrap();
         Self { workspace: workspace.canonicalize().unwrap(), fake, path, groups: Vec::new() }
     }
 
@@ -83,43 +91,63 @@ impl Root {
                 command.env(key, value);
             }
         }
-        let path = format!("{}:{}", self.fake.display(), std::env::var("PATH").unwrap_or_default());
-        command.env("PATH", path).env("HOME", &self.path).env("FAKE_DIR", &self.fake).current_dir(&self.path);
+        command.env("PATH", &self.fake)
+            .env("HOME", &self.path)
+            .env("TEAM_AGENT_AGENDA_RUNTIME_DIR", self.path.join("r"))
+            .env("FAKE_DIR", &self.fake)
+            .current_dir(&self.path);
         command
     }
 
-    fn schedule(&mut self, args: &[&str], runner: bool) -> (ExitStatus, Value) {
+    fn schedule_command(&self, team: &str, args: &[&str]) -> Command {
         let mut command = self.command();
-        if runner {
-            command.env("FAKE_RUNNER", env!("CARGO_BIN_EXE_team-agent")).env("FAKE_WORKSPACE", &self.workspace);
-        }
         command
             .arg("schedule")
             .args(args)
             .arg("--workspace")
             .arg(&self.workspace)
-            .args(["--team", "alpha", "--json"])
+            .args(["--team", team, "--json"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut group = proc_guard::FixtureGroup::spawn(&mut command, &self.path, Duration::from_secs(60));
+        command
+    }
+
+    fn spawn(&self, command: &mut Command) -> proc_guard::FixtureGroup {
+        proc_guard::FixtureGroup::spawn(command, &self.path, Duration::from_secs(30))
+    }
+
+    fn receipt(group: &mut proc_guard::FixtureGroup) -> (ExitStatus, Value) {
         let (mut stdout, mut stderr) = (String::new(), String::new());
         group.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
         group.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
         let status = group.wait().unwrap();
-        self.groups.push(group);
         let value = serde_json::from_str(&stdout)
             .unwrap_or_else(|_| json!({"unparsed_stdout": stdout, "stderr": stderr}));
         (status, value)
     }
 
+    #[cfg(target_os = "macos")]
+    fn schedule(&mut self, args: &[&str], runner: bool) -> (ExitStatus, Value) {
+        let mut command = self.schedule_command("alpha", args);
+        if runner {
+            command.env("FAKE_RUNNER", env!("CARGO_BIN_EXE_team-agent")).env("FAKE_WORKSPACE", &self.workspace);
+        }
+        let mut group = self.spawn(&mut command);
+        let result = Self::receipt(&mut group);
+        self.groups.push(group);
+        result
+    }
+
+    #[cfg(target_os = "macos")]
     fn manager_calls(&self) -> Vec<String> {
-        std::fs::read_to_string(self.fake.join("launchctl.log"))
+        std::fs::read_to_string(self.fake.join("manager.log"))
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)
             .collect()
     }
 
+    #[cfg(target_os = "macos")]
     fn registrations(&self) -> Vec<PathBuf> {
         std::fs::read_dir(self.path.join("Library/LaunchAgents"))
             .map(|entries| {
@@ -137,21 +165,11 @@ impl Drop for Root {
     fn drop(&mut self) {
         // Ends every invocation's group, including a runner the recording manager started.
         self.groups.clear();
-        // The runner's socket and the activation lock live in the shared per-user runtime folder.
-        if let Some((uid, label)) = self.manager_calls().iter().find_map(|call| {
-            let service = call.strip_prefix("kickstart gui/")?;
-            let (uid, label) = service.split_once('/')?;
-            Some((uid.to_owned(), label.to_owned()))
-        }) {
-            let runtime = PathBuf::from(format!("/private/tmp/ta-agenda-{uid}"));
-            let digest = label.rsplit('.').next().unwrap_or_default();
-            let _ = std::fs::remove_file(runtime.join(format!("{label}.lock")));
-            let _ = std::fs::remove_file(runtime.join(format!("{}.sock", &digest[..digest.len().min(32)])));
-        }
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
+#[cfg(target_os = "macos")]
 fn kickstarted_service(calls: &[String]) -> Option<(usize, String)> {
     calls
         .iter()
@@ -159,6 +177,7 @@ fn kickstarted_service(calls: &[String]) -> Option<(usize, String)> {
         .find_map(|(at, call)| call.strip_prefix("kickstart ").map(|service| (at, service.to_owned())))
 }
 
+#[cfg(target_os = "macos")]
 fn assert_stored_active(root: &mut Root, id: &Value) {
     let (_, listed) = root.schedule(&["list"], false);
     let job = listed["schedules"]
@@ -168,9 +187,10 @@ fn assert_stored_active(root: &mut Root, id: &Value) {
     assert_eq!(job["status"], json!("active"), "{listed}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn r_an_unacknowledged_activation_removes_the_registration_it_created() {
-    let mut root = Root::new("silent");
+    let mut root = Root::new();
     let (status, receipt) = root.schedule(&["add", "--in", "1h", "--text", "check the build"], false);
     let calls = root.manager_calls();
     assert_eq!(
@@ -192,9 +212,10 @@ fn r_an_unacknowledged_activation_removes_the_registration_it_created() {
     assert_stored_active(&mut root, &receipt["id"]);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn g_an_acknowledged_activation_keeps_its_registration() {
-    let mut root = Root::new("served");
+    let mut root = Root::new();
     let (_, receipt) = root.schedule(&["add", "--in", "1h", "--text", "check the build"], true);
     let calls = root.manager_calls();
     assert_eq!(
