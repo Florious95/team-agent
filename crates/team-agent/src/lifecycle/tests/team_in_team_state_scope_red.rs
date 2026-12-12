@@ -16,13 +16,11 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
-#[path = "../../../tests/support/composite_source.rs"]
-mod composite_source;
+use crate::composite_source;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

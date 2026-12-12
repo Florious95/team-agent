@@ -214,7 +214,7 @@ mod framework_tests {
     #[serial_test::serial(env)]
     fn positive_subprocess_callers_are_distinct_and_do_not_mutate_global_environment() {
         let keys = ["HOME", "TMUX", "TMUX_PANE", "TEAM_AGENT_LEADER_PROVIDER"];
-        let before = keys.map(|key| std::env::var_os(key));
+        let before = keys.map(std::env::var_os);
         let endpoints = {
             let one = TestWorkspace::new("caller-one").with_fake_spec(&["a"]);
             let two = TestWorkspace::new("caller-two").with_fake_spec(&["a"]);
@@ -231,11 +231,11 @@ mod framework_tests {
             assert_ne!(one_env["HOME"], two_env["HOME"]);
             assert_eq!(one_env["TEAM_AGENT_LEADER_PROVIDER"], "fake");
             assert_eq!(two_env["TEAM_AGENT_LEADER_PROVIDER"], "fake");
-            assert_eq!(keys.map(|key| std::env::var_os(key)), before);
+            assert_eq!(keys.map(std::env::var_os), before);
             [one_env["TMUX"].split(',').next().unwrap().to_owned(),
              two_env["TMUX"].split(',').next().unwrap().to_owned()]
         };
-        assert_eq!(keys.map(|key| std::env::var_os(key)), before);
+        assert_eq!(keys.map(std::env::var_os), before);
         for endpoint in endpoints {
             assert!(!std::path::Path::new(&endpoint).exists(), "owned caller socket must be removed");
         }

@@ -4,12 +4,12 @@ use super::{
     registry,
 };
 use std::time::Duration;
-use team_agent_contract::contract::{delivery::InputSurface, probe::*, types::*};
+use team_agent_contract::contract::{probe::*, types::*};
 use team_agent_contract::host::{
     clock::{Clock, RealClock},
     process::verify_native_ancestry,
 };
-use team_agent_contract::orchestration::{physical::*, store::*, supervisor::*};
+use team_agent_contract::orchestration::store::*;
 use team_agent_contract::runtime::probes::*;
 
 pub(super) fn protocol(

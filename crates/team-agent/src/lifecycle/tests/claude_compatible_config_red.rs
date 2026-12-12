@@ -5,8 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -76,7 +75,6 @@ fn managed_profile_command_plan_omits_mcp_config_even_when_mcp_config_is_availab
         env_unset: BTreeSet::from(["ANTHROPIC_API_KEY".to_string()]),
         command_overrides: ProviderCommandOverrides {
             model: Some("profile-effective-haiku".to_string()),
-            ..ProviderCommandOverrides::default()
         },
         claude_config_dir: Some(root.join("claude-config")),
         claude_projects_root: Some(root.join("claude-config").join("projects")),
@@ -255,10 +253,8 @@ impl Transport for RecordingTransport {
         })
     }
 
-    fn query(&self, _target: &Target, field: PaneField) -> Result<Option<String>, TransportError> {
-        match field {
-            _ => Ok(None),
-        }
+    fn query(&self, _target: &Target, _field: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
 
     fn liveness(

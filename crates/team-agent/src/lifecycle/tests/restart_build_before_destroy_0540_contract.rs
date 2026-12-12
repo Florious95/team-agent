@@ -6,8 +6,7 @@
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -705,10 +704,8 @@ impl Transport for BuildBeforeDestroyTransport {
         })
     }
 
-    fn query(&self, _target: &Target, field: PaneField) -> Result<Option<String>, TransportError> {
-        Ok(match field {
-            _ => None,
-        })
+    fn query(&self, _target: &Target, _field: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
 
     fn liveness(&self, pane: &PaneId) -> Result<PaneLiveness, TransportError> {

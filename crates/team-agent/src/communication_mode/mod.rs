@@ -2,8 +2,9 @@
 //! Official communication modes shared by configuration and projection consumers.
 
 /// The complete product-supported communication-mode catalog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CommunicationMode {
+    #[default]
     LeaderCentric,
     Orchestrated,
 }
@@ -46,11 +47,5 @@ impl CommunicationMode {
              {reporting} \
              Reply only to actionable requests or task messages, never to pure ACKs, and go silent only after reporting."
         )
-    }
-}
-
-impl Default for CommunicationMode {
-    fn default() -> Self {
-        Self::LeaderCentric
     }
 }

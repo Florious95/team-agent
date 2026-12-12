@@ -148,8 +148,8 @@ pub(super) fn with_command<T>(
     let mut values = env
         .iter()
         .filter(|(key, _)| {
-            !unset.contains(key)
-                && !(worker && key.starts_with(crate::layout::worker_env::CALLER_CONTEXT_PREFIX))
+            !(unset.contains(key)
+                || worker && key.starts_with(crate::layout::worker_env::CALLER_CONTEXT_PREFIX))
         })
         .peekable();
     let mut public = BTreeMap::new();

@@ -10,12 +10,11 @@
 
 use std::path::Path;
 
-use serde_json::Value;
-
 use crate::model::enums::TaskStatus;
 use crate::model::errors::ModelError;
 use crate::model::ids::TaskId;
 use crate::model::task_graph::{find_dependency_cycle, TaskNode};
+#[cfg(test)]
 use crate::model::yaml;
 use crate::model::yaml::Value as Yaml;
 use crate::provider::wire::parse_canonical_provider;
@@ -558,9 +557,9 @@ fn semantic_errors(spec: &Yaml, base_dir: &Path) -> Vec<String> {
     }
 
     let leader_provider = leader.and_then(|l| l.get("provider"));
-    if !leader_provider
+    if leader_provider
         .and_then(Yaml::as_str)
-        .is_some_and(|p| parse_canonical_provider(p).is_some())
+        .is_none_or(|p| parse_canonical_provider(p).is_none())
     {
         e.push(format!(
             "/leader/provider: unknown provider {}",
@@ -741,7 +740,6 @@ fn py_repr(v: Option<&Yaml>) -> String {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use serde_json::json;
 
     // golden 错误列表由 Python 真相源 `spec._result_schema_errors` 算出(team-agent-public@439bef8)。
     // §4.2 行为 diff 双跑:Rust 必须产出逐字节一致的有序消息。
@@ -925,7 +923,7 @@ mod tests {
     // 0.5.66 bypass 单源 §4.1:7 个生命周期入口共享编译后的 spec。
     // 缺失 role frontmatter 值时编译为安全默认 false；此处锁定公共编译入口的结果。
     #[test]
-    fn test_all_7_triggers_use_compiled_default_bypass() {
+    fn test_all_7_triggers_use_compiled_default_bypass() -> crate::TestResult {
         let team = std::env::temp_dir().join(format!("ta-spec-7trigger-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&team);
         std::fs::create_dir_all(team.join("agents")).unwrap();
@@ -941,16 +939,17 @@ mod tests {
         )
         .unwrap();
         let spec = crate::compiler::compile_team(&team)
-            .expect("compile_team must materialize the default bypass value");
+            .map_err(|e| format!("compile_team must materialize the default bypass value: {e:?}"))?;
         let agent = spec
             .get("agents")
             .and_then(Yaml::as_list)
             .and_then(|agents| agents.first())
-            .expect("compiled spec has a worker");
+            .ok_or("compiled spec has a worker")?;
         assert_eq!(
             agent.get("dangerously_skip_permissions"),
             Some(&Yaml::Bool(false))
         );
         let _ = std::fs::remove_dir_all(&team);
+        Ok(())
     }
 }

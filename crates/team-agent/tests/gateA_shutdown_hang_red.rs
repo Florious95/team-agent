@@ -272,7 +272,7 @@ fn quick_start_chain_shutdown_failures(
 ) -> Vec<String> {
     let mut failures = Vec::new();
     if run.timed_out {
-        failures.push("real chain: shutdown must return bounded JSON".to_string());
+        failures.push(format!("real chain: shutdown must return bounded JSON; stderr={}", run.stderr));
     }
     if body.get("session_killed").and_then(Value::as_bool) != Some(true) {
         failures.push(format!(

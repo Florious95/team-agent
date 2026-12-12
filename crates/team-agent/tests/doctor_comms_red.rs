@@ -265,10 +265,6 @@ impl ChildGuard {
         self.child.as_ref().unwrap().id()
     }
 
-    fn workspace_str(&self) -> &str {
-        self.workspace.to_str().expect("utf8 orphan workspace")
-    }
-
     fn assert_still_running(&mut self) {
         thread::sleep(Duration::from_millis(50));
         assert!(

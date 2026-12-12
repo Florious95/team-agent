@@ -30,10 +30,6 @@ impl TempWorkspace {
         &self.path
     }
 
-    pub fn to_path_buf(&self) -> PathBuf {
-        self.path.clone()
-    }
-
     pub fn keep_enabled() -> bool {
         std::env::var("TEAM_AGENT_KEEP_TEST_TMP").as_deref() == Ok("1")
     }

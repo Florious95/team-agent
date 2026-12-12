@@ -232,7 +232,7 @@ fn emit_status_cli_error(error: &CliError, as_json: bool) -> ExitCode {
     let safe_error = crate::redaction::redact_external_text(&payload_error.to_string());
     if as_json {
         let mut value = serde_json::to_value(payload_error.to_payload(Path::new(""), "status"))
-            .expect("CLI error envelope is serializable");
+            .unwrap_or_else(|_| serde_json::json!({"ok": false}));
         value["error"] = Value::String(safe_error);
         advise_json("status", &mut value);
         println!("{}", python_compact_json(&crate::redaction::redact_external_value(&value)));
@@ -285,8 +285,9 @@ fn polling_footer_is_bounded_without_truncating_the_json_advisory() {
 
 fn advise_json(command: &str, value: &mut Value) {
     if polling_command(command) {
-        value.as_object_mut().expect("diagnostic CLI output is an object")
-            .insert("polling_advisory".into(), Value::String(POLLING_ADVISORY.into()));
+        if let Some(object) = value.as_object_mut() {
+            object.insert("polling_advisory".into(), Value::String(POLLING_ADVISORY.into()));
+        }
     }
 }
 
@@ -1825,7 +1826,7 @@ mod role_cli_tests {
 
     #[cfg(unix)]
     #[test]
-    fn provider_accepts_contract_names_as_their_leaf_id() {
+    fn provider_accepts_contract_names_as_their_leaf_id() -> crate::TestResult {
         for (name, leaf) in [
             ("cursor", "cursor"), ("cursor-agent", "cursor"), ("agent", "cursor"),
             ("cursor_agent", "cursor"), ("kiro", "kiro"),
@@ -1836,30 +1837,31 @@ mod role_cli_tests {
         ] {
             let (_, patch) = role_agent_args(
                 &strings(&["w", "--provider", name, "--bypass", "true"]),
-            ).unwrap_or_else(|error| panic!("{name}: {error}"));
+            ).map_err(|error| format!("{name}: {error}"))?;
             assert_eq!(patch.provider.as_deref(), Some(leaf), "{name}");
         }
         assert!(role_agent_args(&strings(&["w", "--provider", "Cursor", "--bypass", "true"])).is_err());
+        Ok(())
     }
 
     #[test]
-    fn role_options_accept_bypass_true_false_or_omission_for_every_provider() {
+    fn role_options_accept_bypass_true_false_or_omission_for_every_provider() -> crate::TestResult {
         for &provider in crate::provider::wire::all_providers() {
             let provider = crate::provider::wire::provider_wire(provider);
-            let (_, patch) = role_agent_args(&strings(&["w", "--provider", provider])).unwrap();
+            let (_, patch) = role_agent_args(&strings(&["w", "--provider", provider]))?;
             assert_eq!(patch.bypass, None);
             for bypass in ["true", "false"] {
                 let (_, patch) = role_agent_args(
                     &strings(&["w", "--provider", provider, "--bypass", bypass]),
-                )
-                .unwrap();
+                )?;
                 assert_eq!(patch.bypass, Some(bypass == "true"));
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn strict_role_options_reject_ambiguous_values() {
+    fn strict_role_options_reject_ambiguous_values() -> crate::TestResult {
         for args in [
             vec!["w", "--bypass"],
             vec!["w", "--bypass", "yes"],
@@ -1870,11 +1872,12 @@ mod role_cli_tests {
         ] {
             assert!(role_agent_args(&strings(&args)).is_err());
         }
-        let (_, patch) = role_agent_args(&strings(&["w"])).unwrap();
+        let (_, patch) = role_agent_args(&strings(&["w"]))?;
         assert_eq!(
             patch,
             crate::lifecycle::role_config::RoleConfigPatch::default()
         );
+        Ok(())
     }
 }
 
@@ -2355,11 +2358,11 @@ mod tests {
     }
 
     #[test]
-    fn default_help_lists_only_default_help_specs() {
+    fn default_help_lists_only_default_help_specs() -> crate::TestResult {
         let top_help = command_help(None);
         let visible = visible_help_commands(&top_help);
         for command in &visible {
-            let spec = command_spec(command).expect("visible command must have a spec");
+            let spec = command_spec(command).ok_or("visible command must have a spec")?;
             assert!(
                 spec.default_help,
                 "`{command}` appears in default help without default_help=true"
@@ -2394,6 +2397,7 @@ mod tests {
             top_help.contains("copilot"),
             "top-level leader passthrough help must list copilot"
         );
+        Ok(())
     }
 
     #[test]
@@ -2864,19 +2868,20 @@ mod tests {
     }
 
     #[test]
-    fn restart_args_builder_refuses_on_multi_alive_team() {
+    fn restart_args_builder_refuses_on_multi_alive_team() -> crate::TestResult {
         let ws = tmp_workspace();
         seed_two_alive_teams_in(&ws);
         let argv = cli_argv(&[&ws.to_string_lossy()]);
-        let err = restart_args(&argv, &ws).expect_err("must refuse");
+        let err = restart_args(&argv, &ws).err().ok_or("must refuse")?;
         assert!(
             err.to_string().contains("multiple alive teams"),
             "restart args builder must surface the refusal; got: {err}"
         );
+        Ok(())
     }
 
     #[test]
-    fn reset_agent_complete_input_refuses_multi_alive_team_before_agent_validation() {
+    fn reset_agent_complete_input_refuses_multi_alive_team_before_agent_validation() -> crate::TestResult {
         let ws = tmp_workspace();
         seed_two_alive_teams_in(&ws);
         let argv = cli_argv(&[
@@ -2885,23 +2890,25 @@ mod tests {
             "--workspace",
             &ws.to_string_lossy(),
         ]);
-        let err = reset_agent_args(&argv, &ws).expect_err("must refuse");
+        let err = reset_agent_args(&argv, &ws).err().ok_or("must refuse")?;
         assert!(
             err.to_string().contains("multiple alive teams"),
             "reset-agent args builder must surface the refusal; got: {err}"
         );
+        Ok(())
     }
 
     #[test]
-    fn remove_agent_complete_input_refuses_multi_alive_team_before_agent_validation() {
+    fn remove_agent_complete_input_refuses_multi_alive_team_before_agent_validation() -> crate::TestResult {
         let ws = tmp_workspace();
         seed_two_alive_teams_in(&ws);
         let argv = cli_argv(&["nonexistent-agent", "--workspace", &ws.to_string_lossy()]);
-        let err = remove_agent_args(&argv, &ws).expect_err("must refuse");
+        let err = remove_agent_args(&argv, &ws).err().ok_or("must refuse")?;
         assert!(
             err.to_string().contains("multiple alive teams"),
             "remove-agent args builder must surface the refusal; got: {err}"
         );
+        Ok(())
     }
 
     // ──────────── Stage QR: quick-start/restart separation ────────────

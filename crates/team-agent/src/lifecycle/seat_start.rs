@@ -814,7 +814,7 @@ fn carrier_birth(selected: &SelectedTeam, id: &AgentId) -> Result<Value, Lifecyc
 
 fn select_for_start(request: &StartRequest, workspace: &Path) -> Result<Option<SelectedTeam>, LifecycleError> {
     let selected = if crate::state::persist::runtime_state_path(workspace).is_file() {
-        let raw = crate::state::persist::load_runtime_state_without_migrations(&workspace)
+        let raw = crate::state::persist::load_runtime_state_without_migrations(workspace)
             .map_err(rejected)?;
         if !raw.is_object() || raw.get("teams").is_some_and(|teams| !teams.is_object()) {
             return Err(refused(
@@ -822,21 +822,20 @@ fn select_for_start(request: &StartRequest, workspace: &Path) -> Result<Option<S
             ));
         }
         let new_team = request.team.as_deref().is_some_and(|team| {
-            team != "current"
-                && !super::launch::surface_has_runtime_team(&raw, team)
-                && !(crate::state::projection::team_state_key(&raw) == team
-                    && super::launch::surface_is_leader_bootstrap(&raw))
-                && !raw
-                    .get("teams")
+            !(team == "current"
+                || super::launch::surface_has_runtime_team(&raw, team)
+                || crate::state::projection::team_state_key(&raw) == team
+                    && super::launch::surface_is_leader_bootstrap(&raw)
+                || raw.get("teams")
                     .and_then(|teams| teams.get(team))
-                    .is_some_and(super::launch::surface_is_leader_bootstrap)
+                    .is_some_and(super::launch::surface_is_leader_bootstrap))
         });
         if new_team {
             None
         } else {
             Some(
                 resolve_active_team_readonly(
-                    &workspace,
+                    workspace,
                     request.team.as_deref(),
                     SelectorMode::RuntimeOnly,
                 )

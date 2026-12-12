@@ -20,7 +20,6 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-#[allow(dead_code)]
 #[path = "support/proc_guard.rs"]
 mod proc_guard;
 

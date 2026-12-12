@@ -63,59 +63,6 @@ impl Case {
         self.workspace.to_str().expect("ws utf8")
     }
 
-    fn state_path(&self) -> PathBuf {
-        self.workspace
-            .join(".team")
-            .join("runtime")
-            .join("state.json")
-    }
-
-    /// Seed the SOURCE session tuple so the fork reaches its success path (a
-    /// hermetic PATH-shim has no real captured backing). Required after the R1
-    /// fixture revision: the success-path shim needs a valid source to copy from,
-    /// or the fork refuses with "source session backing missing" before it ever
-    /// materializes a role. The RED (compiled-spec vs latest-role) is unchanged.
-    fn seed_source_session_tuple(&self) {
-        let rollout = self.workspace.join("fixture-source-rollout.jsonl");
-        std::fs::write(&rollout, "{\"type\":\"fixture-source\"}\n").expect("write source rollout");
-        let Ok(raw) = std::fs::read_to_string(self.state_path()) else {
-            return;
-        };
-        let Ok(mut state) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            return;
-        };
-        let tuple = serde_json::json!({
-            "session_id": "sess-cf-batch1-source",
-            "rollout_path": rollout.to_string_lossy(),
-            "captured_at": "2026-07-21T00:00:00Z",
-            "captured_via": "contract-fixture"
-        });
-        let mut patch = |row: &mut serde_json::Value| {
-            if let Some(obj) = row.as_object_mut() {
-                for (k, v) in tuple.as_object().unwrap() {
-                    obj.insert(k.clone(), v.clone());
-                }
-            }
-        };
-        if let Some(row) = state.get_mut("agents").and_then(|a| a.get_mut(SOURCE)) {
-            patch(row);
-        }
-        if let Some(teams) = state
-            .get_mut("teams")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            for team in teams.values_mut() {
-                if let Some(row) = team.get_mut("agents").and_then(|a| a.get_mut(SOURCE)) {
-                    patch(row);
-                }
-            }
-        }
-        let _ = std::fs::write(
-            self.state_path(),
-            serde_json::to_string_pretty(&state).unwrap(),
-        );
-    }
-
     fn run(&self, args: &[&str]) -> Output {
         self.env
             .run_cli_env(&self.workspace, args, &[("PATH", self.shim_path.as_str())])

@@ -400,13 +400,13 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::create_dir_all(&repo_backup).unwrap();
         assert!(
-            !(realpath_like(&repo) == realpath_like(&repo_backup)),
+            realpath_like(&repo) != realpath_like(&repo_backup),
             "共享前缀的兄弟目录不得 match"
         );
         // 子目录也不 match(禁子串/反推)。
         let sub = repo.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
-        assert!(!(realpath_like(&repo) == realpath_like(&sub)));
+        assert!(realpath_like(&repo) != realpath_like(&sub));
     }
 
     // 对抗 P1:拒绝 dict 的 caller 含 5 字段(含 leader_session_uuid_source)。
@@ -478,7 +478,7 @@ mod tests {
                 "父软链 + 缺失末段应判 own(realpath_like 解析父软链)"
             );
             // 不同末段仍不 match。
-            assert!(!(realpath_like(&link.join("ghostA")) == realpath_like(&real.join("ghostB"))));
+            assert!(realpath_like(&link.join("ghostA")) != realpath_like(&real.join("ghostB")));
         }
     }
 
@@ -506,7 +506,7 @@ mod tests {
             // case-sensitive FS(Linux ext4 / case-sensitive APFS 卷):真造出第二个目录 → 须判 foreign。
             std::fs::create_dir_all(&lower_variant).unwrap();
             assert!(
-                !(realpath_like(&upper) == realpath_like(&lower_variant)),
+                realpath_like(&upper) != realpath_like(&lower_variant),
                 "case-sensitive FS:大小写不同是两个目录 → foreign"
             );
         }

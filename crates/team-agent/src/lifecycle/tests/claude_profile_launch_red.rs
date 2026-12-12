@@ -6,13 +6,11 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
-#[path = "../../../tests/support/composite_source.rs"]
-mod composite_source;
+use crate::composite_source;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -215,7 +213,6 @@ fn assert_s0_profile_launch_shape() {
         env_unset: BTreeSet::from(["ANTHROPIC_API_KEY".to_string()]),
         command_overrides: ProviderCommandOverrides {
             model: Some("profile-effective-haiku".to_string()),
-            ..ProviderCommandOverrides::default()
         },
         claude_config_dir: Some(PathBuf::from("/tmp/claude-config")),
         claude_projects_root: Some(PathBuf::from("/tmp/claude-config/projects")),
@@ -376,10 +373,8 @@ impl Transport for RecordingTransport {
         })
     }
 
-    fn query(&self, _target: &Target, field: PaneField) -> Result<Option<String>, TransportError> {
-        match field {
-            _ => Ok(None),
-        }
+    fn query(&self, _target: &Target, _field: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
 
     fn liveness(

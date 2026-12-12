@@ -24,7 +24,7 @@ use team_agent::conpty::{
     shim::{FakePaneRuntime, LocalShimClient, PaneRuntime, Shim},
     ConPtyBackend,
 };
-use team_agent::transport::{ BackendKind, CaptureRange, Key, PaneId, SessionName, Target, Transport, WindowName };
+use team_agent::transport::{ BackendKind, CaptureRange, SessionName, Target, Transport, WindowName };
 
 fn make_backend(output: &[u8]) -> ConPtyBackend {
     let output = output.to_vec();

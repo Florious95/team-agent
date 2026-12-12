@@ -13,6 +13,7 @@
 //!   - 通过同一 integration-test 可执行文件的子进程模拟 operator 的跨进程域
 //!   - holder acquired、holder finished、waiter started 与 holder release 使用文件 barrier，不用固定 sleep 排竞态
 //!   - 不加自动重粘文本
+//!
 //! maturity: wired
 //! ---
 //!
@@ -140,9 +141,7 @@ fn spawn_lock_child(
     mode: &str,
     workspace: &std::path::Path,
     world: &std::path::Path,
-    handshake: &std::path::Path,
-    finished: &std::path::Path,
-    waiter_started: &std::path::Path,
+    [handshake, finished, waiter_started]: [&std::path::Path; 3],
     release: Option<&std::path::Path>,
     payload: &str,
     delay_ms: u64,
@@ -190,9 +189,7 @@ fn run_process_scenario(tag: &str, holder_payload: &str, expect_timeout: bool) {
         "holder",
         &ws,
         &world,
-        &handshake,
-        &finished,
-        &waiter_started,
+        [&handshake, &finished, &waiter_started],
         Some(&release),
         holder_payload,
         delay_ms,
@@ -204,9 +201,7 @@ fn run_process_scenario(tag: &str, holder_payload: &str, expect_timeout: bool) {
         "waiter",
         &ws,
         &world,
-        &handshake,
-        &finished,
-        &waiter_started,
+        [&handshake, &finished, &waiter_started],
         None,
         waiter_payload,
         delay_ms,

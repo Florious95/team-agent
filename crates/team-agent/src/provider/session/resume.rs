@@ -17,6 +17,7 @@
 //!   - 只做「原因的分类与措辞」：不探测 backing 是否存在，不读磁盘，不发事件
 //!   - RecoveryHint 只呈现给人，绝不被自动 resume 消费(自动恢复需 Layer 3 多键过滤+backing 复验)
 //!   - 判定 resume 是否可行的调用点在 lifecycle/restart，不在本文件
+//!
 //! maturity: wired
 //! ---
 //!
@@ -27,8 +28,8 @@
 //!
 //!   * `"no_persisted_session_id"` — no `session_id` in state
 //!   * `"session_unresumable"`     — `session_id` set but backing missing
-//!                                   OR provider can't resume OR session
-//!                                   ambiguous (all collapsed to one string)
+//!     OR provider can't resume OR session
+//!     ambiguous (all collapsed to one string)
 //!
 //! That string is the user-facing diagnostic, so debugging "why did restart
 //! refuse?" requires reading source. This unit replaces the catch-all

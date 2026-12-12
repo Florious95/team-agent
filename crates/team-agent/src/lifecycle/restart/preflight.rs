@@ -51,15 +51,10 @@ pub enum SessionPreflight {
 /// kill is safe. Pure: no I/O, no mutation.
 pub fn check_session_preflight(state: &serde_json::Value) -> SessionPreflight {
     let sessions = RuntimeSessions::from_state(state);
-    if let Some(anomaly) = sessions.anomalies.iter().find(|a| {
-        matches!(
-            a,
-            RuntimeSessionAnomaly::WorkerSessionNameIsLeaderPrefixed { .. }
-        )
-    }) {
+    for anomaly in sessions.anomalies {
         if let RuntimeSessionAnomaly::WorkerSessionNameIsLeaderPrefixed { value } = anomaly {
             return SessionPreflight::WorkerSessionIsLeaderSession {
-                session_name: value.clone(),
+                session_name: value,
                 reason: "worker_session_is_leader_session".to_string(),
             };
         }
@@ -84,7 +79,7 @@ mod tests {
     }
 
     #[test]
-    fn preflight_refuses_leader_prefixed_worker_session_name() {
+    fn preflight_refuses_leader_prefixed_worker_session_name() -> crate::TestResult {
         let s = json!({ "session_name": "team-agent-leader-claude-abc" });
         let r = check_session_preflight(&s);
         assert!(!matches!(r, SessionPreflight::Ok));
@@ -96,7 +91,8 @@ mod tests {
                 assert_eq!(session_name, "team-agent-leader-claude-abc");
                 assert_eq!(reason, "worker_session_is_leader_session");
             }
-            _ => panic!("expected WorkerSessionIsLeaderSession refusal"),
+            _ => return Err("expected WorkerSessionIsLeaderSession refusal".into()),
         }
+        Ok(())
     }
 }

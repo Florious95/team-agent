@@ -16,6 +16,7 @@
 //!     default socket directory as the env_clear() server and CLI children; an
 //!     inherited TMUX_TMPDIR (an isolated test runner sets one) would aim them at
 //!     another server
+//!
 //! transcripts: $TA_RED_TRANSCRIPT_DIR/<RT-id>.log (default: temp_dir/ta-red-transcripts)
 //! ---
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

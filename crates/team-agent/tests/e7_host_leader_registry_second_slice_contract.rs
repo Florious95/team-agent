@@ -574,7 +574,7 @@ fn e7_explicit_prune_removes_only_terminal_entries_without_listing_side_effects(
         1,
         "seed",
     );
-    let state_before = std::fs::read(&stopped.workspace.join(".team/runtime/state.json"))
+    let state_before = std::fs::read(stopped.workspace.join(".team/runtime/state.json"))
         .expect("read stopped canonical state before prune");
     let live_before = std::fs::read(&live_path).expect("read live registry before prune");
     let unattached_before =
@@ -607,7 +607,7 @@ fn e7_explicit_prune_removes_only_terminal_entries_without_listing_side_effects(
             stopped_before
         );
         assert_eq!(
-            std::fs::read(&stopped.workspace.join(".team/runtime/state.json"))
+            std::fs::read(stopped.workspace.join(".team/runtime/state.json"))
                 .expect("read canonical state after listing"),
             state_before
         );
@@ -709,7 +709,7 @@ fn e7_explicit_prune_removes_only_terminal_entries_without_listing_side_effects(
         unattached_before
     );
     assert_eq!(
-        std::fs::read(&stopped.workspace.join(".team/runtime/state.json"))
+        std::fs::read(stopped.workspace.join(".team/runtime/state.json"))
             .expect("read canonical state after prune"),
         state_before
     );

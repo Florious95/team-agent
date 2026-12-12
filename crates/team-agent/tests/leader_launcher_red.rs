@@ -15,7 +15,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use serial_test::{file_serial, serial};
@@ -880,16 +879,6 @@ fn assert_owner_binding_unchanged(before: &Value, after: &Value, pointer: &str) 
 
 fn read_to_string(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
-}
-
-fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if predicate() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 fn tmp_dir(tag: &str) -> PathBuf {

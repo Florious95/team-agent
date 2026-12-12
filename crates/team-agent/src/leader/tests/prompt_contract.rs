@@ -1,7 +1,6 @@
 //! Process-isolated launch planning, not native provider inference.
 #![cfg(unix)]
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 use crate::leader::{LeaderError, LeaderStartMode};
 use crate::lifecycle::launch::pi_mcp::{materialize_pi_plan, PiMaterializeRequest, PiSessionScope};
 use crate::provider::{McpConfig, Provider};
@@ -60,10 +59,10 @@ fn plan(
     workspace: &Path,
     args: &[String],
     attach: bool,
-) -> Result<crate::leader::LeaderStartPlan, LeaderError> {
+) -> Result<crate::leader::LeaderStartPlan, Box<LeaderError>> {
     crate::leader::start::leader_start_plan_after_ambient_authority_check(
         provider, args, workspace, attach, attach, None, true,
-    )
+    ).map_err(Box::new)
 }
 fn prompt_text(argv: &[String], flag: &str) -> String {
     let index = argv.iter().position(|arg| arg == flag).unwrap();
@@ -123,7 +122,7 @@ fn leader_prompt_plans_preserve_absent_baseline_append_only_leaders_and_never_ma
             assert_eq!(empty.leader_env, baseline.leader_env);
             fs::write(&config, SENTINEL).unwrap();
             if matches!(provider, Provider::Copilot) {
-                let LeaderError::Prompt(error) = plan(provider, &workspace, &[], false).unwrap_err() else { panic!("typed unsupported") };
+                let LeaderError::Prompt(error) = *plan(provider, &workspace, &[], false).unwrap_err() else { panic!("typed unsupported") };
                 assert_eq!(error.reason, "leader_prompt_unsupported");
             } else {
                 let configured = plan(provider, &workspace, &[], false).unwrap();
@@ -237,7 +236,7 @@ fn leader_prompt_routes_are_merged_or_rejected_before_pi_artifacts() {
                     _ => vec!["--append-system-prompt".into(), "explicit".into()],
                 };
                 let LeaderError::Prompt(error) =
-                    plan(provider, &workspace, &args, false).unwrap_err()
+                    *plan(provider, &workspace, &args, false).unwrap_err()
                 else {
                     panic!("typed duplicate refusal")
                 };
@@ -256,7 +255,7 @@ fn leader_prompt_routes_are_merged_or_rejected_before_pi_artifacts() {
                 .unwrap();
                 let workspace = h.workspace("pi-route-refusal");
                 let LeaderError::Prompt(error) =
-                    plan(Provider::Pi, &workspace, &[], false).unwrap_err()
+                    *plan(Provider::Pi, &workspace, &[], false).unwrap_err()
                 else {
                     panic!("typed Pi route refusal")
                 };

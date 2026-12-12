@@ -90,7 +90,7 @@ impl Rng {
         ];
         let mut text = String::from(*self.pick(&["Task", "hello", "Ω", "x", "Reply"]));
         for _ in 0..self.range(0, 12) {
-            text.push_str(*self.pick(PIECES));
+            text.push_str(self.pick::<&str>(PIECES));
         }
         if self.chance(10) {
             text.push_str(&"long-".repeat(self.range(50, 400)));
@@ -660,7 +660,7 @@ fn prop_retries_with_one_message_id_store_exactly_one_record() {
         let inbox = ws.inbox(to);
         assert_eq!(
             contents(&inbox),
-            [content.clone()],
+            std::slice::from_ref(&content),
             "exactly one byte-exact record"
         );
         assert_eq!(inbox[0]["seq"], 1);
@@ -943,7 +943,7 @@ fn prop_inbox_reads_are_pure_and_traversal_recipients_refuse() {
         let ws = Ws::new(rng.chance(50));
         for _ in 0..rng.range(0, 4) {
             assert!(ws
-                .send(*rng.pick(AGENTS), &rng.content(), &["--mailbox"])
+                .send(rng.pick::<&str>(AGENTS), &rng.content(), &["--mailbox"])
                 .0
                 .status
                 .success());
@@ -1394,7 +1394,7 @@ fn mcp_seat_send_cannot_widen_team_or_workspace_scope() {
             scope,
             Some(&mailbox),
             None,
-        )
+        ).map_err(Box::new)
     };
     assert!(
         send("w2", None).is_ok(),

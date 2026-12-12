@@ -14,6 +14,7 @@
 //! boundary:
 //!   - 只做子模块聚合与 re-export，本文件不含任何逻辑
 //!   - 不决定何时重启/销毁席位——那是 lifecycle 的判断
+//!
 //! maturity: wired
 //! ---
 //!

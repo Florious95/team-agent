@@ -1,45 +1,42 @@
 #[test]
 fn trimmed_provider_builders_preserve_fresh_and_resume_argv() {
-    for (provider, base) in [
-        (
-            Provider::Copilot,
-            vec![
-                "copilot", "--no-color", "--no-auto-update", "--no-remote",
-                "--disable-builtin-mcps", "--allow-tool", "team_orchestrator",
-                "--model", "test-model",
-            ],
-        ),
-    ] {
-        let adapter = get_adapter(provider);
-        let ctx = ProviderCommandContext {
-            auth_mode: AuthMode::Subscription,
-            mcp_config: None,
-            system_prompt: Some("role"),
-            model: Some("test-model"),
-            dangerously_skip_permissions: false,
-            profile_launch: None,
-            agent_id_hint: Some("worker"),
-            effort: None,
-        };
-        let mut expected = base.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let fresh = adapter.build_command_plan(ctx).expect("fresh plan");
-        expected.push("--session-id".to_string());
-        expected.push(
-            fresh.expected_session_id.as_ref().expect("session hint").as_str().to_string(),
-        );
-        assert_eq!(fresh.argv, expected, "{provider:?} fresh argv");
-        let session = SessionId::new("existing-session");
-        let mut expected = base.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        expected.extend(["--resume".to_string(), session.as_str().to_string()]);
-        assert_eq!(
-            adapter
-                .build_resume_command_plan(Some(&session), ctx)
-                .expect("resume plan")
-                .argv,
-            expected,
-            "{provider:?} resume argv"
-        );
-    }
+    let (provider, base) = (
+        Provider::Copilot,
+        [
+            "copilot", "--no-color", "--no-auto-update", "--no-remote",
+            "--disable-builtin-mcps", "--allow-tool", "team_orchestrator",
+            "--model", "test-model",
+        ],
+    );
+    let adapter = get_adapter(provider);
+    let ctx = ProviderCommandContext {
+        auth_mode: AuthMode::Subscription,
+        mcp_config: None,
+        system_prompt: Some("role"),
+        model: Some("test-model"),
+        dangerously_skip_permissions: false,
+        profile_launch: None,
+        agent_id_hint: Some("worker"),
+        effort: None,
+    };
+    let mut expected = base.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let fresh = adapter.build_command_plan(ctx).expect("fresh plan");
+    expected.push("--session-id".to_string());
+    expected.push(
+        fresh.expected_session_id.as_ref().expect("session hint").as_str().to_string(),
+    );
+    assert_eq!(fresh.argv, expected, "{provider:?} fresh argv");
+    let session = SessionId::new("existing-session");
+    let mut expected = base.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    expected.extend(["--resume".to_string(), session.as_str().to_string()]);
+    assert_eq!(
+        adapter
+            .build_resume_command_plan(Some(&session), ctx)
+            .expect("resume plan")
+            .argv,
+        expected,
+        "{provider:?} resume argv"
+    );
 }
 
 

@@ -17,6 +17,7 @@
 //!     - tmux per-team endpoint
 //! boundary:
 //!   - Test-only fixture and evidence surface; no delivery product behavior
+//!
 //! maturity: wired
 //! ---
 //!
@@ -38,7 +39,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 #[path = "../support/hermetic.rs"]
-mod hermetic_guard;
+pub(crate) mod hermetic_guard;
 
 // ----------------------------------------------------------------------------
 // 1. TestWorkspace — per-test temp dir with auto-cleanup (Drop)
@@ -588,7 +589,7 @@ impl TestWorkspace {
         if is_installed_team_agent_binary(binary) || !self.binary_matches_test_binary(binary) {
             return false;
         }
-        tokens.iter().any(|token| *token == "coordinator")
+        tokens.contains(&"coordinator")
             && workspace_arg_matches(&tokens, &workspace_match_candidates(&self.path))
     }
 
@@ -604,9 +605,7 @@ impl TestWorkspace {
 
     fn binary_matches_test_binary(&self, command_binary: &str) -> bool {
         let command_binary = normalize_existing_path(Path::new(command_binary));
-        self.ta_binary_candidates()
-            .iter()
-            .any(|candidate| *candidate == command_binary)
+        self.ta_binary_candidates().contains(&command_binary)
     }
 
     fn ta_binary_candidates(&self) -> Vec<PathBuf> {
@@ -926,24 +925,6 @@ fn json_all_workers_spawned(value: &Value) -> bool {
             == Some(true)
 }
 
-fn quick_start_spawned_workers(result: &TaResult) -> bool {
-    serde_json::from_str::<Value>(&result.stdout)
-        .ok()
-        .map(|value| json_all_workers_spawned(&value))
-        .unwrap_or_else(|| result.stdout.contains("\"all_workers_spawned\": true"))
-}
-
-/// These delivery contracts assert persisted/result truth and need the fake
-/// pane to match a real TUI's no-echo input. Other contracts intentionally use
-/// terminal echo as a pane-routing oracle, so this cannot be a global fake
-/// provider setting.
-fn fake_delivery_fixture_needs_real_tui_noecho(ws: &TestWorkspace) -> bool {
-    let tag = ws.short_tag();
-    ["send001", "gate061-send", "gate061-doc"]
-        .iter()
-        .any(|fixture| tag.starts_with(&format!("ta-e2e-{fixture}-")))
-}
-
 // ----------------------------------------------------------------------------
 // 3. JSON field assertions
 // ----------------------------------------------------------------------------
@@ -1164,6 +1145,7 @@ pub fn wait_for_or_panic<F: FnMut() -> bool>(description: &str, predicate: F, ti
 ///     - TestWorkspace-owned runtime files and tmux endpoint
 /// boundary:
 ///   - Test-only timeout evidence; it does not alter delivery state
+///
 /// maturity: wired
 /// ---
 /// R-M1a (M1 store-first): every send stores before it submits, so a receipt's `message_id` is a
@@ -1976,7 +1958,7 @@ pub fn restart_rebuild_completed(json: &Value) -> bool {
 
 /// Some tests want a workspace that has gone through quick-start so state.json
 /// + events.jsonl exist with realistic shape. This helper does that and
-/// returns the result for further inspection.
+///   returns the result for further inspection.
 pub fn quick_start_fake(ws: &TestWorkspace, team_id: &str) -> TaResult {
     let ws_str = ws.path().to_str().expect("workspace path utf8").to_string();
     let result = run_ta(
@@ -2214,87 +2196,6 @@ fn seed_fake_session_owner_marker(ws: &TestWorkspace) {
     }
 }
 
-#[cfg(unix)]
-fn disable_fake_worker_tty_echo(ws: &TestWorkspace) {
-    let state = ws.read_state();
-    let socket = state
-        .get("tmux_socket")
-        .and_then(Value::as_str)
-        .expect("successful fake quick-start must record its exact tmux socket");
-    let agents = state
-        .get("agents")
-        .and_then(Value::as_object)
-        .expect("successful fake quick-start must record its agents");
-
-    for (agent_id, agent) in agents {
-        let pane_id = agent
-            .get("pane_id")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| {
-                panic!("successful fake quick-start must record pane_id for {agent_id}")
-            });
-        eprintln!(
-            "[e2e-fake-tty] query socket={socket} agent={agent_id} pane={pane_id} command=tmux -S <exact-socket> display-message -p -t <exact-pane> #{{pane_tty}}"
-        );
-        let tty_query = Command::new("tmux")
-            .args([
-                "-S",
-                socket,
-                "display-message",
-                "-p",
-                "-t",
-                pane_id,
-                "#{pane_tty}",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap_or_else(|error| panic!("query fake worker pane TTY for {agent_id}: {error}"));
-        assert!(
-            tty_query.status.success(),
-            "query fake worker pane TTY failed: socket={socket} agent={agent_id} pane={pane_id} status={} stderr={}",
-            tty_query.status,
-            String::from_utf8_lossy(&tty_query.stderr)
-        );
-        let tty = String::from_utf8_lossy(&tty_query.stdout)
-            .trim()
-            .to_string();
-        assert!(
-            !tty.is_empty(),
-            "query fake worker pane TTY returned empty path: socket={socket} agent={agent_id} pane={pane_id}"
-        );
-
-        #[cfg(target_os = "macos")]
-        let stty_flag = "-f";
-        #[cfg(not(target_os = "macos"))]
-        let stty_flag = "-F";
-        eprintln!(
-            "[e2e-fake-tty] disable-echo socket={socket} agent={agent_id} pane={pane_id} tty={tty} command=stty {stty_flag} <exact-tty> -echo"
-        );
-        let disable = Command::new("stty")
-            .args([stty_flag, &tty, "-echo"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap_or_else(|error| panic!("disable fake worker TTY echo for {agent_id}: {error}"));
-        eprintln!(
-            "[e2e-fake-tty] disable-echo-result socket={socket} agent={agent_id} pane={pane_id} tty={tty} status={}",
-            disable.status
-        );
-        assert!(
-            disable.status.success(),
-            "disable fake worker TTY echo failed: socket={socket} agent={agent_id} pane={pane_id} tty={tty} status={} stderr={}",
-            disable.status,
-            String::from_utf8_lossy(&disable.stderr)
-        );
-    }
-}
-
-#[cfg(not(unix))]
-fn disable_fake_worker_tty_echo(_ws: &TestWorkspace) {}
-
 /// The worker tmux session name the runtime derives for `team_id` in `ws`.
 /// 5e1315ee namespaces worker sessions by workspace:
 /// compiler::default_session_name = team-<workspace short hash>-<slug(team)>.
@@ -2460,7 +2361,7 @@ pub fn state_top_level_keys(state: &Value) -> BTreeMap<String, String> {
 }
 
 #[cfg(all(test, unix))]
-pub(super) mod containment_checks {
+pub mod containment_checks {
     use super::*;
     use std::os::unix::net::UnixListener;
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -2522,7 +2423,7 @@ pub(super) mod containment_checks {
             .len()
     }
 
-    pub(crate) fn assert_shutdown_fixture_replacement() {
+    pub fn assert_shutdown_fixture_replacement() {
         let ws = TestWorkspace::new("shutdown-server-death");
         let tmp = normalize_existing_path(&std::env::temp_dir());
         let endpoint = tmp.join(format!("tmux-{}/ta-shutdown-death-{}-{}",
@@ -2556,7 +2457,7 @@ pub(super) mod containment_checks {
         }
     }
 
-    pub(crate) fn assert_owned_socket_registration_and_drop() {
+    pub fn assert_owned_socket_registration_and_drop() {
         let nonce = format!(
             "{}-{}",
             std::process::id(),

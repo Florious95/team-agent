@@ -203,6 +203,7 @@ impl TeamOrchestratorTools {
         Ok(())
     }
 
+    #[expect(clippy::too_many_arguments, reason = "public tool API preserves individually optional request fields")]
     pub fn send_message_with_presentation(
         &self,
         to: &MessageTarget,

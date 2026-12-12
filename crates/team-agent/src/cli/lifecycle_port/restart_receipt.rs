@@ -322,7 +322,7 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
                         if !picker_lines.is_empty() {
                             msg.push_str("\nProvider picker recovery hints:");
                             for line in &picker_lines {
-                                msg.push_str("\n");
+                                msg.push('\n');
                                 msg.push_str(line);
                             }
                         }

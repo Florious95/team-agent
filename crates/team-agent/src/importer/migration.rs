@@ -8,9 +8,11 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 
-use crate::db::schema::{ensure_schema_indexes, table_layout, SCHEMA_VERSION};
+use crate::db::schema::{ensure_schema_indexes, table_layout};
+#[cfg(test)]
+use crate::db::schema::SCHEMA_VERSION;
 use crate::db::DbError;
 
 /// canonical 列序(`schema_migration.py:MANAGED_TABLE_LAYOUTS`)。
@@ -569,6 +571,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
     use super::*;
     use crate::db::schema::initialize_schema;
+    use crate::importer::legacy_schema::open_initialized_db;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     static SEQ: AtomicU32 = AtomicU32::new(0);
@@ -619,8 +622,7 @@ mod tests {
         assert_eq!(before.layout_diffs.len(), MANAGED_TABLE_LAYOUTS.len());
 
         // initialize_schema 走 ensure_table_layout(rebuild)+ 建表 + user_version=3。
-        let conn = crate::db::schema::open_db(&path).unwrap();
-        initialize_schema(&conn, Some(&path)).unwrap();
+        let conn = open_initialized_db(&path).unwrap();
 
         // 迁移后:4 表 canonical 列序 + 行数保全。
         assert_eq!(
@@ -668,8 +670,7 @@ mod tests {
     #[test]
     fn fresh_db_no_diffs_and_diagnosis_ok() {
         let path = temp_db();
-        let conn = crate::db::schema::open_db(&path).unwrap();
-        initialize_schema(&conn, Some(&path)).unwrap(); // fresh:ensure_table_layout no-op
+        let conn = open_initialized_db(&path).unwrap(); // fresh:ensure_table_layout no-op
         assert!(layout_diffs(&conn).unwrap().is_empty());
         drop(conn);
         let d = schema_diagnosis(&path, SCHEMA_VERSION).unwrap();
@@ -682,8 +683,7 @@ mod tests {
     #[test]
     fn legacy_peer_allowlist_is_inert_and_preserved() {
         let path = temp_db();
-        let conn = crate::db::schema::open_db(&path).unwrap();
-        initialize_schema(&conn, Some(&path)).unwrap();
+        let conn = open_initialized_db(&path).unwrap();
         conn.execute_batch(
             "create table peer_allowlist (created_at text not null, b text not null, a text not null, primary key (a, b));
              insert into peer_allowlist(a, b, created_at) values ('worker', 'reviewer', 'v4');",
@@ -801,8 +801,7 @@ mod tests {
              pragma user_version = 1;",
         ).unwrap();
         drop(c);
-        let conn = crate::db::schema::open_db(&path).unwrap();
-        initialize_schema(&conn, Some(&path)).unwrap();
+        let conn = open_initialized_db(&path).unwrap();
         assert_eq!(
             table_layout(&conn, "agent_health").unwrap()[0],
             "owner_team_id"
@@ -831,8 +830,7 @@ mod tests {
              pragma user_version = 1;",
         ).unwrap();
         drop(c);
-        let conn = crate::db::schema::open_db(&path).unwrap();
-        initialize_schema(&conn, Some(&path)).unwrap();
+        let conn = open_initialized_db(&path).unwrap();
         let cols = table_layout(&conn, "messages").unwrap();
         assert!(!cols.iter().any(|c| c == "legacy_junk"), "废列应被丢弃");
         assert_eq!(cols.len(), 17);
@@ -847,8 +845,7 @@ mod tests {
         let c = Connection::open(&path).unwrap();
         c.execute("insert into messages(message_id, content, status, owner_team_id) values ('u1', 'héllo🦀\n世界', NULL, 't')", []).unwrap();
         drop(c);
-        let conn = crate::db::schema::open_db(&path).unwrap();
-        initialize_schema(&conn, Some(&path)).unwrap();
+        let conn = open_initialized_db(&path).unwrap();
         let (content, status): (String, Option<String>) = conn
             .query_row(
                 "select content, status from messages where message_id='u1'",
@@ -934,8 +931,7 @@ mod tests {
     fn rebuild_emits_schema_layout_rebuild_events() {
         let path = temp_db(); // <ws>/.team/runtime/team.db
         build_legacy(&path);
-        let conn = crate::db::schema::open_db(&path).unwrap();
-        initialize_schema(&conn, Some(&path)).unwrap();
+        let _conn = open_initialized_db(&path).unwrap();
         let ws = path.parent().unwrap().parent().unwrap().parent().unwrap();
         let events = crate::event_log::EventLog::new(ws).tail(50).unwrap();
         let rebuilds: Vec<_> = events

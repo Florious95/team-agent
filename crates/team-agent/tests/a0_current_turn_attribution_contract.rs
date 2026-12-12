@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{json, Value};
 use serial_test::serial;
 use team_agent::mcp_server::TeamOrchestratorTools;
-use team_agent::model::enums::ResultStatus;
 use team_agent::model::ids::{AgentId, TeamKey};
 use team_agent::state::persist::save_runtime_state;
 

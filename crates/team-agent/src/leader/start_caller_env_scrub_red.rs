@@ -5,9 +5,11 @@
 //!     tuple (`TEAM_AGENT_CALLER_*`) or worker identity overlay from the tmux
 //!     server / launching shell; the fail-closed caller gate itself must stay
 //!   - RT-1..RT-4 are RED at baseline 36c890b4; RT-5 and RT-8 are GREEN guards
+//!
 //! boundary:
 //!   - every tmux server is test-owned (unique socket, RAII kill-server)
 //!   - the test process environment is never mutated (RT-3 uses a re-exec child)
+//!
 //! transcripts: $TA_RED_TRANSCRIPT_DIR/<RT-id>.log (default: temp_dir/ta-red-transcripts)
 //! ---
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

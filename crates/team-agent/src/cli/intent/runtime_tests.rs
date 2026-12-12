@@ -3,7 +3,7 @@ use super::super::tests::Sandbox;
 use super::*;
 
 #[test]
-fn start_help_and_source_errors_include_usable_optional_templates() {
+fn start_help_and_source_errors_include_usable_optional_templates() -> crate::TestResult {
     let root = Sandbox::new();
     let help = super::super::help("start");
     let usage = help.split("Usage:").nth(1).unwrap().split("Options:").next().unwrap();
@@ -26,8 +26,9 @@ fn start_help_and_source_errors_include_usable_optional_templates() {
         let template = help.split_once(&marker).unwrap().1.lines().take(3).collect::<Vec<_>>().join("\n");
         std::fs::write(root.path().join(file), format!("{template}\n")).unwrap();
     }
-    let spec = crate::compiler::compile_team(root.path()).expect("help templates must compile");
+    let spec = crate::compiler::compile_team(root.path()).map_err(|e| format!("help templates must compile: {e:?}"))?;
     assert_eq!(spec.get("agents").unwrap().as_list().unwrap()[0].get("id").unwrap().as_str(), Some("reviewer"));
+    Ok(())
 }
 
 fn fixture(ids: &[&str]) -> (Sandbox, Intent) {
@@ -350,7 +351,7 @@ fn absent_source_is_one_original_create_not_restart_or_probe() {
 }
 #[test]
 #[serial_test::serial(env)]
-fn startup_spec_red_stopped_team_uses_start_without_restart_or_planning_writes() {
+fn startup_spec_red_stopped_team_uses_start_without_restart_or_planning_writes() -> crate::TestResult {
     let (root, intent) = fixture(&["one", "two"]);
     install(
         root.path(),
@@ -366,7 +367,7 @@ fn startup_spec_red_stopped_team_uses_start_without_restart_or_planning_writes()
         !spec.exists(),
         "readonly planning must not rebuild the spec"
     );
-    let plan = result.expect("complete roles must provide a noncircular start plan when only the derived spec is missing");
+    let plan = result.map_err(|e| format!("complete roles must provide a noncircular start plan when only the derived spec is missing: {e:?}"))?;
     assert_eq!(
         plan.steps
             .iter()
@@ -381,11 +382,12 @@ fn startup_spec_red_stopped_team_uses_start_without_restart_or_planning_writes()
         .steps
         .iter()
         .any(|step| matches!(step, Step::RestartTeam(_) | Step::StopAgent(_))));
+    Ok(())
 }
 
 #[test]
 #[serial_test::serial(env)]
-fn startup_spec_red_live_team_recovers_metadata_without_process_restart() {
+fn startup_spec_red_live_team_recovers_metadata_without_process_restart() -> crate::TestResult {
     let (root, intent) = fixture(&["one"]);
     install(root.path(), &[("one", "running", false)]);
     let spec = crate::model::paths::runtime_spec_path(root.path(), "fixture");
@@ -396,7 +398,7 @@ fn startup_spec_red_live_team_recovers_metadata_without_process_restart() {
     assert_eq!(std::fs::read(&state).unwrap(), before);
     assert!(!spec.exists());
     let plan =
-        result.expect("missing derived metadata must not require restarting a verified live seat");
+        result.map_err(|e| format!("missing derived metadata must not require restarting a verified live seat: {e:?}"))?;
     assert!(!plan.steps.iter().any(|step| matches!(
         step,
         Step::StartAgent(_) | Step::StopAgent(_) | Step::RestartTeam(_) | Step::CreateTeam(_)
@@ -405,6 +407,7 @@ fn startup_spec_red_live_team_recovers_metadata_without_process_restart() {
         .skipped
         .iter()
         .any(|entry| entry["reason"] == "already_running"));
+    Ok(())
 }
 
 #[test]

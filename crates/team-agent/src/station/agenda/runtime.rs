@@ -90,10 +90,7 @@ mod unix {
                         e.kind(),
                         ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::Interrupted
                             | ErrorKind::WouldBlock | ErrorKind::TimedOut
-                    ) =>
-                {
-                    ()
-                }
+                    ) => {}
                 Err(e) => return Err(e.to_string()),
             }
             // Bounded startup/exit-race retry, not a resident polling timer.
@@ -117,10 +114,7 @@ mod unix {
                         std::io::ErrorKind::WouldBlock
                             | std::io::ErrorKind::TimedOut
                             | std::io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    ()
-                }
+                    ) => {}
                 Err(e) => return Err(e.to_string()),
             }
             if Instant::now() >= deadline {
@@ -332,10 +326,7 @@ mod unix {
                         std::io::ErrorKind::WouldBlock
                             | std::io::ErrorKind::TimedOut
                             | std::io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    ()
-                }
+                    ) => {}
                 Err(e) => return Err(e.to_string()),
             }
         }

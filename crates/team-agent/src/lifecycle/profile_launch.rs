@@ -238,7 +238,7 @@ fn require_launch_credential(agent: &AgentProfileInput, profile: Option<&Profile
         return Err(refuse(&format!("the profile supplies {key}, but {provider} in {mode} mode does not forward that API credential to the worker")));
     }
     let value = supplied.or_else(|| std::env::var(key).ok());
-    if unset || !value.is_some_and(|v| !v.trim().is_empty()) {
+    if unset || value.is_none_or(|v| v.trim().is_empty()) {
         return Err(refuse(&format!("missing required API credential: {key}")));
     }
     Ok(())
@@ -452,7 +452,7 @@ fn validate_profile(
         if key == &"API_KEY" {
             continue;
         }
-        if !profile_value_or_alternate(&loaded.values, key).is_some_and(|value| !value.is_empty()) {
+        if profile_value_or_alternate(&loaded.values, key).is_none_or(|value| value.is_empty()) {
             missing.push(*key);
         }
     }
@@ -521,45 +521,6 @@ fn provider_env_exports(
         Provider::Fake => {}
     }
     exports
-}
-
-#[cfg(test)]
-mod append_env_contract {
-    use super::*;
-
-    #[test]
-    fn profile_append_keeps_native_keys_alternates_and_auth_gates() {
-        let values: BTreeMap<String, String> = [
-            ("API_KEY", "dummy"), ("BASE_URL", " raw\nbase "),
-            ("AUTH_TOKEN", "dummy-token"), ("MODEL", " raw model "),
-            ("PROVIDER_TYPE", "custom"), ("WIRE_API", "responses"),
-            ("OPENAI_API_KEY", "native-dummy"),
-        ].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
-            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
-        };
-        for provider in [Provider::Codex, Provider::Grok, Provider::Pi] {
-            assert!(provider_env_exports(provider, AuthMode::OfficialApi, &values).is_empty());
-            assert!(provider_env_exports(provider, AuthMode::CompatibleApi, &values).is_empty());
-        }
-        for provider in [Provider::Claude, Provider::ClaudeCode] {
-            assert_eq!(provider_env_exports(provider, AuthMode::OfficialApi, &values), map(&[
-                ("ANTHROPIC_BASE_URL", " raw\nbase "), ("ANTHROPIC_API_KEY", "dummy"),
-                ("ANTHROPIC_AUTH_TOKEN", "dummy-token"), ("ANTHROPIC_MODEL", " raw model "),
-            ]));
-        }
-        assert_eq!(provider_env_exports(Provider::GeminiCli, AuthMode::OfficialApi, &values), map(&[("GEMINI_API_KEY", "dummy")]));
-        assert_eq!(provider_env_exports(Provider::Copilot, AuthMode::CompatibleApi, &values), map(&[
-            ("COPILOT_PROVIDER_BASE_URL", " raw\nbase "), ("COPILOT_PROVIDER_TYPE", "custom"),
-            ("COPILOT_PROVIDER_API_KEY", "dummy"), ("COPILOT_PROVIDER_WIRE_API", "responses"),
-            ("COPILOT_MODEL", " raw model "),
-        ]));
-        assert!(provider_env_exports(Provider::Copilot, AuthMode::OfficialApi, &values).is_empty());
-        for provider in crate::provider::wire::all_providers() {
-            assert!(provider_env_exports(*provider, AuthMode::Subscription, &values).is_empty());
-            assert!(provider_env_exports(*provider, AuthMode::CompatibleApi, &BTreeMap::new()).is_empty());
-        }
-    }
 }
 
 /// ---
@@ -1108,5 +1069,44 @@ pub(crate) fn parse_auth_mode(raw: &str) -> Option<AuthMode> {
         "official_api" => Some(AuthMode::OfficialApi),
         "compatible_api" => Some(AuthMode::CompatibleApi),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod append_env_contract {
+    use super::*;
+
+    #[test]
+    fn profile_append_keeps_native_keys_alternates_and_auth_gates() {
+        let values: BTreeMap<String, String> = [
+            ("API_KEY", "dummy"), ("BASE_URL", " raw\nbase "),
+            ("AUTH_TOKEN", "dummy-token"), ("MODEL", " raw model "),
+            ("PROVIDER_TYPE", "custom"), ("WIRE_API", "responses"),
+            ("OPENAI_API_KEY", "native-dummy"),
+        ].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        for provider in [Provider::Codex, Provider::Grok, Provider::Pi] {
+            assert!(provider_env_exports(provider, AuthMode::OfficialApi, &values).is_empty());
+            assert!(provider_env_exports(provider, AuthMode::CompatibleApi, &values).is_empty());
+        }
+        for provider in [Provider::Claude, Provider::ClaudeCode] {
+            assert_eq!(provider_env_exports(provider, AuthMode::OfficialApi, &values), map(&[
+                ("ANTHROPIC_BASE_URL", " raw\nbase "), ("ANTHROPIC_API_KEY", "dummy"),
+                ("ANTHROPIC_AUTH_TOKEN", "dummy-token"), ("ANTHROPIC_MODEL", " raw model "),
+            ]));
+        }
+        assert_eq!(provider_env_exports(Provider::GeminiCli, AuthMode::OfficialApi, &values), map(&[("GEMINI_API_KEY", "dummy")]));
+        assert_eq!(provider_env_exports(Provider::Copilot, AuthMode::CompatibleApi, &values), map(&[
+            ("COPILOT_PROVIDER_BASE_URL", " raw\nbase "), ("COPILOT_PROVIDER_TYPE", "custom"),
+            ("COPILOT_PROVIDER_API_KEY", "dummy"), ("COPILOT_PROVIDER_WIRE_API", "responses"),
+            ("COPILOT_MODEL", " raw model "),
+        ]));
+        assert!(provider_env_exports(Provider::Copilot, AuthMode::OfficialApi, &values).is_empty());
+        for provider in crate::provider::wire::all_providers() {
+            assert!(provider_env_exports(*provider, AuthMode::Subscription, &values).is_empty());
+            assert!(provider_env_exports(*provider, AuthMode::CompatibleApi, &BTreeMap::new()).is_empty());
+        }
     }
 }

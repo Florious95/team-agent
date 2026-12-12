@@ -223,7 +223,7 @@ fn non_active_claim_retains_legacy_primary() {
     let v = success(&o);
     assert_eq!(v["requested_team"], "a");
     assert_eq!(v["resolved_team"], "a");
-    assert_eq!(v["topology_convergence"]["status"] != "converged", true);
+    assert!(v["topology_convergence"]["status"] != "converged");
     let s = r.state();
     assert_eq!(s["team_key"], "b");
     assert_eq!(s["session_name"], "other");

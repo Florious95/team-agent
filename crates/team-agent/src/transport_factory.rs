@@ -3,7 +3,7 @@
 //! Truth sources (READ-ONLY):
 //! - Design:   `.team/artifacts/0.5.x-backend-assembly-factory-design.md`
 //! - CR verdict: `.team/artifacts/0.5.x-backend-factory-cr-verdict.md`
-//!               (6 constraints; every one anchors into this module)
+//!   (6 constraints; every one anchors into this module)
 //!
 //! ## Scope of Batch 0 (this commit)
 //!
@@ -20,10 +20,10 @@
 //! ## CR anchors
 //!
 //! - **C-1** fail-closed × 2:
-//!     ① explicit `conpty` on an unsupported host / missing shim
-//!        surfaces `MuxUnavailable` — NEVER silent-downgrade to tmux.
-//!     ② `spec.runtime.backend = "pty"` returns
-//!        `UnsupportedSpecBackendLiteral` — NEVER auto-map ConPTY.
+//!   ① explicit `conpty` on an unsupported host / missing shim
+//!   surfaces `MuxUnavailable` — NEVER silent-downgrade to tmux.
+//!   ② `spec.runtime.backend = "pty"` returns
+//!   `UnsupportedSpecBackendLiteral` — NEVER auto-map ConPTY.
 //! - **C-2** CLI override vs `state.transport.kind`: if both are set
 //!   and disagree, the factory REFUSES with `BackendConflict` (unless
 //!   fresh_switch is explicitly true — the caller path threads this
@@ -55,7 +55,7 @@ use crate::transport::{BackendKind, Transport};
 thread_local! {
     static LEADER_ENDPOINT_TRANSPORT_OVERRIDE: std::cell::RefCell<
         Option<(String, crate::transport::test_support::OfflineTransport)>,
-    > = std::cell::RefCell::new(None);
+    > = const { std::cell::RefCell::new(None) };
 }
 
 /// Production live-probe transport for a recorded leader endpoint.

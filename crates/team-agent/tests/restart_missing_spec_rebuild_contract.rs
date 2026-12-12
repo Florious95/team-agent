@@ -15,7 +15,7 @@
 use team_agent::model::paths::runtime_spec_path;
 
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 use framework::*;
 
 const TEAM: &str = "h4r2";

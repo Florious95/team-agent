@@ -148,10 +148,8 @@ fn resolve_pi_path(workspace: &Path, path: &Path) -> PathBuf {
     path.ancestors()
         .skip(1)
         .find_map(|ancestor| {
-            ancestor
-                .canonicalize()
-                .ok()
-                .map(|base| base.join(path.strip_prefix(ancestor).expect("ancestor prefix")))
+            let base = ancestor.canonicalize().ok()?;
+            Some(base.join(path.strip_prefix(ancestor).ok()?))
         })
         .unwrap_or(path)
 }
@@ -554,7 +552,7 @@ struct PiCatalogTestContext {
 
 #[cfg(test)]
 thread_local! {
-    static PI_CATALOG_TEST_CONTEXT: RefCell<Option<PiCatalogTestContext>> = RefCell::new(None);
+    static PI_CATALOG_TEST_CONTEXT: RefCell<Option<PiCatalogTestContext>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -562,7 +560,7 @@ pub(crate) fn with_pi_catalog_test_observation<T>(
     receipt: &Path,
     helper_mode: Option<&str>,
     action: impl FnOnce() -> T,
-) -> (T, PiCatalogTestObservation) {
+) -> crate::TestResult<(T, PiCatalogTestObservation)> {
     PI_CATALOG_TEST_CONTEXT.with(|slot| {
         assert!(slot
             .replace(Some(PiCatalogTestContext {
@@ -572,8 +570,8 @@ pub(crate) fn with_pi_catalog_test_observation<T>(
             }))
             .is_none());
         let result = action();
-        let context = slot.take().expect("Pi catalog test context");
-        (result, context.observation)
+        let context = slot.take().ok_or("Pi catalog test context")?;
+        Ok((result, context.observation))
     })
 }
 
@@ -593,6 +591,9 @@ pub(crate) fn run_pi_catalog(
     timeout: Duration,
     max_bytes: u64,
 ) -> Result<Vec<u8>, String> {
+    #[cfg(not(test))]
+    let extra_env = Vec::new();
+    #[cfg(test)]
     let mut extra_env = Vec::new();
     #[cfg(test)]
     observe_pi_catalog_test(|context| {

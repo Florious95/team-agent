@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::json;
 use team_agent::mcp_server::TeamOrchestratorTools;
-use team_agent::model::enums::ResultStatus;
 
 fn tmp_workspace(tag: &str) -> std::path::PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
@@ -52,7 +51,7 @@ fn report_result_requires_framework_identity_before_delegate() {
     assert!(!ws.join(".team/runtime/team.db").exists());
     let inbox = team_agent::inbox_store::read(&ws, "leader", 10, None);
     assert!(
-        inbox.map_or(true, |v| v["messages"].as_array().map_or(true, Vec::is_empty)),
+        inbox.map_or(true, |v| v["messages"].as_array().is_none_or(Vec::is_empty)),
         "identity rejection must precede result persistence"
     );
 }

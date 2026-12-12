@@ -168,8 +168,8 @@ pub fn scrub(source: &str, keep_strings: bool) -> String {
                 j += 1;
             }
             j += 1;
-            for k in i..j {
-                out.push(if keep_strings { ascii(chars[k]) } else { ' ' });
+            for &ch in &chars[i..j] {
+                out.push(if keep_strings { ascii(ch) } else { ' ' });
             }
             i = j;
             while i < chars.len() {
@@ -213,8 +213,8 @@ pub fn scrub(source: &str, keep_strings: bool) -> String {
             };
             match close {
                 Some(end) => {
-                    for k in i..=end {
-                        out.push(if keep_strings { ascii(chars[k]) } else { ' ' });
+                    for &ch in &chars[i..=end] {
+                        out.push(if keep_strings { ascii(ch) } else { ' ' });
                     }
                     i = end + 1;
                 }

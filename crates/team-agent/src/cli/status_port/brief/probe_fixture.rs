@@ -66,7 +66,8 @@ pub(crate) fn with_test_nodeprobe_candidates<R>(
     func: impl FnOnce() -> R,
 ) -> R {
     for path in &paths {
-        write_test_capability_receipt(path);
+        let receipt = write_test_capability_receipt(path);
+        assert!(receipt.is_ok(), "write test nodeprobe capability receipt: {receipt:?}");
     }
     with_test_nodeprobe_candidate(paths, func)
 }
@@ -143,9 +144,9 @@ fn with_test_nodeprobe_candidate<R>(paths: Vec<PathBuf>, func: impl FnOnce() -> 
     }
 }
 
-fn write_test_capability_receipt(path: &Path) {
+fn write_test_capability_receipt(path: &Path) -> crate::TestResult {
     let binary_sha256 =
-        sha256_file(path, Instant::now() + NODEPROBE_TIMEOUT).expect("test nodeprobe fixture hash");
+        sha256_file(path, Instant::now() + NODEPROBE_TIMEOUT).ok_or("test nodeprobe fixture hash")?;
     let receipt = json!({
         "schema": NODEPROBE_RECEIPT_SCHEMA,
         "binary": NODEPROBE_NAME,
@@ -153,16 +154,16 @@ fn write_test_capability_receipt(path: &Path) {
         "source_repo": NODEPROBE_SOURCE_REPO,
         "source_commit": NODEPROBE_SOURCE_COMMIT,
         "source_tree": NODEPROBE_SOURCE_TREE,
-        "target": current_nodeprobe_target().expect("test target"),
+        "target": current_nodeprobe_target().ok_or("test target")?,
         "report_schema": NODEPROBE_REPORT_SCHEMA,
         "capabilities": NODEPROBE_CAPABILITIES,
         "forbidden": NODEPROBE_FORBIDDEN,
     });
     std::fs::write(
         nodeprobe_receipt_path(path),
-        serde_json::to_vec(&receipt).unwrap(),
-    )
-    .expect("write test nodeprobe capability receipt");
+        serde_json::to_vec(&receipt)?,
+    )?;
+    Ok(())
 }
 
 fn probe_registered_endpoints_with_test_nodeprobe(
@@ -310,14 +311,7 @@ struct ResolverOptions {
 }
 
 fn resolver_options() -> ResolverOptions {
-    #[cfg(test)]
-    {
-        return ResolverOptions {
-            delay_after_selection: TEST_RESOLVER_DELAY.with(|slot| slot.borrow().clone()),
-        };
-    }
-    #[cfg(not(test))]
-    {
-        ResolverOptions::default()
+    ResolverOptions {
+        delay_after_selection: TEST_RESOLVER_DELAY.with(|slot| slot.borrow().clone()),
     }
 }

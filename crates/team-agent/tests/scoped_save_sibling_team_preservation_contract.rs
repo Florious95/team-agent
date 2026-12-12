@@ -19,7 +19,7 @@ use team_agent::state::persist::load_runtime_state;
 use team_agent::state::projection::save_team_scoped_state;
 
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 use framework::*;
 
 const TEAM_A: &str = "h4t10a";

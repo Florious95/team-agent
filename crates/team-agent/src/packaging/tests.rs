@@ -1,4 +1,3 @@
-//!
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(non_snake_case)]
 use super::*;

@@ -380,8 +380,7 @@ fn temp_body_path() -> std::path::PathBuf {
 fn curl_quote(raw: &str) -> String {
     raw.replace('\\', "\\\\")
         .replace('"', "\\\"")
-        .replace('\n', "")
-        .replace('\r', "")
+        .replace(['\n', '\r'], "")
 }
 
 fn base_result(

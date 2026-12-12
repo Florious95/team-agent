@@ -26,8 +26,7 @@ use std::sync::{Arc, Mutex};
 use team_agent::lifecycle::{quick_start_with_transport, QuickStartReadiness, QuickStartReport};
 use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 use hermetic::HermeticTestEnv;
 
 const TEAM_MD: &str =

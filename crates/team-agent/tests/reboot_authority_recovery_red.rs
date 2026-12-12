@@ -10,12 +10,12 @@
 //! - a version-1 `framework-binding.json`;
 //! - its st_dev-bearing workspace identity digest and the scope id derived from it;
 //! - an authority root of the legacy shape `/private/tmp/ta-<24 hex>`.
-//! A "reboot" kills the test-owned tmux servers, then deletes that temp root (or only its regular
-//! files, like tmp_cleaner). Tests are `r_*` (RED on the baseline) or `g_*` (guards that must stay
-//! green). Every step is logged with argv, exit code, stdout, stderr and the on-disk binding state.
+//!   A "reboot" kills the test-owned tmux servers, then deletes that temp root (or only its regular
+//!   files, like tmp_cleaner). Tests are `r_*` (RED on the baseline) or `g_*` (guards that must stay
+//!   green). Every step is logged with argv, exit code, stdout, stderr and the on-disk binding state.
 
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 #[path = "../../team-agent-contract/tests/physical_support/mod.rs"]
 mod physical_support;
 
@@ -1021,104 +1021,4 @@ fn g12_old_worker_session_with_an_unrecognized_live_pane_refuses_recovery() {
     assert!(dry.exit_code != 0 && out.exit_code != 0, "an unrecognized live pane {pane} in the old worker session must forbid recovery\n{}\n{}", transcript(&dry), transcript(&out));
     assert_eq!(bindings(&ws, tag), before, "refused recovery must not re-home the authority\n{}", disk_state(&ws, tag));
     assert!(pane_alive(&socket, &pane), "refused recovery must not touch pane {pane}");
-}
-
-// ---------------------------------------------------------------- D1b: copy-forward re-points native seats
-
-/// A real, controlled-terminal native seat (real Lifecycle, real tmux, real process), committed and
-/// then torn down, so the store holds a stopped seat with full physical receipts.
-mod native_fixture {
-    use super::physical_support;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
-    use team_agent_contract::{
-        contract::{descriptor::{AuthMode, FreshSession}, hooks::PlanHook, plan::*, types::*},
-        host::{clock::RealClock, command::{OutputLimits, RealCommandRunner}, materialize::ScopedMaterializer,
-            process::{fingerprint_file, resolve_cwd}, tmux::{HostLimits, TmuxHost}, transport::TargetReceipt},
-        orchestration::{lifecycle::*, physical::*, store::*},
-    };
-
-    fn limits() -> HostLimits {
-        HostLimits { command_output: OutputLimits { stdout: 256 * 1024, stderr: 65536, stdin: 1024 * 1024 },
-            max_script_bytes: 128 * 1024, max_capture_bytes: 256 * 1024, max_payload_bytes: 1024 * 1024,
-            max_executable_bytes: 1024 * 1024 * 1024, poll_interval: Duration::from_millis(10), columns: 120, rows: 40 }
-    }
-
-    /// Closes the fixture pane if the test dies between startup and teardown.
-    struct Owned { tmux: PathBuf, target: Option<TargetReceipt> }
-    impl Drop for Owned {
-        fn drop(&mut self) {
-            if let Some(target) = self.target.take() {
-                let clock = RealClock::new();
-                if let Ok(mut host) = TmuxHost::restore_owned(target.clone(), self.tmux.clone(), limits(),
-                    RealCommandRunner::default(), &clock, Duration::from_secs(3)) {
-                    let _ = host.close_owned_pane(&target, &clock, Duration::from_secs(3));
-                }
-            }
-        }
-    }
-
-    /// The seat's cwd and native directory both live under `runtime_root`, like 0.5.127-era Codex seats
-    /// (`<temp root>/workspaces/<seat>` and `<temp root>/native-<hash>/`).
-    pub fn stopped_seat(store: &mut ProjectionStore, runtime_root: &Path, cwd_dir: &Path, seat: &str, image_dir: &Path) -> InstanceIdentity {
-        let tmux = super::tmux_path();
-        let cwd = resolve_cwd(cwd_dir).unwrap();
-        let identity = store.propose_identity(&SeatId::new(seat).unwrap()).unwrap();
-        let candidate = std::env::current_exe().unwrap().canonicalize().unwrap();
-        let candidate_sha256 = fingerprint_file(&candidate, 1024 * 1024 * 1024, Duration::from_secs(5)).unwrap();
-        let (image, native_hash) = physical_support::native_terminal::copy_executable(image_dir);
-        let native = physical_support::native(native_hash);
-        let mut descriptor = physical_support::descriptor("single", &native);
-        descriptor.identity.id = "pi_tui";
-        descriptor.session.fresh = FreshSession::NotApplicable;
-        let hooks = physical_support::native_terminal::hooks();
-        let request = LaunchRequest { identity: identity.clone(), provider: "pi_tui".into(), native,
-            operation: Operation::Fresh, mode: LaunchMode::FullWorker, auth: AuthMode::NativeSubscription,
-            model: Some("single".into()), role_effort: None, team_effort: None, prompt: Some("reboot drill seat".into()),
-            bypass: false, paths: LaunchPaths { candidate, cwd, runtime_root: runtime_root.into(),
-                executable: image.clone(), launcher: physical_support::public_launcher(&image, native_hash) },
-            channel: Channel::Tmux, input_profile: Some("physical-fixture".into()), evidence_kind: EvidenceKind::Native,
-            preassigned_session: None, resume: None, fork: None };
-        let resolved = resolve_launch(&descriptor, &hooks, &request, None).unwrap();
-        let adapter = Adapter { descriptor: &descriptor, hooks: &hooks, catalog: None };
-        let plan = physical_support::native_terminal::PLAN.plan(&resolved).unwrap();
-        let operation = OperationId::new("r8-start").unwrap();
-        let mut io = ScopedMaterializer::new(&descriptor, &resolved, &plan, operation.clone(), RealCommandRunner::default()).unwrap();
-        let clock = RealClock::new();
-        let mut physical = PhysicalRuntime::new(Registration { descriptor: &descriptor, hooks: &hooks, controls: &[],
-            startup: None, session_panel: None }, PhysicalSettings { tmux: tmux.clone(), limits: limits(),
-            action_budget: Duration::from_secs(10), freshness: Duration::from_secs(2), journal_bytes: 2 * 1024 * 1024 },
-            operation.clone(), &clock).unwrap();
-        physical.executing_candidate = Some(candidate_sha256);
-        let mut owned = Owned { tmux, target: None };
-        let started = Lifecycle { store: &mut *store, host: &mut physical, io: &mut io }.startup(&adapter, &request,
-            Routing { pane: "unpublished".into(), binding_key: "unpublished-r8".into(), server_key: "fixture-server".into() }, operation).unwrap();
-        assert_eq!(started.outcome, Outcome::Committed, "fixture startup: {started:?}");
-        owned.target = store.assert_current(&identity).unwrap().physical.clone();
-        let stopped = Lifecycle { store: &mut *store, host: &mut physical, io: &mut io }
-            .teardown(&identity, OperationId::new("r8-stop").unwrap()).unwrap();
-        assert_eq!(stopped.outcome, Outcome::Committed, "fixture teardown: {stopped:?}");
-        owned.target = None;
-        identity
-    }
-}
-
-// ---------------------------------------------------------------- D2b: skipped native seats stay startable
-
-/// `<root>/cursor-fake/<VERSION>/{cursor-agent,node,index.js}`: the vendor layout Cursor discovery
-/// accepts. Only `--version` and `--list-models` answer; a TUI launch exits at once. Returns the PATH dir.
-fn fake_cursor(root: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    const VERSION: &str = "2026.10.22-27dcf5f";
-    let dir = root.join("cursor-fake").join(VERSION);
-    fs::create_dir_all(&dir).unwrap();
-    let script = format!(
-        "#!/bin/sh\ncase \"$1\" in\n--version) echo {VERSION}; exit 0 ;;\n--list-models) printf 'Available models\\n\\ngrok-4.7-high - Grok 4.7 High\\n\\nTip: use --model <id> (or /model <id> in interactive mode) to switch.\\n'; exit 0 ;;\nesac\nexit 7\n"
-    );
-    fs::write(dir.join("cursor-agent"), script).unwrap();
-    fs::set_permissions(dir.join("cursor-agent"), fs::Permissions::from_mode(0o700)).unwrap();
-    fs::copy("/bin/sleep", dir.join("node")).unwrap();
-    fs::set_permissions(dir.join("node"), fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(dir.join("index.js"), b"// fake entry\n").unwrap();
-    dir
 }

@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[path = "support/mcp_sim_harness.rs"]
-mod mcp_sim_harness;
+pub mod mcp_sim_harness;
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
@@ -34,23 +34,6 @@ fn assert_mcp_tool_success(call: &McpToolCall, context: &str) {
         call.body, call.raw
     );
     assert_eq!(call.body["ok"], true, "{context}: expected success; body={}", call.body);
-}
-
-fn assert_deliver_to_leader_submit(events: &str, context: &str) {
-    assert!(
-        events.contains("deliver_to_leader.submit"),
-        "{context}: N31/N32 funnel requires the shared deliver-to-leader primitive to emit deliver_to_leader.submit; events={events}"
-    );
-    assert_no_queued_only_or_fallback_success(events, context);
-}
-
-fn assert_no_queued_only_or_fallback_success(events: &str, context: &str) {
-    assert!(
-        !events.contains("\"notification_status\": \"queued_only\"")
-            && !events.contains("\"channel\": \"fallback_inbox\"")
-            && !events.contains("\"status\": \"fallback_log\""),
-        "{context}: queued-only notification and fallback inbox are diagnostic/degraded states, not successful leader delivery; events={events}"
-    );
 }
 
 

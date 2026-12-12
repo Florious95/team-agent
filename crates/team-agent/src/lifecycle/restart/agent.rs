@@ -203,6 +203,7 @@ pub(crate) fn start_agent_at_paths(
         if allow_fresh { super::super::seat_start::SessionPolicy::Auto } else { super::super::seat_start::SessionPolicy::Preserve }, team, transport)
 }
 
+#[expect(clippy::too_many_arguments, reason = "match start_agent_at_paths with an explicit session policy")]
 pub(crate) fn start_agent_at_paths_with_session(
     workspace: &Path, spec_workspace: &Path, agent_id: &AgentId, force: bool,
     open_display: bool, session: super::super::seat_start::SessionPolicy,
@@ -948,10 +949,10 @@ fn agent_pane_live_by_id(
     transport: &dyn crate::transport::Transport,
     pane: &crate::transport::PaneId,
 ) -> bool {
-    match transport.has_pane(&pane) {
+    match transport.has_pane(pane) {
         Ok(Some(live)) => live,
         Ok(None) | Err(_) => !matches!(
-            transport.liveness(&pane),
+            transport.liveness(pane),
             Ok(crate::model::enums::PaneLiveness::Dead)
         ),
     }
@@ -1817,7 +1818,7 @@ fn reset_agent_at_paths(
             .ok_or_else(|| unknown_worker(agent_id))?;
         role_config::apply_launch_fields(row, team_dir, compiled);
         crate::lifecycle::launch::write_spec_atomic(&runtime_spec, &spec)?;
-        runtime_spec.parent().expect("runtime spec has a parent")
+        runtime_spec.parent().ok_or_else(|| LifecycleError::StatePersist("runtime spec has no parent".into()))?
     } else {
         spec_workspace
     };
@@ -2133,8 +2134,6 @@ fn check_bypass_drift(file: Option<bool>, launched: Option<bool>) -> bool {
         _ => false,
     }
 }
-
-#[cfg(test)]
 
 #[cfg(test)]
 mod tests {

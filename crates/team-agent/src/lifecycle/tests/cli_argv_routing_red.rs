@@ -1,8 +1,7 @@
 //! Independent Issue #283 lifecycle properties, using only frozen-baseline seams.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 use crate::leader::{LeaderStartMode, LeaderStartPlan};
 use crate::lifecycle::launch::{
     add_agent_with_transport, fork_agent_with_transport, quick_start_with_transport_in_workspace,

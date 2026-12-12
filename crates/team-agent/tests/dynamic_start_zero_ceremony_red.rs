@@ -14,9 +14,8 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 #[path = "e2e/framework.rs"]
-mod framework;
-#[path = "support/hermetic.rs"]
-mod hermetic;
+pub mod framework;
+use framework::hermetic_guard as hermetic;
 
 use framework::{run_ta, run_ta_env, ta_binary, tmux_windows_on_socket, wait_for, TaResult, TestWorkspace};
 use serde_json::Value;

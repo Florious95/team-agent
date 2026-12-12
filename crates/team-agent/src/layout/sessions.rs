@@ -14,8 +14,10 @@
 //! and adds the topology invariant guard. No behaviour change in Step 1;
 //! the guard runs as `tracing::warn!` so any drift is logged but not fatal.
 
+#[cfg(test)]
 use std::path::Path;
 
+#[cfg(test)]
 use crate::model::enums::Provider;
 use crate::model::yaml::Value as YamlValue;
 use crate::transport::SessionName;

@@ -254,7 +254,8 @@ pub(crate) fn team_creation_guard(
     workspace: &Path, team: Option<&str>, validate: impl FnOnce() -> Result<(), LifecycleError>,
 ) -> Result<Option<LifecycleLockGuard>, LifecycleError> {
     let request = team_spec_request(workspace, team.unwrap_or("current"));
-    let path = seat_lifecycle_lock_path(&request)?.expect("team spec lock has a path");
+    let path = seat_lifecycle_lock_path(&request)?
+        .ok_or_else(|| LifecycleError::StatePersist("team spec lock has no path".into()))?;
     let initialized = || crate::state::persist::runtime_state_path(workspace).is_file()
         && crate::state::selector::resolve_active_team_readonly(workspace, team, crate::state::selector::SelectorMode::RuntimeOnly)
             .is_ok_and(|selected| super::launch::surface_has_runtime_team(&selected.state, &selected.team_key));

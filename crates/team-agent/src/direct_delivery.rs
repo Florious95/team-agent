@@ -308,7 +308,7 @@ impl Directory {
             None if self.verified_legacy_recipient(agent, team) => return Ok(None),
             None => return Err("native recipient missing".into()),
         };
-        let target = seat.physical_target().map_err(|e| e.to_string())?;
+        seat.physical_target().map_err(|e| e.to_string())?;
         // Committed native seats can remain Starting; Ready is not a commit flag.
         if !matches!(seat.status, SeatStatus::Starting | SeatStatus::Ready)
             || backend.store.leased(&id).map_err(|e| e.to_string())?
@@ -514,7 +514,7 @@ impl Directory {
         let mut generation = info["pi_editor_generation"].as_str().filter(|_| {
             agent != "leader" && framing == Framing::Framed && info["provider"] == "pi"
         });
-        let observed = direct_send_checked(&endpoint.socket, &endpoint.pane_id, &endpoint.dialect, text, expected_pid, target, framing, submitted,
+        let observed = direct_send_checked((&endpoint.socket, &endpoint.pane_id, &endpoint.dialect), text, expected_pid, target, framing, submitted,
             |deadline| {
                 if agent == "leader" && leader_target_is_sender(&endpoint,
                     crate::tmux_backend::socket_name_from_tmux_env().as_deref(),
@@ -652,10 +652,18 @@ fn check_output(output: std::process::Output) -> Result<(), String> {
 /// Provider names/aliases select their native paste floor and one Enter. Only an explicit
 /// double-enter dialect adds a second key; there is no observation-driven retry or third Enter.
 pub fn direct_send(socket: &str, pane_id: &str, dialect: &str, text: &str) -> Result<(), String> {
-    direct_send_checked(socket, pane_id, dialect, text, None, DirectTarget::Unmanaged, Framing::Framed, || Ok(()), |_| Ok(())).map(|_| ())
+    direct_send_checked((socket, pane_id, dialect), text, None, DirectTarget::Unmanaged, Framing::Framed, || Ok(()), |_| Ok(())).map(|_| ())
 }
 
-fn direct_send_checked(socket: &str, pane_id: &str, dialect: &str, text: &str, expected_pid: Option<u32>, target: DirectTarget, framing: Framing, submitted: impl FnOnce() -> Result<(), String>, mut verify_owner: impl FnMut(Instant) -> Result<(), String>) -> Result<String, String> {
+fn direct_send_checked(
+    (socket, pane_id, dialect): (&str, &str, &str),
+    text: &str,
+    expected_pid: Option<u32>,
+    target: DirectTarget,
+    framing: Framing,
+    submitted: impl FnOnce() -> Result<(), String>,
+    mut verify_owner: impl FnMut(Instant) -> Result<(), String>,
+) -> Result<String, String> {
     if !pane_id
         .strip_prefix('%')
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))

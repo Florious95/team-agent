@@ -7,8 +7,7 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -293,7 +292,7 @@ impl Fixture {
     fn assert_no_target(&self, target: &str, transport: &OfflineTransport) {
         let state = self.state();
         assert!(
-            !state["agents"].get(target).is_some(),
+            state["agents"].get(target).is_none(),
             "rejected fork must not register a usable target; state={state}"
         );
         let paths = self.target_paths(target);

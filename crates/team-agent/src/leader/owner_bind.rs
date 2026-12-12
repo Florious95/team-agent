@@ -18,6 +18,7 @@ use super::{
 };
 
 /// `_leader_identity_context`(`__init__.py:192`)。派生 leader 身份上下文(override / state / derive)。
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub fn leader_identity_context(
     workspace: &Path,
     team: Option<&str>,
@@ -98,6 +99,7 @@ pub fn leader_identity_context(
 /// `bind_owner_from_caller_pane`(card §49;`leader_binding.py:46`)。Family A 正源 owner 绑定:
 /// 身份只来自 `$TMUX_PANE` + 一次定向 `tmux display-message` 查 `pane_current_command`。
 /// 缺 `$TMUX_PANE` → refuse + `owner.bind_refused`(`reason=caller_pane_missing`)。
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub fn bind_owner_from_caller_pane(
     workspace: &Path,
     team_id: &TeamKey,
@@ -178,6 +180,7 @@ pub fn bind_owner_from_caller_pane(
 
 /// `emit_owner_bound_event`(`leader_binding.py:162`)。成功绑定后的审计 hook
 /// (`owner.bound_from_caller_pane`;只写 uuid 短前缀,不泄全 uuid)。
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn emit_owner_bound_event(
     workspace: &Path,
     caller_pane_id: &PaneId,
@@ -223,6 +226,7 @@ pub(crate) fn strict_owner_bind_provider(
 }
 
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn family_a_identity(
     workspace: &Path,
     team_id: &TeamKey,
@@ -269,6 +273,7 @@ fn family_a_identity(
     })
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn tmux_pane_current_command(workspace: &Path, pane: &str) -> Result<String, LeaderError> {
     // Phase 1d Batch 6: factory tmux workspace helper for grep-visibility.
     // Tmux-only owner-bind (caller pane = tmux pane).

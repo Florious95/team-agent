@@ -579,7 +579,7 @@ fn r4_ports_import_explicitly_and_never_reach_presentation() {
     }
     let guidance = src(GUIDANCE);
     for helper in GUIDANCE_HELPERS {
-        if !guidance.is_some_and(|g| !declaration_offsets(&g.masked, helper).is_empty()) {
+        if guidance.is_none_or(|g| declaration_offsets(&g.masked, helper).is_empty()) {
             violations.push(format!("{GUIDANCE} does not declare `{helper}`"));
         }
         for rel in ["src/cli/adapters.rs", CLI_MOD] {

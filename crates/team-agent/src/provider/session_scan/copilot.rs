@@ -15,6 +15,7 @@
 //!   - 候选的 rollout_path 是共享的 session-store.db 本身，不是每席位一份的文件
 //!   - embedded_agent_id 恒 None:copilot 存档里没有 team-agent 身份 marker 可读
 //!   - 打不开 HOME / 库不存在 / SQL 失败一律退成空向量，不上抛错误
+//!
 //! maturity: wired
 //! ---
 use std::path::Path;

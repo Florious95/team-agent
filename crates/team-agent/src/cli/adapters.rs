@@ -86,7 +86,7 @@ fn finish_quick_start(mut value: Value, args: &QuickStartArgs) -> Result<CmdResu
         Ok(result)
     } else {
         // E13:happy 人类路径必须带 attach_commands(json 路径 cli/mod.rs:1775 已有)。
-        Ok(CmdResult::human(&quickstart_human(&value)))
+        Ok(CmdResult::human(quickstart_human(&value)))
     }
 }
 

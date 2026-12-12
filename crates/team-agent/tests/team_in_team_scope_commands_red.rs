@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use serde_json::{json, Value};
 use serial_test::serial;
 use team_agent::state::persist::{load_runtime_state, save_runtime_state};
-use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
+use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
 #[test]
 #[serial(env)]
@@ -338,21 +338,6 @@ fn task_ids_from(tasks: &[Value]) -> Vec<String> {
 
 
 
-fn collected_result_ids(value: &Value) -> Vec<String> {
-    value
-        .get("collected_results")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|result| {
-            result
-                .get("result_id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect()
-}
-
 struct MultiTeamFixture {
     root: PathBuf,
     root_str: String,
@@ -488,17 +473,6 @@ fn write_team_dir(root: &Path, team: &str, agent: &str) -> PathBuf {
 
 
 
-
-fn task_status(state: &Value, team: &str, task_id: &str) -> Option<String> {
-    state
-        .pointer(&format!("/teams/{team}/tasks"))
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|task| task.get("id").and_then(Value::as_str) == Some(task_id))?
-        .get("status")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-}
 
 fn agent_status(state: &Value, team: &str, agent_id: &str) -> Option<String> {
     state

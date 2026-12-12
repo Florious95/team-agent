@@ -28,7 +28,7 @@ use std::process::Command;
 use serde_json::Value;
 
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 use framework::*;
 
 const MODEL: &str = "gpt-5.5";

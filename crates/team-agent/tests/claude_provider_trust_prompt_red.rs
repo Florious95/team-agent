@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use serde_json::{json, Value};
 use team_agent::model::enums::{PaneLiveness, Provider};
 use team_agent::provider::get_adapter;
-use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
+use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, Key, PaneField, PaneId, PaneInfo, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
 const CLAUDE_TRUST_YES_ACTIVE: &str = r#"Claude Code
 
@@ -309,10 +309,8 @@ impl Transport for ScriptedTransport {
         Ok(CapturedText { text, range })
     }
 
-    fn query(&self, _target: &Target, field: PaneField) -> Result<Option<String>, TransportError> {
-        Ok(match field {
-            _ => None,
-        })
+    fn query(&self, _target: &Target, _field: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
 
     fn liveness(&self, _pane: &PaneId) -> Result<PaneLiveness, TransportError> {

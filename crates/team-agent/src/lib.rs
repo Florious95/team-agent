@@ -38,6 +38,23 @@
 #[cfg(test)]
 extern crate self as team_agent;
 
+#[cfg(test)]
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+// Compile shared fixtures once per unit-test binary, including their workspace counters.
+#[cfg(test)]
+#[path = "../tests/support/composite_source.rs"]
+pub(crate) mod composite_source;
+#[cfg(test)]
+#[path = "../tests/support/hermetic.rs"]
+pub(crate) mod hermetic;
+#[cfg(test)]
+#[path = "../tests/support/mcp_sim_harness.rs"]
+pub mod mcp_sim_harness;
+#[cfg(test)]
+#[path = "../tests/support/temp_workspace.rs"]
+pub(crate) mod temp_workspace;
+
 pub mod model;
 
 // step 3 (db) — team.db SQLite schema/migration(rusqlite bundled)。

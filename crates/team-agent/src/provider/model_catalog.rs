@@ -153,15 +153,15 @@ pub fn discover_model_catalog(provider_name: &str) -> Result<Vec<ModelRecord>, C
     let requested_provider = provider_wire(provider);
     let records = match source {
         CatalogSource::Pi => {
-            let bytes = run_native("pi", &["--list-models"], None, None, &[], CATALOG_TIMEOUT, MAX_CATALOG_BYTES, &mut NoopObserver)?;
+            let bytes = run_native("pi", &["--list-models"], None, None, &[])?;
             parse_pi_catalog(&bytes)?
         }
         CatalogSource::Codex => {
-            let bytes = run_native("codex", &["debug", "models"], None, None, &[], CATALOG_TIMEOUT, MAX_CATALOG_BYTES, &mut NoopObserver)?;
+            let bytes = run_native("codex", &["debug", "models"], None, None, &[])?;
             parse_codex_catalog(&bytes, requested_provider)?
         }
         CatalogSource::Grok => {
-            let bytes = run_native("grok", &["models"], None, None, &[], CATALOG_TIMEOUT, MAX_CATALOG_BYTES, &mut NoopObserver)?;
+            let bytes = run_native("grok", &["models"], None, None, &[])?;
             parse_grok_catalog(&bytes)?
         }
         CatalogSource::Claude => discover_claude_catalog(requested_provider)?,
@@ -189,7 +189,7 @@ pub(crate) fn parse_pi_catalog(bytes: &[u8]) -> Result<Vec<ModelRecord>, Catalog
     let mut lines = text.lines();
     let header = lines.next().ok_or(CatalogError::EmptyInput)?;
     let columns = header.split_whitespace().collect::<Vec<_>>();
-    if columns.get(0) != Some(&"provider") || columns.get(1) != Some(&"model") {
+    if columns.first() != Some(&"provider") || columns.get(1) != Some(&"model") {
         return Err(CatalogError::MalformedPiHeader);
     }
     let mut seen = HashSet::new();
@@ -365,7 +365,7 @@ fn discover_claude_catalog(provider: &str) -> Result<Vec<ModelRecord>, CatalogEr
     let request = serde_json::json!({"type":"control_request","request_id":CLAUDE_REQUEST_ID,"request":{"subtype":"initialize","hooks":{},"agents":{},"skills":[]}});
     let mut input = serde_json::to_vec(&request).map_err(|_| CatalogError::InvalidProtocol)?;
     input.push(b'\n');
-    let bytes = run_native("claude", &args, Some(&input), Some(&cwd.0), &["CLAUDECODE"], CATALOG_TIMEOUT, MAX_CATALOG_BYTES, &mut NoopObserver)?;
+    let bytes = run_native("claude", &args, Some(&input), Some(&cwd.0), &["CLAUDECODE"])?;
     parse_claude_catalog(&bytes, provider)
 }
 
@@ -468,13 +468,11 @@ fn run_native(
     input: Option<&[u8]>,
     cwd: Option<&Path>,
     remove_env: &[&str],
-    timeout: Duration,
-    max_bytes: u64,
-    observer: &mut dyn CatalogObserver,
 ) -> Result<Vec<u8>, CatalogError> {
-    run_command(Path::new(program), args, input, cwd, remove_env, &[], timeout, max_bytes, observer)
+    run_command(Path::new(program), args, input, cwd, remove_env, &[], CATALOG_TIMEOUT, MAX_CATALOG_BYTES, &mut NoopObserver)
 }
 
+#[expect(clippy::too_many_arguments, reason = "shared command runner keeps environment, limits and observation explicit")]
 pub(crate) fn run_command(
     program: &Path,
     args: &[&str],
@@ -675,52 +673,52 @@ mod command_wait_regressions {
         )
     }
 
-    fn assert_owned_child_gone(observer: &Observer) {
-        let pid = observer.pid.unwrap();
+    fn assert_owned_child_gone(observer: &Observer) -> crate::TestResult {
+        let pid = observer.pid.ok_or("catalog child PID")?;
         assert!(pid > 1);
         let status = Command::new("/bin/kill")
             .args(["-0", &pid.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
-            .unwrap();
+            .status()?;
         assert!(!status.success(), "owned child must be reaped");
+        Ok(())
     }
 
     #[test]
-    fn eof_and_success_preserve_input_and_raw_output() {
+    fn eof_and_success_preserve_input_and_raw_output() -> crate::TestResult {
         let mut observer = Observer::default();
         let input = b"catalog\0\xff\n";
         let output = run(
             "exec /bin/cat", Some(input), CATALOG_TIMEOUT, MAX_CATALOG_BYTES, &mut observer,
-        ).unwrap();
+        ).map_err(|error| format!("{error:?}"))?;
         assert_eq!(output, input.to_vec());
         assert_eq!(observer.exits, vec![Some(0)]);
         assert_eq!(observer.output_timeouts, 0);
-        assert_owned_child_gone(&observer);
+        assert_owned_child_gone(&observer)
     }
 
     #[test]
-    fn stdout_eof_does_not_hide_a_later_nonzero_exit() {
+    fn stdout_eof_does_not_hide_a_later_nonzero_exit() -> crate::TestResult {
         let mut observer = Observer::default();
         let error = run(
             "printf 'partial'; exec 1>&-; /bin/sleep 0.03; exit 17",
             None, CATALOG_TIMEOUT, MAX_CATALOG_BYTES, &mut observer,
-        ).unwrap_err();
+        ).err().ok_or("expected an error")?;
         assert_eq!(error, CatalogError::CommandFailed);
         assert_eq!(observer.exits, vec![Some(17)]);
         assert_eq!(observer.output_timeouts, 0);
-        assert_owned_child_gone(&observer);
+        assert_owned_child_gone(&observer)
     }
 
     #[test]
-    fn stdout_eof_does_not_disable_the_ten_second_process_timeout() {
+    fn stdout_eof_does_not_disable_the_ten_second_process_timeout() -> crate::TestResult {
         let mut observer = Observer::default();
         let started = Instant::now();
         let error = run(
             "exec 1>&-; exec /bin/sleep 30", None, CATALOG_TIMEOUT,
             MAX_CATALOG_BYTES, &mut observer,
-        ).unwrap_err();
+        ).err().ok_or("expected an error")?;
         let elapsed = started.elapsed();
         assert_eq!(CATALOG_TIMEOUT, Duration::from_secs(10));
         assert_eq!(error, CatalogError::Timeout);
@@ -728,52 +726,52 @@ mod command_wait_regressions {
         assert!(elapsed < CATALOG_TIMEOUT + Duration::from_secs(2));
         assert!(observer.exits.is_empty());
         assert_eq!(observer.output_timeouts, 0);
-        assert_owned_child_gone(&observer);
+        assert_owned_child_gone(&observer)
     }
 
     #[test]
-    fn exact_one_mib_is_allowed_and_one_more_byte_is_rejected() {
+    fn exact_one_mib_is_allowed_and_one_more_byte_is_rejected() -> crate::TestResult {
         assert_eq!(MAX_CATALOG_BYTES, 1024 * 1024);
         let mut observer = Observer::default();
         let script = format!("exec /usr/bin/head -c {MAX_CATALOG_BYTES} /dev/zero");
         let output = run(
             &script, None, CATALOG_TIMEOUT, MAX_CATALOG_BYTES, &mut observer,
-        ).unwrap();
+        ).map_err(|error| format!("{error:?}"))?;
         assert_eq!(output.len() as u64, MAX_CATALOG_BYTES);
-        assert_owned_child_gone(&observer);
+        assert_owned_child_gone(&observer)?;
         let mut observer = Observer::default();
         let script = format!("exec /usr/bin/head -c {} /dev/zero", MAX_CATALOG_BYTES + 1);
         assert_eq!(
             run(&script, None, CATALOG_TIMEOUT, MAX_CATALOG_BYTES, &mut observer),
             Err(CatalogError::OutputTooLarge)
         );
-        assert_owned_child_gone(&observer);
+        assert_owned_child_gone(&observer)
     }
 
     #[test]
-    fn oversized_output_keeps_one_hundred_millisecond_exit_grace() {
+    fn oversized_output_keeps_one_hundred_millisecond_exit_grace() -> crate::TestResult {
         let mut observer = Observer::default();
         let started = Instant::now();
         let error = run(
             "printf '%65s' x; exec /bin/sleep 30", None, CATALOG_TIMEOUT, 64, &mut observer,
-        ).unwrap_err();
+        ).err().ok_or("expected an error")?;
         assert_eq!(error, CatalogError::OutputTooLarge);
         assert!(started.elapsed() >= Duration::from_millis(100));
         assert!(started.elapsed() < Duration::from_secs(2));
-        assert_owned_child_gone(&observer);
+        assert_owned_child_gone(&observer)
     }
 
     #[test]
-    fn exited_child_with_inherited_stdout_keeps_output_timeout_observation() {
+    fn exited_child_with_inherited_stdout_keeps_output_timeout_observation() -> crate::TestResult {
         let mut observer = Observer::default();
         let error = run(
             "/bin/sleep 30 & exit 0", None, Duration::from_millis(200),
             MAX_CATALOG_BYTES, &mut observer,
-        ).unwrap_err();
+        ).err().ok_or("expected an error")?;
         assert_eq!(error, CatalogError::Timeout);
         assert_eq!(observer.exits, vec![Some(0)]);
         assert_eq!(observer.output_timeouts, 1);
-        assert_owned_child_gone(&observer);
+        assert_owned_child_gone(&observer)
     }
 
     #[test]
@@ -816,18 +814,19 @@ mod tests {
     }
 
     #[test]
-    fn codex_visibility_and_validation_are_fail_closed() {
+    fn codex_visibility_and_validation_are_fail_closed() -> crate::TestResult {
         let bytes = br#"{"models":[{"slug":"gpt-6-luna","display_name":"GPT Luna","visibility":"list"},{"slug":"hidden","display_name":"Hidden","visibility":"hide"}]}"#;
-        let rows = parse_codex_catalog(bytes, "codex").unwrap();
+        let rows = parse_codex_catalog(bytes, "codex").map_err(|error| format!("{error:?}"))?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "gpt-6-luna");
         assert_eq!(rows[0].vendor, "openai");
         let duplicate = br#"{"models":[{"slug":"x","display_name":"X","visibility":"hide"},{"slug":"x","display_name":"X","visibility":"list"}]}"#;
         assert!(matches!(parse_codex_catalog(duplicate, "codex"), Err(CatalogError::DuplicateIdentity(_))));
+        Ok(())
     }
 
     #[test]
-    fn claude_selectors_group_by_exact_resolved_id() {
+    fn claude_selectors_group_by_exact_resolved_id() -> crate::TestResult {
         let response = serde_json::json!({"type":"control_response","request_id":CLAUDE_REQUEST_ID,"response":{"subtype":"success","response":{"models":[
             {"value":"default","resolvedModel":"claude-opus-5-5[1m]","displayName":"Default"},
             {"value":"opus[1m]","resolvedModel":"claude-opus-5-5[1m]","displayName":"Opus 1M"},
@@ -835,7 +834,7 @@ mod tests {
             {"value":"sonnet","resolvedModel":"claude-sonnet-5","displayName":"Sonnet"}
         ]}}});
         let bytes = format!("{}\n", response).into_bytes();
-        let rows = parse_claude_catalog(&bytes, "claude_code").unwrap();
+        let rows = parse_claude_catalog(&bytes, "claude_code").map_err(|error| format!("{error:?}"))?;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].provider, "claude_code");
         assert_eq!(rows[0].id, "claude-opus-5-5[1m]");
@@ -844,10 +843,11 @@ mod tests {
         assert_eq!(rows[0].default, Some(true));
         assert_eq!(rows[1].default, Some(false));
         assert!(model_matches(&rows[0], "OPUS 1M"));
+        Ok(())
     }
 
     #[test]
-    fn claude_ignores_other_stream_frames_and_matches_nested_request_id() {
+    fn claude_ignores_other_stream_frames_and_matches_nested_request_id() -> crate::TestResult {
         let models = serde_json::json!([{"value":"default","resolvedModel":"claude-sonnet-5","displayName":"Sonnet"}]);
         let frames = [
             serde_json::json!({"type":"system","subtype":"hook_started"}),
@@ -856,12 +856,13 @@ mod tests {
             serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":CLAUDE_REQUEST_ID,"response":{"models":models}}}),
         ];
         let bytes = frames.iter().map(serde_json::Value::to_string).collect::<Vec<_>>().join("\n");
-        let rows = parse_claude_catalog(bytes.as_bytes(), "claude_code").unwrap();
+        let rows = parse_claude_catalog(bytes.as_bytes(), "claude_code").map_err(|error| format!("{error:?}"))?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "claude-sonnet-5");
 
         let conflicting = serde_json::json!({"type":"control_response","request_id":CLAUDE_REQUEST_ID,"response":{"subtype":"success","request_id":"wrong-id","response":{"models":[{"value":"default","resolvedModel":"claude-sonnet-5","displayName":"Sonnet"}]}}});
         assert!(matches!(parse_claude_catalog(format!("{}\n", conflicting).as_bytes(), "claude_code"), Err(CatalogError::InvalidProtocol)));
+        Ok(())
     }
 
     #[test]

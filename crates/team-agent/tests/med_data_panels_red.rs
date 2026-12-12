@@ -35,7 +35,6 @@ fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rusqlite::params;
 use serde_json::{json, Value};
 use team_agent::state::persist::save_runtime_state;
 

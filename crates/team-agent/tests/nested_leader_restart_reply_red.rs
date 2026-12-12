@@ -31,24 +31,24 @@
 //!   saw: "the leader has friction starting the teammates and does not receive their replies".
 //!
 //!   R1 incident replica: the nested leader restarts its stopped sub-team member with the field
-//!      argv. The start is clean (no raw debug line, no pending binding), the sub-team's receiver
-//!      is the nested leader's pane again, no self-collision refusal is logged, doctor L6 passes.
+//!   argv. The start is clean (no raw debug line, no pending binding), the sub-team's receiver
+//!   is the nested leader's pane again, no self-collision refusal is logged, doctor L6 passes.
 //!   R2 a worker reply after that restart reaches the nested leader live and shows in its pane,
-//!      exactly like a reply before any stop (G3).
+//!   exactly like a reply before any stop (G3).
 //!   R3 the recovery path doctor recommends works: the recorded owner of a stopped sub-team runs
-//!      `claim-leader --team <sub-team> --confirm` and is not refused because it is a worker of
-//!      ANOTHER (parent) team.
+//!   `claim-leader --team <sub-team> --confirm` and is not refused because it is a worker of
+//!   ANOTHER (parent) team.
 //!   R4 the recorded owner of a stopped sub-team runs `claim-leader --team <sub-team>` without
-//!      `--confirm` and is not refused as "previous owner alive": it is the previous owner.
+//!   `--confirm` and is not refused as "previous owner alive": it is the previous owner.
 //!   R5 the same self-collision without nesting: a root leader whose pane shares the workspace
-//!      tmux server (like the field's %0) restarts its stopped member and is re-bound without
-//!      `--confirm`. It keeps the R1 fix general.
+//!   tmux server (like the field's %0) restarts its stopped member and is re-bound without
+//!   `--confirm`. It keeps the R1 fix general.
 //!   G1 GUARD (green on base): a member seat can neither claim the team it is a worker of nor an
-//!      ancestor team, even with `--confirm`; no receiver or owner moves.
+//!   ancestor team, even with `--confirm`; no receiver or owner moves.
 //!   G2 GUARD (green on base): a different live pane cannot take the nested team's receiver
-//!      without `--confirm`; no receiver or owner moves.
+//!   without `--confirm`; no receiver or owner moves.
 //!   G3 GUARD (green on base, field 17:32Z): before any stop, a worker reply reaches the nested
-//!      leader live and shows in its pane. It proves the fixture's delivery path that R2 uses.
+//!   leader live and shows in its pane. It proves the fixture's delivery path that R2 uses.
 //!
 //! Fixture: the frozen nesting fixture (hermetic TMUX_TMPDIR/HOME under /private/tmp, stdin-
 //! lifeline reaper, bounded CLI calls, one fixture pane as the root leader, `claude` seats from a

@@ -62,12 +62,13 @@ pub fn attach_app_server_leader(
     team: Option<&str>,
     socket: &str,
     thread_id: &str,
-) -> Result<Value, LeaderError> {
-    attach_app_server_leader_with_confirm(workspace, team, socket, thread_id, false)
+) -> Result<Value, Box<LeaderError>> {
+    attach_app_server_leader_with_confirm(workspace, team, socket, thread_id, false).map_err(Box::new)
 }
 
 /// Explicit app-server leader binding. Validates the supplied socket/thread tuple
 /// before writing the typed physical-channel anchor through the lease primitive.
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub(crate) fn attach_app_server_leader_with_confirm(
     workspace: &Path,
     team: Option<&str>,
@@ -208,7 +209,10 @@ fn state_records_pane_endpoint(state: &Value, pane_id: &str, endpoint: &str) -> 
 }
 
 
+pub(crate) type NonceWriter<'a> = dyn Fn(&str, &PaneId, &str) -> Result<String, LeaderError> + 'a;
+
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub(crate) fn attach_leader_to_state_with_target_and_controls(
     workspace: &Path,
     state: &mut Value,
@@ -220,7 +224,7 @@ pub(crate) fn attach_leader_to_state_with_target_and_controls(
     caller_target: Option<&PaneInfo>,
     expected_owner: Option<&Value>,
     expected_receiver: Option<&Value>,
-    nonce_writer: Option<&dyn Fn(&str, &PaneId, &str) -> Result<String, LeaderError>>,
+    nonce_writer: Option<&NonceWriter<'_>>,
 ) -> Result<(LeaderReceiver, Value), AttachLeaderError> {
     if expected_owner.is_some() != expected_receiver.is_some() {
         return Err(AttachLeaderError::from(LeaderError::Validation(
@@ -321,6 +325,7 @@ pub(crate) fn attach_leader_to_state_with_target_and_controls(
 /// `claim_leader`(card §45;`__init__.py:744`)。`team-agent claim-leader` 入口。
 /// 有 ambiguous incident → 多候选 broadcast-claim 流;否则 `claim_lease_no_incident` 直接 acquire/CAS。
 /// 持 `LEADER_OWNERSHIP_LOCK`。
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub fn claim_leader(
     workspace: &Path,
     team: Option<&str>,
@@ -406,7 +411,7 @@ pub fn claim_leader(
     if caller_target.is_none() {
         let reason = if caller.is_empty() { LeaseReason::NotInTmuxPane }
             else { LeaseReason::CallerPaneNotLive };
-        emit_lease_refusal(&event_log, reason.clone(), claim_state,
+        emit_lease_refusal(&event_log, reason, claim_state,
             bound_pane(claim_state).as_deref(), Some(&caller), &team_id)?;
         return Ok(refused(reason, "run claim-leader from the actual leader's live tmux pane",
             None, bound_pane(claim_state).map(PaneId::new)));
@@ -498,6 +503,7 @@ pub(crate) struct InceptionRegistryPublication {
 }
 
 impl InceptionRegistryPublication {
+    #[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
     pub(crate) fn restore(&self) -> Result<super::registry::RegistryRollback, LeaderError> {
         super::registry::restore_entry_if_current_matches(&self.receipt, self.previous.as_deref())
             .map_err(|error| LeaderError::Start(format!("leader registry rollback failed: {error}")))
@@ -507,6 +513,7 @@ impl InceptionRegistryPublication {
 /// Automatic inception uses the same non-forcing, worker-fenced claim path.
 /// A different live leader is preserved; only explicit claim --confirm preempts.
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub(crate) fn incept_launched_leader(
     workspace: &Path,
     identity: &super::LeaderIdentity,
@@ -586,6 +593,7 @@ pub(crate) fn incept_launched_leader(
 /// 直接 acquire/CAS against live evidence。precheck epoch + caller 资格门 + confirm 门 +
 /// **锁内 revalidate(TOCTOU C3/C15)** + 双写 + 审计。
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub(crate) fn claim_lease_no_incident(
     workspace: &Path,
     state: &mut Value,
@@ -600,16 +608,9 @@ pub(crate) fn claim_lease_no_incident(
     let mut scoped_team = None;
     if let Some(team) = requested_team {
         let active_team = crate::messaging::leader_receiver::active_team_key(workspace, state);
-        if (team == active_team
-            || state
-                .get("teams")
-                .and_then(|teams| teams.get(team))
-                .is_some())
-            && team != active_team
+        if team == active_team
+            || state.get("teams").and_then(|teams| teams.get(team)).is_some()
         {
-            *state = crate::state::projection::project_top_level_view(state, team);
-            scoped_team = Some(team);
-        } else if team == active_team {
             *state = crate::state::projection::project_top_level_view(state, team);
             scoped_team = Some(team);
         }
@@ -634,6 +635,7 @@ pub(crate) fn claim_lease_no_incident(
 struct NonEmptyPaneId(PaneId);
 
 impl NonEmptyPaneId {
+    #[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
     fn try_from_pane(pane: &PaneId) -> Result<Self, LeaderError> {
         if pane.as_str().trim().is_empty() {
             return Err(LeaderError::Validation(
@@ -649,6 +651,7 @@ impl NonEmptyPaneId {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn claim_lease_no_incident_with_target(
     workspace: &Path,
     state: &mut Value,
@@ -907,7 +910,7 @@ fn claim_lease_no_incident_with_target(
     if let Some(caller_pane_info) = caller_pane_info.filter(|_| {
         caller_target.as_deref().and_then(|target| target.endpoint.as_deref())
             .zip(crate::tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(state)))
-            .map_or(true, |(observed, (recorded, _))| tmux_endpoints_match(observed, &recorded))
+            .is_none_or(|(observed, (recorded, _))| tmux_endpoints_match(observed, &recorded))
     }) {
         match crate::topology::classify_registered_worker_for_observed_pane(state, caller_pane_info)
         {
@@ -1020,7 +1023,7 @@ fn claim_lease_no_incident_with_target(
     apply_launch_metadata(state, team_id.as_str(), launch_metadata);
     let publication = write_claim_state(workspace, state, scoped_team, team,
         caller_target.is_some().then_some((&expected_owner, &expected_receiver)))?;
-    if let Some(receipt) = registry_receipt.as_deref_mut() { *receipt = publication; }
+    if let Some(receipt) = registry_receipt { *receipt = publication; }
     if converged {
         topology_convergence = verify_persisted_topology_convergence(
             workspace,
@@ -1257,6 +1260,7 @@ fn write_convergence_marker(state: &mut Value, team_id: &str, metadata: &Value) 
     }
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn verify_persisted_topology_convergence(
     workspace: &Path,
     team_id: &str,
@@ -1473,10 +1477,12 @@ fn tmux_endpoints_match(bound: &str, current: &str) -> bool {
 
 /// Observe the recorded owner's socket, never a same-numbered caller pane on
 /// another server. A proven worker is not a live old leader; a nonce is optional.
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub(super) fn observed_bound_leader_live(state: &Value) -> Result<Option<bool>, LeaderError> {
     observed_bound_leader_live_with_budget(state, std::time::Duration::from_millis(500))
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn observed_bound_leader_live_with_budget(
     state: &Value,
     budget: std::time::Duration,
@@ -1531,7 +1537,7 @@ mod bound_lifetime_tests {
 
     #[test]
     #[serial_test::serial(env)]
-    fn bound_leader_liveness_uses_recorded_instance_and_preserves_unknown() {
+    fn bound_leader_liveness_uses_recorded_instance_and_preserves_unknown() -> crate::TestResult {
         let endpoint = "/tmp/leader-lifetime-unit.sock";
         let mut state = json!({"tmux_socket":endpoint, "agents":{},
             "leader_receiver":{"pane_id":"%0", "tmux_socket":endpoint, "pane_pid":123, "binding_nonce":"bound"}});
@@ -1555,21 +1561,24 @@ mod bound_lifetime_tests {
             }
             let transport = crate::transport::test_support::OfflineTransport::default()
                 .with_tmux_endpoint(endpoint).with_targets(vec![pane.clone()]);
-            crate::transport_factory::with_leader_endpoint_transport(endpoint, transport, || {
-                assert_eq!(observed_bound_leader_live(&state).unwrap(), expected);
-            });
+            let live = crate::transport_factory::with_leader_endpoint_transport(endpoint, transport, || {
+                observed_bound_leader_live(&state).map_err(Box::new)
+            })?;
+            assert_eq!(live, expected);
         }
         state["leader_receiver"] = json!({"pane_id":"%0", "tmux_socket":endpoint});
         let transport = crate::transport::test_support::OfflineTransport::default()
             .with_tmux_endpoint(endpoint).with_targets(vec![pane]);
-        crate::transport_factory::with_leader_endpoint_transport(endpoint, transport, || {
-            assert_eq!(observed_bound_leader_live(&state).unwrap(), Some(true));
-        });
+        let live = crate::transport_factory::with_leader_endpoint_transport(endpoint, transport, || {
+            observed_bound_leader_live(&state).map_err(Box::new)
+        })?;
+        assert_eq!(live, Some(true));
         let transport = crate::transport::test_support::OfflineTransport::default()
             .with_tmux_endpoint(endpoint).with_list_targets_error("unknown probe failure");
         crate::transport_factory::with_leader_endpoint_transport(endpoint, transport, || {
             assert!(observed_bound_leader_live(&state).is_err());
         });
+        Ok(())
     }
 }
 
@@ -1609,7 +1618,7 @@ fn select_claim_authority<'a>(
         .iter()
         .filter(|target| {
             target.info.pane_id.as_str() == caller
-                && caller_endpoint.as_deref().map_or(true, |endpoint| target.endpoint.as_deref()
+                && caller_endpoint.as_deref().is_none_or(|endpoint| target.endpoint.as_deref()
                     .is_some_and(|observed| tmux_endpoints_match(endpoint, observed)))
         })
         .min_by_key(|target| {
@@ -1746,6 +1755,7 @@ fn claim_target_with_provider(target: &PaneInfo, provider: Provider) -> LeaderCl
 }
 
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn write_claim_target_pane_nonce(target: &mut LeaderClaimTarget) -> Result<(), LeaderError> {
     if target.scope_authority.is_none() {
         return Ok(());
@@ -1859,6 +1869,7 @@ impl crate::state::owner_gate::PaneLivenessProbe for AnyPaneLiveness {
 
 
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn locked_runtime_state(
     workspace: &Path,
     scoped_team: Option<&str>,
@@ -1876,6 +1887,7 @@ fn locked_runtime_state(
     Ok(Some(state))
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn emit_lease_refusal(
     event_log: &crate::event_log::EventLog,
     reason: LeaseReason,
@@ -1914,6 +1926,7 @@ fn emit_lease_refusal(
     Ok(())
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn authorize_fresh_caller_receiver(
     workspace: &Path,
     receiver: &mut LeaderReceiver,
@@ -1921,7 +1934,7 @@ fn authorize_fresh_caller_receiver(
     source: LeaseSource,
     require_current: bool,
     caller_target: Option<&PaneInfo>,
-    nonce_writer: Option<&dyn Fn(&str, &PaneId, &str) -> Result<String, LeaderError>>,
+    nonce_writer: Option<&NonceWriter<'_>>,
 ) -> Result<(), LeaderError> {
     if !matches!(source, LeaseSource::QuickStart) || !require_current {
         return Ok(());
@@ -2192,7 +2205,7 @@ fn make_owner(
 }
 
 /// Stage 3a (identity-boundary unified plan, architect direction 2026-06-23)
-/// + Stage 3 owner persist fix (architect direction 2026-06-24): route the
+/// and Stage 3 owner persist fix (architect direction 2026-06-24): route the
 /// in-memory binding write through the `state::ownership` API. The
 /// canonical team_key is derived from `active_team_key` first (the explicit
 /// scope set by `project_top_level_view` when an explicit team was passed
@@ -2202,6 +2215,7 @@ fn make_owner(
 /// of team_dir/session_name would derive "current" and write the owner to
 /// `teams.current`, while `save_claim_team_scoped_state` expected
 /// `teams.alpha` — the S3-OWNER-001 persistence loss shape.
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn write_binding_to_state(
     state: &mut Value,
     receiver: &LeaderReceiver,
@@ -2224,6 +2238,7 @@ fn write_binding_to_state(
     Ok(())
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn write_receiver_to_state(
     state: &mut Value,
     receiver: &LeaderReceiver,
@@ -2243,6 +2258,7 @@ fn write_receiver_to_state(
     Ok(())
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn tmux_receiver_value(receiver: &LeaderReceiver) -> Result<Value, LeaderError> {
     Ok(write_leader_receiver_transport(
         serde_json::to_value(receiver)?,
@@ -2359,6 +2375,7 @@ fn state_owner(state: &Value) -> Option<TeamOwner> {
 /// now persists ONLY the canonical root state; retaining the public
 /// name for 0.5.x call-site stability. The B0 legacy snapshot is
 /// diagnostic-only via `lifecycle::save_team_runtime_snapshot`.
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub(crate) fn write_lease_dual_state_with_expected(
     workspace: &Path,
     state: &Value,
@@ -2372,6 +2389,7 @@ pub(crate) fn write_lease_dual_state_with_expected(
         })
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub fn write_lease_dual_state(workspace: &Path, state: &Value) -> Result<(), LeaderError> {
     // 0.5.42 S1b (s1b-writer-cluster-locate.md §4.4): terminal root
     // save routes through `StateRepository` with the `ClaimLeader`
@@ -2392,6 +2410,7 @@ pub fn write_lease_dual_state(workspace: &Path, state: &Value) -> Result<(), Lea
 
 /// Retire the positively owned legacy writer before publishing a new receiver.
 /// The registry is derived from the committed tuple, never a partial candidate.
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn publish_binding(
     workspace: &Path,
     state: &Value,
@@ -2404,6 +2423,7 @@ fn publish_binding(
     ).and_then(|outcome| outcome.receipt))
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn commit_binding(
     workspace: &Path,
     state: &Value,
@@ -2434,6 +2454,7 @@ fn apply_launch_metadata(state: &mut Value, team_key: &str, metadata: Option<&Va
         crate::state::ownership::OwnershipWrite::new().with_leader_receiver(receiver));
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn write_claim_state(
     workspace: &Path,
     state: &Value,
@@ -2456,6 +2477,7 @@ fn write_claim_state(
     }
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn save_claim_team_scoped_state(
     workspace: &Path,
     state: &Value,
@@ -2603,6 +2625,7 @@ type BJ = Value;
 type BF = PathBuf;
 type B0 = Result<Option<Value>, LeaderError>;
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub fn detect_dual_state_divergence(w: &BP, s: &BJ) -> B0 /* B0_DIAGNOSTIC_LEGACY_SNAPSHOT_READ */ {
     let workspace = w;
     let state = s;
@@ -2692,8 +2715,7 @@ fn readable_team_snapshot_path(w: &BP, n: &str) -> BF /* B0_DIAGNOSTIC_LEGACY_SN
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/hermetic.rs"]
-mod lease_hermetic;
+use crate::hermetic as lease_hermetic;
 
 #[cfg(test)]
 mod tests {
@@ -2845,13 +2867,13 @@ mod tests {
 
     #[test]
     #[serial_test::serial(env)]
-    fn claim_authority_preserves_recorded_absolute_observation() {
+    fn claim_authority_preserves_recorded_absolute_observation() -> crate::TestResult {
         let env = super::lease_hermetic::HermeticTestEnv::enter("recorded-endpoint");
         env.scrub_tmux();
         let directory = env.workspace("project");
         let workspace = directory.as_path();
         let endpoint = workspace.join("seat.sock");
-        let absolute = endpoint.to_str().unwrap();
+        let absolute = endpoint.to_str().ok_or("UTF-8 path")?;
         let state = json!({
             "leader_receiver": {"pane_id": "%9", "tmux_socket": absolute}
         });
@@ -2871,6 +2893,7 @@ mod tests {
             authoritative_observed_endpoint(workspace, &state, &targets, &targets[0]).as_deref(),
             Some(absolute)
         );
+        Ok(())
     }
 
     fn grant_state(endpoint: &str, nonce: &str, epoch: u64, provider: &str) -> Value {

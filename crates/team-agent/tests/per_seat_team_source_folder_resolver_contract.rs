@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 use framework::*;
 
 fn write_roster(ws: &TestWorkspace) -> PathBuf {

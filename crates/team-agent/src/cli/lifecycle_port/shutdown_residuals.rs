@@ -305,6 +305,7 @@ pub(super) fn session_residuals_after_reap_many(
 /// PERF-6 C-①-2 + C-②-5: every residual round fetches ONE fresh snapshot (reap
 /// changed the world) and re-derives the protected set from THAT snapshot; all
 /// in-round consumers (match + tree walks) reuse it.
+#[expect(clippy::too_many_arguments, reason = "preserve entry and native evidence across every residual sweep")]
 pub(super) fn reap_workspace_process_residuals(
     workspace: &Path,
     state: &Value,

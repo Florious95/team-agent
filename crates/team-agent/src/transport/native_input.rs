@@ -289,14 +289,13 @@ mod tests {
         assert!(!frame.busy);
         assert_eq!(frame.capsule.as_deref(), Some("[paste #1 +30 lines]"));
         assert!(
-            !(frame
+            frame
                 .composer
                 .lines()
                 .map(str::trim)
                 .collect::<String>()
                 .matches("[team-agent-token:msg_one]")
-                .count()
-                == 1)
+                .count() != 1
         );
         let history = format!("[paste #1 +30 lines]\n{PI_R6_IDLE}");
         let frame = super::inspect_input(Provider::Pi, &history, 24).unwrap();

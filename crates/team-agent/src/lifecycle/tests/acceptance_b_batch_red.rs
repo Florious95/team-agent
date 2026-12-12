@@ -17,8 +17,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -400,14 +399,12 @@ and give an attach/restart action; next_actions={next_actions:?}"
             ));
             continue;
         };
-        if !socket_path.exists() {
-            if !has_socket_missing_hint(next_actions) {
-                failures.push(format!(
-                    "B-2: {branch} attach command points at a socket missing on disk, so the report \
+        if !socket_path.exists() && !has_socket_missing_hint(next_actions) {
+            failures.push(format!(
+                "B-2: {branch} attach command points at a socket missing on disk, so the report \
 must also explain the socket miss; command={command:?} socket_path={} next_actions={next_actions:?}",
-                    socket_path.display()
-                ));
-            }
+                socket_path.display()
+            ));
         }
     }
 }
@@ -515,10 +512,8 @@ impl Transport for MonitorFailTransport {
     fn send_keys(&self, _t: &Target, _k: &[Key]) -> Result<(), TransportError> {
         Ok(())
     }
-    fn query(&self, _t: &Target, f: PaneField) -> Result<Option<String>, TransportError> {
-        match f {
-            _ => Ok(None),
-        }
+    fn query(&self, _t: &Target, _f: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
     fn list_targets(&self) -> Result<Vec<PaneInfo>, TransportError> {
         Ok(self.targets.clone())
@@ -581,10 +576,8 @@ impl Transport for QuietTransport {
     fn send_keys(&self, _t: &Target, _k: &[Key]) -> Result<(), TransportError> {
         Ok(())
     }
-    fn query(&self, _t: &Target, f: PaneField) -> Result<Option<String>, TransportError> {
-        match f {
-            _ => Ok(None),
-        }
+    fn query(&self, _t: &Target, _f: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
     fn list_targets(&self) -> Result<Vec<PaneInfo>, TransportError> {
         Ok(Vec::new())
@@ -645,10 +638,8 @@ impl Transport for WindowedTransport {
     fn send_keys(&self, _t: &Target, _k: &[Key]) -> Result<(), TransportError> {
         Ok(())
     }
-    fn query(&self, _t: &Target, f: PaneField) -> Result<Option<String>, TransportError> {
-        match f {
-            _ => Ok(None),
-        }
+    fn query(&self, _t: &Target, _f: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
     fn list_targets(&self) -> Result<Vec<PaneInfo>, TransportError> {
         Ok(Vec::new())
@@ -713,10 +704,8 @@ impl Transport for DeadPaneTransport {
     fn send_keys(&self, _t: &Target, _k: &[Key]) -> Result<(), TransportError> {
         Ok(())
     }
-    fn query(&self, _t: &Target, f: PaneField) -> Result<Option<String>, TransportError> {
-        match f {
-            _ => Ok(None),
-        }
+    fn query(&self, _t: &Target, _f: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
     fn list_targets(&self) -> Result<Vec<PaneInfo>, TransportError> {
         Ok(Vec::new())

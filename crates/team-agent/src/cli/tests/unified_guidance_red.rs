@@ -62,14 +62,15 @@ fn start_agent_force_refusal_names_admitted_canonical_commands() {
 }
 
 #[test]
-fn no_production_recovery_guidance_recommends_a_compatibility_verb() {
-    let found = production_guidance_violations();
+fn no_production_recovery_guidance_recommends_a_compatibility_verb() -> crate::TestResult {
+    let found = production_guidance_violations()?;
     assert!(
         found.is_empty(),
         "{} recovery hints still recommend compatibility verbs or --force re-adoption:\n{}",
         found.len(),
         found.join("\n")
     );
+    Ok(())
 }
 
 fn skill_documents() -> Vec<(String, String)> {

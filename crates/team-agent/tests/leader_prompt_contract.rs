@@ -402,7 +402,8 @@ fn leader_prompt_unreadable_and_unsupported_leaders_fail_before_native_spawn_or_
             assert!(!f.root.join(format!("{name}-executed")).exists());
         }
     }
-    for provider in ["copilot"] {
+    {
+        let provider = "copilot";
         let f = Fixture::new();
         f.set(SENTINEL);
         let bin = native_canaries(&f);

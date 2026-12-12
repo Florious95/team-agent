@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 
 use framework::{quick_start_workers_available, run_ta_env, TestWorkspace};
 use serde_json::Value as Json;
@@ -218,9 +218,8 @@ fn add_required_values_cli_generation_and_file_completion() {
     fs::write(&no_bypass, "---\nname: no-bypass\nrole: Missing bypass\nprovider: copilot\n---\nPrompt.\n").unwrap();
     // 34d41fc7 / 1d2d4d5a (SKILL:40): an omitted provider is completed with the safe
     // default and reported in `defaulted`, instead of being refused.
-    for (id, source, flags) in [
-        ("no-provider", no_provider, vec!["--role-file", "", "--bypass", "false", "--prompt", "prompt"]),
-    ] {
+    {
+        let (id, source, flags) = ("no-provider", no_provider, ["--role-file", "", "--bypass", "false", "--prompt", "prompt"]);
         let mut flags = flags;
         flags[1] = source.to_str().unwrap();
         let source_bytes = fs::read(&source).unwrap();

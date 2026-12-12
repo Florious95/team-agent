@@ -16,12 +16,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../tests/support/mcp_sim_harness.rs"]
-#[allow(dead_code)]
-mod mcp_sim_harness;
+use crate::mcp_sim_harness;
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -258,11 +255,9 @@ mod offline_transport {
         fn query(
             &self,
             _target: &Target,
-            field: PaneField,
+            _field: PaneField,
         ) -> Result<Option<String>, TransportError> {
-            match field {
-                _ => Ok(None),
-            }
+            Ok(None)
         }
 
         fn liveness(

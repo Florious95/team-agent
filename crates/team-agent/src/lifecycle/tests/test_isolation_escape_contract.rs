@@ -852,7 +852,7 @@ fn leader_statuses(value: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-fn canonical_leader_receiver<'a>(state: &'a Value) -> Option<&'a Value> {
+fn canonical_leader_receiver(state: &Value) -> Option<&Value> {
     state
         .pointer(&format!("/teams/{TEAM_KEY}/leader_receiver"))
         .or_else(|| state.get("leader_receiver"))

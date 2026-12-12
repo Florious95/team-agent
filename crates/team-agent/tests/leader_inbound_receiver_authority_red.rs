@@ -18,9 +18,9 @@
 //!     incoming itself carries receiver authority → refresh survives.
 //!   - parent 6502789: equal-epoch preserves `latest` only when incoming is
 //!     UNATTACHED; both-attached lets the stale incoming overwrite → refresh lost.
-//! `save_team_scoped_state` is pub on BOTH lineages, so the RED is a BEHAVIOR
-//! difference (not a compile error) — unlike the new-signature dead ends
-//! (verifier-batch-freeze-plan.md «批2③深评»).
+//!     `save_team_scoped_state` is pub on BOTH lineages, so the RED is a BEHAVIOR
+//!     difference (not a compile error) — unlike the new-signature dead ends
+//!     (verifier-batch-freeze-plan.md «批2③深评»).
 //!
 //! Composite ②③ (leader-approved msg_1bad58e87120): the persisted post-sequence
 //! receiver must be the LIVE (refreshed) tuple. The parent red cause spans both

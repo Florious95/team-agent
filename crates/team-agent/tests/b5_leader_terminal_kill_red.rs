@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{json, Value};
+use serde_json::json;
 use serial_test::serial;
 use team_agent::cli::lifecycle_port;
 use team_agent::model::enums::Provider;

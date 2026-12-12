@@ -18,7 +18,6 @@ fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
 #[path = "support/composite_source.rs"]
 mod composite_source;
-use std::path::Path;
 
 // T7 Slice 2 (GM17, P1 adjudication), retired:
 // - `e4_all_gone_status_diagnose_outputs_structured_advisory_hint`

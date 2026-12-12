@@ -31,9 +31,7 @@ pub(crate) fn copilot_base_command(
     ];
     if dangerously_skip_permissions {
         // 0.5.66 bypass 单源:flag 由 provider_bypass_flag 表供给。
-        let flag = crate::provider::bypass_flags::provider_bypass_flag(crate::model::enums::Provider::Copilot)
-            .expect("copilot provider must define a bypass flag");
-        argv.push(flag.to_string());
+        argv.push(crate::provider::bypass_flags::COPILOT_FLAG.to_string());
     }
     // mcp_team ∈ canonical → approval-free (whole-server pattern).
     append_pair(&mut argv, "--allow-tool", "team_orchestrator");

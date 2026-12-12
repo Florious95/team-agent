@@ -10,12 +10,12 @@
 //!
 //! - **R2 verified-OR-pending truth** (2026-07-24 A 案裁定 msg_8eee0559ca68):
 //!   a fork that returns `ok:true` may be in either of TWO typed shapes ONLY:
-//!     (a) Verified — carries a non-null NEW `session_id` distinct from the
-//!         source (and its backing is readable), or
-//!     (b) Pending — `backing_state == "pending_context_fork"` AND
-//!         `session_id / new_session_id / backing_path` remain null (tuple
-//!         null; seat still registered). This preserves 0.5.58 齿① typed
-//!         Pending admissibility.
+//!   (a) Verified — carries a non-null NEW `session_id` distinct from the
+//!   source (and its backing is readable), or
+//!   (b) Pending — `backing_state == "pending_context_fork"` AND
+//!   `session_id / new_session_id / backing_path` remain null (tuple
+//!   null; seat still registered). This preserves 0.5.58 齿① typed
+//!   Pending admissibility.
 //!   Forbidden shapes STILL RED (伪造 detection): `ok:true` + non-null
 //!   `session_id`/`new_session_id` that either equals the source OR is not
 //!   accompanied by a Verified backing_state (i.e. a "helpful" retry that
@@ -27,9 +27,9 @@
 //! - **R3 false-success + pending-vs-refuse teeth** (A 案 co-revision): a
 //!   provider shim that only SPAWNS (sleeps) and produces NO NEW
 //!   transcript/backing may exit in one of two typed shapes:
-//!     (a) Refuse/rollback with `context_fork_unverified` (`ok:false`), or
-//!     (b) Pending (`ok:true` + `backing_state=="pending_context_fork"`
-//!         + tuple null + seat registered + typed grace bound).
+//!   (a) Refuse/rollback with `context_fork_unverified` (`ok:false`), or
+//!   (b) Pending (`ok:true` + `backing_state=="pending_context_fork"`
+//!   with tuple null + seat registered + typed grace bound).
 //!   The FORBIDDEN shape (2026-07-17 false-success family): `ok:true` with
 //!   a non-null `session_id`/`new_session_id` absent a Verified
 //!   backing_state — i.e. fabricated tuple. Silently downgrading to a
@@ -150,7 +150,7 @@ impl Case {
             "captured_at": "2026-07-21T00:00:00Z",
             "captured_via": "contract-fixture"
         });
-        let mut patch = |row: &mut Value| {
+        let patch = |row: &mut Value| {
             if let Some(obj) = row.as_object_mut() {
                 for (k, v) in tuple.as_object().unwrap() {
                     obj.insert(k.clone(), v.clone());

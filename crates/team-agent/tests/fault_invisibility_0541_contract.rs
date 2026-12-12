@@ -8,8 +8,6 @@
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
-#[path = "support/brief_probe.rs"]
-mod brief_probe;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 

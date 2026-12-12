@@ -563,6 +563,15 @@ pub(crate) fn fork_pi_new_seat_locked(
         })
     })();
 
+    let progress = ForkProgress {
+        panes_before: &panes_before,
+        spawn_attempted,
+        spawned: spawned.as_ref(),
+        spec_registration: spec_registration.as_ref(),
+        state_registered,
+        staged: staged.as_ref(),
+        role: role.as_mut(),
+    };
     match operation {
         Ok(report) => {
             if let Err(error) = write_fork_audit(
@@ -579,13 +588,7 @@ pub(crate) fn fork_pi_new_seat_locked(
                     source_agent_id,
                     transport,
                     &session_name_for_audit(&selected.state),
-                    &panes_before,
-                    spawn_attempted,
-                    spawned.as_ref(),
-                    spec_registration.as_ref(),
-                    state_registered,
-                    staged.as_ref(),
-                    role.as_mut(),
+                    progress,
                 );
                 return Err(LifecycleError::StatePersist(if compensation.is_empty() {
                     format!("fork succeeded but audit receipt failed: {error}")
@@ -593,7 +596,7 @@ pub(crate) fn fork_pi_new_seat_locked(
                     format!("fork succeeded but audit receipt failed: {error}; compensation incomplete: {compensation}")
                 }));
             }
-            if let Some(role) = role.as_mut() {
+            if let Some(role) = progress.role {
                 role.keep();
             }
             Ok(report)
@@ -606,13 +609,7 @@ pub(crate) fn fork_pi_new_seat_locked(
                 source_agent_id,
                 transport,
                 &session_name_for_audit(&selected.state),
-                &panes_before,
-                spawn_attempted,
-                spawned.as_ref(),
-                spec_registration.as_ref(),
-                state_registered,
-                staged.as_ref(),
-                role.as_mut(),
+                progress,
             );
             let result = if compensation.is_empty() {
                 "complete"
@@ -693,9 +690,9 @@ fn source_binding(
     ))
     .map_err(|error| LifecycleError::RequirementUnmet(error.to_string()))?;
     let spawned_at = required_state_string(source, "spawned_at")?;
-    chrono::DateTime::parse_from_rfc3339(&captured_at)
+    chrono::DateTime::parse_from_rfc3339(captured_at)
         .map_err(|error| LifecycleError::RequirementUnmet(error.to_string()))?;
-    chrono::DateTime::parse_from_rfc3339(&spawned_at)
+    chrono::DateTime::parse_from_rfc3339(spawned_at)
         .map_err(|error| LifecycleError::RequirementUnmet(error.to_string()))?;
     let spawn_cwd = PathBuf::from(required_state_string(source, "spawn_cwd")?);
     if !spawn_cwd.is_absolute() {
@@ -1036,7 +1033,7 @@ fn stage_pi_session(
     parent_session: &Path,
     body: &[u8],
 ) -> Result<StagedPiSession, LifecycleError> {
-    let file_timestamp = timestamp.replace(':', "-").replace('.', "-");
+    let file_timestamp = timestamp.replace([':', '.'], "-");
     let backing_path = paths
         .sessions
         .join(format!("{file_timestamp}_{}.jsonl", session_id.as_str()));
@@ -1335,6 +1332,16 @@ fn yaml_route_mentions(rule: &YamlValue, target: &str) -> bool {
             })
 }
 
+struct ForkProgress<'a> {
+    panes_before: &'a BTreeSet<String>,
+    spawn_attempted: bool,
+    spawned: Option<&'a super::common::SpawnedAgentWindow>,
+    spec_registration: Option<&'a SpecRegistration>,
+    state_registered: bool,
+    staged: Option<&'a StagedPiSession>,
+    role: Option<&'a mut MaterializedRole>,
+}
+
 fn compensate_fork(
     workspace: &Path,
     team_key: &str,
@@ -1342,14 +1349,11 @@ fn compensate_fork(
     source: &AgentId,
     transport: &dyn Transport,
     session: &SessionName,
-    panes_before: &BTreeSet<String>,
-    spawn_attempted: bool,
-    spawned: Option<&super::common::SpawnedAgentWindow>,
-    spec_registration: Option<&SpecRegistration>,
-    state_registered: bool,
-    staged: Option<&StagedPiSession>,
-    role: Option<&mut MaterializedRole>,
+    progress: ForkProgress<'_>,
 ) -> String {
+    let ForkProgress {
+        panes_before, spawn_attempted, spawned, spec_registration, state_registered, staged, role,
+    } = progress;
     if let Some(staged) = staged {
         if let Err(error) = verify_no_target_writer(
             transport,

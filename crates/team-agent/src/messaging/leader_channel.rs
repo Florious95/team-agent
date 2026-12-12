@@ -1,4 +1,3 @@
-//!
 use std::path::Path;
 
 use serde_json::Value;
@@ -239,7 +238,7 @@ mod claim_rework_live_tests {
     use std::path::PathBuf;
 
     #[test]
-    fn pending_receiver_is_not_a_live_channel() {
+    fn pending_receiver_is_not_a_live_channel() -> crate::TestResult {
         let workspace = PathBuf::from("/tmp/claim-rework-a3-pending");
         let receiver = json!({
             "mode": "direct_tmux",
@@ -250,12 +249,13 @@ mod claim_rework_live_tests {
         let transport = OfflineTransport::default().with_tmux_endpoint("/tmp/ta-offline.sock");
         match resolve_live_leader_channel(&workspace, &receiver, &transport) {
             LeaderChannelResolution::Unbound(LeaderChannelUnbound::ReceiverNotAttached) => {}
-            other => panic!("pending seed must not be live; got {other:?}"),
+            other => return Err(format!("pending seed must not be live; got {other:?}").into()),
         }
+        Ok(())
     }
 
     #[test]
-    fn dead_pane_with_matching_endpoint_is_pane_not_live() {
+    fn dead_pane_with_matching_endpoint_is_pane_not_live() -> crate::TestResult {
         let workspace = PathBuf::from("/tmp/claim-rework-a3-dead");
         let endpoint = "/tmp/ta-claim-rework-a3.sock";
         let receiver = json!({
@@ -281,7 +281,8 @@ mod claim_rework_live_tests {
             }]);
         match resolve_live_leader_channel(&workspace, &receiver, &transport) {
             LeaderChannelResolution::Unbound(LeaderChannelUnbound::PaneNotLive) => {}
-            other => panic!("matching endpoint + missing pane must be PaneNotLive; got {other:?}"),
+            other => return Err(format!("matching endpoint + missing pane must be PaneNotLive; got {other:?}").into()),
         }
+        Ok(())
     }
 }

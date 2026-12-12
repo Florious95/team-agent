@@ -77,7 +77,7 @@ fn doctor(ws: &Path, home: &Path, tmp: &Path, extra: &[&str]) -> (Output, Value)
     (output, body)
 }
 
-fn row_for<'a>(rows: &'a Value, pid: u32) -> Option<&'a Value> {
+fn row_for(rows: &Value, pid: u32) -> Option<&Value> {
     rows.as_array()?.iter().find(|row| row["pid"] == serde_json::json!(pid))
 }
 

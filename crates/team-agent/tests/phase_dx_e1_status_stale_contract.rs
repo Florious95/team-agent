@@ -13,7 +13,6 @@
 
 #[path = "support/composite_source.rs"]
 mod composite_source;
-use std::path::Path;
 
 #[test]
 fn e1_status_json_exposes_structured_stale_reason_from_physical_liveness() {

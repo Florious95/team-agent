@@ -36,7 +36,7 @@ pub struct LeaderLauncherSession(SessionName);
 
 /// Why `WorkerSession::new` rejected a name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum WorkerSessionError {
+pub enum WorkerSessionError {
     /// The name is empty.
     Empty,
     /// The name carries the leader launcher prefix — must not be a worker
@@ -46,7 +46,7 @@ enum WorkerSessionError {
 
 /// Why `LeaderLauncherSession::new` rejected a name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum LeaderLauncherSessionError {
+pub enum LeaderLauncherSessionError {
     /// The name is empty.
     Empty,
     /// The name does not carry the required leader launcher prefix.

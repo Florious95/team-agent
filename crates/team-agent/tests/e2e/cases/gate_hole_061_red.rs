@@ -31,6 +31,7 @@
 //!     - messaging rows/events and fake-worker result store
 //! boundary:
 //!   - Test-only evidence and command coverage; no production delivery behavior
+//!
 //! maturity: wired
 //! ---
 
@@ -38,11 +39,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use crate::framework::*;
 use crate::support::source_walker::source_tree;
-use rusqlite::Connection;
 use serde_json::Value;
 
 const LNCH_CASE: &str = "lnch_001_quick_start_basic";
@@ -52,10 +51,6 @@ const TOOTH_3B_VERDICT_ARTIFACT: &str = "gate-hole-061-tooth-3b-verdict.json";
 const TWIN_OBSERVATION_NONCE_ENV: &str = "TEAM_AGENT_TWIN_OBSERVATION_NONCE";
 const TWIN_OBSERVATION_PREFIX: &str = "TEAM_AGENT_TWIN-OBSERVATION-V1";
 const TWIN_OBSERVATION_SCENARIO_ENV: &str = "TEAM_AGENT_TWIN_OBSERVATION_SCENARIO";
-// macOS's five-second coordinator cadence plus physical/state-write observation
-// can outlast ten seconds; still require the same durable delivered row.
-const DELIVERY_OBSERVATION_TIMEOUT: Duration =
-    Duration::from_secs(if cfg!(target_os = "macos") { 20 } else { 10 });
 
 #[test]
 fn tooth_1_existing_launch_smoke_runs_documented_quick_start_verbatim() {
@@ -336,27 +331,6 @@ fn gate_hole_twin_discrimination_canary_case() {
     eprintln!("NEGATIVE-TWIN-MATRIX-SECOND-PASS");
 }
 
-#[derive(Debug)]
-struct MessageTruth {
-    recipient: String,
-    status: String,
-    delivered_at: Option<String>,
-}
-
-#[derive(Debug)]
-struct ResultTruth {
-    result_id: String,
-    task_id: String,
-    agent_id: String,
-    summary: String,
-}
-
-impl MessageTruth {
-    fn delivered(&self) -> bool {
-        self.status == "delivered" && self.delivered_at.is_some()
-    }
-}
-
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CoverageManifest {
@@ -406,7 +380,7 @@ enum CoverageEntry {
         #[serde(default)]
         cases: Vec<String>,
         #[serde(default)]
-        evidence: Option<CoveredEvidenceDeclaration>,
+        evidence: Option<Box<CoveredEvidenceDeclaration>>,
         #[serde(default)]
         launcher_shim_evidence: Option<LauncherShimEvidence>,
     },
@@ -773,7 +747,7 @@ fn run_worker_mcp_report_result(
     let response = stdout
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|frame| frame["id"] == Value::from(2))
+        .find(|frame| frame["id"] == 2)
         .unwrap_or_else(|| panic!("TOOTH-2 missing report_result response; stdout={stdout}"));
     assert_ne!(
         response["result"]["isError"],
@@ -791,102 +765,6 @@ fn shutdown(ws: &TestWorkspace) {
             ws.path().to_str().expect("workspace utf8"),
             "--json",
         ],
-    );
-}
-
-fn message_truth(workspace: &Path, message_id: &str) -> Option<MessageTruth> {
-    let conn = Connection::open(workspace.join(".team/runtime/team.db")).ok()?;
-    conn.query_row(
-        "select recipient, status, delivered_at from messages where message_id = ?1",
-        [message_id],
-        |row| {
-            Ok(MessageTruth {
-                recipient: row.get(0)?,
-                status: row.get(1)?,
-                delivered_at: row.get(2)?,
-            })
-        },
-    )
-    .ok()
-}
-
-fn result_truth_for_message(workspace: &Path, message_id: &str) -> Option<ResultTruth> {
-    let conn = Connection::open(workspace.join(".team/runtime/team.db")).ok()?;
-    let mut stmt = conn
-        .prepare(
-            "select result_id, task_id, agent_id, envelope \
-             from results order by created_at desc",
-        )
-        .ok()?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })
-        .ok()?;
-    let found = rows
-        .filter_map(Result::ok)
-        .find_map(|(result_id, task_id, agent_id, raw)| {
-            let envelope: Value = serde_json::from_str(&raw).ok()?;
-            let summary = envelope["summary"].as_str()?;
-            (task_id == message_id && summary.contains(message_id)).then(|| ResultTruth {
-                result_id,
-                task_id,
-                agent_id,
-                summary: summary.to_string(),
-            })
-        });
-    found
-}
-
-fn collected_rows_include(rows: &[Value], expected: &ResultTruth, scope: &str) -> bool {
-    rows.iter().any(|row| {
-        row["result_id"] == Value::String(expected.result_id.clone())
-            && row["task_id"] == Value::String(expected.task_id.clone())
-            && row["agent_id"] == Value::String(expected.agent_id.clone())
-            && row["scope"] == Value::String(scope.to_string())
-            && row["summary"] == Value::String(expected.summary.clone())
-    })
-}
-
-fn worker_delivery_truth_matches(expected: &str, truth: &MessageTruth) -> bool {
-    truth.recipient == expected && truth.delivered()
-}
-
-fn assert_worker_truth_negative_canary() {
-    let leader_row = MessageTruth {
-        recipient: "leader".to_string(),
-        status: "delivered".to_string(),
-        delivered_at: Some("2026-07-26T00:00:00Z".to_string()),
-    };
-    assert!(
-        !worker_delivery_truth_matches("a", &leader_row),
-        "TOOTH-2 harness canary: a delivered row addressed to leader must fail the worker-receipt tooth"
-    );
-}
-
-fn assert_original_result_collect_negative_canary() {
-    let original = ResultTruth {
-        result_id: "res-original".to_string(),
-        task_id: "msg-original".to_string(),
-        agent_id: "a".to_string(),
-        summary: "Fake worker handled message msg-original".to_string(),
-    };
-    let supplement_only = vec![serde_json::json!({
-        "result_id": "res-supplement",
-        "task_id": "manual",
-        "agent_id": "a",
-        "scope": "manual",
-        "summary": "worker a MCP received msg-original: canary"
-    })];
-    assert!(
-        !collected_rows_include(&supplement_only, &original, "message"),
-        "TOOTH-2 harness canary: a supplemental stdio MCP result must not satisfy the \
-         spawned fake-worker result assertion"
     );
 }
 
@@ -966,7 +844,7 @@ fn assert_three_bucket_validator_canary() {
             CoverageEntry::Covered {
                 command: "team-agent status --json".to_string(),
                 cases: vec!["verifier_covered_canary".to_string()],
-                evidence: Some(honest_evidence.clone()),
+                evidence: Some(Box::new(honest_evidence.clone())),
                 launcher_shim_evidence: None,
             },
             CoverageEntry::DeclaredGap {
@@ -1379,7 +1257,7 @@ fn covered_canary_entry(command: &str, evidence: CoveredEvidenceDeclaration) -> 
     CoverageEntry::Covered {
         command: command.to_string(),
         cases: vec![evidence.case.clone()],
-        evidence: Some(evidence),
+        evidence: Some(Box::new(evidence)),
         launcher_shim_evidence: None,
     }
 }
@@ -1579,7 +1457,7 @@ fn validate_bucket_fields(manifest: &CoverageManifest) -> Result<(), String> {
                          node, and executable negative twin"
                     ));
                 };
-                if cases != &[evidence.case.clone()] {
+                if cases != std::slice::from_ref(&evidence.case) {
                     return Err(format!(
                         "TOOTH-3B COVERED-CASE RED: A entry {command:?} must name exactly the \
                          one evidence case {:?}",
@@ -1801,7 +1679,7 @@ fn validate_launcher_shim_evidence(
     }
     let functions = test_function_nodes(&rust_syntax_tokens(source)?, &evidence.case);
     let function = functions.first().ok_or_else(|| {
-        format!("TOOTH-3B LAUNCHER-SHIM-EVIDENCE RED: missing declared evidence case")
+        "TOOTH-3B LAUNCHER-SHIM-EVIDENCE RED: missing declared evidence case".to_string()
     })?;
     let calls = run_ta_calls(&function.body);
     let matching = calls
@@ -2065,7 +1943,7 @@ fn normalize_team_agent_command(raw: &str) -> Option<String> {
     let command = if command.ends_with(" .") {
         command
     } else {
-        command.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':'))
+        command.trim_end_matches(['.', ',', ';', ':'])
     };
     let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
     Some(command)
@@ -2187,10 +2065,8 @@ fn validate_declared_evidence_nodes(
         .filter(|call| launcher_provider_from_argv(&call.argv).is_some())
         .collect::<Vec<_>>();
     if launcher_provider_from_command(command).is_none() && !launcher_calls.is_empty() {
-        return Err(format!(
-            "TOOTH-3B MAPPED-LAUNCHER-ARGV RED: non-launcher A entry maps a case that also \
-             executes provider launcher argv"
-        ));
+        return Err("TOOTH-3B MAPPED-LAUNCHER-ARGV RED: non-launcher A entry maps a case that also \
+             executes provider launcher argv".to_string());
     }
 
     let expected_documented = shell_tokens(command).ok_or_else(|| {
@@ -2456,7 +2332,7 @@ fn covered_evidence_entries(
                 command,
                 evidence: Some(evidence),
                 ..
-            } => Some((command.as_str(), evidence)),
+            } => Some((command.as_str(), evidence.as_ref())),
             _ => None,
         })
         .collect()

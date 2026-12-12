@@ -375,7 +375,7 @@ fn concurrent_route_publications_leave_one_complete_configuration() {
                     };
                     barrier.wait();
                     store
-                        .set_framework_routes(&[peer.clone()], Some(&peer.route))
+                        .set_framework_routes(std::slice::from_ref(&peer), Some(&peer.route))
                         .unwrap();
                 })
             })

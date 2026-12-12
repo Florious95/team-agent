@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn human_diagnostics_are_bounded_without_truncating_json() {
+fn human_diagnostics_are_bounded_without_truncating_json() -> crate::TestResult {
     let message = format!("{}\u{1b}marker", "界".repeat(180));
     for as_json in [false, true] {
         let result = render(vec![Link::new(1, "FAIL", message.clone())], Path::new("/project"),
@@ -10,11 +10,12 @@ fn human_diagnostics_are_bounded_without_truncating_json() {
             CmdOutput::Human(text) => {
                 assert!(text.lines().all(|line| line.len() <= 160));
                 assert!(!text.chars().any(|ch| ch.is_control() && ch != '\n'));
-                assert!(text.lines().next().unwrap().ends_with("..."));
+                assert!(text.lines().next().ok_or("first line")?.ends_with("..."));
             }
             CmdOutput::Json(value) => assert_eq!(value["links"][0]["message"], message),
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -26,17 +27,16 @@ fn failed_seat_remediation_never_restarts_healthy_siblings() {
 
 struct Scratch(PathBuf);
 impl Scratch {
-    fn new() -> Self {
+    fn new() -> crate::TestResult<Self> {
         let path = std::env::temp_dir().join(format!(
             "doctor-unit-{}-{}",
             std::process::id(),
             SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .duration_since(UNIX_EPOCH)?
                 .as_nanos()
         ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        fs::create_dir(&path)?;
+        Ok(Self(path))
     }
 }
 impl Drop for Scratch {
@@ -45,19 +45,20 @@ impl Drop for Scratch {
     }
 }
 #[test]
-fn contract_incarnation_ignores_only_its_legacy_helper_records() {
-    let tmp = Scratch::new();
+fn contract_incarnation_ignores_only_its_legacy_helper_records() -> crate::TestResult {
+    let tmp = Scratch::new()?;
     let logs = tmp.0.join(".team/logs");
-    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&logs)?;
     let events = ["migrated", "legacy"].map(|agent| json!({"event":"mcp.server_started",
         "owner_team_id":"current", "agent_id":agent, "pid":123, "birth_identity":"stale"}).to_string()).join("\n");
-    fs::write(logs.join("events.jsonl"), &events).unwrap();
+    fs::write(logs.join("events.jsonl"), &events)?;
     let rows = json!({"migrated":{"provider":"cursor","runtime_family":"contract","status":"running"},
         "legacy":{"provider":"pi","status":"running"}});
-    let records = helpers(&tmp.0, "current", rows.as_object().unwrap());
+    let records = helpers(&tmp.0, "current", rows.as_object().ok_or("object field")?);
     assert!(!records.contains_key("migrated"));
     assert_eq!(records["legacy"], (123, "stale".into()));
-    assert_eq!(fs::read_to_string(logs.join("events.jsonl")).unwrap(), events);
+    assert_eq!(fs::read_to_string(logs.join("events.jsonl"))?, events);
+    Ok(())
 }
 
 fn args(workspace: PathBuf) -> DoctorArgs {
@@ -74,67 +75,70 @@ fn args(workspace: PathBuf) -> DoctorArgs {
         json: true,
     }
 }
-fn output(result: CmdResult) -> String {
-    crate::cli::emit::emit(&result.output, result.as_json).expect("rendered doctor output")
+fn output(result: CmdResult) -> crate::TestResult<String> {
+    Ok(crate::cli::emit::emit(&result.output, result.as_json).ok_or("rendered doctor output")?)
 }
 
 #[test]
-fn unscoped_doctor_refuses_multiple_alive_teams_without_following_active_pointer() {
-    let scratch = Scratch::new();
+fn unscoped_doctor_refuses_multiple_alive_teams_without_following_active_pointer() -> crate::TestResult {
+    let scratch = Scratch::new()?;
     let path = scratch.0.join(".team/runtime/state.json");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::create_dir_all(path.parent().ok_or("parent directory")?)?;
     fs::write(&path, serde_json::to_vec(&json!({"active_team_key":"first", "teams":{
         "first":{"status":"alive","agents":{}}, "second":{"status":"alive","agents":{}}
-    }})).unwrap()).unwrap();
-    let before = fs::read(&path).unwrap();
-    let text = output(run(&args(scratch.0.clone())));
-    let value: Value = serde_json::from_str(&text).unwrap();
+    }}))?)?;
+    let before = fs::read(&path)?;
+    let text = output(run(&args(scratch.0.clone())))?;
+    let value: Value = serde_json::from_str(&text)?;
     assert_eq!(value["ok"], false);
     assert_eq!(value["links"][0]["status"], "FAIL");
-    assert!(value["links"][0]["message"].as_str().unwrap().contains("ambiguous team selection"));
+    assert!(value["links"][0]["message"].as_str().ok_or("string field")?.contains("ambiguous team selection"));
     assert!(text.contains("select a team explicitly"));
-    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(fs::read(path)?, before);
+    Ok(())
 }
 
 #[test]
-fn invalid_workspace_refuses_without_creation_guidance_or_filesystem_changes() {
-    let scratch = Scratch::new();
+fn invalid_workspace_refuses_without_creation_guidance_or_filesystem_changes() -> crate::TestResult {
+    let scratch = Scratch::new()?;
     let missing = scratch.0.join("nonexistent-workspace");
     let file = scratch.0.join("not-a-directory");
-    fs::write(&file, "fixture").unwrap();
+    fs::write(&file, "fixture")?;
     for workspace in [&missing, &file] {
         let result = run(&args(workspace.clone()));
         assert_eq!(result.exit, super::super::ExitCode::Error);
-        let text = output(result);
-        let value: Value = serde_json::from_str(&text).unwrap();
+        let text = output(result)?;
+        let value: Value = serde_json::from_str(&text)?;
         assert_eq!(value["links"][0]["status"], "FAIL");
-        let message = value["links"][0]["message"].as_str().unwrap();
-        assert!(message.contains("invalid workspace") && message.contains(workspace.to_str().unwrap()), "{text}");
+        let message = value["links"][0]["message"].as_str().ok_or("string field")?;
+        assert!(message.contains("invalid workspace") && message.contains(workspace.to_str().ok_or("UTF-8 path")?), "{text}");
         assert!(!text.contains("create it with") && !text.contains("team-agent start") && !text.contains("team-agent status"), "{text}");
-        assert!(value["next_action"]["argv"].as_array().unwrap().is_empty());
-        assert!(value["next_action"]["context"].as_str().unwrap().contains("--workspace"));
+        assert!(value["next_action"]["argv"].as_array().ok_or("array field")?.is_empty());
+        assert!(value["next_action"]["context"].as_str().ok_or("string field")?.contains("--workspace"));
     }
     assert!(!missing.exists());
-    assert_eq!(fs::read_to_string(&file).unwrap(), "fixture");
-    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(&file)?, "fixture");
+    assert_eq!(fs::read_dir(&scratch.0)?.count(), 1);
+    Ok(())
 }
 
 #[test]
-fn missing_named_team_advises_creation_without_writing_files() {
-    let scratch = Scratch::new();
+fn missing_named_team_advises_creation_without_writing_files() -> crate::TestResult {
+    let scratch = Scratch::new()?;
     let mut request = args(scratch.0.clone());
     request.team = Some("release-review".into());
     for json in [true, false] {
         request.json = json;
-        let text = output(run(&request));
+        let text = output(run(&request))?;
         assert!(text.contains("create it with"), "{text}");
         assert!(text.contains("team-agent start AGENT --team release-review"), "{text}");
-        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&scratch.0)?.count(), 0);
     }
+    Ok(())
 }
 
 #[test]
-fn scope_encoding_is_injective_and_rejects_traversal() {
+fn scope_encoding_is_injective_and_rejects_traversal() -> crate::TestResult {
     use crate::model::paths::{decode_scope_component, encode_scope_component};
     let names = [
         "X 运维",
@@ -149,18 +153,18 @@ fn scope_encoding_is_injective_and_rejects_traversal() {
     ];
     let mut paths = std::collections::BTreeSet::new();
     for name in names {
-        let encoded = encode_scope_component(name).unwrap();
+        let encoded = encode_scope_component(name)?;
         assert!(encoded
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-%".contains(&b)));
-        assert_eq!(decode_scope_component(&encoded).unwrap(), name);
+        assert_eq!(decode_scope_component(&encoded)?, name);
         assert!(
             paths.insert(encoded.to_ascii_lowercase()),
             "filesystem alias: {name}"
         );
     }
     assert_eq!(
-        encode_scope_component("legacy-team_1.v2").unwrap(),
+        encode_scope_component("legacy-team_1.v2")?,
         "legacy-team_1.v2"
     );
     for name in [
@@ -179,49 +183,48 @@ fn scope_encoding_is_injective_and_rejects_traversal() {
     for path in ["%", "%2", "%GG", "%2F", "%41", "%FF"] {
         assert!(decode_scope_component(path).is_err());
     }
+    Ok(())
 }
 
 #[test]
-fn utf8_inbox_and_seat_projection_preserve_verbatim_scope() {
-    let scratch = Scratch::new();
+fn utf8_inbox_and_seat_projection_preserve_verbatim_scope() -> crate::TestResult {
+    let scratch = Scratch::new()?;
     for team in ["X 运维", "X_运维", "x 运维", "X%20运维"] {
-        crate::inbox_store::store(&scratch.0, "leader", &json!({"team":team,"content":team}))
-            .unwrap();
+        crate::inbox_store::store(&scratch.0, "leader", &json!({"team":team,"content":team}))?;
         assert_eq!(
-            crate::inbox_store::read(&scratch.0, "leader", 5, Some(team)).unwrap()["messages"][0]
+            crate::inbox_store::read(&scratch.0, "leader", 5, Some(team))?["messages"][0]
                 ["team"],
             team
         );
         let mut state =
             json!({"team_key":team,"agents":{"worker":{"provider":"fake","status":"stopped"}}});
-        crate::station::projection::publish(&scratch.0, &mut state, team, &["worker"]).unwrap();
+        crate::station::projection::publish(&scratch.0, &mut state, team, &["worker"])?;
         assert_eq!(
-            crate::station::projection::target(&scratch.0, team, "worker")
-                .unwrap()
-                .unwrap()
+            crate::station::projection::target(&scratch.0, team, "worker")?
+                .ok_or("missing fixture state")?
                 .scope
                 .team,
             team
         );
     }
-    let view = crate::station::projection::read_workspace(&scratch.0)
-        .unwrap()
-        .unwrap();
-    assert_eq!(view["teams"].as_object().unwrap().len(), 4);
+    let view = crate::station::projection::read_workspace(&scratch.0)?
+        .ok_or("missing fixture state")?;
+    assert_eq!(view["teams"].as_object().ok_or("object field")?.len(), 4);
     for team in ["X 运维", "X_运维", "x 运维", "X%20运维"] {
         assert_eq!(view["teams"][team]["team_key"], team);
     }
+    Ok(())
 }
 
 #[test]
-fn storage_failure_is_not_relabelled_as_missing_leader() {
-    let scratch = Scratch::new();
-    fs::create_dir_all(scratch.0.join(".team/runtime")).unwrap();
+fn storage_failure_is_not_relabelled_as_missing_leader() -> crate::TestResult {
+    let scratch = Scratch::new()?;
+    fs::create_dir_all(scratch.0.join(".team/runtime"))?;
     fs::write(scratch.0.join(".team/runtime/state.json"), serde_json::to_vec(&json!({
         "active_team_key":"probe", "teams":{"probe":{"team_key":"probe","agents":{},
         "leader_receiver":{"pane_id":"%99","provider":"fake","tmux_socket":"owned-absent-host"}}}
-    })).unwrap()).unwrap();
-    fs::write(scratch.0.join(".team/inbox"), "not a directory").unwrap();
+    }))?)?;
+    fs::write(scratch.0.join(".team/inbox"), "not a directory")?;
     let request = crate::cli::SendArgs {
         target: Some("leader".into()),
         message: vec!["must not send".into()],
@@ -242,116 +245,116 @@ fn storage_failure_is_not_relabelled_as_missing_leader() {
         to_name: None,
         to_leader: None,
     };
-    let error = crate::cli::cmd_send(&request).unwrap_err();
+    let error = crate::cli::cmd_send(&request).err().ok_or("expected an error")?;
     let crate::cli::CliError::Runtime(cause) = error else {
-        panic!("storage cause replaced: {error:?}")
+        return Err(format!("storage cause replaced: {error:?}").into())
     };
     assert!(!cause.contains("not present in any team"));
     assert!(
         cause.contains("directory") || cause.contains("os error"),
         "{cause}"
     );
+    Ok(())
 }
 
 #[test]
-fn default_scope_recovers_only_the_unique_team() {
-    let scratch = Scratch::new();
-    fs::create_dir_all(scratch.0.join(".team/runtime")).unwrap();
+fn default_scope_recovers_only_the_unique_team() -> crate::TestResult {
+    let scratch = Scratch::new()?;
+    fs::create_dir_all(scratch.0.join(".team/runtime"))?;
     let path = scratch.0.join(".team/runtime/state.json");
     let mut state =
         json!({"active_team_key":"current","teams":{"X 运维":{"team_key":"X 运维","agents":{}}}});
-    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec(&state)?)?;
     assert_eq!(
-        crate::direct_delivery::directory(&scratch.0, None)
-            .unwrap()
+        crate::direct_delivery::directory(&scratch.0, None)?
             .team
             .as_deref(),
         Some("X 运维")
     );
     assert!(crate::direct_delivery::directory(&scratch.0, Some("current")).is_err());
     state["teams"]["other"] = json!({"team_key":"other","agents":{}});
-    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec(&state)?)?;
     assert!(crate::direct_delivery::directory(&scratch.0, None).is_err());
     state["active_team_key"] = json!("X 运维");
-    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec(&state)?)?;
     assert!(crate::direct_delivery::directory(&scratch.0, None).is_err());
     assert_eq!(
-        crate::direct_delivery::directory(&scratch.0, Some("X 运维"))
-            .unwrap()
+        crate::direct_delivery::directory(&scratch.0, Some("X 运维"))?
             .team
             .as_deref(),
         Some("X 运维")
     );
+    Ok(())
 }
 
 #[test]
-fn inbox_probe_distinguishes_checksum_failure_from_uncommitted_tail() {
-    let scratch = Scratch::new();
+fn inbox_probe_distinguishes_checksum_failure_from_uncommitted_tail() -> crate::TestResult {
+    let scratch = Scratch::new()?;
     crate::inbox_store::store(
         &scratch.0,
         "leader",
         &json!({"team":"probe","content":"good"}),
-    )
-    .unwrap();
+    )?;
     let path = scratch.0.join(".team/inbox/probe/leader/00000001.jsonl");
-    let original = fs::read_to_string(&path).unwrap();
+    let original = fs::read_to_string(&path)?;
     assert_eq!(
-        crate::inbox_store::probe_tail(&scratch.0, "leader", Some("probe")).unwrap(),
+        crate::inbox_store::probe_tail(&scratch.0, "leader", Some("probe"))?,
         (1, false)
     );
     OpenOptions::new()
         .append(true)
-        .open(&path)
-        .unwrap()
-        .write_all(b"{partial")
-        .unwrap();
+        .open(&path)?
+        .write_all(b"{partial")?;
     assert_eq!(
-        crate::inbox_store::probe_tail(&scratch.0, "leader", Some("probe")).unwrap(),
+        crate::inbox_store::probe_tail(&scratch.0, "leader", Some("probe"))?,
         (1, true)
     );
-    fs::write(&path, original.replace("good", "evil")).unwrap();
+    fs::write(&path, original.replace("good", "evil"))?;
     assert!(
         crate::inbox_store::probe_tail(&scratch.0, "leader", Some("probe"))
-            .unwrap_err()
+            .err().ok_or("expected an error")?
             .contains("inbox_frame_invalid")
     );
+    Ok(())
 }
 
 #[test]
-fn storage_probe_cleans_its_artifacts() {
-    let scratch = Scratch::new();
+fn storage_probe_cleans_its_artifacts() -> crate::TestResult {
+    let scratch = Scratch::new()?;
     let agents = serde_json::Map::new();
-    assert!(filesystem_probe(&scratch.0, "probe", &agents)
-        .unwrap()
+    assert!(filesystem_probe(&scratch.0, "probe", &agents)?
         .contains("write/read/rename/delete"));
     assert!(!scratch.0.join(".team/runtime/.doctor").exists());
+    Ok(())
 }
 
 #[test]
-fn storage_probe_preserves_another_invocations_directory() {
-    let scratch = Scratch::new();
+fn storage_probe_preserves_another_invocations_directory() -> crate::TestResult {
+    let scratch = Scratch::new()?;
     let foreign = scratch.0.join(".team/runtime/.doctor/another-owner");
     assert!(fs::create_dir_all(&foreign).is_ok());
     assert!(filesystem_probe(&scratch.0, "probe", &serde_json::Map::new()).is_ok());
     assert!(foreign.is_dir());
+    Ok(())
 }
 
 #[test]
 #[cfg(unix)]
-fn contended_runtime_lock_is_inconclusive_not_deadlock() {
-    let scratch = Scratch::new();
-    fs::create_dir_all(scratch.0.join(".team/runtime")).unwrap();
+fn contended_runtime_lock_is_inconclusive_not_deadlock() -> crate::TestResult {
+    let scratch = Scratch::new()?;
+    fs::create_dir_all(scratch.0.join(".team/runtime"))?;
     let path = scratch.0.join(".team/runtime/state-save.lock");
-    let lock = File::create(&path).unwrap();
-    assert!(crate::platform::file_lock::try_lock_once_nonblocking(&lock).unwrap());
-    let error = filesystem_probe(&scratch.0, "probe", &serde_json::Map::new()).unwrap_err();
+    let lock = File::create(&path)?;
+    assert!(crate::platform::file_lock::try_lock_once_nonblocking(&lock)?);
+    let error = filesystem_probe(&scratch.0, "probe", &serde_json::Map::new()).err().ok_or("expected an error")?;
     assert!(error.starts_with("INCONCLUSIVE:"));
     assert!(path.exists());
     assert!(!scratch.0.join(".team/runtime/.doctor").exists());
+    Ok(())
 }
 
 #[test]
-fn rendering_is_bounded_and_not_a_round_trip_claim() {
+fn rendering_is_bounded_and_not_a_round_trip_claim() -> crate::TestResult {
     let links: Vec<_> = (1..=6)
         .map(|n| {
             Link::new(
@@ -375,7 +378,7 @@ fn rendering_is_bounded_and_not_a_round_trip_claim() {
         "",
         false,
         Instant::now(),
-    ));
+    ))?;
     assert_eq!(human.lines().count(), 1);
     assert!(human.contains("all 6 links passed"));
     assert!(human.contains("%0@/owned/leader.sock") && human.ends_with("s]"));
@@ -389,31 +392,32 @@ fn rendering_is_bounded_and_not_a_round_trip_claim() {
         "",
         true,
         Instant::now(),
-    ));
+    ))?;
     assert!(machine.len() < 2000);
-    let value: Value = serde_json::from_str(&machine).unwrap();
+    let value: Value = serde_json::from_str(&machine)?;
     assert_eq!(value["links"][5]["link"], "return");
     assert_eq!(value["links"][5]["proof"], "probed");
     assert_eq!(value["links"][3]["proof"], "exercised");
     assert!(value["links"]
         .as_array()
-        .unwrap()
+        .ok_or("array field")?
         .iter()
         .all(|link| matches!(link["proof"].as_str(), Some("probed" | "exercised"))));
     assert!(value["links"][5]["message"]
         .as_str()
-        .unwrap()
+        .ok_or("string field")?
         .contains("%0@/owned/leader.sock"));
     assert_eq!(
-        serde_json::from_str::<Value>(&machine).unwrap()["links"]
+        serde_json::from_str::<Value>(&machine)?["links"]
             .as_array()
-            .unwrap()
+            .ok_or("array field")?
             .len(),
         6
     );
     for banned in ["coordinator", "providers", "details:"] {
         assert!(!machine.contains(banned));
     }
+    Ok(())
 }
 
 #[test]
@@ -446,9 +450,9 @@ fn caller_scope_does_not_depend_on_workers_or_receiver_metadata() {
 }
 
 #[test]
-fn claim_remedy_preserves_argv_and_execution_context_without_force() {
+fn claim_remedy_preserves_argv_and_execution_context_without_force() -> crate::TestResult {
     let remedy = action("claim-leader", Path::new("/owned/X 运维"), "X 运维");
-    let value = serde_json::to_value(&remedy).unwrap();
+    let value = serde_json::to_value(&remedy)?;
     assert_eq!(
         value["argv"],
         json!([
@@ -465,10 +469,11 @@ fn claim_remedy_preserves_argv_and_execution_context_without_force() {
     assert_eq!(value["context"], "from the current leader terminal");
     assert!(remedy.display().contains("--workspace '/owned/X 运维'"));
     assert!(!remedy.argv.iter().any(|arg| arg == "--force"));
+    Ok(())
 }
 
 #[test]
-fn claim_fix_is_copyable_and_context_is_separate() {
+fn claim_fix_is_copyable_and_context_is_separate() -> crate::TestResult {
     let links = (1..=6)
         .map(|n| Link::new(n, if n == 6 { "FAIL" } else { "PASS" }, "checked"))
         .collect();
@@ -484,7 +489,7 @@ fn claim_fix_is_copyable_and_context_is_separate() {
         "no forced takeover",
         false,
         Instant::now(),
-    ));
+    ))?;
     assert!(human.lines().count() <= 10);
     assert!(human.lines().any(|line| line == expected));
     assert!(human
@@ -492,37 +497,39 @@ fn claim_fix_is_copyable_and_context_is_separate() {
         .any(|line| line == "context: from the current leader terminal"));
     assert!(expected.starts_with("fix: team-agent claim-leader "));
     assert!(!expected.contains("from the current leader terminal"));
+    Ok(())
 }
 
 #[test]
-fn invalid_scope_blocks_without_creating_workspace() {
-    let scratch = Scratch::new();
+fn invalid_scope_blocks_without_creating_workspace() -> crate::TestResult {
+    let scratch = Scratch::new()?;
     let missing = scratch.0.join("absent");
     let mut request = args(missing.clone());
-    let machine: Value = serde_json::from_str(&output(run(&request))).unwrap();
+    let machine: Value = serde_json::from_str(&output(run(&request))?)?;
     assert_eq!(machine["links"][0]["status"], "FAIL");
-    assert!(machine["links"].as_array().unwrap()[1..]
+    assert!(machine["links"].as_array().ok_or("array field")?[1..]
         .iter()
         .all(|link| link["status"] == "BLOCKED"));
     request.json = false;
-    assert!(output(run(&request)).lines().count() <= 5);
+    assert!(output(run(&request))?.lines().count() <= 5);
     assert!(!missing.exists());
+    Ok(())
 }
 
 #[test]
 #[cfg(unix)]
-fn native_probe_deadline_includes_wrapper_children_and_output_pipes() {
+fn native_probe_deadline_includes_wrapper_children_and_output_pipes() -> crate::TestResult {
     let start = Instant::now();
     let error = crate::tmux_backend::RealCommandRunner
         .run_with_budget(
             &["sh".into(), "-c".into(), "sleep 4".into()],
             Duration::from_millis(100),
         )
-        .unwrap_err();
+        .err().ok_or("expected an error")?;
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     assert!(start.elapsed() < Duration::from_secs(1));
 
-    let scratch = Scratch::new();
+    let scratch = Scratch::new()?;
     let delayed_effect = scratch.0.join("must-not-appear");
     let command = format!(
         "(sleep 0.3; printf done > '{}') & exit 0",
@@ -533,11 +540,12 @@ fn native_probe_deadline_includes_wrapper_children_and_output_pipes() {
             &["sh".into(), "-c".into(), command],
             Duration::from_millis(100),
         )
-        .unwrap_err();
+        .err().ok_or("expected an error")?;
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     std::thread::sleep(Duration::from_millis(350));
     assert!(
         !delayed_effect.exists(),
         "timed-out wrapper descendant survived"
     );
+    Ok(())
 }

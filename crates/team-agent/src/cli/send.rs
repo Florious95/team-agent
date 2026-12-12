@@ -68,8 +68,10 @@ fn refused_outcome(
         if let Err(mut error) = crate::cli::named_address::resolve_name_for_cli(workspace, &raw, team) {
             if error.kind.as_str() != detail["reason"].as_str().unwrap_or_default() { continue; }
             resolve::adapt_positional_bare_error(args, &raw, &mut error);
-            for (key, field) in error.to_json().as_object().unwrap() {
-                detail[key] = field.clone();
+            if let serde_json::Value::Object(fields) = error.to_json() {
+                for (key, field) in fields {
+                    detail[key] = field;
+                }
             }
             if index == 0 { first_error = Some((raw, error)); }
         }
@@ -79,8 +81,10 @@ fn refused_outcome(
             let (message, action) = error.human_guidance(&raw);
             return Err(CliError::AddressRefusal { audit: error.n38_message(), error: message, action });
         }
-        for (key, field) in error.to_json().as_object().unwrap() {
-            value[key] = field.clone();
+        if let serde_json::Value::Object(fields) = error.to_json() {
+            for (key, field) in fields {
+                value[key] = field;
+            }
         }
     } else if !args.json {
         let message = value["error"].as_str().unwrap_or("recipient refused").to_string();
@@ -95,13 +99,13 @@ fn refused_outcome(
 }
 
 fn read_host_leader_alias(name: &str) -> Result<crate::leader::registry::LeaderRegistryEntry, CliError> {
-    let candidates: Vec<_> = crate::leader::registry::snapshots().into_iter()
+    let mut candidates = crate::leader::registry::snapshots().into_iter()
         .filter(|entry| entry.delivery_name == name || entry.qualified_name == name
-            || entry.stable_qualified_name == name || entry.aliases.iter().any(|alias| alias == name)).collect();
-    if candidates.len() != 1 {
-        return Err(CliError::Runtime(format!(
+            || entry.stable_qualified_name == name || entry.aliases.iter().any(|alias| alias == name));
+    match (candidates.next(), candidates.next()) {
+        (Some(entry), None) => Ok(entry),
+        _ => Err(CliError::Runtime(format!(
             "leader name is unknown or ambiguous: {name}; refused, nothing was sent. List attached leader names with team-agent leaders; to leave the message for later, resend with --mailbox and read it with team-agent inbox leader"
-        )));
+        ))),
     }
-    Ok(candidates.into_iter().next().unwrap())
 }

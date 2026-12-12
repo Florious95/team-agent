@@ -8,6 +8,7 @@
 //!   - 不把能力查表当通过
 //!   - 基线红必须是断言失败，不是 unresolved import
 //!   - Claude 不再注入 /branch：它会把源席自身切到新分支且不产生新席；Codex / Grok 只走 contract 管道 fork 出新席
+//!
 //! maturity: wired
 //! ---
 

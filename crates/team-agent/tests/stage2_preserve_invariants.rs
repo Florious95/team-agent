@@ -30,7 +30,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use team_agent::model::enums::ProviderEffort;
 use team_agent::provider::{
-    get_adapter, AuthMode, Provider, ProviderAdapter, ProviderCommandContext, SessionId,
+    get_adapter, AuthMode, Provider, ProviderCommandContext, SessionId,
 };
 
 // ───────────────────────────── generator ─────────────────────────────

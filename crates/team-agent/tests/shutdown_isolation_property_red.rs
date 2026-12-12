@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use team_agent::state::persist::save_runtime_state;
-use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SessionOwner, SpawnResult, Target, Transport, TransportError, WindowName };
+use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SessionOwner, SpawnResult, Target, Transport, TransportError, WindowName };
 
 static CASE_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -604,10 +604,8 @@ impl Transport for RecordingTransport {
         Ok(CapturedText { text: String::new(), range })
     }
 
-    fn query(&self, _target: &Target, field: PaneField) -> Result<Option<String>, TransportError> {
-        match field {
-            _ => Ok(None),
-        }
+    fn query(&self, _target: &Target, _field: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
 
     fn liveness(&self, _pane: &PaneId) -> Result<PaneLiveness, TransportError> {

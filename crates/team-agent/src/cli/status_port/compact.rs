@@ -1,4 +1,3 @@
-//!
 use super::*;
 
 pub(super) fn compact_status(full: Value) -> Value {

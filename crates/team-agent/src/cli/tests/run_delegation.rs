@@ -1,7 +1,6 @@
 use super::*;
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 
 // =========================================================================
 // (A) CLI dispatch — run(argv, cwd) parses each subcommand and routes to its (already-tested)

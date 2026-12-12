@@ -13,11 +13,9 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 
-#[path = "../../../tests/support/composite_source.rs"]
-mod composite_source;
+use crate::composite_source;
 #[path = "../../../tests/support/brief_probe.rs"]
 mod brief_probe;
 use std::path::{Path, PathBuf};
@@ -113,12 +111,10 @@ fn stale_snapshot_cannot_flip_status_or_diagnose_ok_readiness() {
         "%new",
         "bash",
     );
-    let _path = case.env.with_env(
-        "PATH",
-        &brief_probe::path_with_probe(&tmux, std::env::var_os("PATH").as_deref()),
-    );
+    // Only these CLI children should see the list-panes stub, never parallel tmux fixtures.
+    let path = brief_probe::path_with_probe(&tmux, std::env::var_os("PATH").as_deref());
 
-    let status_before = case.run_json(&[
+    let status_before = case.run_json(&path, &[
         "status",
         "--workspace",
         case.workspace_str(),
@@ -127,7 +123,7 @@ fn stale_snapshot_cannot_flip_status_or_diagnose_ok_readiness() {
         "--detail",
         "--json",
     ]);
-    let diagnose_before = case.run_json(&[
+    let diagnose_before = case.run_json(&path, &[
         "doctor",
         "--workspace",
         case.workspace_str(),
@@ -138,7 +134,7 @@ fn stale_snapshot_cannot_flip_status_or_diagnose_ok_readiness() {
 
     case.write_stale_snapshot();
 
-    let status_after = case.run_json(&[
+    let status_after = case.run_json(&path, &[
         "status",
         "--workspace",
         case.workspace_str(),
@@ -147,7 +143,7 @@ fn stale_snapshot_cannot_flip_status_or_diagnose_ok_readiness() {
         "--detail",
         "--json",
     ]);
-    let diagnose_after = case.run_json(&[
+    let diagnose_after = case.run_json(&path, &[
         "doctor",
         "--workspace",
         case.workspace_str(),
@@ -342,8 +338,8 @@ impl B0HideOneCase {
         write_json(&path, &self.stale_snapshot_state());
     }
 
-    fn run_json(&self, args: &[&str]) -> Value {
-        let output = self.env.run_cli(&self.workspace, args);
+    fn run_json(&self, path: &str, args: &[&str]) -> Value {
+        let output = self.env.run_cli_env(&self.workspace, args, &[("PATH", path)]);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         parse_json_object(&format!("{stdout}\n{stderr}")).unwrap_or_else(|| {

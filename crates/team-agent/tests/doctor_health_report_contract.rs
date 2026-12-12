@@ -551,9 +551,9 @@ fn p12_human_output_is_bounded_utf8_control_free_triage() {
     assert!(expected["polling_advisory"].as_str().is_some_and(|advisory| !advisory.contains('\n')), "{expected}");
     for (line_no, line) in human.lines().enumerate() {
         assert!(
-            line.as_bytes().len() <= 160,
+            line.len() <= 160,
             "P12 doctor triage line {line_no} exceeds 160 bytes: {}",
-            line.as_bytes().len()
+            line.len()
         );
         assert!(!line.chars().any(char::is_control));
         assert!(serde_json::from_str::<Value>(line).map_or(true, |value| !value.is_object()),

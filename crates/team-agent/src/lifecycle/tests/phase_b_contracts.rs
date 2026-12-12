@@ -1,5 +1,4 @@
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 
 use super::agent_ops::lanea_team_ws;
 use super::lane_ops::{

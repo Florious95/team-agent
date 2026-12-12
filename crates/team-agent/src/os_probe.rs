@@ -9,9 +9,11 @@
 //! boundary:
 //!   - 只负责有界探测、临时 stdout 文件的独占创建与清理
 //!   - 不决定 shutdown 状态，不重试探测，不修改调用方行为
+//!
 //! arch:
 //!   allowed_dependencies:
 //!     - std
+//!
 //! maturity: wired
 //! ---
 

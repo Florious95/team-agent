@@ -11,8 +11,8 @@
 //!   - `agent reset <seat> --discard-session`: `agent_activity_unverified`, "stop the agent before resetting".
 //!   - `restart <seat>` and `team restart`: refused.
 //!   - `start <seat> --session fresh`: "agent ownership/liveness is unverified ... stop the scoped seat ... first".
-//! macOS `proc_pidpath()` fails with ENOENT for a live process whose executable file was unlinked. pid, ppid and
-//! start time still match. A rename alone keeps the path resolvable. Linux keeps `/proc/<pid>/exe` usable.
+//!     macOS `proc_pidpath()` fails with ENOENT for a live process whose executable file was unlinked. pid, ppid and
+//!     start time still match. A rename alone keeps the path resolvable. Linux keeps `/proc/<pid>/exe` usable.
 //!
 //! Reproduction. `codex_tui` needs a real Codex subscription, so the fixture uses the same native lifecycle with
 //! `pi_tui` (real Pi 1.6.1, mock model). Pi's npm launcher runs `#!/usr/bin/env node`, so the carrier image is the
@@ -180,7 +180,7 @@ impl Mock {
         let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
         let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let last = req["messages"].as_array().into_iter().flatten().filter(|m| m["role"] == "user")
-            .map(|m| text_of(&m["content"])).last().unwrap_or_default();
+            .map(|m| text_of(&m["content"])).next_back().unwrap_or_default();
         log.lock().unwrap().push(json!({"t": now(), "path": path, "last_user": last.chars().take(200).collect::<String>()}));
         if !path.ends_with("/chat/completions") {
             let _ = out.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -674,7 +674,7 @@ fn g2_r6_a_foreign_image_in_a_carrier_fails_closed_without_blocking_the_team_sto
         "txt": rig.text_image(native), "input_bytes_before_stops": baseline}));
     rig.require(alive(native) && after.ends_with("cat") && log.exists(), "w1's carrier (same pid) now runs /bin/cat",
         format!("{before:?} -> {after:?}, log exists={}", log.exists()));
-    let foreign_untouched = |rig: &Rig| alive(native) && command_name(native).ends_with("cat");
+    let foreign_untouched = |_rig: &Rig| alive(native) && command_name(native).ends_with("cat");
     let seat = rig.ta(&format!("stop {W1}"), STOP_LIMIT);
     std::thread::sleep(Duration::from_secs(1));
     rig.check(foreign_untouched(&rig), "G2 `stop w1` never signals the foreign process in w1's pane",

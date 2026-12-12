@@ -1,9 +1,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic;
-#[path = "../../../tests/support/mcp_sim_harness.rs"]
-mod sim;
+use crate::hermetic;
+use crate::mcp_sim_harness as sim;
 
 use hermetic::HermeticTestEnv;
 use serde_json::{json, Value};
@@ -159,7 +157,7 @@ esac
 
     let commands = pi_calls.lines().collect::<Vec<_>>();
     assert!(
-        !commands.iter().any(|command| *command == "list"),
+        !commands.contains(&"list"),
         "capability resolution must not call `pi list` or inspect package presence: {commands:?}"
     );
     let seat = pi_seat_paths(workspace, "teamA", "worker_a");

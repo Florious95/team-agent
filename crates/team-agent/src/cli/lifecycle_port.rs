@@ -98,7 +98,7 @@ pub fn start_leader(
     let leader_attach_command = if outcome.reason.as_deref() == Some("PaneWorkspaceMismatch") {
         Some("team-agent claim-leader".to_string())
     } else {
-        leader_attach_command_for_plan(cwd, &plan)
+        leader_attach_command_for_plan(cwd, plan)
     };
     Ok(json!({
         "ok": ok,

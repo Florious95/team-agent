@@ -53,7 +53,7 @@ fn seed(tag: &str, drift: bool) -> PathBuf {
     ws
 }
 
-fn incept(ws: &Path) -> Result<(), LeaderError> {
+fn incept(ws: &Path) -> Result<(), Box<LeaderError>> {
     let identity = LeaderIdentity {
         leader_session_uuid: uuid("", &ws.to_string_lossy(), "u", TEAM),
         leader_session_uuid_source: LeaderSessionUuidSource::Derived,
@@ -84,7 +84,7 @@ fn incept(ws: &Path) -> Result<(), LeaderError> {
         &json!({}),
         false,
         LeaderStartMode::ManagedTmuxClient,
-    ).map(|_| ())
+    ).map(|_| ()).map_err(Box::new)
 }
 
 fn assert_inception_committed(ws: &Path) {

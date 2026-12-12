@@ -37,6 +37,7 @@
 //!   - spawn_cwd 递归最深 4 层，且跳过 .team 运行时目录(claude 的隔离根例外)
 //!   - 候选上限 300 条，超出按 mtime 由新到旧截断——截掉的部分不留痕迹
 //!   - "看起来像会话文件"的判据很宽(.json/.jsonl 后缀，或名字含 session/rollout/席位 id)，收窄靠后续 provider 专属过滤
+//!
 //! maturity: wired
 //! ---
 use std::path::{Path, PathBuf};
@@ -346,7 +347,7 @@ fn cap_candidates_by_mtime(out: &mut Vec<SessionCandidate>, cap: usize) {
             (mtime, index)
         })
         .collect();
-    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    ranked.sort_by_key(|b| std::cmp::Reverse(b.0));
     let keep: std::collections::BTreeSet<usize> = ranked
         .into_iter()
         .take(cap)
@@ -391,7 +392,7 @@ fn read_head_bytes(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
 fn complete_head_text(bytes: &[u8]) -> String {
     let complete = match bytes.iter().rposition(|byte| *byte == b'\n') {
         Some(last_newline) => &bytes[..=last_newline],
-        None => &bytes[..],
+        None => bytes,
     };
     String::from_utf8_lossy(complete).into_owned()
 }

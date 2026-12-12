@@ -26,8 +26,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -46,8 +45,7 @@ use team_agent::model::enums::Provider;
 use team_agent::state::persist::load_runtime_state;
 use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
-#[path = "../../../tests/support/temp_workspace.rs"]
-mod temp_workspace;
+use crate::temp_workspace;
 use temp_workspace::TempWorkspace;
 
 const ANCESTRY_KEY: &str = "TEAM_AGENT_TEST_PROCESS_ANCESTRY_ARGV_JSON";
@@ -1590,7 +1588,7 @@ fn flag_value(argv: &[String], flag: &str) -> Option<String> {
 
 fn flag_values(argv: &[String], flag: &str) -> Vec<String> {
     argv.windows(2)
-        .filter_map(|pair| (pair[0] == flag).then(|| pair[1].clone()))
+        .filter(|pair| pair[0] == flag).map(|pair| pair[1].clone())
         .collect()
 }
 
@@ -1745,10 +1743,8 @@ impl Transport for RecordingTransport {
         })
     }
 
-    fn query(&self, _target: &Target, field: PaneField) -> Result<Option<String>, TransportError> {
-        match field {
-            _ => Ok(None),
-        }
+    fn query(&self, _target: &Target, _field: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
 
     fn liveness(

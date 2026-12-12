@@ -270,8 +270,10 @@ fn run_call(exe: &Path, workspace: &Path, line: &str, frame: &mut Vec<u8>) -> st
     use std::process::{Command, Stdio};
     let mut child = Command::new(exe).arg("mcp-tool-once").arg("--workspace").arg(workspace)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let input = child.stdin.take().unwrap().write_all(line.as_bytes());
-    let read = child.stdout.take().unwrap().read_to_end(frame);
+    let input = child.stdin.take().ok_or_else(|| std::io::Error::other("missing worker stdin"))
+        .and_then(|mut stdin| stdin.write_all(line.as_bytes()));
+    let read = child.stdout.take().ok_or_else(|| std::io::Error::other("missing worker stdout"))
+        .and_then(|mut stdout| stdout.read_to_end(frame));
     let status = child.wait()?;
     input?;
     read?;

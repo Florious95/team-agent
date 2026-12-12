@@ -25,7 +25,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 use framework::*;
 
 const TEAM: &str = "resetcfg";

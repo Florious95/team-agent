@@ -51,7 +51,7 @@ use team_agent::messaging::leader_channel::{
     resolve_live_leader_channel, LeaderChannelResolution, LeaderChannelUnbound,
 };
 use team_agent::model::pane_authority_refusal::PaneWorkspaceMismatchFacts;
-use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
+use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
 const SOCKET: &str = "/private/tmp/tmux-501/ta-pwm-red";
 const PANE: &str = "%1";

@@ -1,4 +1,3 @@
-//!
 use serde_json::Value;
 
 /// `status.approvals(workspace, agent_id)`(JSON)/`format_approvals`(人读)。

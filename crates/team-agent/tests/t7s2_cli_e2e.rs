@@ -288,7 +288,7 @@ impl Normalizer {
         push(sandbox.env.home().to_string_lossy().into_owned(), "{HOME}");
         push(sandbox.env.root().to_string_lossy().into_owned(), "{ROOT}");
         // Longest first, so a path is never half-replaced by a prefix token.
-        replacements.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        replacements.sort_by_key(|b| std::cmp::Reverse(b.0.len()));
         Self {
             replacements,
             tmux_root: Regex::new(r"(/private)?/tmp/tat-[0-9]+-[0-9]+").unwrap(),

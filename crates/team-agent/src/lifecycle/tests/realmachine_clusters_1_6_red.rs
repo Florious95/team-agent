@@ -6,8 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -105,7 +104,8 @@ fn c1_lifecycle_commands_resolve_active_teamdir_from_root_workspace_selector() {
     // (label, args, forbidden root-spec text, proof the active team was selected: exit 0, or the
     // answer names the active team's worker or session). A downstream refusal that needs a live pane
     // or a resumable provider still proves the selection.
-    let cases: Vec<(&str, Vec<String>, &[&str], Option<&str>)> = vec![
+    type Case<'a> = (&'a str, Vec<String>, &'a [&'a str], Option<&'a str>);
+    let cases: Vec<Case<'_>> = vec![
         (
             "CR-007/021/052 restart",
             vec![

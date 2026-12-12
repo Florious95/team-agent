@@ -303,7 +303,7 @@ pub(crate) fn descriptors() -> &'static [&'static ProviderDescriptor] {
 }
 
 pub fn descriptor(key: &str) -> Option<&'static ProviderDescriptor> {
-    DESCRIPTORS.iter().copied().find(|descriptor| {
+    descriptors().iter().copied().find(|descriptor| {
         descriptor.identity.id == key || descriptor.identity.aliases.contains(&key)
     })
 }

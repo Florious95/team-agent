@@ -2,7 +2,6 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "support/proc_guard.rs"]
-#[allow(dead_code)]
 mod proc_guard;
 use serde_json::{json, Value};
 use std::{
@@ -423,7 +422,7 @@ fn accept_retire_audit(expected: &mut Tree, observed: &Tree, ws: &Path, pid: u32
             && audit["caller"] == "coordinator.retire"
             && audit["phase"] == "pre_call"
             && audit["action"] == "signal-pid"
-            && audit["workspace"] == &*ws.to_string_lossy()
+            && audit["workspace"] == *ws.to_string_lossy()
             && audit["targets"]
                 .as_array()
                 .is_some_and(|t| t.iter().any(|t| t == &json!(pid.to_string()))),

@@ -184,26 +184,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn real_dispatcher_child_helper() {
+    fn real_dispatcher_child_helper() -> crate::TestResult {
         if std::env::var_os("TEAM_AGENT_MODELS_CHILD").is_none() {
-            return;
+            return Ok(());
         }
         let args: Vec<String> =
-            serde_json::from_str(&std::env::var("TEAM_AGENT_MODELS_ARGS").unwrap()).unwrap();
-        print!("__TEAM_AGENT_MODELS_CLI_OUTPUT_v1__\n");
+            serde_json::from_str(&std::env::var("TEAM_AGENT_MODELS_ARGS")?)?;
+        println!("__TEAM_AGENT_MODELS_CLI_OUTPUT_v1__");
         use std::io::Write;
-        std::io::stdout().flush().unwrap();
+        std::io::stdout().flush()?;
         let exit = crate::cli::emit::run(&args, Path::new("/tmp"));
-        std::process::exit(exit.code());
+        std::process::exit(exit.code())
     }
 
     #[cfg(unix)]
     #[test]
-    fn real_dispatcher_isolated_success_json_human_and_no_match() {
-        let pi = fixture("printf 'provider model\\nopenai-codex gpt-5.6-sol\\n'");
-        let dir = pi.parent().unwrap().to_path_buf();
-        let run_child = |args: &[&str], model: &str| {
-            std::process::Command::new(std::env::current_exe().unwrap())
+    fn real_dispatcher_isolated_success_json_human_and_no_match() -> crate::TestResult {
+        let pi = fixture("printf 'provider model\\nopenai-codex gpt-5.6-sol\\n'")?;
+        let dir = pi.parent().ok_or("parent directory")?.to_path_buf();
+        let run_child = |args: &[&str], model: &str| -> crate::TestResult<_> {
+            Ok(std::process::Command::new(std::env::current_exe()?)
                 .args([
                     "--exact",
                     "cli::models::tests::real_dispatcher_child_helper",
@@ -212,61 +212,60 @@ mod tests {
                 .env("TEAM_AGENT_MODELS_CHILD", "1")
                 .env(
                     "TEAM_AGENT_MODELS_ARGS",
-                    serde_json::to_string(args).unwrap(),
+                    serde_json::to_string(args)?,
                 )
                 .env("PATH", &dir)
                 .env("PI_PROVIDER", "openai-codex")
                 .env("PI_MODEL", model)
-                .output()
-                .unwrap()
+                .output()?)
         };
-        let json = run_child(&["models", "--provider", "pi", "--json"], "gpt-5.6-sol");
+        let json = run_child(&["models", "--provider", "pi", "--json"], "gpt-5.6-sol")?;
         assert!(json.status.success());
-        let output = String::from_utf8(json.stdout).unwrap();
+        let output = String::from_utf8(json.stdout)?;
         let cli_output = output
             .split("__TEAM_AGENT_MODELS_CLI_OUTPUT_v1__\n")
             .nth(1)
-            .unwrap();
-        let value: Value = serde_json::from_str(cli_output.trim()).unwrap();
+            .ok_or("CLI output marker")?;
+        let value: Value = serde_json::from_str(cli_output.trim())?;
         assert_eq!(value["schema_version"], "models.v1");
         assert_eq!(value["models"][0]["role_model"], "openai-codex/gpt-5.6-sol");
         assert_eq!(value["models"][0]["current"], true);
         let human = run_child(
             &["models", "--provider", "pi", "--search", "absent"],
             "missing",
-        );
+        )?;
         assert!(human.status.success());
-        let human_output = String::from_utf8(human.stdout).unwrap();
+        let human_output = String::from_utf8(human.stdout)?;
         let text = human_output
             .split("__TEAM_AGENT_MODELS_CLI_OUTPUT_v1__\n")
             .nth(1)
-            .unwrap();
+            .ok_or("CLI output marker")?;
         assert!(text.contains("No models matched --search") && text.contains("auth: ok"));
-        let null = run_child(&["models", "--provider", "pi", "--json"], "missing");
-        let null_output = String::from_utf8(null.stdout).unwrap();
+        let null = run_child(&["models", "--provider", "pi", "--json"], "missing")?;
+        let null_output = String::from_utf8(null.stdout)?;
         let null_cli = null_output
             .split("__TEAM_AGENT_MODELS_CLI_OUTPUT_v1__\n")
             .nth(1)
-            .unwrap();
-        let null_value: Value = serde_json::from_str(null_cli.trim()).unwrap();
+            .ok_or("CLI output marker")?;
+        let null_value: Value = serde_json::from_str(null_cli.trim())?;
         assert!(null.status.success() && null_value["current_role_model"].is_null());
-        std::fs::write(&pi, "#!/bin/sh\nprintf 'sensitive-stderr' >&2\nexit 7\n").unwrap();
-        let failed = run_child(&["models", "--provider", "pi", "--json"], "missing");
+        std::fs::write(&pi, "#!/bin/sh\nprintf 'sensitive-stderr' >&2\nexit 7\n")?;
+        let failed = run_child(&["models", "--provider", "pi", "--json"], "missing")?;
         assert!(!failed.status.success());
-        let failed_output = String::from_utf8(failed.stdout).unwrap();
+        let failed_output = String::from_utf8(failed.stdout)?;
         let failed_cli = failed_output
             .split("__TEAM_AGENT_MODELS_CLI_OUTPUT_v1__\n")
             .nth(1)
-            .unwrap();
+            .ok_or("CLI output marker")?;
         assert!(!failed_cli.contains("sensitive-stderr"));
         assert_eq!(
-            std::fs::read_to_string(pi.with_extension("count"))
-                .unwrap()
+            std::fs::read_to_string(pi.with_extension("count"))?
                 .lines()
                 .count(),
             3
         );
         cleanup_fixture(&pi);
+        Ok(())
     }
 
     #[test]
@@ -288,10 +287,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn search_survives_unrelated_spaced_model_ids() {
+    fn search_survives_unrelated_spaced_model_ids() -> crate::TestResult {
         let catalog =
             include_str!("../lifecycle/tests/fixtures/pi_list_models_spaced_ids.stdout.txt");
-        let path = fixture(&format!("printf '%s' '{catalog}'"));
+        let path = fixture(&format!("printf '%s' '{catalog}'"))?;
         let result = cmd_models_with(
             &ModelsArgs {
                 provider: "pi".into(),
@@ -301,55 +300,56 @@ mod tests {
             &path,
             Duration::from_secs(10),
             MAX_CATALOG_BYTES,
-        )
-        .unwrap();
+        )?;
         cleanup_fixture(&path);
         assert_eq!(result.exit, ExitCode::Ok);
         let CmdOutput::Human(text) = result.output else {
-            panic!("expected JSON projection")
+            return Err("expected JSON projection".into())
         };
-        let value: Value = serde_json::from_str(&text).unwrap();
+        let value: Value = serde_json::from_str(&text)?;
         assert_eq!(value["ok"], true);
         assert_eq!(value["auth"], "ok");
-        let models = value["models"].as_array().unwrap();
+        let models = value["models"].as_array().ok_or("array field")?;
         assert_eq!(models.len(), 2);
         assert_eq!(models[0]["role_model"], "openai-codex/gpt-5.6-luna");
         assert_eq!(models[1]["role_model"], "team-agent/gpt-5.6-luna");
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn cursor_contract_catalog_uses_public_launcher_metadata_then_exact_ids() {
+    fn cursor_contract_catalog_uses_public_launcher_metadata_then_exact_ids() -> crate::TestResult {
         let program = fixture_program("cursor-agent", r#"
 test "$#" = 1 || exit 9
 case "$1" in
   --version) printf '%s\n' '2026.10.01-a1b2c3' ;;
   --list-models) exec /bin/cat "$TEAM_AGENT_MODELS_FIXTURE" ;;
   *) exit 9 ;;
-esac"#);
+esac"#)?;
         let mut cursor = CliFixture::new(program);
         let response = cursor.program.with_extension("stdout");
-        std::fs::write(&response, include_bytes!("../../../team-agent-contract/tests/fixtures/cursor-2026.10.01-models.txt")).unwrap();
+        std::fs::write(&response, include_bytes!("../../../team-agent-contract/tests/fixtures/cursor-2026.10.01-models.txt"))?;
         cursor.response = Some(response);
         let output = run_public_models_cli(&cursor.program, cursor.response.as_deref(),
-            &["models", "--provider", "cursor", "--search", "gpt-5.6-luna-xhigh", "--json"]);
-        let text = public_cli_text(&output);
-        let calls = std::fs::read_to_string(cursor.program.with_extension("count")).unwrap();
+            &["models", "--provider", "cursor", "--search", "gpt-5.6-luna-xhigh", "--json"])?;
+        let text = public_cli_text(&output)?;
+        let calls = std::fs::read_to_string(cursor.program.with_extension("count"))?;
         assert!(output.status.success(), "{text}");
         assert_eq!(calls, "1:--version\n1:--list-models\n");
-        let value: Value = serde_json::from_str(text.trim()).unwrap();
+        let value: Value = serde_json::from_str(text.trim())?;
         assert_eq!(value["provider"], "cursor");
         assert_eq!(value["auth"], "unknown");
         assert_eq!(value["source"]["schema"], "cursor-list-models-text-v1");
         assert_eq!(value["source"]["identity_scope"], "catalog_only");
-        assert!(value["models"].as_array().unwrap().iter().any(|row| row["model_id"] == "gpt-5.6-luna-xhigh"));
-        assert!(value["models"].as_array().unwrap().iter().all(|row| row["role_model"] == row["model_id"]));
+        assert!(value["models"].as_array().ok_or("array field")?.iter().any(|row| row["model_id"] == "gpt-5.6-luna-xhigh"));
+        assert!(value["models"].as_array().ok_or("array field")?.iter().all(|row| row["role_model"] == row["model_id"]));
         assert!(value["current_role_model"].is_null());
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn grok_build_contract_catalog_runs_the_public_grok_found_on_path() {
+    fn grok_build_contract_catalog_runs_the_public_grok_found_on_path() -> crate::TestResult {
         // The public `grok` provider name declares the Grok Build leaf; both
         // names read the same contract catalog.
         for name in ["grok_build", "grok"] {
@@ -359,28 +359,29 @@ case "$1" in
   --version) printf '%s\n' 'grok 1.0.52 (0920c8169e27)' ;;
   models) exec /bin/cat "$TEAM_AGENT_MODELS_FIXTURE" ;;
   *) exit 9 ;;
-esac"#);
+esac"#)?;
             let mut grok = CliFixture::new(program);
             let response = grok.program.with_extension("stdout");
-            std::fs::write(&response, include_bytes!("../provider/testdata/grok-models-authenticated.stdout")).unwrap();
+            std::fs::write(&response, include_bytes!("../provider/testdata/grok-models-authenticated.stdout"))?;
             grok.response = Some(response);
             let output = run_public_models_cli(&grok.program, grok.response.as_deref(),
-                &["models", "--provider", name, "--json"]);
-            let text = public_cli_text(&output);
+                &["models", "--provider", name, "--json"])?;
+            let text = public_cli_text(&output)?;
             let calls = std::fs::read_to_string(grok.program.with_extension("count")).unwrap_or_default();
             assert!(output.status.success(), "{name}: {text}");
             // Whatever `grok` PATH selects answers every probe; no install path is assumed.
             assert_eq!(calls, "1:--version\n1:models\n", "{name}");
-            let value: Value = serde_json::from_str(text.trim()).unwrap();
+            let value: Value = serde_json::from_str(text.trim())?;
             assert_eq!(value["provider"], "grok_build", "{name}");
-            assert_eq!(value["source"]["executable"], grok.program.to_str().unwrap(), "{name}");
-            assert!(value["models"].as_array().unwrap().iter().any(|row| row["model_id"] == "grok-4.7-build-fast"), "{name}");
+            assert_eq!(value["source"]["executable"], grok.program.to_str().ok_or("UTF-8 path")?, "{name}");
+            assert!(value["models"].as_array().ok_or("array field")?.iter().any(|row| row["model_id"] == "grok-4.7-build-fast"), "{name}");
         }
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn every_cursor_provider_name_reads_the_contract_catalog_through_cursor_agent() {
+    fn every_cursor_provider_name_reads_the_contract_catalog_through_cursor_agent() -> crate::TestResult {
         use std::os::unix::fs::PermissionsExt;
         for name in ["cursor_agent", "cursor-agent", "agent"] {
             let mut cursor = CliFixture::new(fixture_program("cursor-agent", r#"
@@ -389,59 +390,61 @@ case "$1" in
   --version) printf '%s\n' '2026.10.01-a1b2c3' ;;
   --list-models) exec /bin/cat "$TEAM_AGENT_MODELS_FIXTURE" ;;
   *) exit 9 ;;
-esac"#));
+esac"#)?);
             let response = cursor.program.with_extension("stdout");
-            std::fs::write(&response, include_bytes!("../../../team-agent-contract/tests/fixtures/cursor-2026.10.01-models.txt")).unwrap();
+            std::fs::write(&response, include_bytes!("../../../team-agent-contract/tests/fixtures/cursor-2026.10.01-models.txt"))?;
             cursor.response = Some(response);
             // The legacy binary name on PATH is never what runs.
-            let legacy = cursor.program.parent().unwrap().join("agent");
-            std::fs::write(&legacy, "#!/bin/sh\nprintf 'called' > \"$0.called\"\nexit 9\n").unwrap();
-            std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let legacy = cursor.program.parent().ok_or("parent directory")?.join("agent");
+            std::fs::write(&legacy, "#!/bin/sh\nprintf 'called' > \"$0.called\"\nexit 9\n")?;
+            std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o700))?;
             let output = run_public_models_cli(&cursor.program, cursor.response.as_deref(),
-                &["models", "--provider", name, "--json"]);
-            let text = public_cli_text(&output);
+                &["models", "--provider", name, "--json"])?;
+            let text = public_cli_text(&output)?;
             assert!(output.status.success(), "{name}: {text}");
-            assert_eq!(std::fs::read_to_string(cursor.program.with_extension("count")).unwrap(),
+            assert_eq!(std::fs::read_to_string(cursor.program.with_extension("count"))?,
                 "1:--version\n1:--list-models\n", "{name}");
             assert!(!legacy.with_extension("called").exists(), "{name}");
-            let value: Value = serde_json::from_str(text.trim()).unwrap();
+            let value: Value = serde_json::from_str(text.trim())?;
             assert_eq!(value["provider"], "cursor", "{name}");
-            assert!(value["models"].as_array().unwrap().iter().any(|row| row["model_id"] == "gpt-5.6-luna-xhigh"), "{name}");
+            assert!(value["models"].as_array().ok_or("array field")?.iter().any(|row| row["model_id"] == "gpt-5.6-luna-xhigh"), "{name}");
         }
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn cursor_contract_bad_version_has_no_legacy_entrypoint_fallback() {
+    fn cursor_contract_bad_version_has_no_legacy_entrypoint_fallback() -> crate::TestResult {
         use std::os::unix::fs::PermissionsExt;
-        let cursor = CliFixture::new(fixture_program("cursor-agent", "printf '%s\\n' 'Cursor release unknown'"));
-        let legacy = cursor.program.parent().unwrap().join("agent");
-        std::fs::write(&legacy, "#!/bin/sh\nprintf 'called' > \"$0.called\"\nexit 9\n").unwrap();
-        std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cursor = CliFixture::new(fixture_program("cursor-agent", "printf '%s\\n' 'Cursor release unknown'")?);
+        let legacy = cursor.program.parent().ok_or("parent directory")?.join("agent");
+        std::fs::write(&legacy, "#!/bin/sh\nprintf 'called' > \"$0.called\"\nexit 9\n")?;
+        std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o700))?;
         let output = run_public_models_cli(&cursor.program, None,
-            &["models", "--provider", "cursor", "--json"]);
-        let text = public_cli_text(&output);
+            &["models", "--provider", "cursor", "--json"])?;
+        let text = public_cli_text(&output)?;
         assert!(!output.status.success(), "{text}");
-        assert_eq!(std::fs::read_to_string(cursor.program.with_extension("count")).unwrap(), "1:--version\n");
+        assert_eq!(std::fs::read_to_string(cursor.program.with_extension("count"))?, "1:--version\n");
         assert!(!legacy.with_extension("called").exists());
-        let value: Value = serde_json::from_str(text.trim()).unwrap();
+        let value: Value = serde_json::from_str(text.trim())?;
         assert_eq!(value["provider"], "cursor");
         assert_eq!(value["ok"], false);
         assert_eq!(value["models"], json!([]));
-        assert!(value["error"].as_str().unwrap().contains("Cursor release unknown"));
+        assert!(value["error"].as_str().ok_or("string field")?.contains("Cursor release unknown"));
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn grok_failure_help_and_unsupported_action_are_publicly_diagnostic() {
-        let missing = CliFixture::new(fixture_program("not-grok", "exit 0"));
+    fn grok_failure_help_and_unsupported_action_are_publicly_diagnostic() -> crate::TestResult {
+        let missing = CliFixture::new(fixture_program("not-grok", "exit 0")?);
         let output = run_public_models_cli(
             &missing.program,
             None,
             &["models", "--provider", "grok", "--json"],
-        );
-        let text = public_cli_text(&output);
-        let value: Value = serde_json::from_str(text.trim()).unwrap();
+        )?;
+        let text = public_cli_text(&output)?;
+        let value: Value = serde_json::from_str(text.trim())?;
         // `grok` reads the Grok Build leaf catalog; a missing PATH `grok` fails
         // closed there with no legacy catalog fallback.
         assert_eq!(value["ok"], false);
@@ -450,14 +453,14 @@ esac"#));
         assert!(
             value["error"]
                 .as_str()
-                .unwrap()
+                .ok_or("string field")?
                 .to_ascii_lowercase()
                 .contains("grok"),
             "{text}"
         );
         assert!(crate::cli::emit::default_help().contains("grok"));
         assert!(crate::cli::spec::command_spec("models")
-            .unwrap()
+            .ok_or("missing command spec")?
             .usage
             .contains("grok"));
 
@@ -465,70 +468,67 @@ esac"#));
             &missing.program,
             None,
             &["models", "--provider", "cloud", "--json"],
-        );
-        let unsupported_text = public_cli_text(&unsupported);
-        let unsupported_value: Value = serde_json::from_str(unsupported_text.trim()).unwrap();
+        )?;
+        let unsupported_text = public_cli_text(&unsupported)?;
+        let unsupported_value: Value = serde_json::from_str(unsupported_text.trim())?;
         drop(missing);
         assert!(!output.status.success());
         assert!(!unsupported.status.success());
         assert!(
             unsupported_value["action"]
                 .as_str()
-                .unwrap()
+                .ok_or("string field")?
                 .contains("grok"),
             "{unsupported_text}"
         );
+        Ok(())
     }
 
     #[cfg(unix)]
-    fn fixture(body: &str) -> std::path::PathBuf {
+    fn fixture(body: &str) -> crate::TestResult<std::path::PathBuf> {
         fixture_program("pi", body)
     }
 
     #[cfg(unix)]
-    fn fixture_program(program: &str, body: &str) -> std::path::PathBuf {
+    fn fixture_program(program: &str, body: &str) -> crate::TestResult<std::path::PathBuf> {
         let sequence = FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
+        let root = std::env::current_exe()?
+            .parent().ok_or("fixture directory")?
             .join(format!(
                 "team-agent-{program}-fixture-{}-{}-{sequence}",
                 std::process::id(),
                 std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
+                    .duration_since(std::time::UNIX_EPOCH)?
                     .as_nanos()
             ));
-        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&root)?;
         let path = root.join(program);
         install_executable(
             &path,
             &format!("#!/bin/sh\nprintf '%s\\n' \"$#:$1\" >> \"$0.count\"\n{body}\n"),
-        );
-        path
+        )?;
+        Ok(path)
     }
 
     /// Linux refuses to exec an inode still open for writing anywhere (ETXTBSY),
     /// and a parallel test's fork can briefly inherit our write fd. Only a
     /// short-lived `cp` ever writes the executable, so no test thread holds it.
     #[cfg(unix)]
-    fn install_executable(path: &Path, script: &str) {
+    fn install_executable(path: &Path, script: &str) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let staged = path.with_extension("staged");
-        std::fs::write(&staged, script).unwrap();
+        std::fs::write(&staged, script)?;
         let copied = std::process::Command::new("/bin/cp")
             .arg(&staged)
             .arg(path)
-            .status()
-            .unwrap();
+            .status()?;
         assert!(
             copied.success(),
             "install fixture executable {}",
             path.display()
         );
-        std::fs::remove_file(&staged).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_file(&staged)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
     }
 
     #[cfg(unix)]
@@ -559,8 +559,8 @@ esac"#));
         path: &Path,
         response: Option<&Path>,
         args: &[&str],
-    ) -> std::process::Output {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    ) -> crate::TestResult<std::process::Output> {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
         command
             .args([
                 "--exact",
@@ -570,43 +570,43 @@ esac"#));
             .env("TEAM_AGENT_MODELS_CHILD", "1")
             .env(
                 "TEAM_AGENT_MODELS_ARGS",
-                serde_json::to_string(args).unwrap(),
+                serde_json::to_string(args)?,
             )
-            .env("PATH", path.parent().unwrap())
+            .env("PATH", path.parent().ok_or("fixture directory")?)
             .env_remove("PI_PROVIDER")
             .env_remove("PI_MODEL")
             .env_remove("TEAM_AGENT_MODELS_FIXTURE");
         if let Some(response) = response {
             command.env("TEAM_AGENT_MODELS_FIXTURE", response);
         }
-        command.output().unwrap()
+        Ok(command.output()?)
     }
 
     #[cfg(unix)]
-    fn public_cli_text(output: &std::process::Output) -> String {
-        String::from_utf8(output.stdout.clone())
-            .unwrap()
+    fn public_cli_text(output: &std::process::Output) -> crate::TestResult<&str> {
+        Ok(std::str::from_utf8(&output.stdout)?
             .split("__TEAM_AGENT_MODELS_CLI_OUTPUT_v1__\n")
             .nth(1)
-            .expect("public CLI child output marker")
-            .to_string()
+            .ok_or("public CLI child output marker")?)
     }
 
     #[cfg(unix)]
-    fn fixture_with_sidecars(body: &str) -> std::path::PathBuf {
-        let path = fixture(body);
-        let script = std::fs::read_to_string(&path).unwrap();
-        let script = script.strip_prefix("#!/bin/sh\n").unwrap();
+    fn fixture_with_sidecars(body: &str) -> crate::TestResult<std::path::PathBuf> {
+        let path = fixture(body)?;
+        let script = std::fs::read_to_string(&path)?;
+        let script = script.strip_prefix("#!/bin/sh\n").ok_or("fixture shebang")?;
         let script = format!(
             "#!/bin/sh\nprintf '1\\n' > \"$0.entered\" || :\n{script}body_status=$?\nprintf '1\\n' > \"$0.completed\" || :\nexit \"$body_status\"\n"
         );
-        install_executable(&path, &script);
-        path
+        install_executable(&path, &script)?;
+        Ok(path)
     }
 
     #[cfg(unix)]
     fn cleanup_fixture(path: &Path) {
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        if let Some(directory) = path.parent() {
+            let _ = std::fs::remove_dir_all(directory);
+        }
     }
 
     #[cfg(unix)]
@@ -617,35 +617,31 @@ esac"#));
     }
 
     #[cfg(unix)]
-    fn native_timeout_receipt() -> std::path::PathBuf {
+    fn native_timeout_receipt() -> crate::TestResult<std::path::PathBuf> {
         let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
-        std::path::PathBuf::from("/tmp").join(format!(
+        Ok(std::path::PathBuf::from("/tmp").join(format!(
             "team-agent-models-timeout-{}-{stamp}.receipt",
             std::process::id()
-        ))
+        )))
     }
 
     #[cfg(unix)]
     fn with_native_mode<T>(
         mode: &str,
         action: impl FnOnce() -> T,
-    ) -> (
-        T,
-        crate::lifecycle::launch::pi_mcp::PiCatalogTestObservation,
-    ) {
-        let receipt = native_timeout_receipt();
+    ) -> crate::TestResult<(T, crate::lifecycle::launch::pi_mcp::PiCatalogTestObservation)> {
+        let receipt = native_timeout_receipt()?;
         assert!(!receipt.exists());
         let result = crate::lifecycle::launch::pi_mcp::with_pi_catalog_test_observation(
             &receipt,
             Some(mode),
             action,
-        );
+        )?;
         assert!(!receipt.exists());
         let _ = std::fs::remove_file(format!("{}.sock", receipt.display()));
-        result
+        Ok(result)
     }
 
     #[cfg(unix)]
@@ -728,11 +724,11 @@ esac"#));
 
     #[cfg(unix)]
     #[test]
-    fn runner_invokes_exact_argv_once_and_drains() {
+    fn runner_invokes_exact_argv_once_and_drains() -> crate::TestResult {
         let path = fixture_with_sidecars(
             "test \"$1\" = --list-models && echo provider model && echo openai-codex gpt-5.6-sol",
-        );
-        let receipt = native_timeout_receipt();
+        )?;
+        let receipt = native_timeout_receipt()?;
         assert!(!receipt.exists());
         let started = Instant::now();
         // The success path runs under the production catalog budget (10 s, as
@@ -744,7 +740,7 @@ esac"#));
                 &receipt,
                 None,
                 || run_catalog(&path, Duration::from_secs(10), 1024),
-            );
+            )?;
         let elapsed = started.elapsed();
         let fixture_observation = safe_runner_fixture_observation(&path);
         assert!(
@@ -755,29 +751,30 @@ esac"#));
             safe_runner_observation(elapsed, &observation),
             fixture_observation
         );
-        let _ = result.unwrap();
+        let _ = result?;
         let _ = std::fs::remove_file(&receipt);
         let _ = std::fs::remove_file(format!("{}.sock", receipt.display()));
         assert_eq!(
-            std::fs::read_to_string(path.with_extension("count")).unwrap(),
+            std::fs::read_to_string(path.with_extension("count"))?,
             "1:--list-models\n"
         );
         cleanup_fixture(&path);
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
     #[serial_test::serial(env)]
-    fn command_boundary_connects_runner_parser_search_and_contract() {
+    fn command_boundary_connects_runner_parser_search_and_contract() -> crate::TestResult {
         let path = fixture(
             "printf 'provider model\\nopenai-codex gpt-5.6-sol\\nopenai-codex gpt-5.6-luna\\n'",
-        );
+        )?;
         let args = ModelsArgs {
             provider: "pi".into(),
             search: Some("sol".into()),
             json: true,
         };
-        let receipt = native_timeout_receipt();
+        let receipt = native_timeout_receipt()?;
         assert!(!receipt.exists());
         let started = Instant::now();
         let (result, observation) =
@@ -785,31 +782,31 @@ esac"#));
                 &receipt,
                 None,
                 || cmd_models_with(&args, &path, Duration::from_secs(1), 1024),
-            );
+            )?;
         let elapsed = started.elapsed();
         let result = match result {
             Ok(result) => result,
-            Err(_) => panic!(
+            Err(_) => return Err(format!(
                 "command boundary returned a CLI error; class=cli_error elapsed_ms={} parent_pid={:?} parent_exit_success={:?} parent_exit_code={:?} reader_timeout={}",
                 elapsed.as_millis(),
                 observation.parent_pid,
                 observation.parent_exit_success,
                 observation.parent_exit_code,
                 observation.reader_timeout,
-            ),
+            ).into()),
         };
         let CmdOutput::Human(text) = &result.output else {
-            panic!(
+            return Err(format!(
                 "expected JSON projection; {}",
                 safe_models_observation(elapsed, &result, &observation)
-            )
+            ).into())
         };
-        let value: Value = serde_json::from_str(text).unwrap_or_else(|_| {
-            panic!(
+        let value: Value = serde_json::from_str(text).map_err(|_| {
+            format!(
                 "expected valid JSON projection; {}",
                 safe_models_observation(elapsed, &result, &observation)
             )
-        });
+        })?;
         assert_eq!(
             value["schema_version"],
             "models.v1",
@@ -852,10 +849,9 @@ esac"#));
             &path,
             Duration::from_secs(1),
             1024,
-        )
-        .unwrap();
+        )?;
         let CmdOutput::Human(text) = human.output else {
-            panic!("expected human projection")
+            return Err("expected human projection".into())
         };
         assert!(text.contains("No models matched --search") && text.contains("auth: ok"));
         let refusal = crate::cli::emit::__test_dispatch(
@@ -865,18 +861,19 @@ esac"#));
         );
         assert!(matches!(refusal, Ok(ExitCode::Error)));
         cleanup_fixture(&path);
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn runner_fails_closed_for_nonzero_oversize_timeout_and_unavailable() {
+    fn runner_fails_closed_for_nonzero_oversize_timeout_and_unavailable() -> crate::TestResult {
         let fail = native_timeout_fixture();
         let started = Instant::now();
         let (failed_result, fail_observation) =
-            with_native_mode("exit7", || run_catalog(&fail, Duration::from_secs(1), 1024));
+            with_native_mode("exit7", || run_catalog(&fail, Duration::from_secs(1), 1024))?;
         let elapsed = started.elapsed();
         assert_eq!(
-            failed_result.unwrap_err(),
+            failed_result.err().ok_or("expected an error")?,
             "Pi model catalog command failed",
             "runner observation: {}",
             safe_runner_observation(elapsed, &fail_observation)
@@ -897,22 +894,22 @@ esac"#));
                 Duration::from_secs(1),
                 1024,
             )
-        });
-        let failed = failed.unwrap();
+        })?;
+        let failed = failed?;
         assert_eq!(failed_observation.spawn_count, 1);
         assert_eq!(failed_observation.argv, vec!["--list-models"]);
         assert_eq!(failed_observation.parent_exit_success, Some(false));
         assert_eq!(failed_observation.parent_exit_code, Some(7));
         assert!(!failed_observation.reader_timeout);
         let CmdOutput::Human(text) = failed.output else {
-            panic!("expected failure projection")
+            return Err("expected failure projection".into())
         };
         assert_eq!(failed.exit, ExitCode::Error);
         assert!(!text.contains("sensitive-token"));
         let big = native_timeout_fixture();
         let (big_result, big_observation) =
-            with_native_mode("oversize", || run_catalog(&big, Duration::from_secs(1), 8));
-        assert!(big_result.unwrap_err().contains("bounded output"));
+            with_native_mode("oversize", || run_catalog(&big, Duration::from_secs(1), 8))?;
+        assert!(big_result.err().ok_or("expected an error")?.contains("bounded output"));
         assert_eq!(big_observation.spawn_count, 1);
         assert_eq!(big_observation.argv, vec!["--list-models"]);
         assert_eq!(big_observation.parent_exit_success, Some(true));
@@ -921,8 +918,8 @@ esac"#));
         let slow = native_timeout_fixture();
         let (slow_result, slow_observation) = with_native_mode("sleep", || {
             run_catalog(&slow, Duration::from_millis(20), 1024)
-        });
-        assert!(slow_result.unwrap_err().contains("timed out"));
+        })?;
+        assert!(slow_result.err().ok_or("expected an error")?.contains("timed out"));
         assert_eq!(slow_observation.spawn_count, 1);
         assert_eq!(slow_observation.argv, vec!["--list-models"]);
         assert_eq!(slow_observation.parent_exit_success, None);
@@ -932,12 +929,13 @@ esac"#));
             Duration::from_secs(1),
             1024
         )
-        .unwrap_err()
+        .err().ok_or("expected an error")?
         .contains("unavailable"));
+        Ok(())
     }
 
     #[test]
-    fn public_failure_and_help_contracts_are_versioned() {
+    fn public_failure_and_help_contracts_are_versioned() -> crate::TestResult {
         let args = ModelsArgs {
             provider: "pi".into(),
             search: None,
@@ -945,9 +943,9 @@ esac"#));
         };
         let result = failure(&args, "safe failure");
         let CmdOutput::Human(text) = result.output else {
-            panic!("json contract must render")
+            return Err("json contract must render".into())
         };
-        let value: Value = serde_json::from_str(&text).unwrap();
+        let value: Value = serde_json::from_str(&text)?;
         assert_eq!(value["schema_version"], "models.v1");
         assert_eq!(value["models"], Value::Array(vec![]));
         assert_eq!(result.exit, ExitCode::Error);
@@ -964,16 +962,17 @@ esac"#));
             ExitCode::Error
         );
         let usage = "team-agent models [--provider pi|cursor|codex|claude|claude_code|grok|kiro] [QUERY|--search TEXT] [--json]";
-        assert_eq!(crate::cli::spec::command_spec("models").unwrap().usage, usage);
+        assert_eq!(crate::cli::spec::command_spec("models").ok_or("missing command spec")?.usage, usage);
         assert!(crate::cli::emit::command_help(Some("models")).contains(usage));
+        Ok(())
     }
 
     #[test]
-    fn parser_contract_fixtures() {
+    fn parser_contract_fixtures() -> crate::TestResult {
         let parse =
             |input: &[u8]| crate::lifecycle::launch::pi_mcp::parse_pi_list_models_table(input);
         assert_eq!(
-            parse(b"provider model\r\nopenai-codex gpt-5.6-sol\r\n").unwrap(),
+            parse(b"provider model\r\nopenai-codex gpt-5.6-sol\r\n")?,
             vec!["openai-codex/gpt-5.6-sol"]
         );
         assert!(parse(b"provider model\n").is_err());
@@ -981,5 +980,6 @@ esac"#));
         assert!(parse(b"wrong model\na b\n").is_err());
         assert!(parse(b"provider model\na\n").is_err());
         assert!(parse(&[b'p', b'r', 0xff]).is_err());
+        Ok(())
     }
 }
