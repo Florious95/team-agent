@@ -173,7 +173,7 @@ impl RuntimeLock {
         Self::acquire_at(&runtime_dir(workspace), name, timeout)
     }
 
-    fn acquire_at(dir: &Path, name: &str, timeout: f64) -> Result<Self, StateError> {
+    fn open(dir: &Path, name: &str) -> Result<std::fs::File, StateError> {
         let lock_path = dir.join(format!("{name}.lock"));
         if let Some(parent) = lock_path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -184,6 +184,11 @@ impl RuntimeLock {
             .write(true)
             .truncate(false)
             .open(&lock_path)?;
+        Ok(file)
+    }
+
+    fn acquire_at(dir: &Path, name: &str, timeout: f64) -> Result<Self, StateError> {
+        let file = Self::open(dir, name)?;
         let start = Instant::now();
         loop {
             match crate::platform::file_lock::try_lock_once_nonblocking(&file) {
@@ -221,6 +226,24 @@ pub(crate) fn reserve_leader_launch(workspace: &Path) -> Result<RuntimeLock, Sta
         .map(|home| home.join(".team-agent/leaders"))).ok_or_else(|| StateError::TeamSelect("no leader registry home".into()))?;
     let key = format!("launch-{}", crate::leader::registry::workspace_hash(workspace));
     RuntimeLock::acquire_at(&dir, &key, 15.0)
+}
+
+#[cfg(unix)]
+fn team_owner_lock_name(team: &str) -> String {
+    format!("team-owner-{:x}", Sha256::digest(team.as_bytes()))
+}
+
+/// A reset pins its team's owner without locking unrelated seats or holding
+/// state-save during native I/O. An ownership writer already in flight wins.
+#[cfg(unix)]
+pub(crate) fn reserve_team_owner(workspace: &Path, team: &str) -> Result<RuntimeLock, StateError> {
+    let name = team_owner_lock_name(team);
+    let file = RuntimeLock::open(&runtime_dir(workspace), &name)?;
+    file.try_lock_shared().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => StateError::Locked(name),
+        std::fs::TryLockError::Error(e) => StateError::from(e),
+    })?;
+    Ok(RuntimeLock { file })
 }
 
 #[cfg(test)]
@@ -558,6 +581,11 @@ fn persist_runtime_state_with_merge_options_and_expected(
         }
     }
 
+    // Order ownership before state-save: a pinned reset publishes under state-save.
+    #[cfg(unix)]
+    let _owner = receiver_update_team_key
+        .map(|team| RuntimeLock::acquire(workspace, &team_owner_lock_name(team), 2.0))
+        .transpose()?;
     let _lock = RuntimeLock::acquire(workspace, "state-save", 2.0)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

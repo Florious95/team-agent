@@ -29,6 +29,95 @@ fn fake_codex_tui() {
 
 const TASK: &str = "Compute 6 * 7 and reply to the leader.";
 
+#[cfg(target_os = "macos")]
+mod bare {
+    use super::*;
+    use contract_tui::{wait_for, SEAT, SESSION, TEAM};
+    use std::{env, fs, process::Command};
+
+    fn compact(lab: &Lab) -> Value {
+        // A regression must not start a delayed-submit runtime on the test host.
+        let output = Command::new("sandbox-exec")
+            .args(["-p", r#"(version 1)(allow default)
+                (deny network* (remote ip "*:*") (local ip "*:*"))
+                (deny file-read* file-write* (regex #"/ta-agenda-"))
+                (deny process-exec (regex #"/launchctl$"))"#])
+            .arg(env!("CARGO_BIN_EXE_team-agent"))
+            .args(["send", SEAT, "/compact", "--bare", "--team", TEAM, "--json"])
+            .current_dir(&lab.root)
+            .env_clear()
+            .env("HOME", lab.root.join("home"))
+            .env("TMPDIR", &lab.root)
+            .env("PATH", env::var_os("PATH").unwrap())
+            .output()
+            .unwrap();
+        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+        assert_eq!(receipt["framing"], "bare", "{receipt}");
+        receipt
+    }
+
+    fn no_business_history(lab: &Lab) -> bool {
+        let rows = lab.rows();
+        !rows.is_empty() && rows.iter().all(|(_, row)| {
+            row["first_send_at"].is_null() && row["session_id"].is_null() && row["task_prompt_delivered"] != true
+        })
+    }
+
+    fn check_idle(lab: &Lab) {
+        let receipt = compact(lab);
+        assert!(receipt["ok"] == true && receipt["delivery"] == "physical", "{receipt}");
+        wait_for("Enter in the raw PTY input", || lab.inputs().contains('\r'));
+        let input = fs::read(lab.state.join(format!("input-{}.log", lab.pid))).unwrap();
+        let untouched = no_business_history(lab);
+        assert!(
+            input == b"/compact\r" && untouched && receipt.get("accepted") == Some(&Value::Null)
+                && receipt["session_binding"] == "not_reobserved" && receipt["rescue"].is_null()
+                && receipt["submission_state_error"].is_null(),
+            "expected only /compact + Enter: input={:?} history_untouched={untouched} receipt={receipt}",
+            String::from_utf8_lossy(&input)
+        );
+    }
+
+    #[test]
+    fn contract_codex_raw_input_is_not_business_history() {
+        check_idle(&Lab::served("bare-new", Composer::Ready, History::None));
+    }
+
+    #[test]
+    fn busy_contract_codex_refuses_bare_without_rescue() {
+        let lab = Lab::served("bare-busy", Composer::Busy, History::None);
+        let receipt = compact(&lab);
+        let input = lab.inputs();
+        let untouched = no_business_history(&lab);
+        assert!(
+            receipt["ok"] == false && receipt["live"] == false && input.is_empty() && untouched
+                && receipt["rescue"].is_null() && receipt["submission_state_error"].is_null(),
+            "busy composer must get no input or rescue: input={input:?} history_untouched={untouched} receipt={receipt}"
+        );
+    }
+
+    #[test]
+    fn legacy_codex_raw_input_is_not_business_history() {
+        let lab = Lab::new("bare-old", Composer::Ready, History::None);
+        // Keep the same TUI and owned tmux session, but publish only a legacy seat.
+        let session = format!("team-{}-{TEAM}", team_agent::tmux_backend::workspace_short_hash_pub(&lab.root));
+        lab.server.ok(&["rename-session", "-t", SESSION, &session]);
+        let runtime = lab.root.join(".team/runtime");
+        fs::remove_dir_all(runtime.join("contract")).unwrap();
+        let state = runtime.join("state.json");
+        let mut team: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        team["session_name"] = json!(session);
+        team["agents"][SEAT] = json!({
+            "provider": "codex", "status": "running", "pane_id": lab.pane, "pane_pid": lab.pid,
+            "tmux_endpoint": lab.server.socket
+        });
+        team.as_object_mut().unwrap().remove("teams");
+        team["teams"] = json!({ TEAM: team });
+        fs::write(state, serde_json::to_vec(&team).unwrap()).unwrap();
+        check_idle(&lab);
+    }
+}
+
 fn stamped(row: &Value, key: &str) -> bool {
     row[key].as_str().is_some_and(|stamp| !stamp.is_empty())
 }

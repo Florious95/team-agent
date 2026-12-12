@@ -124,6 +124,29 @@ fn u8_torn_fragment_does_not_consume_sequence_or_get_rewritten() {
     );
 }
 #[test]
+fn append_does_not_commit_a_complete_frame_missing_only_its_newline() {
+    let workspace = Workspace::new();
+    inbox::store(&workspace.0, "leader", &message("first")).unwrap();
+    let mut torn = codec::encode(&message("uncommitted"), 2).unwrap();
+    assert_eq!(torn.pop(), Some(b'\n'));
+    fs::OpenOptions::new()
+        .append(true)
+        .open(workspace.segment())
+        .unwrap()
+        .write_all(&torn)
+        .unwrap();
+
+    let read = || inbox::read(&workspace.0, "leader", 10, Some("alpha")).unwrap();
+    assert_eq!(read()["messages"].as_array().unwrap().len(), 1);
+    let second = inbox::store(&workspace.0, "leader", &message("second")).unwrap();
+    assert_eq!(second.reference.seq, 2);
+    let after = read();
+    assert_eq!(after["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(after["messages"][0]["content"], "first");
+    assert_eq!(after["messages"][1]["content"], "second");
+}
+
+#[test]
 fn u9_bounded_anonymous_coalescing_and_explicit_cross_window_reference() {
     let workspace = Workspace::new();
     let mut request = message("repeated");
