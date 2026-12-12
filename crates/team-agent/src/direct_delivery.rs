@@ -15,6 +15,9 @@ use serde_json::{json, Value};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Framing { Framed, Bare }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectTarget { Unmanaged, Legacy, Native }
+
 pub(crate) fn validate_bare_dialect(dialect: &str) -> Result<(), String> {
     if matches!(canonical_dialect(dialect).as_str(), "claude" | "codex" | "pi") { Ok(()) }
     else { Err(format!("--bare does not support dialect {dialect}")) }
@@ -477,8 +480,11 @@ impl Directory {
         } else { None };
         let (endpoint, legacy) = self.resolved_endpoint(agent)?;
         let info = self.recipient(agent)?;
+        let target = if legacy { DirectTarget::Legacy } else { DirectTarget::Native };
+        // The native business executor adds a prompt/token and tracks acceptance.
+        // Bare input uses the same guarded, ownership-checked actuator as legacy seats.
         #[cfg(unix)]
-        if !legacy {
+        if target == DirectTarget::Native && framing == Framing::Framed {
             if let Some((id, sender, content, task)) = stored {
                 let native = || -> Result<Value, String> {
                     let deadline = Instant::now() + Duration::from_secs(60);
@@ -508,7 +514,7 @@ impl Directory {
         let mut generation = info["pi_editor_generation"].as_str().filter(|_| {
             agent != "leader" && framing == Framing::Framed && info["provider"] == "pi"
         });
-        let observed = direct_send_checked(&endpoint.socket, &endpoint.pane_id, &endpoint.dialect, text, expected_pid, true, framing, submitted,
+        let observed = direct_send_checked(&endpoint.socket, &endpoint.pane_id, &endpoint.dialect, text, expected_pid, target, framing, submitted,
             |deadline| {
                 if agent == "leader" && leader_target_is_sender(&endpoint,
                     crate::tmux_backend::socket_name_from_tmux_env().as_deref(),
@@ -646,10 +652,10 @@ fn check_output(output: std::process::Output) -> Result<(), String> {
 /// Provider names/aliases select their native paste floor and one Enter. Only an explicit
 /// double-enter dialect adds a second key; there is no observation-driven retry or third Enter.
 pub fn direct_send(socket: &str, pane_id: &str, dialect: &str, text: &str) -> Result<(), String> {
-    direct_send_checked(socket, pane_id, dialect, text, None, false, Framing::Framed, || Ok(()), |_| Ok(())).map(|_| ())
+    direct_send_checked(socket, pane_id, dialect, text, None, DirectTarget::Unmanaged, Framing::Framed, || Ok(()), |_| Ok(())).map(|_| ())
 }
 
-fn direct_send_checked(socket: &str, pane_id: &str, dialect: &str, text: &str, expected_pid: Option<u32>, managed: bool, framing: Framing, submitted: impl FnOnce() -> Result<(), String>, mut verify_owner: impl FnMut(Instant) -> Result<(), String>) -> Result<String, String> {
+fn direct_send_checked(socket: &str, pane_id: &str, dialect: &str, text: &str, expected_pid: Option<u32>, target: DirectTarget, framing: Framing, submitted: impl FnOnce() -> Result<(), String>, mut verify_owner: impl FnMut(Instant) -> Result<(), String>) -> Result<String, String> {
     if !pane_id
         .strip_prefix('%')
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
@@ -673,7 +679,7 @@ fn direct_send_checked(socket: &str, pane_id: &str, dialect: &str, text: &str, e
         // Release tmux's overlay, not the provider's draft or native input.
         cancel_copy_mode(socket, pane_id, deadline)?;
         guard_bare_composer(socket, pane_id, dialect, None, deadline)?;
-    } else if managed && canonical_dialect(dialect) == "claude" {
+    } else if target != DirectTarget::Unmanaged && canonical_dialect(dialect) == "claude" {
         wait_for_draft(socket, pane_id, deadline)?;
     } else {
         guard_non_composer(socket, pane_id, deadline)?;
@@ -716,7 +722,9 @@ fn direct_send_checked(socket: &str, pane_id: &str, dialect: &str, text: &str, e
     }
     let mut paste = tmux(socket);
     paste.arg("paste-buffer");
-    if framing == Framing::Framed || canonical_dialect(dialect) == "pi" { paste.arg("-p"); }
+    if framing == Framing::Framed || (target == DirectTarget::Legacy && canonical_dialect(dialect) == "pi") {
+        paste.arg("-p");
+    }
     let pasted = paste.args(["-r", "-d", "-b", &buffer, "-t", pane_id])
         .output()
         .map_err(|e| e.to_string())

@@ -466,6 +466,13 @@ pub fn reset_agent(
         let mut admission = config.clone();
         admission.roles.retain(|candidate| &candidate.id == id);
         backend::preflight(&admission).map_err(error)?;
+        // A confirmed takeover may have won during discovery. Recheck the same
+        // topology as the fresh launch, then keep ownership stable through publication.
+        let _owner = crate::state::persist::reserve_team_owner(
+            &selected.run_workspace, &selected.team_key,
+        ).map_err(error)?;
+        let binding = backend::read_binding(&selected.run_workspace, &selected.team_key).map_err(error)?;
+        backend::workspace_tmux(&binding, id, None).map_err(error)?;
         let mut stopped = None;
         match reset_guard(activity(&selected.run_workspace, &selected.team_key, id)?, agent) {
             Err(refusal) => return Ok(refusal),

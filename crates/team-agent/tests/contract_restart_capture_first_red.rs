@@ -133,6 +133,68 @@ fn member_readiness_counts_a_running_contract_worker_with_a_captured_session() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "contract Codex input profile is declared for macOS")]
+fn reset_cannot_discard_a_live_seat_after_a_confirmed_takeover_during_admission() {
+    use contract_tui::{wait_for, write_executable, SESSION, TEAM};
+    use serde_json::Value;
+    use std::{fs, process::{Command, Stdio}};
+
+    let lab = Lab::new("reset-claim", Composer::Ready, History::None);
+    let leader = || lab.server.ok(&[
+        "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", SESSION, "-c", lab.root.to_str().unwrap(), "/bin/cat",
+    ]).trim().to_owned();
+    let (first, next) = (leader(), leader());
+    let server = lab.server.ok(&["display-message", "-p", "#{pid}"]);
+    let cli = |pane: &str, args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        cmd.env_clear().current_dir(&lab.root).env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", lab.root.join("home")).env("TMPDIR", &lab.root).env("TMUX_TMPDIR", &lab.root)
+            .env("TMUX", format!("{},{},0", lab.server.socket.display(), server.trim())).env("TMUX_PANE", pane)
+            .args(args).args(["--team", TEAM, "--json"]);
+        cmd
+    };
+    let claim = |pane: &str| {
+        let out = cli(pane, &["claim-leader", "--confirm"]).output().unwrap();
+        let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(out.status.success() && receipt["ok"] == true, "{receipt}");
+        receipt
+    };
+    claim(&first);
+
+    // Native replacement admission runs after reset's first ownership and idle checks,
+    // but before its second idle check or any destructive action.
+    let wrapper = lab.root.join("wrappers/codex");
+    let marker = lab.root.join("admitting");
+    let original = fs::read_to_string(&wrapper).unwrap();
+    write_executable(&wrapper, &format!("#!/bin/sh\n: > '{}'\n{original}", marker.display()));
+    let mut child = cli(&first, &["agent", "reset", SEAT, "--discard-session"])
+        .stdout(Stdio::piped()).spawn().unwrap();
+    wait_for("native reset admission", || marker.exists() || child.try_wait().unwrap().is_some());
+    let takeover = claim(&next);
+    let out = child.wait_with_output().unwrap();
+    let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(marker.exists() && takeover["reason"] == "confirmed_takeover", "fixture: {receipt} {takeover}");
+
+    let state: Value = serde_json::from_slice(&fs::read(lab.root.join(".team/runtime/state.json")).unwrap()).unwrap();
+    for key in ["team_owner", "leader_receiver"] {
+        assert_eq!(state["teams"][TEAM][key]["pane_id"], next, "confirmed takeover must persist");
+    }
+    let rows = lab.rows();
+    let live = sample_process(&lab.process) == ProcessState::Alive;
+    // Serialization may let reset finish first. An ownership refusal, however,
+    // must leave the old worker live and keep its generation and pane.
+    let committed = receipt["ok"] == true;
+    let consistent = !rows.is_empty() && rows.iter().all(|(_, row)| {
+        row["status"] == "running" && if committed {
+            row["generation"] == 2 && row["pane_id"].is_string() && !live
+        } else {
+            row["generation"] == 1 && row["pane_id"] == lab.pane && live
+        }
+    });
+    assert!(consistent, "reset and claim must serialize without losing the worker: live={live} receipt={receipt} rows={rows:?}");
+}
+
+#[test]
 fn r_executed_start_distinguishes_role_from_task_in_cli_receipts() {
     let lab = Lab::new("note", Composer::Ready, History::Worked);
     for machine in [false, true] {

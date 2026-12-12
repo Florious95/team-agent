@@ -81,16 +81,21 @@ fn render_with_body(sender: &str, content: &str, message_id: &str, result: bool)
     const MAX: usize = 65_536;
     let kind = if result { "result" } else { "message" };
     let mut text = format!("Team Agent {kind} from {sender}:\n\n").replace('\u{001b}', "␛");
-    let body_at = text.len();
+    let mut body_at = text.len();
     text.push_str(&content.replace('\u{001b}', "␛"));
     if text.len() > MAX {
-        let notice = format!("\n[truncated; full message {message_id} is stored in inbox]\n");
-        let mut end = MAX - notice.len();
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push_str(&notice);
+        let notice = format!("\n[truncated; full message {message_id} is stored in inbox]\n")
+            .replace('\u{001b}', "␛");
+        // An ID can exceed the entire frame. Keep the inbox pointer rather
+        // than printing a partial ID that might name a different message.
+        let notice = if notice.len() > MAX.saturating_sub(body_at) {
+            "\n[truncated; full message is stored in inbox]\n"
+        } else {
+            &notice
+        };
+        text.truncate(text.floor_char_boundary(MAX - notice.len()));
+        body_at = body_at.min(text.len());
+        text.push_str(notice);
     }
     (text, body_at)
 }
@@ -575,13 +580,15 @@ fn send_one(
     }) {
         Ok(delivery) => {
             result.delivered(Delivery::Physical, req.envelope.is_some());
-            if let Err(error) = observe_native_history(recipient, false) {
-                result.note(Diagnostic::ObservationWarning(error));
-            }
             if framing == Framing::Bare {
                 result.note(Diagnostic::SessionNotReobserved);
-            } else if let Err(error) = observe_sender() {
-                result.note(Diagnostic::ObservationWarning(error));
+            } else {
+                if let Err(error) = observe_native_history(recipient, false) {
+                    result.note(Diagnostic::ObservationWarning(error));
+                }
+                if let Err(error) = observe_sender() {
+                    result.note(Diagnostic::ObservationWarning(error));
+                }
             }
             if let Some(pane) = delivery["pane_id"].as_str() { result.note(Diagnostic::Pane(pane.into())); }
             if let Some(dialect) = delivery["dialect"].as_str() { result.note(Diagnostic::Dialect(dialect.into())); }

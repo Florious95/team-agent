@@ -134,11 +134,12 @@ fn mkdir(path: &Path) -> Result<(), String> {
 }
 fn open(path: &Path, create: bool) -> Result<File, String> {
     let mut options = OpenOptions::new();
-    options.read(true).append(create).create(create);
+    // Windows append-only handles cannot truncate an uncommitted suffix.
+    options.read(true).write(create).create(create);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        options.append(create).mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     options.open(path).map_err(|e| e.to_string())
 }
@@ -385,6 +386,38 @@ pub(crate) fn referenced(root: &Path, reference: &RecordRef) -> Result<Value, St
     Ok(value)
 }
 
+/// Under the writer lock, delimit malformed fragments for diagnostics, but
+/// never publish a decodable record that was missing its commit marker (LF).
+fn prepare_append(file: &mut File) -> std::io::Result<u64> {
+    let size = file.seek(SeekFrom::End(0))?;
+    let mut end = size;
+    let mut buffer = [0; 8192];
+    while end > 0 {
+        let start = end.saturating_sub(buffer.len() as u64);
+        let bytes = &mut buffer[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(bytes)?;
+        if let Some(lf) = bytes.iter().rposition(|b| *b == b'\n') {
+            end = start + lf as u64 + 1;
+            break;
+        }
+        end = start;
+    }
+    if end < size {
+        file.seek(SeekFrom::Start(end))?;
+        let mut tail = Vec::new();
+        file.read_to_end(&mut tail)?;
+        tail.push(b'\n');
+        if codec::decode(&tail).is_err() {
+            file.write_all(b"\n")?;
+            return Ok(size + 1);
+        }
+        file.set_len(end)?;
+        file.seek(SeekFrom::Start(end))?;
+    }
+    Ok(end)
+}
+
 pub fn append(workspace: &Path, recipient: &str, record: &Value) -> Result<(), String> {
     if record.get("v").is_some() {
         return store(workspace, recipient, record).map(|_| ());
@@ -399,6 +432,7 @@ pub fn append(workspace: &Path, recipient: &str, record: &Value) -> Result<(), S
     file.lock().map_err(|e| e.to_string())?;
     let mut bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
+    prepare_append(&mut file).map_err(|e| e.to_string())?;
     file.write_all(&bytes).map_err(|e| e.to_string())?;
     file.sync_data().map_err(|e| e.to_string())
 }
@@ -454,24 +488,13 @@ pub(crate) fn store_with_window(workspace: &Path, recipient: &str, record: &Valu
     let seq = last.checked_add(1).ok_or("sequence exhausted")?;
     let line = codec::encode(record, seq)?;
     let mut segment = paths.last().map_or(1, |(n, _)| *n);
-    if let Some((_, path)) = paths.last() {
-        let length = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-        if length > 0 && length.saturating_add(line.len() as u64) > SEGMENT_BYTES {
-            segment = segment.checked_add(1).ok_or("segment exhausted")?;
-        }
+    let mut file = open(&segment_path(&root, segment), true)?;
+    let mut offset = prepare_append(&mut file).map_err(|e| e.to_string())?;
+    if offset > 0 && offset.saturating_add(line.len() as u64) > SEGMENT_BYTES {
+        segment = segment.checked_add(1).ok_or("segment exhausted")?;
+        file = open(&segment_path(&root, segment), true)?;
+        offset = 0;
     }
-    let path = segment_path(&root, segment);
-    let mut file = open(&path, true)?;
-    let length = file.metadata().map_err(|e| e.to_string())?.len();
-    if length > 0 {
-        file.seek(SeekFrom::End(-1)).map_err(|e| e.to_string())?;
-        let mut last = [0];
-        file.read_exact(&mut last).map_err(|e| e.to_string())?;
-        if last[0] != b'\n' {
-            file.write_all(b"\n").map_err(|e| e.to_string())?;
-        }
-    }
-    let offset = file.metadata().map_err(|e| e.to_string())?.len();
     file.write_all(&line).map_err(|e| e.to_string())?;
     file.sync_data().map_err(|e| e.to_string())?;
     #[cfg(unix)]
