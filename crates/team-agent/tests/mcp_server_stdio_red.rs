@@ -14,6 +14,64 @@ fn tmp_ws(tag: &str) -> std::path::PathBuf {
     path
 }
 
+// A short write cut through the final Unicode scalar in the request.
+const TRUNCATED: &[u8] =
+    b"{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"\xe4\xb8";
+
+fn truncated_request(mode: &str, suffix: &[u8]) -> std::process::Output {
+    let ws = tmp_ws(mode);
+    let input = ws.join("input");
+    std::fs::write(&input, [TRUNCATED, suffix].concat()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_team-agent"))
+        .args([mode, "--workspace"])
+        .arg(&ws)
+        .current_dir(&ws)
+        .env("HOME", &ws)
+        .stdin(std::fs::File::open(input).unwrap())
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(ws).unwrap();
+    output
+}
+
+fn assert_parse_error(frame: &serde_json::Value) {
+    assert_eq!(frame["jsonrpc"], "2.0");
+    assert_eq!(frame.get("id"), Some(&serde_json::Value::Null));
+    assert_eq!(frame["error"]["code"], -32700);
+}
+
+#[test]
+fn truncated_utf8_line_does_not_drop_the_next_stdio_request() {
+    let output = truncated_request(
+        "mcp-server",
+        b"\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n",
+    );
+    assert!(
+        output.status.success(),
+        "one malformed line must not terminate MCP: {output:?}"
+    );
+    let frames: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 2);
+    assert_parse_error(&frames[0]);
+    assert_eq!(frames[1]["id"], 7);
+    assert!(frames[1]["result"]["tools"].is_array());
+}
+
+#[test]
+fn truncated_utf8_at_tool_worker_eof_is_a_parse_error() {
+    let output = truncated_request("mcp-tool-once", b"");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "expected an error frame, not a worker failure: {output:?}"
+    );
+    assert_parse_error(&serde_json::from_slice(&output.stdout).unwrap());
+}
+
 #[test]
 fn mcp_server_binary_subcommand_routes_to_stdio_wire_main() {
     // Python console script `team_orchestrator` runs mcp_server.server.main:

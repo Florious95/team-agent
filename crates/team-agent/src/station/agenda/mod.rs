@@ -122,8 +122,11 @@ impl Store {
         Ok(job)
     }
     fn write(&self, job: &Job) -> Result<(), String> {
+        Self::write_path(job, &self.path(&job.id)?)
+    }
+    fn write_path(job: &Job, path: &Path) -> Result<(), String> {
         seat_store::write_json(
-            &self.path(&job.id)?,
+            path,
             &serde_json::to_value(job).map_err(|e| e.to_string())?,
             MAX_JOB_BYTES,
         )
@@ -222,13 +225,29 @@ impl Store {
         Ok(job)
     }
     fn archive(&self, job: &Job) -> Result<(), String> {
-        self.write(job)?;
+        let jobs = self.root.join("jobs");
+        let active = self.path(&job.id)?;
         let done = self.root.join("done");
-        seat_store::private_dir(&done)?;
-        fs::rename(self.path(&job.id)?, done.join(format!("{}.json", job.id)))
-            .map_err(|e| e.to_string())?;
-        seat_store::sync_directory(&done)?;
-        seat_store::sync_directory(&self.root.join("jobs"))
+        let target = done.join(format!("{}.json", job.id));
+        if job.status == "cancelled" {
+            // Under the job lock, stage outside the *.json scan. Keep the original
+            // reminder intact until the archive has been published and synced.
+            seat_store::private_dir(&done)?;
+            let staged = jobs.join(format!(".cancel-{}.tmp", seat_store::random_instance()?));
+            Self::write_path(job, &staged)
+                .and_then(|()| fs::rename(&staged, &target).map_err(|e| e.to_string()))
+                .inspect_err(|_| { let _ = fs::remove_file(&staged); })?;
+            seat_store::sync_directory(&done)
+                .and_then(|()| fs::remove_file(active).map_err(|e| e.to_string()))
+                .inspect_err(|_| { let _ = fs::remove_file(&target); })?;
+        } else {
+            // Completed executions must not become runnable again if archival fails.
+            Self::write_path(job, &active)?;
+            seat_store::private_dir(&done)?;
+            fs::rename(active, target).map_err(|e| e.to_string())?;
+            seat_store::sync_directory(&done)?;
+        }
+        seat_store::sync_directory(&jobs)
     }
     pub(crate) fn entries(&self) -> Result<Entries, String> {
         self.scan().map(|(jobs, _)| jobs)

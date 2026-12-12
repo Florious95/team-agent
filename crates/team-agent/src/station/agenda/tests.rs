@@ -142,6 +142,33 @@ fn cancellation_archives_instead_of_rewriting_history() {
     assert_eq!(archived.extra["future_display"]["keep"], true);
     assert!(store.fire("sched_a").unwrap()["cancelled"] == true);
 }
+
+fn check_failed_cancel(block_archive: impl FnOnce(&Path)) {
+    let fixture = Fixture::new();
+    let store = fixture.store("alpha");
+    let job = fixture.job("sched_a");
+    store.write(&job).unwrap();
+    block_archive(&store.root.join("done"));
+
+    store.cancel(&job.id).expect_err("archive is unavailable");
+    let pending = store.list().unwrap();
+    assert_eq!(
+        pending,
+        [job.view()],
+        "a failed cancellation must leave the reminder active and retryable, not stranded as cancelled in jobs/"
+    );
+}
+
+#[test]
+fn cancellation_refused_by_an_unavailable_archive_keeps_the_job_active() {
+    check_failed_cancel(|done| fs::write(done, b"not a directory").unwrap());
+}
+
+#[test]
+fn cancellation_refused_at_the_archive_destination_keeps_the_job_active() {
+    check_failed_cancel(|done| fs::create_dir_all(done.join("sched_a.json")).unwrap());
+}
+
 #[test]
 fn interrupted_one_shot_is_not_replayed_past_m1_dedupe_window() {
     let fixture = Fixture::new();

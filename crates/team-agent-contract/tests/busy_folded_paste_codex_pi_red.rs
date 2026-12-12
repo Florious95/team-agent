@@ -623,6 +623,48 @@ fn r_a_busy_grok_seat_that_keeps_the_capsule_after_the_first_enter_gets_exactly_
 }
 
 #[test]
+fn grok_does_not_submit_a_replacement_capsule_with_the_same_line_count() {
+    // Grok 1.0.106: successive 16-line drafts show identical composer labels.
+    // The closed preview, not that label, distinguishes two turns by one sender.
+    with_grok(|leaf| {
+        let (report, pane) = send_on_screen(leaf, Before::Busy, |stage| match stage {
+            Stage::Entered(before, text, _) => {
+                let replacement = text.replace("message-one", "message-two");
+                assert_ne!(replacement, text);
+                grok(Stage::Pasted(before, &replacement))
+            }
+            other => grok(other),
+        });
+        assert_eq!(pane.inner.pasted.len(), 1);
+        assert_eq!(
+            pane.inner.keys,
+            [PhysicalKey::Enter],
+            "the preview now belongs to message-two; a second Enter would submit that draft"
+        );
+        assert_ne!(report.disposition, InjectionDisposition::NativeAccepted);
+    });
+}
+
+#[test]
+fn grok_does_not_submit_a_user_draft_that_replaced_the_folded_paste() {
+    with_grok(|leaf| {
+        let (_, pane) = send_on_screen(leaf, Before::Idle, |stage| match stage {
+            Stage::Entered(before, text, _) => {
+                let draft = vec!["My unsent notes"; text.lines().count()].join("\n");
+                grok(Stage::Pasted(before, &draft))
+            }
+            other => grok(other),
+        });
+        assert_eq!(pane.inner.pasted.len(), 1);
+        assert_eq!(
+            pane.inner.keys,
+            [PhysicalKey::Enter],
+            "a same-size draft with neither the sender nor the message marker is not a stuck send"
+        );
+    });
+}
+
+#[test]
 fn r_a_busy_grok_seat_whose_folded_message_is_queued_gets_its_second_enter_from_the_queue_row() {
     with_grok(|leaf| {
         let (report, pane) = send(leaf, Before::BusyQueuesOwnRow);

@@ -30,7 +30,7 @@ gate() {
 check() {
     case "${1:-}" in -S|-L) shift 2;; esac
     case "${ARM:-}:${1:-}:${2:-}" in
-        list:list-panes:-a) gate;;
+        list:list-panes:-a|stop:kill-session:*) gate;;
         nonce:set-option:-p) if test "${3:-}" = -o && test "${6:-}" = @team_agent_pane_binding_nonce; then gate; fi;;
     esac
 }
@@ -99,6 +99,7 @@ impl Rig {
             .env("HOME", self.root.join("home"))
             .env("TMPDIR", self.root.join("tmp"))
             .env("TEAM_AGENT_TEST_TMP", self.root.join("tmp"))
+            .env("TEAM_AGENT_AGENDA_RUNTIME_DIR", self.root.join("agenda"))
             .env("TMUX_TMPDIR", self.root.join("tm"))
             .env("TERM", "xterm")
             .env("SHELL", "/bin/sh")
@@ -112,7 +113,7 @@ impl Rig {
             );
         c
     }
-    fn tmux(&self, args: &[&str]) -> String {
+    pub fn tmux(&self, args: &[&str]) -> String {
         let o = self
             .command(&self.real)
             .args(["-f", "/dev/null", "-S"])
@@ -194,19 +195,23 @@ impl Rig {
         };
         fs::write(self.state_path(), serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
     }
-    fn state_path(&self) -> PathBuf {
+    pub fn state_path(&self) -> PathBuf {
         self.ws.join(".team").join("runtime").join("state.json")
     }
     pub fn state(&self) -> Value {
         serde_json::from_slice(&fs::read(self.state_path()).unwrap()).unwrap()
     }
-    pub fn claim_cmd(&self, pane: &str, confirm: bool) -> Command {
+    pub fn team_cmd(&self, pane: &str, verb: &str) -> Command {
         let mut c = self.command(Path::new(env!("CARGO_BIN_EXE_team-agent")));
         c.env("TMUX_PANE", pane)
             .env("TMUX", format!("{},1,0", self.socket.display()))
-            .args(["claim-leader", "--workspace"])
+            .args([verb, "--workspace"])
             .arg(&self.ws)
             .args(["--team", "a", "--json"]);
+        c
+    }
+    pub fn claim_cmd(&self, pane: &str, confirm: bool) -> Command {
+        let mut c = self.team_cmd(pane, "claim-leader");
         if confirm {
             c.arg("--confirm");
         }
@@ -342,6 +347,15 @@ pub struct Gate {
 }
 impl Gate {
     pub fn start(rig: &Rig, pane: &str, kind: &str) -> Self {
+        Self::arm(rig, pane, kind, rig.claim_cmd(pane, true))
+    }
+    pub fn reader(rig: &Rig, verb: &str) -> Self {
+        Self::arm(rig, verb, "list", rig.team_cmd("%0", verb))
+    }
+    pub fn stop(rig: &Rig, pane: &str) -> Self {
+        Self::arm(rig, pane, "stop", rig.team_cmd(pane, "stop"))
+    }
+    fn arm(rig: &Rig, pane: &str, kind: &str, mut command: Command) -> Self {
         let dir = rig
             .root
             .join(format!("gate-{}", pane.trim_start_matches('%')));
@@ -357,8 +371,7 @@ impl Gate {
         };
         let arrive = fifo("arrived");
         let release = fifo("release");
-        let child = rig
-            .claim_cmd(pane, true)
+        let child = command
             .env("GATE", &dir)
             .env("ARM", kind)
             .process_group(0)
@@ -383,7 +396,7 @@ impl Gate {
         if unsafe { libc::poll(&mut fd, 1, 4000) } != 1 {
             if self.child.as_mut().unwrap().try_wait().unwrap().is_some() {
                 let out = self.child.take().unwrap().wait_with_output().unwrap();
-                panic!("claim exited before barrier: {out:?}");
+                panic!("command exited before barrier: {out:?}");
             }
             panic!("missing tmux barrier arrival");
         }

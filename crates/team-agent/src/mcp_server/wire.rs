@@ -207,19 +207,19 @@ fn run_session<R: BufRead, W: Write>(
 ) -> Result<ServerRunReport, McpError> {
     let mut initialized = false;
     let mut frame_buf = Vec::new();
-    for line in reader.lines() {
+    for line in reader.split(b'\n') {
         let line = line?;
         report.requests_read = report.requests_read.saturating_add(1);
-        // Only protocol control and lifecycle receipts live for the session.
+        // Invalid UTF-8 is a local parse error, not a transport or worker failure.
         // Publish a business response only once the worker has exited successfully.
-        if let Some(exe) = worker {
+        if let (Some(exe), Ok(line)) = (worker, std::str::from_utf8(&line)) {
             #[derive(serde::Deserialize)]
             struct Header { jsonrpc: Option<String>, method: Option<String> }
-            let local = serde_json::from_str::<Header>(&line).is_ok_and(|h| {
+            let local = serde_json::from_str::<Header>(line).is_ok_and(|h| {
                 h.jsonrpc.as_deref() == Some("2.0") && h.method.as_deref() != Some("tools/call")
             });
             if !local {
-                let error_frame = match run_call(exe, &marker.workspace, &line, &mut frame_buf) {
+                let error_frame = match run_call(exe, &marker.workspace, line, &mut frame_buf) {
                     Ok(error_frame) => {
                         writer.write_all(&frame_buf)?;
                         error_frame
@@ -228,7 +228,7 @@ fn run_session<R: BufRead, W: Write>(
                         // A tool may already have committed a send: never retry the call.
                         #[derive(serde::Deserialize)]
                         struct RequestId { id: RpcId }
-                        let id = serde_json::from_str::<RequestId>(&line).map_or(RpcId::Null, |r| r.id);
+                        let id = serde_json::from_str::<RequestId>(line).map_or(RpcId::Null, |r| r.id);
                         let error = error_response_value(id, -32603, "MCP tool worker failed".into());
                         serde_json::to_writer(&mut *writer, &error)?;
                         writer.write_all(b"\n")?;
@@ -286,8 +286,8 @@ fn run_call(exe: &Path, workspace: &Path, line: &str, frame: &mut Vec<u8>) -> st
 
 /// Single request on stdin. No session lifecycle or independent handshake.
 pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
+    let mut line = Vec::new();
+    std::io::stdin().lock().read_until(b'\n', &mut line)?;
     let tools = TeamOrchestratorTools::for_call(workspace);
     let mut report = ServerRunReport::default();
     let (frame, _) = handle_stdin_line(&tools, &line, &mut report)?;
@@ -308,10 +308,10 @@ enum ResponseKind {
 
 fn handle_stdin_line(
     tools: &TeamOrchestratorTools,
-    line: &str,
+    line: &[u8],
     report: &mut ServerRunReport,
 ) -> Result<(Option<Value>, ResponseKind), McpError> {
-    let request: Value = match serde_json::from_str(line) {
+    let request: Value = match serde_json::from_slice(line) {
         Ok(value) => value,
         Err(err) => {
             report.error_frames = report.error_frames.saturating_add(1);
