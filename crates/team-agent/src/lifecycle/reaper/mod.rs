@@ -102,6 +102,10 @@ pub(crate) fn process_residuals(
         // argv probe is unavailable. Neither observation grants signal authority.
         let argv = argv.as_deref().unwrap_or(std::slice::from_ref(&process.command));
         if argv_names_team(argv, workspace, team) {
+            // Only discount argv-only matches. A recorded worker or its child
+            // remains a residual even if its arguments resemble an observer.
+            #[cfg(unix)]
+            if is_cli_observer(process.pid, argv) { continue; }
             seen.insert(process.pid);
             residuals.push(process.clone());
         }
@@ -130,6 +134,23 @@ pub(crate) fn process_residuals(
             })
         })
         .collect()
+}
+
+#[cfg(unix)]
+fn is_cli_observer(pid: u32, argv: &[String]) -> bool {
+    use team_agent_contract::host::process::process_executable_path;
+    let [_, command, args @ ..] = argv else { return false; };
+    let observer = match command.as_str() {
+        "status" | "locate" | "inbox" | "approvals" => true,
+        "team" => args.first().is_some_and(|arg| arg == "status"),
+        "schedule" => args.first().is_some_and(|arg| arg == "list"),
+        "doctor" => !args.iter().any(|arg| matches!(arg.as_str(), "--fix" | "--fix-schema" | "--cleanup-orphans")),
+        _ => false,
+    };
+    // The kernel image, not argv[0] or a flattened process title, identifies
+    // this CLI even when invoked through a differently named symlink.
+    observer && process_executable_path(pid).is_ok_and(|image|
+        process_executable_path(std::process::id()).is_ok_and(|ours| image == ours))
 }
 
 fn argv_names_team(argv: &[String], workspace: &Path, team: Option<&str>) -> bool {

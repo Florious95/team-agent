@@ -66,13 +66,6 @@ fn queue_visible(text: &str) -> bool {
         line == "Queued · Enter to send now" || line.contains("Enter:send now")
     })
 }
-fn folded_capsule_still_owned(frame: &CaptureFrame) -> bool {
-    let Some(input) = frame.input.as_ref() else { return false; };
-    let Some((_, current)) = composer(&frame.text) else { return false; };
-    !current.is_empty()
-        && folded_marker_matches(&current, input)
-        && matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } if native_identity.starts_with("grok-owned-folded-v3:"))
-}
 pub fn surface(text: &str) -> InputSurface {
     let Some((index, input)) = composer(text) else { return InputSurface::ShellOrUnknown; };
     if !input.is_empty() { return InputSurface::ComposerContainsPaste; }
@@ -148,11 +141,15 @@ fn rectangle_rows<'a>(lines: &[&'a str], kind: NativeRectangle) -> Result<Vec<&'
                 *edge == '│' && UnicodeWidthStr::width(&rest[..*end]) == *width);
             let (end, _) = edges.next()?;
             if edges.next().is_some() { return None; }
-            Some(rest[..end].trim())
+            Some(&rest[..end])
         });
         let row = candidates.next().ok_or_else(invalid)?;
         if candidates.next().is_some() { return Err(invalid()); }
-        if !row.is_empty() { rows.push(row); }
+        match kind {
+            NativeRectangle::PastePreview => rows.push(row.trim_end()),
+            NativeRectangle::Session if !row.trim().is_empty() => rows.push(row.trim()),
+            NativeRectangle::Session => {}
+        }
     }
     Err(invalid()) // No closed bottom edge: never bind a clipped/partial panel.
 }
@@ -199,6 +196,14 @@ fn folded_identity(frame: &CaptureFrame) -> Option<String> {
         &frame.scope.binding, frame.scope.session.as_ref()?, frame.message.as_ref()?, frame.attempt.as_ref()?,
         frame.operation == Operation::FirstBusiness, input.sha256, input.bytes, input.lines, &input.first_line)).ok()?;
     Some(format!("grok-owned-folded-v3:{context}"))
+}
+// After a submit clears the composer, queue/transcript evidence still needs
+// the exact attempt context, but the latched preview is no longer on screen.
+fn seen_fold(frame: &CaptureFrame) -> Option<&String> {
+    let PasteLatch::Seen { native_identity } = &frame.paste_latch else { return None; };
+    let (context, preview) = native_identity.rsplit_once(':')?;
+    (context == folded_identity(frame)? && preview.len() == 64 && preview.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(native_identity)
 }
 fn visible_prefix(line: &str, first: &str) -> bool {
     let line = boxed(line).unwrap_or(line.trim());
@@ -300,33 +305,48 @@ fn new_folded_turn(before: &str, current: &str, first: &str, body: Option<&str>)
 
 fn folded(frame: &CaptureFrame, observation: &mut InteractionObservation, body: Option<&str>) -> bool {
     let owned = matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } | PasteLatch::Gone { native_identity } if native_identity.starts_with("grok-owned-folded-v3:"));
-    let Some(identity) = folded_identity(frame) else { return owned; };
     let Some(input) = &frame.input else { return owned; };
     let Some(before) = &frame.baseline else { return owned; };
-    let token = format!("[team-agent-token:{}]", frame.message.as_ref().unwrap().as_str());
+    let Some(message) = &frame.message else { return owned; };
+    let token = format!("[team-agent-token:{}]", message.as_str());
     if !current_subject(frame) || before.text.contains(&token) || input.first_line.len() < 24 { return owned; }
     let Some((index, current)) = composer(&frame.text) else { return owned; };
     let correlate = |observation: &mut InteractionObservation| {
         observation.current_message = frame.message.clone(); observation.current_attempt = frame.attempt.clone();
     };
-    if frame.after_step == Some(StepKind::Paste) && folded_marker_matches(&current, input)
-        && input.lines > 1 && !before.text.contains(&current)
-        && rectangle_rows(&frame.text.lines().take(index - 1).collect::<Vec<_>>(), NativeRectangle::PastePreview)
-            .is_ok_and(|rows| rows.iter().any(|row| visible_prefix(row, &input.first_line))
-                && rows.iter().filter(|row| **row == token.as_str()).count() == 1)
-        && (matches!(frame.paste_latch, PasteLatch::NeverSeen)
-            || matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } if native_identity == &identity))
-    {
-        observation.paste_latch = PasteLatch::Seen { native_identity: identity };
-        observation.surface = InputSurface::ComposerContainsPaste; correlate(observation); return true;
+    if !current.is_empty() {
+        if input.lines < 2 || before.text.contains(&current) || !folded_marker_matches(&current, input) { return owned; }
+        let Some(context) = folded_identity(frame) else { return owned; };
+        let Ok(rows) = rectangle_rows(&frame.text.lines().take(index - 1).collect::<Vec<_>>(), NativeRectangle::PastePreview)
+            else { return owned; };
+        if !rows.iter().any(|row| visible_prefix(row, &input.first_line))
+            || rows.iter().filter(|row| row.trim() == token).count() != 1 { return owned; }
+        // Equal line counts or rounded sizes do not identify a draft. Bind the
+        // closed preview, excluding the changing transcript behind the overlay.
+        let preview = crate::host::digest_hex(crate::host::digest(rows.join("\n").as_bytes()));
+        let identity = format!("{context}:{preview}");
+        let seen = matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } if native_identity == &identity);
+        match frame.after_step {
+            Some(StepKind::Paste) if seen || matches!(frame.paste_latch, PasteLatch::NeverSeen) => {
+                observation.paste_latch = PasteLatch::Seen { native_identity: identity };
+                observation.surface = InputSurface::ComposerContainsPaste;
+            }
+            Some(StepKind::InitialSubmit) if seen => {
+                observation.surface = InputSurface::Queued;
+                observation.predicate = Some(QUEUE.into());
+            }
+            _ => return owned,
+        }
+        correlate(observation);
+        return true;
     }
-    if !matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } if native_identity == &identity) { return owned; }
-    if matches!(frame.after_step, Some(StepKind::InitialSubmit | StepKind::QueueFlush)) && current.is_empty()
+    let Some(identity) = seen_fold(frame) else { return owned; };
+    if matches!(frame.after_step, Some(StepKind::InitialSubmit | StepKind::QueueFlush))
         && !queue_visible(&frame.text) && matches!(observation.surface, InputSurface::Busy | InputSurface::ComposerReady)
         && new_folded_turn(&before.text, &frame.text, &input.first_line, body)
     {
         observation.surface = InputSurface::NativeAccepted;
-        observation.paste_latch = PasteLatch::Gone { native_identity: identity }; correlate(observation);
+        observation.paste_latch = PasteLatch::Gone { native_identity: identity.clone() }; correlate(observation);
     }
     owned
 }
@@ -356,11 +376,8 @@ impl InteractionHook for GrokAdapter {
                 && token.as_ref().is_some_and(|token| frame.baseline.as_ref().is_some_and(|before| !before.text.contains(token)));
             let queued_owned = frame.after_step == Some(StepKind::InitialSubmit) && owned_visible && queue_visible(&frame.text)
                 && token.as_ref().is_some_and(|token| frame.text.contains(token));
-            let swallowed_fold = frame.after_step == Some(StepKind::InitialSubmit)
-                && observation.surface != InputSurface::NativeAccepted
-                && folded_capsule_still_owned(frame);
             let queued_fold = frame.after_step == Some(StepKind::InitialSubmit) && queue_visible(&frame.text)
-                && matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } if folded_identity(frame).as_ref() == Some(native_identity))
+                && seen_fold(frame).is_some()
                 && current_subject(frame) && composer(&frame.text).is_some_and(|(_, input)| input.is_empty())
                 && frame.input.as_ref().zip(frame.baseline.as_ref()).is_some_and(|(input, before)| {
                     if input.lines < 2 { return false; }
@@ -373,7 +390,7 @@ impl InteractionHook for GrokAdapter {
                         && input.first_line.starts_with(preview.trim_end_matches('…'))).count();
                     count(&frame.text) == count(&before.text) + 1
                 });
-            if queued_owned || swallowed_fold || queued_fold {
+            if queued_owned || queued_fold {
                 observation.surface = InputSurface::Queued; observation.predicate = Some(QUEUE.into());
                 observation.current_message = frame.message.clone(); observation.current_attempt = frame.attempt.clone();
             }

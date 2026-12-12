@@ -484,8 +484,14 @@ pub(super) fn shutdown_with_transport_and_state(
     let clean_stop = clean_stop || (outcome.status == "stopped" && !verification_degraded);
     // An unclean spare must retain its live seat registrations.
     let mut partial_worker_stops = Vec::new();
-    if clean_stop { mark_agents_stopped(&mut state); }
-    else if let Some(stops) = mark_confirmed_worker_stops(&mut state, &native_receipts, &killed_worker_panes) {
+    let mut scoped_stops = Vec::new();
+    if clean_stop {
+        if team.is_some() {
+            scoped_stops.extend(state["agents"].as_object().into_iter().flatten()
+                .filter(|(_, row)| row["status"] == "running").map(|(id, _)| id.clone()));
+        }
+        mark_agents_stopped(&mut state);
+    } else if let Some(stops) = mark_confirmed_worker_stops(&mut state, &native_receipts, &killed_worker_panes) {
         partial_worker_stops = stops;
         let key = crate::state::projection::team_state_key(&state);
         let ids = partial_worker_stops.iter().map(String::as_str).collect::<Vec<_>>();
@@ -504,14 +510,20 @@ pub(super) fn shutdown_with_transport_and_state(
         if clean_stop {
             mark_active_team_shutdown(&mut state, team_shutdown_status);
         }
-        crate::state::repository::StateRepository::new(&run_workspace).save(
-            crate::state::repository::StateWriteIntent::ShutdownTeam {
-                team_key: team,
-                clean: clean_stop,
-            },
-            &state,
-        )?;
-        if clean_stop { promote_live_sibling_after_scoped_shutdown(&run_workspace, &state)?; }
+        let intent = crate::state::repository::StateWriteIntent::ShutdownTeam { team_key: team, clean: clean_stop };
+        match crate::state::repository::StateRepository::new(&run_workspace).save(intent, &state) {
+            // Report confirmed stops without retrying release against a new receiver.
+            Err(error @ crate::state::StateError::SaveConflict(_)) if !scoped_stops.is_empty() => {
+                partial_worker_stops = scoped_stops;
+                outcome.ok = false;
+                outcome.status = "partial";
+                outcome.phase = Some("save_state");
+                kill_error = Some(error.to_string());
+            }
+            Err(error) => return Err(error.into()),
+            Ok(()) if clean_stop => promote_live_sibling_after_scoped_shutdown(&run_workspace, &state)?,
+            Ok(()) => {}
+        }
     } else {
         if clean_stop {
             mark_matching_session_teams_stopped(

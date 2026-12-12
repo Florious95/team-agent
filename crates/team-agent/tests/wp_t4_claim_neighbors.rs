@@ -90,6 +90,131 @@ fn concurrent_claims_from_same_old_binding_have_one_winner() {
     }
 }
 
+fn worker_fixture(r: &Rig) -> (String, impl Drop) {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::{fs, path::PathBuf};
+
+    r.seed("canonical");
+    success(&r.claim("%0", true));
+    let worker = r.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "workers",
+        "-n",
+        "worker",
+        "-P",
+        "-F",
+        "#{pane_id} #{pane_pid}",
+        "-c",
+        r.ws.to_str().unwrap(),
+        "sleep",
+        "27",
+    ]);
+    let (pane, pid) = worker.split_once(' ').unwrap();
+    let pid: u32 = pid.parse().unwrap();
+    let birth = team_agent_contract::host::process::process_birth_identity(pid).unwrap();
+    for (field, value) in [
+        ("workspace", r.ws.to_str().unwrap()),
+        ("team", "a"),
+        ("generation", "g1"),
+    ] {
+        let option = format!("@team_agent_owner_{field}");
+        r.tmux(&["set-option", "-t", "=workers:", &option, value]);
+    }
+    let mut state = r.state();
+    for view in ["", "/teams/a"] {
+        let row = state.pointer_mut(view).unwrap();
+        row["session_name"] = json!("workers");
+        row["generation"] = json!("g1");
+        row["tmux_socket"] = row["leader_receiver"]["tmux_socket"].clone();
+        row["agents"] = json!({"worker": {
+            "agent_id":"worker", "provider":"fake", "window":"worker", "status":"running",
+            "owner_team_id":"a", "pane_id":pane, "pane_pid":pid, "pane_birth_identity":birth
+        }});
+    }
+    fs::write(r.state_path(), serde_json::to_vec(&state).unwrap()).unwrap();
+
+    // The CLI creates one ephemeral submit lock outside the workspace. Remove only our exact key.
+    struct SubmitLock(PathBuf);
+    impl Drop for SubmitLock {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let submits = r.ws.join(".team/submit-followups/a");
+    let key = Sha256::digest(submits.to_string_lossy().as_bytes());
+    let lock = r.root.join("agenda").join(format!("team-agent.agenda.{key:x}.lock"));
+    assert!(!lock.try_exists().unwrap());
+    (pane.to_owned(), SubmitLock(lock))
+}
+
+#[test]
+fn scoped_worker_stop_control() {
+    let r = Rig::new();
+    let (_pane, _owned) = worker_fixture(&r);
+    let output = r.team_cmd("%0", "stop").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(r.state()["teams"]["a"]["status"], "shutdown");
+}
+
+#[test]
+fn scoped_stop_does_not_count_concurrent_read_only_cli_as_worker_residue() {
+    let r = Rig::new();
+    let (pane, _owned) = worker_fixture(&r);
+    let mut readers = ["status", "locate"].map(|verb| Gate::reader(&r, verb));
+    for reader in &mut readers {
+        reader.reached();
+    }
+    let output = r.team_cmd("%0", "stop").output().unwrap();
+    for reader in readers {
+        let result = reader.finish();
+        assert!(result.status.success(), "{result:?}");
+    }
+    let remaining = r.tmux(&["list-panes", "-a", "-F", "#{pane_id}"]);
+    assert!(!remaining.lines().any(|id| id == pane));
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let step = &receipt["steps"][0]["receipt"];
+    assert_eq!(
+        step["residuals"]["processes"],
+        serde_json::json!([]),
+        "read-only CLI observers are not surviving workers: {receipt}"
+    );
+    assert!(output.status.success(), "{receipt}");
+    assert_eq!(r.state()["teams"]["a"]["status"], "shutdown");
+}
+
+#[test]
+fn stop_preserves_confirmed_worker_effects_when_a_claim_updates_the_receiver() {
+    use serde_json::json;
+
+    let r = Rig::new();
+    let (pane, _owned) = worker_fixture(&r);
+    let next = r.open_pane(false, "next");
+    // Hold the real close after the stop snapshot; publish a fresh receiver before writeback.
+    let mut stop = Gate::stop(&r, "%0");
+    stop.reached();
+    success(&r.claim(&next, true));
+    let output = stop.finish();
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let saved = &r.state()["teams"]["a"];
+    assert_eq!(saved["leader_receiver"]["pane_id"], next);
+    assert_eq!(saved["agents"]["worker"]["status"], "stopped");
+    let remaining = r.tmux(&["list-panes", "-a", "-F", "#{pane_id}"]);
+    assert!(!remaining.lines().any(|id| id == pane));
+    assert!(!output.status.success(), "the receiver changed: {receipt}");
+    assert_eq!(
+        receipt["status"], "partial",
+        "a confirmed worker close is not a no-effect failure: {receipt}"
+    );
+    assert_eq!(
+        receipt["effects"][0]["effects"]["worker_seats_stopped"],
+        json!(["worker"])
+    );
+    assert!(!receipt["last_confirmed_effect"].is_null());
+}
+
 #[test]
 fn non_active_claim_retains_legacy_primary() {
     let r = Rig::new();
