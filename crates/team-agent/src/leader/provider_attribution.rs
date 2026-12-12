@@ -44,13 +44,13 @@ where
     FArg: Fn(u32) -> Option<Provider>,
 {
     provider_from_env(&pane.leader_env)
-        .or_else(|| pane.pane_pid.and_then(|pid| provider_from_env_pid(pid)))
+        .or_else(|| pane.pane_pid.and_then(provider_from_env_pid))
         .or_else(|| {
             pane.current_command
                 .as_deref()
                 .and_then(attribute_command_provider)
         })
-        .or_else(|| pane.pane_pid.and_then(|pid| provider_from_argv_pid(pid)))
+        .or_else(|| pane.pane_pid.and_then(&provider_from_argv_pid))
         .or_else(|| {
             pane.pane_pid
                 .and_then(|pid| provider_from_process_tree_argv(pid, &provider_from_argv_pid))

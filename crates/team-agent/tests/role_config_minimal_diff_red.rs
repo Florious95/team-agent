@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 
 use framework::{quick_start_workers_available, run_ta_env, TestWorkspace};
 use serde_json::Value as JsonValue;

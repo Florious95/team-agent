@@ -200,7 +200,7 @@ impl Mock {
         let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
         let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let last = req["messages"].as_array().into_iter().flatten().filter(|m| m["role"] == "user")
-            .map(|m| text_of(&m["content"])).last().unwrap_or_default();
+            .map(|m| text_of(&m["content"])).next_back().unwrap_or_default();
         log.lock().unwrap().push(json!({"t": now(), "path": path, "last_user": last}));
         if !path.ends_with("/chat/completions") {
             let _ = out.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");

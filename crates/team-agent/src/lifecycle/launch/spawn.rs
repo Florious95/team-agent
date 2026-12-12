@@ -266,7 +266,7 @@ pub(super) fn spawn_agents(
             // workspace 的 MCP 残留,对每个非 team_orchestrator server 追加
             // --disable-mcp-server <name>,并落 mcp-residual.txt + event。
             apply_copilot_mcp_residual_disables(
-                &workspace,
+                workspace,
                 agent_id_raw,
                 &mut plan.argv,
                 &log_dir,

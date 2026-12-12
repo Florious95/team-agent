@@ -1137,7 +1137,7 @@ fn remove_preserves_managed_path_symlink_escape() {
     assert!(result.is_ok(), "remove failed: {result:?}");
     assert_eq!(std::fs::read(&external).unwrap(), b"external target\n");
     assert!(
-        !managed.symlink_metadata().is_ok(),
+        managed.symlink_metadata().is_err(),
         "managed symlink must be unlinked; must not follow and delete the external target"
     );
 }

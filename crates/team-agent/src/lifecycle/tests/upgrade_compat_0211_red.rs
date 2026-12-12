@@ -6,8 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -660,11 +659,11 @@ impl RecordingTransport {
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|target| match target {
+            .map(|target| match target {
                 Target::SessionWindow { session, window } => {
-                    Some((session.as_str().to_string(), window.as_str().to_string()))
+                    (session.as_str().to_string(), window.as_str().to_string())
                 }
-                Target::Pane(pane) => Some(("pane".to_string(), pane.as_str().to_string())),
+                Target::Pane(pane) => ("pane".to_string(), pane.as_str().to_string()),
             })
             .collect()
     }
@@ -729,10 +728,8 @@ impl Transport for RecordingTransport {
         })
     }
 
-    fn query(&self, _target: &Target, field: PaneField) -> Result<Option<String>, TransportError> {
-        match field {
-            _ => Ok(None),
-        }
+    fn query(&self, _target: &Target, _field: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
 
     fn liveness(&self, _pane: &PaneId) -> Result<PaneLiveness, TransportError> {

@@ -344,7 +344,7 @@ fn call_sites(text: &str, name: &str) -> Vec<usize> {
         .filter(|at| text[at + name.len()..].trim_start().starts_with('('))
         .filter(|at| {
             let before = text[..*at].trim_end();
-            !(before.ends_with("fn") && !before[..before.len() - 2].ends_with(is_ident))
+            !before.ends_with("fn") || before[..before.len() - 2].ends_with(is_ident)
         })
         .collect()
 }

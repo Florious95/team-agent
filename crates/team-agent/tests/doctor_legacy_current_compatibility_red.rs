@@ -17,9 +17,9 @@
 //!     produced by implicitly compiling `<home>/.team/current`.
 //!   * `profile_smoke.status` must NOT be `profile_invalid` from the implicit
 //!     legacy target — the only paths now allowed for implicit doctor are:
-//!       (a) `not_required`(legacy `.team/current` skipped — recommended thin rule);
-//!       (b) `legacy_team_invalid`(degraded diagnostic that surfaces the team_dir
-//!           and an actionable next step instead of the bare profile_smoke fail).
+//!     (a) `not_required`(legacy `.team/current` skipped — recommended thin rule);
+//!     (b) `legacy_team_invalid`(degraded diagnostic that surfaces the team_dir
+//!     and an actionable next step instead of the bare profile_smoke fail).
 //!   * If the compile failure is surfaced in some form, the message must contain
 //!     enough to act on (the legacy team_dir path) — bare "/agents: duplicate
 //!     agent id" alone violates the N38-style failure explainability anchor.
@@ -109,8 +109,7 @@ fn spec_duplicate_agent_id_validation_names_the_duplicated_id() {
     std::fs::write(team.join("agents").join("b.md"), ROLE_B).expect("write b.md");
 
     let err = compile_team(&team)
-        .err()
-        .expect("compile_team must error on duplicate agent id");
+        .expect_err("compile_team must error on duplicate agent id");
     let msg = err.to_string();
     assert!(
         msg.contains("duplicate agent id"),

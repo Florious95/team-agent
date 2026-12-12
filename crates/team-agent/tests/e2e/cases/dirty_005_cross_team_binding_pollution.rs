@@ -1,8 +1,7 @@
 //! E2E-DIRTY-005 Explicit --team selection resists sibling-team state pollution.
 
 use crate::framework::*;
-#[path = "../../support/brief_probe.rs"]
-mod brief_probe;
+use crate::support::brief_probe;
 use serde_json::{json, Value};
 
 #[test]

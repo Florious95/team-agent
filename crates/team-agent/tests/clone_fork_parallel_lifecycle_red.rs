@@ -158,7 +158,7 @@ impl Case {
             "captured_at": "2026-07-21T00:00:00Z",
             "captured_via": "contract-fixture"
         });
-        let mut patch = |row: &mut Value| {
+        let patch = |row: &mut Value| {
             if let Some(obj) = row.as_object_mut() {
                 for (k, v) in tuple.as_object().unwrap() {
                     obj.insert(k.clone(), v.clone());

@@ -12,6 +12,7 @@
 //!   - 不测 claim-leader 写路径，不测投递/信箱
 //!   - 不把 state.json 的 leader_receiver 副本当成已接
 //!   - discovery=quick_start 的 attached 不是凭据，注册表才是
+//!
 //! maturity: wired
 //! ---
 //!

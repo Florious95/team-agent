@@ -1,5 +1,4 @@
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 
 use super::*;
 use crate::tmux_backend::TmuxBackend;
@@ -2721,11 +2720,11 @@ fn stop_agent_adaptive_kills_target_pane_not_shared_layout_window() {
     assert!(report.stopped);
     assert_eq!(report.target, "%2");
     assert!(
-        transport.calls().iter().any(|call| *call == "kill_pane"),
+        transport.calls().contains(&"kill_pane"),
         "adaptive stop must kill only the target pane"
     );
     assert!(
-        !transport.calls().iter().any(|call| *call == "kill_window"),
+        !transport.calls().contains(&"kill_window"),
         "adaptive stop must not kill the shared layout window"
     );
     let (_raw, state) = raw_runtime_state(&team);
@@ -2874,7 +2873,7 @@ fn quick_start_unbound_state_producer_seeds_spec_path_workspace_leader() {
     assert_eq!(state["workspace"], json!(workspace.to_string_lossy()));
     assert_eq!(state["team_dir"], json!(team.to_string_lossy()));
     // 5e1315ee: session names are namespaced by the actual run workspace.
-    assert_eq!(state["session_name"], json!(crate::compiler::default_session_name(&workspace, "quickteam")));
+    assert_eq!(state["session_name"], json!(crate::compiler::default_session_name(workspace, "quickteam")));
     assert_eq!(
         state["leader"]["id"],
         json!("leader"),

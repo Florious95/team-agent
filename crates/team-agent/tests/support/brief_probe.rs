@@ -20,28 +20,6 @@ pub fn install_trusted_nodeprobe(
     pane: &str,
     provider: &str,
 ) -> PathBuf {
-    install_trusted_nodeprobe_with_activity(
-        dir,
-        endpoint,
-        session,
-        window,
-        pane,
-        provider,
-        "idle",
-        "normal",
-    )
-}
-
-pub fn install_trusted_nodeprobe_with_activity(
-    dir: &Path,
-    endpoint: &str,
-    session: &str,
-    window: &str,
-    pane: &str,
-    provider: &str,
-    activity: &str,
-    health: &str,
-) -> PathBuf {
     let binary = dir.join("nodeprobe");
     std::fs::create_dir_all(dir).expect("create nodeprobe fixture dir");
     let report = json!({
@@ -55,8 +33,8 @@ pub fn install_trusted_nodeprobe_with_activity(
             "pane_id": pane,
             "name": window,
             "provider": provider,
-            "activity": activity,
-            "health": health,
+            "activity": "idle",
+            "health": "normal",
             "session_name": session,
             "evidence": {"method": "tmux_list_panes"}
         }]

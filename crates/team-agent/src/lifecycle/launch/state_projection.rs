@@ -361,10 +361,10 @@ pub(super) fn merge_workspace_team_state_with_key(
         .cloned()
         .unwrap_or_default();
     let launched_entry = crate::state::projection::compact_team_state(launched);
-    if !existing
+    if existing
         .get("session_name")
         .and_then(serde_json::Value::as_str)
-        .is_some_and(|session| !session.is_empty())
+        .is_none_or(|session| session.is_empty())
     {
         teams.insert(launched_key.to_string(), launched_entry);
         launched_obj.insert("teams".to_string(), serde_json::Value::Object(teams));
@@ -396,41 +396,6 @@ pub(super) fn merge_workspace_team_state_with_key(
     teams.insert(launched_key.to_string(), launched_entry);
     merged.insert("teams".to_string(), serde_json::Value::Object(teams));
     serde_json::Value::Object(merged)
-}
-
-#[cfg(test)]
-mod merge_workspace_team_state_with_key_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn empty_top_level_existing_session_preserves_existing_teams() {
-        let existing = json!({
-            "session_name": "",
-            "active_team_key": "parent",
-            "teams": {
-                "parent": {
-                    "session_name": "team-parent",
-                    "agents": {"parent_worker": {"status": "running"}}
-                }
-            }
-        });
-        let launched = json!({
-            "session_name": "team-child",
-            "agents": {"child_worker": {"status": "running"}}
-        });
-        let merged = merge_workspace_team_state_with_key(&existing, &launched, "child");
-        assert_eq!(
-            merged.pointer("/teams/parent/session_name"),
-            Some(&json!("team-parent")),
-            "existing.teams must survive even when existing.session_name is empty: {merged}"
-        );
-        assert_eq!(
-            merged.pointer("/teams/child/session_name"),
-            Some(&json!("team-child")),
-            "launched team must still be inserted under its runtime key: {merged}"
-        );
-    }
 }
 
 /// ---
@@ -612,5 +577,40 @@ pub(super) fn tmux_sockets_match_or_unknown(
         (Some(caller), Some(worker)) => caller == worker,
         (Some(_), None) => false,
         (None, _) => true,
+    }
+}
+
+#[cfg(test)]
+mod merge_workspace_team_state_with_key_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn empty_top_level_existing_session_preserves_existing_teams() {
+        let existing = json!({
+            "session_name": "",
+            "active_team_key": "parent",
+            "teams": {
+                "parent": {
+                    "session_name": "team-parent",
+                    "agents": {"parent_worker": {"status": "running"}}
+                }
+            }
+        });
+        let launched = json!({
+            "session_name": "team-child",
+            "agents": {"child_worker": {"status": "running"}}
+        });
+        let merged = merge_workspace_team_state_with_key(&existing, &launched, "child");
+        assert_eq!(
+            merged.pointer("/teams/parent/session_name"),
+            Some(&json!("team-parent")),
+            "existing.teams must survive even when existing.session_name is empty: {merged}"
+        );
+        assert_eq!(
+            merged.pointer("/teams/child/session_name"),
+            Some(&json!("team-child")),
+            "launched team must still be inserted under its runtime key: {merged}"
+        );
     }
 }

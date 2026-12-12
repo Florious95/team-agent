@@ -26,6 +26,7 @@
 //!   - 不写盘、不改 state、不发事件
 //!   - 直达路径不做同 cwd「最新文件」回落——有 pending id 就只认那一个文件名
 //!   - leader transcript 一律排除，防止 worker 席位绑上 leader 的会话
+//!
 //! maturity: wired
 //! ---
 use std::path::{Path, PathBuf};

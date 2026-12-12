@@ -36,6 +36,7 @@
 //!   - turn_verification 不是投递闸门(Gap42),not_yet_observed 也算成功
 //!   - 不透传后端字面键名:抽象 Key 由各后端自行翻译
 //!   - submit_diagnostics 不上 typed wire,只在进程内传递
+//!
 //! maturity: wired
 //! ---
 //!
@@ -533,6 +534,7 @@ pub trait Transport: Send + Sync {
     /// INT/QUIT and does not read pane stdin. Default falls back to plain
     /// `spawn_first_with_env_unset` for backends that have no shell layer
     /// (test-only `OfflineTransport`).
+    #[expect(clippy::too_many_arguments, reason = "public Transport hook mirrors the spawn contract plus a provider label")]
     fn spawn_first_with_worker_shell_wrapper(
         &self,
         session: &SessionName,
@@ -548,6 +550,7 @@ pub trait Transport: Send + Sync {
     }
 
     /// 同 [`Transport::spawn_first_with_worker_shell_wrapper`],对应 `spawn_into`。
+    #[expect(clippy::too_many_arguments, reason = "public Transport hook mirrors the spawn contract plus a provider label")]
     fn spawn_into_with_worker_shell_wrapper(
         &self,
         session: &SessionName,
@@ -571,6 +574,7 @@ pub trait Transport: Send + Sync {
     /// read pane stdin. Default falls back to plain
     /// `spawn_first_with_env_unset` for backends that have no shell layer
     /// (test-only `OfflineTransport`).
+    #[expect(clippy::too_many_arguments, reason = "public Transport hook mirrors the spawn contract plus a provider label")]
     fn spawn_first_with_leader_shell_wrapper(
         &self,
         session: &SessionName,
@@ -586,6 +590,7 @@ pub trait Transport: Send + Sync {
     }
 
     /// 同 [`Transport::spawn_first_with_leader_shell_wrapper`],对应 `spawn_into`。
+    #[expect(clippy::too_many_arguments, reason = "public Transport hook mirrors the spawn contract plus a provider label")]
     fn spawn_into_with_leader_shell_wrapper(
         &self,
         session: &SessionName,
@@ -868,7 +873,7 @@ pub fn tmux_capture_argv(pane: &PaneId, range: CaptureRange) -> Vec<String> {
         CaptureRange::Tail(lines) => format!("-{lines}"),
         CaptureRange::Full => "-".to_string(),
     };
-    let mut argv = vec![
+    vec![
         "tmux".to_string(),
         "capture-pane".to_string(),
         "-p".to_string(),
@@ -876,8 +881,7 @@ pub fn tmux_capture_argv(pane: &PaneId, range: CaptureRange) -> Vec<String> {
         spec,
         "-t".to_string(),
         pane.as_str().to_string(),
-    ];
-    argv
+    ]
 }
 
 /// PaneField → `display-message -p -t <target> [-F] <fmt>`。

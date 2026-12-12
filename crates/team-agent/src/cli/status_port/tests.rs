@@ -27,7 +27,7 @@ fn health_fixture() -> crate::coordinator::HealthReport {
 }
 
 #[test]
-fn runtime_freshness_provider_exit_requires_typed_positive_fact() {
+fn runtime_freshness_provider_exit_requires_typed_positive_fact() -> crate::TestResult {
     let mut state = serde_json::json!({
         "active_team_key": "status-team",
         "agents": {
@@ -50,7 +50,7 @@ fn runtime_freshness_provider_exit_requires_typed_positive_fact() {
 
     for id in ["pane_only", "typed_exit"] {
         state["coordinator"]["abnormal_exit_watch"][id]["watch_identity"] =
-            crate::state::abnormal_watch::observation_identity(&state, id).unwrap();
+            crate::state::abnormal_watch::observation_identity(&state, id).ok_or("missing observation identity")?;
     }
     let freshness = compute_runtime_freshness(
         Path::new("/nonexistent/status-port-typed-provider-exit-test"),
@@ -60,10 +60,11 @@ fn runtime_freshness_provider_exit_requires_typed_positive_fact() {
 
     assert!(!freshness.provider_exited_agents.contains("pane_only"));
     assert!(freshness.provider_exited_agents.contains("typed_exit"));
+    Ok(())
 }
 
 #[test]
-fn runtime_freshness_rejects_foreign_legacy_and_unknown_watch_identity() {
+fn runtime_freshness_rejects_foreign_legacy_and_unknown_watch_identity() -> crate::TestResult {
     let mut state = json!({
         "active_team_key": "a",
         "agents": {"w": {"provider": "codex", "rollout_path": "/fixture/w", "spawn_epoch": 1}},
@@ -73,7 +74,7 @@ fn runtime_freshness_rejects_foreign_legacy_and_unknown_watch_identity() {
     assert!(compute_runtime_freshness(path, &state, &health_fixture())
         .provider_exited_agents
         .is_empty());
-    let identity = crate::state::abnormal_watch::observation_identity(&state, "w").unwrap();
+    let identity = crate::state::abnormal_watch::observation_identity(&state, "w").ok_or("missing observation identity")?;
     state["coordinator"]["abnormal_exit_watch"]["w"]["watch_identity"] = identity;
     for (pointer, value) in [
         ("/active_team_key", json!("b")),
@@ -82,9 +83,10 @@ fn runtime_freshness_rejects_foreign_legacy_and_unknown_watch_identity() {
         ("/agents/w/rollout_path", json!(null)),
     ] {
         let mut changed = state.clone();
-        *changed.pointer_mut(pointer).unwrap() = value;
+        *changed.pointer_mut(pointer).ok_or(pointer)? = value;
         assert!(compute_runtime_freshness(path, &changed, &health_fixture())
             .provider_exited_agents
             .is_empty());
     }
+    Ok(())
 }

@@ -78,7 +78,7 @@ impl LifecyclePhase {
 }
 
 #[test]
-fn lifecycle_phase_wire_labels_remain_stable() {
+fn lifecycle_phase_wire_labels_remain_stable() -> crate::TestResult {
     for (phase, wire) in [
         (LifecyclePhase::ResolveContext, "resolve_context"),
         (LifecyclePhase::CompileSpec, "compile_spec"),
@@ -96,11 +96,12 @@ fn lifecycle_phase_wire_labels_remain_stable() {
                 "elapsed_ms": elapsed_ms,
             }));
             assert_eq!(
-                serde_json::to_string(&phase.event_fields(elapsed_ms)).expect("phase JSON"),
+                serde_json::to_string(&phase.event_fields(elapsed_ms))?,
                 format!("{{\"phase\":\"{wire}\",\"elapsed_ms\":{elapsed_ms}}}"),
             );
         }
     }
+    Ok(())
 }
 
 pub(crate) struct RestartPhaseTimer {
@@ -655,7 +656,7 @@ fn restart_with_selected_team_and_transport(
     // aggregation stays equivalent to serial: per-agent errors go into
     // `failed_agents`; a resume-integrity phase failure sets
     // `fatal_resume_failure` so later marks are skipped.
-    let plan_decisions: Vec<RestartedAgent> = plan.decisions.iter().cloned().collect();
+    let plan_decisions: Vec<RestartedAgent> = plan.decisions.to_vec();
     // 0.5.38 Step 2 safety gate: only parallelize when NO decision is
     // Resumed. The serial `session_disappeared_after_spawn` semantics
     // (detect a prior resume that killed the session, then pop the
@@ -954,7 +955,7 @@ fn restart_with_selected_team_and_transport(
             transport.kill_pane(&pane.pane_id)
                 .map_err(|e| LifecycleError::Transport(e.to_string()))?;
             let index = successful_agents.iter().position(|agent| agent.agent_id.as_str() == target.agent_id)
-                .expect("cohort target comes from successful agents");
+                .ok_or_else(|| LifecycleError::RequirementUnmet("cohort target comes from successful agents".into()))?;
             let decision = successful_agents.remove(index);
             mark_agent_restart_failed(&mut state, &decision, &error);
             write_restart_agent_failed_event(&selected.run_workspace, &decision, "readiness", &error)?;
@@ -1318,11 +1319,9 @@ fn postflight_resumed_workers(
             &selected.run_workspace,
             &decision.agent_id,
             Some(&session_id),
-            probe.exists,
-            &probe.checked_paths,
+            &probe,
             /* recaptured = */ false,
-            identity_probe.identity_ok,
-            identity_probe.embedded_agent_id.as_deref(),
+            &identity_probe,
         )?;
         if probe.exists && identity_probe.identity_ok != Some(false) {
             survivors.push(decision);
@@ -1406,11 +1405,9 @@ fn postflight_resumed_workers(
             &selected.run_workspace,
             &decision.agent_id,
             Some(&session_id),
-            probe_after.exists,
-            &probe_after.checked_paths,
+            &probe_after,
             /* recaptured = */ true,
-            identity_probe_after.identity_ok,
-            identity_probe_after.embedded_agent_id.as_deref(),
+            &identity_probe_after,
         )?;
         if probe_after.exists && identity_probe_after.identity_ok != Some(false) {
             survivors.push(decision);
@@ -1727,7 +1724,7 @@ mod mixed_native_restart_tests {
     use crate::contract_runtime::commands::NativeRestartResult;
 
     #[test]
-    fn failed_legacy_cohort_does_not_skip_native_resume_or_hide_its_result() {
+    fn failed_legacy_cohort_does_not_skip_native_resume_or_hide_its_result() -> crate::TestResult {
         for legacy_failed in [false, true] {
             for native_failed in [false, true] {
                 let mut successful = Vec::new();
@@ -1746,12 +1743,13 @@ mod mixed_native_restart_tests {
                 assert_eq!(failed.len(), usize::from(legacy_failed) + usize::from(native_failed));
                 if !native_failed {
                     assert_eq!(successful[0].agent_id.as_str(), "native");
-                    assert_eq!(successful[0].session_id.as_ref().unwrap().as_str(), "same-session");
+                    assert_eq!(successful[0].session_id.as_ref().ok_or("missing session id")?.as_str(), "same-session");
                 } else {
-                    assert_eq!(failed.last().unwrap().phase, "native_resume");
+                    assert_eq!(failed.last().ok_or("last item")?.phase, "native_resume");
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -2052,7 +2050,7 @@ fn maintain_live_binding_index(
         workspace, team, "restart-live-index",
     );
     let mut report = serde_json::Map::new();
-    if !register.as_ref().is_some_and(|outcome| outcome.status == "registered") {
+    if register.as_ref().is_none_or(|outcome| outcome.status != "registered") {
         report.insert("registry_maintain_failed".into(), serde_json::json!(true));
     }
     // C3 history is immutable. Binding a leader never replays an old SQL debt.
@@ -2102,9 +2100,9 @@ fn try_autobind_leader_after_restart(
                 team,
                 "restart-auto-attach",
             );
-            if !register
+            if register
                 .as_ref()
-                .is_some_and(|outcome| outcome.status == "registered")
+                .is_none_or(|outcome| outcome.status != "registered")
             {
                 if let Some(object) = debt.as_object_mut() {
                     object.insert(
@@ -2746,11 +2744,9 @@ fn write_restart_resume_postflight_event(
     workspace: &Path,
     agent_id: &AgentId,
     session_id: Option<&SessionId>,
-    exists: bool,
-    checked_paths: &[std::path::PathBuf],
+    probe: &BackingProbeResult,
     recaptured: bool,
-    identity_ok: Option<bool>,
-    embedded_agent_id: Option<&str>,
+    identity: &SessionIdentityProbeResult,
 ) -> Result<(), LifecycleError> {
     crate::event_log::EventLog::new(workspace)
         .write(
@@ -2758,14 +2754,14 @@ fn write_restart_resume_postflight_event(
             serde_json::json!({
                 "agent_id": agent_id.as_str(),
                 "session_id": session_id.map(SessionId::as_str),
-                "exists": exists,
-                "checked_paths": checked_paths
+                "exists": probe.exists,
+                "checked_paths": probe.checked_paths
                     .iter()
                     .map(|p| p.to_string_lossy().into_owned())
                     .collect::<Vec<_>>(),
                 "recaptured": recaptured,
-                "identity_ok": identity_ok,
-                "embedded_agent_id": embedded_agent_id,
+                "identity_ok": identity.identity_ok,
+                "embedded_agent_id": identity.embedded_agent_id,
             }),
         )
         .map(|_| ())
@@ -2827,7 +2823,7 @@ fn run_bounded_parallel_worker_spawns(
     roles: RestartRoles<'_>,
     team_key: &str,
     session_name: &SessionName,
-    transport: &(dyn crate::transport::Transport),
+    transport: &dyn crate::transport::Transport,
     tmux_endpoint_source: Option<&str>,
     state: &serde_json::Value,
 ) -> Vec<Option<Result<ParallelSpawnResult, String>>> {
@@ -2926,29 +2922,19 @@ fn run_bounded_parallel_worker_spawns(
     }
     let inputs_len = inputs.len();
     let _ = concurrency_placeholder(inputs_len); // reserved for future config
-    let inputs_shared: Vec<Option<SpawnInput>> = inputs.into_iter().map(Some).collect();
-    let inputs_shared = std::sync::Arc::new(std::sync::Mutex::new(inputs_shared));
-    let next_submit_slot =
-        std::sync::Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
-    let results: std::sync::Arc<
-        std::sync::Mutex<Vec<(usize, Result<ParallelSpawnResult, String>)>>,
-    > = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let next_submit_slot = (std::sync::Mutex::new(0usize), std::sync::Condvar::new());
+    let results = std::sync::Mutex::new(Vec::with_capacity(inputs_len));
     std::thread::scope(|scope| {
-        for slot in 0..inputs_len {
-            let inputs_shared = std::sync::Arc::clone(&inputs_shared);
-            let next_submit_slot = std::sync::Arc::clone(&next_submit_slot);
-            let results = std::sync::Arc::clone(&results);
+        for (slot, input) in inputs.into_iter().enumerate() {
+            let next_submit_slot = &next_submit_slot;
+            let results = &results;
             scope.spawn(move || {
-                let input = {
-                    let mut guard = inputs_shared.lock().expect("inputs mutex");
-                    guard[slot].take().expect("input already taken")
-                };
                 // Wait until it's this slot's turn to enter transport.
                 {
-                    let (lock, cvar) = &*next_submit_slot;
-                    let mut current = lock.lock().expect("submit slot mutex");
+                    let (lock, cvar) = next_submit_slot;
+                    let mut current = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     while *current != slot {
-                        current = cvar.wait(current).expect("submit slot condvar");
+                        current = cvar.wait(current).unwrap_or_else(std::sync::PoisonError::into_inner);
                     }
                     // Advance the gate so the next plan-order thread can
                     // start its own `spawn_agent_window` in parallel; a
@@ -2997,18 +2983,12 @@ fn run_bounded_parallel_worker_spawns(
                     Err(error) => Err(error.to_string()),
                 };
                 let _ = input.restart_mode;
-                results
-                    .lock()
-                    .expect("results mutex")
+                results.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push((input.index, outcome));
             });
         }
     });
-    let collected = {
-        let mut guard = results.lock().expect("results mutex");
-        std::mem::take(&mut *guard)
-    };
-    for (index, outcome) in collected {
+    for (index, outcome) in results.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
         outcomes[index] = Some(outcome);
     }
     outcomes
@@ -3025,7 +3005,7 @@ fn apply_marked_respawn(
     run_workspace: &Path,
     team_key: &str,
     state: &mut serde_json::Value,
-    transport: &(dyn crate::transport::Transport),
+    transport: &dyn crate::transport::Transport,
     phase_timer: &RestartPhaseTimer,
     decision: &RestartedAgent,
     spawn: &SpawnedAgentWindow,
@@ -3263,6 +3243,7 @@ fn write_restart_resume_decision_events(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "keep the shared event writer aligned with the restart receipt fields")]
 fn write_restart_resume_decision_event(
     workspace: &Path,
     worker_id: &str,
@@ -3701,7 +3682,7 @@ mod tests {
     }
 
     #[test]
-    fn retired_filter_clears_every_spec_reference_via_remove_primitive() {
+    fn retired_filter_clears_every_spec_reference_via_remove_primitive() -> crate::TestResult {
         let mut spec = crate::model::yaml::loads(
             r#"
 name: retirement-filter
@@ -3725,8 +3706,7 @@ tasks:
   - title: keep-task
     assignee: keep
 "#,
-        )
-        .expect("fixture spec");
+        )?;
         let retired = std::collections::BTreeSet::from(["gone".to_string()]);
 
         filter_retired_agents_from_spec(&mut spec, &retired);
@@ -3734,7 +3714,7 @@ tasks:
         let agents = spec
             .get("agents")
             .and_then(YamlValue::as_list)
-            .expect("agents");
+            .ok_or("agents")?;
         assert!(agents.iter().all(|agent| {
             agent.get("id").and_then(YamlValue::as_str) != Some("gone")
         }));
@@ -3742,11 +3722,11 @@ tasks:
             .get("runtime")
             .and_then(|runtime| runtime.get("startup_order"))
             .and_then(YamlValue::as_list)
-            .expect("startup_order");
+            .ok_or("startup_order")?;
         assert!(startup_order
             .iter()
             .all(|agent_id| agent_id.as_str() != Some("gone")));
-        let routing = spec.get("routing").expect("routing");
+        let routing = spec.get("routing").ok_or("routing")?;
         assert_ne!(
             routing
                 .get("default_assignee")
@@ -3757,21 +3737,22 @@ tasks:
         let rules = routing
             .get("rules")
             .and_then(YamlValue::as_list)
-            .expect("routing rules");
+            .ok_or("routing rules")?;
         assert!(rules.iter().all(|rule| {
             rule.get("assign_to").and_then(YamlValue::as_str) != Some("gone")
         }));
         let tasks = spec
             .get("tasks")
             .and_then(YamlValue::as_list)
-            .expect("tasks");
+            .ok_or("tasks")?;
         assert!(tasks.iter().all(|task| {
             task.get("assignee").and_then(YamlValue::as_str) != Some("gone")
         }));
+        Ok(())
     }
 
     #[test]
-    fn resume_decision_event_uses_central_scrub_and_preserves_required_failure() {
+    fn resume_decision_event_uses_central_scrub_and_preserves_required_failure() -> crate::TestResult {
         let marker = "synthetic-resume-decision-marker";
         let workspace =
             std::env::temp_dir().join(format!("ta-resume-decision-event-{}", std::process::id()));
@@ -3787,16 +3768,15 @@ tasks:
             None,
             None,
         )
-        .expect("central EventLog write");
+        .map_err(|e| format!("central EventLog write: {e:?}"))?;
         let bytes =
-            std::fs::read_to_string(workspace.join(".team").join("logs").join("events.jsonl"))
-                .expect("events");
+            std::fs::read_to_string(workspace.join(".team").join("logs").join("events.jsonl"))?;
         assert!(!bytes.contains(marker));
         assert!(bytes.contains("[REDACTED]"));
         let _ = std::fs::remove_dir_all(&workspace);
 
         std::fs::create_dir_all(workspace.join(".team").join("logs").join("events.jsonl"))
-            .expect("occupy event path with directory");
+            .map_err(|e| format!("occupy event path with directory: {e:?}"))?;
         let result = write_restart_resume_decision_event(
             &workspace,
             "worker",
@@ -3810,6 +3790,7 @@ tasks:
         );
         assert!(matches!(result, Err(LifecycleError::StatePersist(_))));
         let _ = std::fs::remove_dir_all(workspace);
+        Ok(())
     }
 
     struct RespawnEpochTransport;
@@ -3906,7 +3887,7 @@ tasks:
     }
 
     #[test]
-    fn respawn_refreshes_startup_probe_epoch_inputs() {
+    fn respawn_refreshes_startup_probe_epoch_inputs() -> crate::TestResult {
         let mut state = serde_json::json!({
             "agents": {
                 "w1": {
@@ -3945,10 +3926,9 @@ tasks:
             &spawn,
             &RespawnEpochTransport,
             RestartRoles { spec: &YamlValue::Null, team_dir: Path::new(".") },
-        )
-        .expect("mark respawned");
+        )?;
 
-        let agent = state.pointer("/agents/w1").expect("agent");
+        let agent = state.pointer("/agents/w1").ok_or("agent")?;
         assert_eq!(
             agent.get("pane_id").and_then(serde_json::Value::as_str),
             Some("%new")
@@ -3960,9 +3940,9 @@ tasks:
         let spawned_at = agent
             .get("spawned_at")
             .and_then(serde_json::Value::as_str)
-            .expect("spawned_at refreshed");
+            .ok_or("spawned_at refreshed")?;
         let spawned_at = chrono::DateTime::parse_from_rfc3339(spawned_at)
-            .expect("spawned_at rfc3339")
+            .map_err(|e| format!("spawned_at rfc3339: {e:?}"))?
             .with_timezone(&chrono::Utc);
         assert!(
             spawned_at >= before - chrono::Duration::seconds(1),
@@ -3979,10 +3959,11 @@ tasks:
                 "respawned pane must not inherit old startup prompt epoch field {key}"
             );
         }
+        Ok(())
     }
 
     #[test]
-    fn restart_projection_sync_updates_active_team_and_current_alias() {
+    fn restart_projection_sync_updates_active_team_and_current_alias() -> crate::TestResult {
         let mut state = serde_json::json!({
             "active_team_key": "team-alpha",
             "team_dir": "/tmp/team-alpha",
@@ -4031,7 +4012,7 @@ tasks:
             "/teams/current/agents/alpha",
             "/teams/team-alpha/agents/alpha",
         ] {
-            let agent = state.pointer(pointer).expect(pointer);
+            let agent = state.pointer(pointer).ok_or(pointer)?;
             assert_eq!(
                 agent.get("pane_id").and_then(serde_json::Value::as_str),
                 Some("%new")
@@ -4049,22 +4030,22 @@ tasks:
                 "{pointer} must not retain the old startup probe epoch"
             );
         }
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn restart_bind_status_live_index_missing_is_not_ok() {
+    fn restart_bind_status_live_index_missing_is_not_ok() -> crate::TestResult {
         let workspace = std::env::temp_dir().join(format!(
             "ta-n1-index-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&workspace)?;
         let home = workspace.join("home");
-        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&home)?;
         let previous = std::env::var_os("HOME");
         std::env::set_var("HOME", &home);
         let state = serde_json::json!({
@@ -4080,7 +4061,7 @@ tasks:
                 }
             }
         });
-        crate::state::persist::save_runtime_state(&workspace, &state).unwrap();
+        crate::state::persist::save_runtime_state(&workspace, &state)?;
         let endpoint = "/tmp/leader-not-workspace.sock";
         let transport = crate::transport::test_support::OfflineTransport::default()
             .with_tmux_endpoint(endpoint)
@@ -4094,22 +4075,22 @@ tasks:
         assert!(!ok, "Live/index-missing must not report bind success");
         assert_eq!(reason.as_deref(), Some("leader_registry_index_missing"));
         let _ = std::fs::remove_dir_all(&workspace);
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn restart_bind_status_uses_persisted_receiver_endpoint() {
+    fn restart_bind_status_uses_persisted_receiver_endpoint() -> crate::TestResult {
         let workspace = std::env::temp_dir().join(format!(
             "ta-n1-persisted-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&workspace)?;
         let home = workspace.join("home");
-        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&home)?;
         let previous = std::env::var_os("HOME");
         std::env::set_var("HOME", &home);
         let state = serde_json::json!({
@@ -4159,23 +4140,23 @@ tasks:
             Some("leader_registry_index_missing"),
             "persisted live binding without registry is index-missing, not the stale pending class"
         );
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn restart_bind_status_attached_live_is_ok() {
+    fn restart_bind_status_attached_live_is_ok() -> crate::TestResult {
         let root = std::env::temp_dir().join(format!(
             "ta-n1-ok-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
         ));
         let home = root.join("home");
         let workspace = root.join("ws");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(&workspace)?;
         let previous = std::env::var_os("HOME");
         std::env::set_var("HOME", &home);
         let endpoint = "/tmp/ta-n1-leader-not-workspace.sock";
@@ -4206,7 +4187,7 @@ tasks:
                 }
             }
         });
-        crate::state::persist::save_runtime_state(&workspace, &attached).unwrap();
+        crate::state::persist::save_runtime_state(&workspace, &attached)?;
         assert_eq!(
             crate::leader::registry::register_binding_from_state_best_effort(
                 &workspace,
@@ -4252,6 +4233,7 @@ tasks:
             !ok_pending,
             "in-memory pending snapshot must not flip restart success"
         );
+        Ok(())
     }
 
     fn restart_index_owner_state(
@@ -4339,19 +4321,18 @@ tasks:
 
     #[test]
     #[serial_test::serial(env)]
-    fn restart_rebinds_inactive_pi_bash_wrapper_after_unregister() {
+    fn restart_rebinds_inactive_pi_bash_wrapper_after_unregister() -> crate::TestResult {
         let root = std::env::temp_dir().join(format!(
             "ta-r14-idx-ok-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
         ));
         let home = root.join("home");
         let workspace = root.join("ws");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(&workspace)?;
         let previous_home = std::env::var_os("HOME");
         let previous_tmux = std::env::var_os("TMUX");
         let previous_pane = std::env::var_os("TMUX_PANE");
@@ -4359,7 +4340,7 @@ tasks:
         let endpoint = "/tmp/ta-r14-idx-ok.sock";
         let uuid = "c1e3f7a7aeaed95491667b4d9c3ce6fb";
         let state = restart_index_owner_state("%0", endpoint, uuid, "codex");
-        crate::state::persist::save_runtime_state(&workspace, &state).unwrap();
+        crate::state::persist::save_runtime_state(&workspace, &state)?;
         assert_eq!(
             crate::leader::registry::register_binding_from_state_best_effort(
                 &workspace,
@@ -4398,23 +4379,23 @@ tasks:
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!((ok, reason.as_deref()), (true, None));
         assert_eq!(class, crate::lifecycle::launch::LeaderBindingClass::Attached);
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn restart_recovers_live_caller_but_rejects_dead_or_worker_caller() {
+    fn restart_recovers_live_caller_but_rejects_dead_or_worker_caller() -> crate::TestResult {
         let root = std::env::temp_dir().join(format!(
             "ta-r14-idx-neg-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
         ));
         let home = root.join("home");
         let workspace = root.join("ws");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(&workspace)?;
         let previous_home = std::env::var_os("HOME");
         let previous_tmux = std::env::var_os("TMUX");
         let previous_pane = std::env::var_os("TMUX_PANE");
@@ -4422,7 +4403,7 @@ tasks:
         let endpoint = "/tmp/ta-r14-idx-neg.sock";
         let uuid = "c1e3f7a7aeaed95491667b4d9c3ce6fb";
         let state = restart_index_owner_state("%0", endpoint, uuid, "codex");
-        crate::state::persist::save_runtime_state(&workspace, &state).unwrap();
+        crate::state::persist::save_runtime_state(&workspace, &state)?;
         crate::leader::registry::unregister_entry(&workspace, "alpha");
 
         let (dead, _) = restart_index_bind_after_unregister(&workspace, endpoint, "%0", Vec::new());
@@ -4480,11 +4461,11 @@ tasks:
             "pane_id":"%0", "pane_pid":42, "native_endpoint":endpoint,
             "status":"running", "provider":"pi"
         }});
-        crate::state::persist::save_runtime_state(&workspace, &collision).unwrap();
-        let before_worker = crate::state::persist::load_runtime_state(&workspace).unwrap();
+        crate::state::persist::save_runtime_state(&workspace, &collision)?;
+        let before_worker = crate::state::persist::load_runtime_state(&workspace)?;
         let (worker, _) = restart_index_bind_after_unregister(&workspace, endpoint, "%0",
             vec![restart_index_wrapper_pane(&workspace, "%0", Some(uuid), true, "bash")]);
-        let after_worker = crate::state::persist::load_runtime_state(&workspace).unwrap();
+        let after_worker = crate::state::persist::load_runtime_state(&workspace)?;
         assert_eq!(before_worker["teams"]["alpha"]["team_owner"], after_worker["teams"]["alpha"]["team_owner"],
             "an active worker must not be promoted to leader");
         match previous_home {
@@ -4508,24 +4489,24 @@ tasks:
         assert_eq!(wrong_socket, (true, None));
         assert_eq!(wrong_uuid, (true, None));
         assert_eq!(worker, (false, Some("caller_not_leader_shaped".into())));
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn maintain_live_binding_index_register_failure_is_public() {
+    fn maintain_live_binding_index_register_failure_is_public() -> crate::TestResult {
         let root = std::env::temp_dir().join(format!(
             "ta-n1-debt-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
         ));
         let home = root.join("home");
         let workspace = root.join("ws");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&workspace).unwrap();
-        std::fs::write(home.join(".team-agent"), b"not-a-directory").unwrap();
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(&workspace)?;
+        std::fs::write(home.join(".team-agent"), b"not-a-directory")?;
         let previous = std::env::var_os("HOME");
         std::env::set_var("HOME", &home);
         let state = serde_json::json!({
@@ -4541,7 +4522,7 @@ tasks:
                 }
             }
         });
-        crate::state::persist::save_runtime_state(&workspace, &state).unwrap();
+        crate::state::persist::save_runtime_state(&workspace, &state)?;
         let debt = maintain_live_binding_index(&workspace, Some("alpha"), &state);
         let (ok, reason) = apply_binding_maintain_failures(&debt, true, None);
         let (keep_ok, keep_reason) = apply_binding_maintain_failures(
@@ -4622,6 +4603,7 @@ tasks:
                 .and_then(serde_json::Value::as_str),
             Some("leader_registry_maintain_failed")
         );
+        Ok(())
     }
 
     /// M3 (replaces the daemon-health readiness matrix): team restart readiness depends only on
@@ -4629,13 +4611,13 @@ tasks:
     /// required.
     #[test]
     #[serial_test::serial(env)]
-    fn restart_readiness_needs_no_coordinator() {
+    fn restart_readiness_needs_no_coordinator() -> crate::TestResult {
         let workspace = std::env::temp_dir().join(format!(
             "ta-restart-readiness-m3-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&workspace);
-        std::fs::create_dir_all(crate::model::paths::runtime_dir(&workspace)).expect("runtime dir");
+        std::fs::create_dir_all(crate::model::paths::runtime_dir(&workspace))?;
         assert!(
             !crate::coordinator::coordinator_pid_path(&crate::coordinator::WorkspacePath::new(workspace.clone())).exists(),
             "fixture: no coordinator metadata"
@@ -4652,6 +4634,7 @@ tasks:
         assert!(readiness.worker_pane_addressable, "pane gate changed: {readiness:?}");
         assert!(readiness.ready(), "M3: restart must be ready without any coordinator: {readiness:?}");
         let _ = std::fs::remove_dir_all(&workspace);
+        Ok(())
     }
 
     #[test]

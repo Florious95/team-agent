@@ -46,6 +46,12 @@ pub struct McpSimHarness {
     panes: BTreeMap<String, PaneId>,
 }
 
+impl Default for McpSimHarness {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl McpSimHarness {
     pub fn new() -> Self {
         static N: AtomicU64 = AtomicU64::new(0);

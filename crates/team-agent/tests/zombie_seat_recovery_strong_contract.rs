@@ -24,7 +24,6 @@ use hermetic_guard::HermeticTestEnv;
 
 use std::path::PathBuf;
 use std::process::Output;
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -428,18 +427,6 @@ fn z2_dead_pane_projection_pins_all_death_fields() {
         "Z2: a public status read must not alter the canonical worker record"
     );
     case.shutdown();
-}
-
-fn terminal_worker_signature(state: &Value, agent: &str) -> Value {
-    let worker = state
-        .pointer(&format!("/agents/{agent}"))
-        .expect("terminal worker registration");
-    json!({
-        "status": worker.get("status"),
-        "worker_state": worker.get("worker_state"),
-        "stale": worker.get("stale"),
-        "stale_reason": worker.get("stale_reason"),
-    })
 }
 
 /// Z3 — deletion scope: outside role files survive every remove form.

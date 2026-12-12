@@ -55,8 +55,7 @@ use team_agent::model::ids::AgentId;
 use team_agent::state::persist::{load_runtime_state, save_runtime_state};
 use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 use hermetic_guard::HermeticTestEnv;
 
 const TEAM_NAME: &str = "cf-batch4";
@@ -259,7 +258,7 @@ impl Case {
             "captured_at": "2026-07-21T00:00:00Z",
             "captured_via": "contract-fixture"
         });
-        let mut patch = |row: &mut Value| {
+        let patch = |row: &mut Value| {
             if let Some(obj) = row.as_object_mut() {
                 for (k, v) in tuple.as_object().unwrap() {
                     obj.insert(k.clone(), v.clone());
@@ -705,10 +704,8 @@ impl Transport for RecordingTransport {
         })
     }
 
-    fn query(&self, _target: &Target, field: PaneField) -> Result<Option<String>, TransportError> {
-        match field {
-            _ => Ok(None),
-        }
+    fn query(&self, _target: &Target, _field: PaneField) -> Result<Option<String>, TransportError> {
+        Ok(None)
     }
 
     fn liveness(&self, _pane: &PaneId) -> Result<PaneLiveness, TransportError> {

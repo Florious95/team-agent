@@ -21,8 +21,7 @@
 //! maturity: wired
 //! ---
 #[cfg(test)]
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -90,8 +89,7 @@ struct RuntimeFreshQuickStartLeaderBindingOps<'a> {
     registry_receipt: Option<crate::leader::registry::RegistryWriteReceipt>,
     frozen_owner: Option<serde_json::Value>,
     frozen_receiver: Option<serde_json::Value>,
-    nonce_writer:
-        Option<&'a dyn Fn(&str, &PaneId, &str) -> Result<String, crate::leader::LeaderError>>,
+    nonce_writer: Option<&'a crate::leader::NonceWriter<'a>>,
 }
 
 impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<'_> {
@@ -194,12 +192,10 @@ impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<
             Err(error) => {
                 let (error, applied_grant) = error.into_parts();
                 self.applied_grant = applied_grant.map(|grant| (grant.owner, grant.receiver));
-                self.cas_conflict = match &error {
-                    crate::leader::LeaderError::State(crate::state::StateError::SaveConflict(
-                        _,
-                    )) => true,
-                    _ => false,
-                };
+                self.cas_conflict = matches!(
+                    &error,
+                    crate::leader::LeaderError::State(crate::state::StateError::SaveConflict(_))
+                );
                 self.last_failure_reason = Some(if self.cas_conflict {
                     "attach_cas_conflict"
                 } else {
@@ -1988,11 +1984,12 @@ mod fresh_quick_start_leader_binding_tests {
 
     impl MockOps {
         fn with_provider(provider: &str) -> Self {
-            let mut ops = Self::default();
-            ops.provider = provider.to_string();
-            ops.explicit_provider = Some(provider.to_string());
-            ops.command = Some(provider.to_string());
-            ops
+            Self {
+                provider: provider.to_string(),
+                explicit_provider: Some(provider.to_string()),
+                command: Some(provider.to_string()),
+                ..Self::default()
+            }
         }
     }
 

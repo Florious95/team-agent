@@ -104,11 +104,18 @@ fn normalize(words: Vec<String>) -> Vec<String> {
     argv
 }
 
+fn guidance_pattern(source: &str) -> Regex {
+    match Regex::new(source) {
+        Ok(pattern) => pattern,
+        Err(error) => unreachable!("invalid guidance oracle regex: {error}"),
+    }
+}
+
 /// Every `team-agent …` command embedded in free text, as argv after `team-agent`.
 pub(crate) fn embedded_commands(text: &str) -> Vec<Vec<String>> {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN
-        .get_or_init(|| Regex::new(r"team-agent\s+([^`\n;]+)").expect("command pattern"))
+        .get_or_init(|| guidance_pattern(r"team-agent\s+([^`\n;]+)"))
         .captures_iter(text)
         .map(|capture| normalize(split_words(&capture[1])))
         .collect()
@@ -118,7 +125,7 @@ pub(crate) fn embedded_commands(text: &str) -> Vec<Vec<String>> {
 fn quoted_commands(text: &str) -> Vec<Vec<String>> {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN
-        .get_or_init(|| Regex::new(r"`([^`]+)`").expect("quoted pattern"))
+        .get_or_init(|| guidance_pattern(r"`([^`]+)`"))
         .captures_iter(text)
         .filter_map(|capture| {
             let words = split_words(&capture[1]);
@@ -203,10 +210,9 @@ pub(crate) fn compatibility_cues(text: &str) -> Vec<String> {
             .map(|verb| regex::escape(verb))
             .collect::<Vec<_>>()
             .join("|");
-        Regex::new(&format!(
+        guidance_pattern(&format!(
             r"(?i)(?:team-agent|\buse|\brun|\brerun|\bre-run|with:)\s+`?(?:team-agent\s+)?({verbs})\b|team-agent\s+agent\s+add\b|re-adopt it with --force|\brestart --force\b"
         ))
-        .expect("cue pattern")
     });
     cue.find_iter(text).map(|m| m.as_str().to_string()).collect()
 }
@@ -285,13 +291,13 @@ fn production_lines(path: &Path, text: &str) -> Vec<(usize, String)> {
     kept
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("read src dir").flatten() {
-        let path = entry.path();
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         if path.is_dir() {
             if !matches!(name, "tests" | "test_support" | "testdata") {
-                rust_files(&path, out);
+                rust_files(&path, out)?;
             }
         } else if name.ends_with(".rs")
             && !name.ends_with("tests.rs")
@@ -302,14 +308,15 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+    Ok(())
 }
 
 /// Compatibility or inadmissible guidance anywhere in production source. The command catalog and
 /// the compatibility commands' own help pages describe those verbs and are exempt.
-pub(crate) fn production_guidance_violations() -> Vec<String> {
+pub(crate) fn production_guidance_violations() -> std::io::Result<Vec<String>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
-    rust_files(&root, &mut files);
+    rust_files(&root, &mut files)?;
     files.sort();
     let mut found = Vec::new();
     for path in files {
@@ -317,7 +324,7 @@ pub(crate) fn production_guidance_violations() -> Vec<String> {
         if relative == Path::new("cli/spec.rs") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).expect("read source");
+        let text = std::fs::read_to_string(&path)?;
         // Source lines are templates, so only the cue ratchet applies here; rendered
         // guidance is parsed by the behavior tests through `violations`.
         for (line, content) in production_lines(&relative, &text) {
@@ -326,5 +333,5 @@ pub(crate) fn production_guidance_violations() -> Vec<String> {
             }
         }
     }
-    found
+    Ok(found)
 }

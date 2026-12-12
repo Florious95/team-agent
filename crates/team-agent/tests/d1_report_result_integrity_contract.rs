@@ -20,11 +20,8 @@ fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rusqlite::params;
 use serde_json::{json, Value};
 use team_agent::mcp_server::TeamOrchestratorTools;
-use team_agent::messaging;
-use team_agent::model::enums::ResultStatus;
 use team_agent::model::ids::{AgentId, TeamKey};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -236,31 +233,4 @@ fn prose_parse_offenders(files: &[&str]) -> Vec<(String, usize, String)> {
         }
     }
     offenders
-}
-
-fn seed_collect_workspace(ws: &Path) {
-    std::fs::write(ws.join("team.spec.yaml"), "version: 1\nteam:\n  name: d1\n")
-        .expect("write team.spec.yaml");
-    team_agent::state::persist::save_runtime_state(
-        ws,
-        &json!({
-            "agents": {"worker-d1": {"status": "idle"}},
-            "tasks": [{
-                "id": "task_d1_collect",
-                "title": "D1 collect warning fixture",
-                "type": "test",
-                "assignee": "worker-d1",
-                "deps": [],
-                "acceptance": ["warning envelope preserved"],
-                "status": "pending",
-                "requires_tools": [],
-                "files": [],
-                "risk": "low"
-            }],
-            "session_name": Value::Null,
-            "active_team_key": Value::Null,
-            "spec_path": ws.join("team.spec.yaml").to_string_lossy()
-        }),
-    )
-    .expect("seed collect runtime state");
 }

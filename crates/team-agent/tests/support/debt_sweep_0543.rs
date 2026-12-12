@@ -328,15 +328,6 @@ fn path_str(path: &Path) -> &str {
     path.to_str().expect("UTF-8 test path")
 }
 
-fn normalize(value: &str) -> String {
-    value
-        .replace("::", "")
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == ':')
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
 fn read_repo(relative: &str) -> String {
     fs::read_to_string(repo_root().join(relative))
         .unwrap_or_else(|error| panic!("read {relative}: {error}"))

@@ -38,6 +38,7 @@ pub(crate) fn pre_kill_audit(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "record each scope and ownership field at the destructive call site")]
 pub(crate) fn pre_kill_audit_scoped(
     event_log: &EventLog,
     transport: &dyn Transport,
@@ -92,6 +93,7 @@ pub(crate) fn kill_seat_target(
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "record each scope and ownership field before signaling")]
 pub(crate) fn pre_signal_audit(
     event_log: &EventLog, caller: &str, targets: &[String], workspace: &Path,
     team: Option<&str>, generation: Option<&str>, owner_evidence: &str, reason: &str,

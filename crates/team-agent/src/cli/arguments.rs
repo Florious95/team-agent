@@ -390,13 +390,11 @@ pub(super) fn has_flag(command: &str, args: &[String], needle: &str) -> bool {
             return true;
         }
         if let Some(kind) = option(&schema, command, flag) {
-            if !matches!(kind, Switch) && inline.is_none() {
-                if args
-                    .get(i + 1)
+            if !matches!(kind, Switch) && inline.is_none()
+                && args.get(i + 1)
                     .is_some_and(|value| matches!(kind, Payload | Query) || !value.starts_with('-'))
-                {
-                    i += 1;
-                }
+            {
+                i += 1;
             }
         }
         i += 1;

@@ -8,6 +8,7 @@ use team_agent_contract::{
 };
 
 /// The returned text is the exact physical payload, not the inbox copy.
+#[expect(clippy::too_many_arguments, reason = "pass the native delivery contract and its runtime binding explicitly")]
 pub(crate) fn send(binding: &Binding, seat: &SeatRecord, id: &str, sender: &str, content: &str, task: Option<&str>,
     deadline: Instant, tmux: std::path::PathBuf) -> Result<(bool, String), String> {
     let started = Instant::now();

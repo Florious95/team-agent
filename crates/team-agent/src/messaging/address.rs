@@ -71,9 +71,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_canonical_send_grammar_without_runtime_state() {
+    fn parses_canonical_send_grammar_without_runtime_state() -> crate::TestResult {
         assert_eq!(
-            parse_logical_address("/tmp/ws::team/w1").unwrap(),
+            parse_logical_address("/tmp/ws::team/w1")?,
             LogicalAddress {
                 workspace: Some(PathBuf::from("/tmp/ws")),
                 target: LogicalAddressTarget::TeamEntity {
@@ -83,5 +83,6 @@ mod tests {
             }
         );
         assert!(parse_logical_address("team//w1").is_err());
+        Ok(())
     }
 }

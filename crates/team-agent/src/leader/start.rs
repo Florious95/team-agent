@@ -74,6 +74,8 @@ impl From<LeaderError> for PrepareLeaderStartError {
 
 
 
+#[expect(clippy::too_many_arguments, reason = "match the leader start interface with nested attach policy")]
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub(crate) fn prepare_leader_start_with_nested_attach(
     provider: Provider,
     provider_args: &[String],
@@ -96,7 +98,7 @@ pub(crate) fn prepare_leader_start_with_nested_attach(
         };
     // Allocate before rendering argv/MCP; serialize cold starts until the
     // first receiver exists, then release the reservation before attaching.
-    let independent = !explicit_external_path && !(managed_exec_provider && managed_reentry);
+    let independent = !(explicit_external_path || managed_exec_provider && managed_reentry);
     let reservation = if independent {
         Some(crate::state::persist::reserve_leader_launch(workspace).map_err(LeaderError::from)?)
     } else { None };
@@ -107,12 +109,14 @@ pub(crate) fn prepare_leader_start_with_nested_attach(
         attach_existing,
         confirm_attach,
         attach_session,
-        external_leader,
-        ambient_authority.is_some(),
-        managed_client_attach_mode,
-        managed_exec_provider,
-        allow_nested_attach,
-        independent,
+        LeaderStartRoute {
+            external_leader,
+            in_tmux: ambient_authority.is_some(),
+            managed_client_attach_mode,
+            managed_exec_provider,
+            allow_nested_attach,
+            independent,
+        },
     )?;
     Ok(PreparedLeaderStart {
         plan,
@@ -121,6 +125,7 @@ pub(crate) fn prepare_leader_start_with_nested_attach(
     })
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub(crate) fn leader_start_plan_after_ambient_authority_check(
     provider: Provider,
     provider_args: &[String],
@@ -144,15 +149,18 @@ pub(crate) fn leader_start_plan_after_ambient_authority_check(
         attach_existing,
         confirm_attach,
         attach_session,
-        external_leader,
-        in_tmux,
-        managed_client_attach_mode,
-        false,
-        false,
-        false,
+        LeaderStartRoute {
+            external_leader,
+            in_tmux,
+            managed_client_attach_mode,
+            managed_exec_provider: false,
+            allow_nested_attach: false,
+            independent: false,
+        },
     )
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub(super) fn allocate_leader_identity(
     teams: Option<&serde_json::Map<String, serde_json::Value>>,
     reuse_team: Option<&str>,
@@ -171,6 +179,16 @@ pub(super) fn allocate_leader_identity(
     }
 }
 
+struct LeaderStartRoute {
+    external_leader: bool,
+    in_tmux: bool,
+    managed_client_attach_mode: Option<ManagedClientAttachMode>,
+    managed_exec_provider: bool,
+    allow_nested_attach: bool,
+    independent: bool,
+}
+
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn leader_start_plan_with_ambient_authority(
     provider: Provider,
     provider_args: &[String],
@@ -178,13 +196,12 @@ fn leader_start_plan_with_ambient_authority(
     attach_existing: bool,
     confirm_attach: bool,
     attach_session: Option<&SessionName>,
-    external_leader: bool,
-    in_tmux: bool,
-    managed_client_attach_mode: Option<ManagedClientAttachMode>,
-    managed_exec_provider: bool,
-    allow_nested_attach: bool,
-    independent: bool,
+    route: LeaderStartRoute,
 ) -> Result<LeaderStartPlan, LeaderError> {
+    let LeaderStartRoute {
+        external_leader, in_tmux, managed_client_attach_mode,
+        managed_exec_provider, allow_nested_attach, independent,
+    } = route;
     if attach_session.is_some() && !confirm_attach {
         return Err(LeaderError::Start(
             "--attach-session requires --confirm".to_string(),
@@ -464,6 +481,7 @@ pub(crate) fn leader_env_for_identity(
     leader_env
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub(crate) fn execute_prepared_leader_start(
     prepared: &mut PreparedLeaderStart,
     workspace: &Path,
@@ -480,6 +498,7 @@ pub(crate) fn execute_prepared_leader_start(
     execute_leader_plan_after_ambient_authority(&prepared.plan, workspace, prepared.ambient_authority.as_ref())
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn execute_leader_plan_after_ambient_authority(
     plan: &LeaderStartPlan,
     workspace: &Path,
@@ -488,6 +507,7 @@ fn execute_leader_plan_after_ambient_authority(
     execute_with_launch_reservation(plan, workspace, ambient_authority, None)
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn execute_with_launch_reservation(
     plan: &LeaderStartPlan,
     workspace: &Path,
@@ -574,6 +594,7 @@ fn workspace_state_is_managed_provider_reentry(workspace: &Path) -> bool {
             .is_some_and(|session| session.starts_with(LEADER_SESSION_PREFIX))
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn ambient_pane_authority_preflight(
     workspace: &Path,
 ) -> Result<Option<VerifiedAmbientPaneAuthority>, PrepareLeaderStartError> {
@@ -591,6 +612,7 @@ fn ambient_pane_authority_preflight(
         .map_err(PrepareLeaderStartError::PaneAuthorityRefused)
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn managed_launcher_ambient_route(
     provider: Provider,
     provider_args: &[String],
@@ -948,8 +970,8 @@ pub fn leader_session_name(provider: Provider, workspace: &Path) -> SessionName 
 /// concurrent launches; the epoch_nanos distinguishes sequential ones.
 ///
 /// Each `team-agent <provider>` entry in the managed (non-tmux) path gets
-/// its OWN session, matching the user expectation that `tmux new-session
-/// + claude` is independent every time. The workspace-keyed prefix is
+/// its OWN session, matching the user expectation that
+/// `tmux new-session + claude` is independent every time. The workspace-keyed prefix is
 /// preserved so existing leader-session-anchored protections
 /// (`LEADER_SESSION_PREFIX` matchers in shutdown/cli/mod.rs) still
 /// classify these sessions as leader sessions.
@@ -1031,6 +1053,7 @@ fn managed_leader_window_for_launch(
     managed_leader_window_from_occupied(base, occupied, &nonce)
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn start_argv(
     mode: LeaderStartMode,
     provider_argv: &[String],
@@ -1096,6 +1119,7 @@ fn normalized_provider_args(provider_args: &[String]) -> impl Iterator<Item = St
 // candidate before falling back to the nonce helper, while external/attach
 // launches use the stable `leader_session_name`.
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn managed_client_argv(
     workspace: &Path,
     session: &SessionName,
@@ -1123,6 +1147,7 @@ fn managed_client_argv(
     Ok(TmuxBackend::argv_for_workspace(workspace, &argv))
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn execute_managed_leader_plan(
     plan: &LeaderStartPlan,
     workspace: &Path,
@@ -1130,6 +1155,7 @@ fn execute_managed_leader_plan(
     execute_managed_leader_plan_attempt(plan, workspace, true, None)
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn execute_managed_leader_plan_attempt(
     plan: &LeaderStartPlan,
     workspace: &Path,
@@ -1157,7 +1183,7 @@ fn execute_managed_leader_plan_attempt(
     })?;
     #[cfg(unix)]
     let pipe = if plan.argv.iter().any(|s| s == "attach-session")
-        && !(plan.mode == LeaderStartMode::NewTmuxSession && !std::io::stdin().is_terminal()) {
+        && (plan.mode != LeaderStartMode::NewTmuxSession || std::io::stdin().is_terminal()) {
         Some(WrapperPipe::new(workspace)?)
     } else { None };
     #[cfg(not(unix))]
@@ -1285,6 +1311,7 @@ fn execute_managed_leader_plan_attempt(
     })
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn managed_leader_attach_recovery_plan(
     plan: &LeaderStartPlan,
     workspace: &Path,
@@ -1304,6 +1331,7 @@ fn managed_leader_attach_recovery_plan(
     Ok(retry_plan)
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn ensure_managed_leader_pane(
     transport: &dyn Transport, session: &SessionName, window: &WindowName,
     plan: &LeaderStartPlan, workspace: &Path, session_existed_before: bool,
@@ -1542,6 +1570,7 @@ fn leader_env_unset_for_provider(provider: Provider) -> Vec<String> {
     .collect()
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn ensure_managed_provider_live_after_attach(
     transport: &dyn Transport,
     spawned: &SpawnResult,
@@ -1625,6 +1654,7 @@ fn bind_plan_session(receiver: &mut serde_json::Value, plan: &LeaderStartPlan) {
     }
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn persist_managed_leader_binding(
     plan: &LeaderStartPlan,
     workspace: &Path,
@@ -1665,6 +1695,7 @@ fn persist_managed_leader_binding(
     )
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn persist_exec_provider_leader_binding(
     plan: &LeaderStartPlan,
     workspace: &Path,
@@ -1706,6 +1737,7 @@ fn current_tmux_pane_info(
         .ok_or(CurrentTmuxPaneInfoError::PaneNotFound)
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn run_leader_argv(
     argv: &[String],
     env: &BTreeMap<String, String>,
@@ -1796,10 +1828,7 @@ fn run_leader_argv(
         std::thread::spawn(move || {
             let mut captured = Vec::new();
             let mut buf = [0_u8; 4096];
-            loop {
-                let Ok(read) = child_stdout.read(&mut buf) else {
-                    break;
-                };
+            while let Ok(read) = child_stdout.read(&mut buf) {
                 if read == 0 {
                     break;
                 }
@@ -1815,10 +1844,7 @@ fn run_leader_argv(
         std::thread::spawn(move || {
             let mut captured = Vec::new();
             let mut buf = [0_u8; 4096];
-            loop {
-                let Ok(read) = child_stderr.read(&mut buf) else {
-                    break;
-                };
+            while let Ok(read) = child_stderr.read(&mut buf) {
                 if read == 0 {
                     break;
                 }
@@ -1885,6 +1911,7 @@ fn run_leader_argv(
 }
 
 #[cfg(unix)]
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn wait_managed_attach_child(
     child: &mut std::process::Child, watch: &ManagedAttachWatch<'_>, pipe: &mut WrapperPipe, signals: &Signals,
 ) -> Result<(std::process::ExitStatus, bool), LeaderError> {
@@ -1908,6 +1935,7 @@ fn wait_managed_attach_child(
     }
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn terminate_managed_attach_child(
     child: &mut std::process::Child,
 ) -> Result<std::process::ExitStatus, LeaderError> {
@@ -2174,6 +2202,7 @@ fn write_window_rename_lockdown_event(workspace: &Path, result: &str, stderr: &s
     );
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn ensure_tmux_installed() -> Result<(), LeaderError> {
     match Command::new("tmux").arg("-V").output() {
         Ok(output) if output.status.success() => Ok(()),
@@ -2199,6 +2228,7 @@ fn provider_command_name(provider: Provider) -> &'static str {
     }
 }
 
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn tmux_session_exists(workspace: &Path, session: &SessionName) -> Result<bool, LeaderError> {
     // Phase 1d Batch 6: factory tmux workspace helper for
     // grep-visibility. Tmux-only anchor (managed leader session lookup).
@@ -2219,8 +2249,7 @@ fn merged_exec_env(leader_env: &BTreeMap<String, String>) -> BTreeMap<String, St
 
 
 #[cfg(test)]
-#[path = "../../tests/support/temp_workspace.rs"]
-mod startup_trust_workspace;
+use crate::temp_workspace as startup_trust_workspace;
 
 #[cfg(test)]
 mod tests {
@@ -2515,12 +2544,12 @@ mod tests {
     }
 
     #[test]
-    fn managed_attach_success_requires_live_provider_pane() {
+    fn managed_attach_success_requires_live_provider_pane() -> crate::TestResult {
         let spawned = managed_spawn_result();
         let transport = ScriptedTransport::with_liveness(PaneLiveness::Dead);
 
         let err = ensure_managed_provider_live_after_attach(&transport, &spawned)
-            .expect_err("dead provider pane must fail managed launch");
+            .err().ok_or("dead provider pane must fail managed launch")?;
 
         let text = err.to_string();
         assert!(
@@ -2529,19 +2558,21 @@ mod tests {
         );
         assert!(text.contains("%42"), "{text}");
         assert!(text.contains("claude_code"), "{text}");
+        Ok(())
     }
 
     #[test]
-    fn managed_attach_success_accepts_live_provider_pane() {
+    fn managed_attach_success_accepts_live_provider_pane() -> crate::TestResult {
         let spawned = managed_spawn_result();
         let transport = ScriptedTransport::with_liveness(PaneLiveness::Live);
 
         ensure_managed_provider_live_after_attach(&transport, &spawned)
-            .expect("live provider pane keeps managed launch successful");
+            .map_err(|e| format!("live provider pane keeps managed launch successful: {e:?}"))?;
+        Ok(())
     }
 
     #[test]
-    fn managed_attach_success_uses_target_scan_when_liveness_unknown() {
+    fn managed_attach_success_uses_target_scan_when_liveness_unknown() -> crate::TestResult {
         let spawned = managed_spawn_result();
         let transport = ScriptedTransport::with_liveness_and_targets(
             PaneLiveness::Unknown,
@@ -2549,7 +2580,8 @@ mod tests {
         );
 
         ensure_managed_provider_live_after_attach(&transport, &spawned)
-            .expect("target scan can prove provider pane is still live");
+            .map_err(|e| format!("target scan can prove provider pane is still live: {e:?}"))?;
+        Ok(())
     }
 
     struct EnvGuard {
@@ -2589,10 +2621,10 @@ mod tests {
 
     #[test]
     #[serial_test::serial(env)]
-    fn external_exec_provider_publishes_complete_binding_before_provider_exec() {
+    fn external_exec_provider_publishes_complete_binding_before_provider_exec() -> crate::TestResult {
         let _home = crate::cli::IsolatedHome::enter("leader");
-        let workspace = exec_binding_workspace();
-        let (mut plan, authority) = exec_binding_fixture(&workspace);
+        let workspace = exec_binding_workspace()?;
+        let (mut plan, authority) = exec_binding_fixture(&workspace)?;
         let state_path = crate::state::persist::runtime_state_path(&workspace);
         plan.is_external_leader = true;
         plan.argv = vec![
@@ -2604,11 +2636,10 @@ mod tests {
             ),
         ];
         let outcome =
-            execute_leader_plan_after_ambient_authority(&plan, &workspace, Some(&authority))
-                .unwrap();
+            execute_leader_plan_after_ambient_authority(&plan, &workspace, Some(&authority))?;
         assert_eq!(outcome.status, crate::leader::LeaderLaunchStatus::Exited);
         let state =
-            crate::state::persist::load_runtime_state_without_migrations(&workspace).unwrap();
+            crate::state::persist::load_runtime_state_without_migrations(&workspace)?;
         assert_eq!(state["is_external_leader"], serde_json::json!(true));
         assert_eq!(
             state["teams"]["current"]["is_external_leader"],
@@ -2618,46 +2649,49 @@ mod tests {
         assert_eq!(receiver["pane_id"], serde_json::json!("%77"));
         assert_eq!(receiver["tmux_socket"], serde_json::json!(authority.endpoint));
         assert_eq!(receiver["session_name"], serde_json::json!("cursor-gate-leader"));
-        std::fs::remove_dir_all(workspace).unwrap();
+        std::fs::remove_dir_all(workspace)?;
+        Ok(())
     }
 
     #[test]
-    fn inception_refuses_corrupt_state_without_panic_or_publication() {
+    fn inception_refuses_corrupt_state_without_panic_or_publication() -> crate::TestResult {
         for raw in ["[]", "null", "42"] {
-            let workspace = exec_binding_workspace();
-            let (plan, authority) = exec_binding_fixture(&workspace);
+            let workspace = exec_binding_workspace()?;
+            let (plan, authority) = exec_binding_fixture(&workspace)?;
             let path = crate::state::persist::runtime_state_path(&workspace);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, raw).unwrap();
+            std::fs::create_dir_all(path.parent().ok_or("parent directory")?)?;
+            std::fs::write(&path, raw)?;
             let error = persist_exec_provider_leader_binding(&plan, &workspace, &authority, true)
-                .unwrap_err();
+                .err().ok_or("expected an error")?;
             assert!(error.to_string().contains("runtime state must be a JSON object"));
-            assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
-            std::fs::remove_dir_all(workspace).unwrap();
+            assert_eq!(std::fs::read_to_string(path)?, raw);
+            std::fs::remove_dir_all(workspace)?;
         }
+        Ok(())
     }
 
     #[test]
-    fn attach_session_is_navigation_without_binding_or_topology_mutation() {
-        let workspace = exec_binding_workspace();
-        let (mut plan, _) = exec_binding_fixture(&workspace);
+    fn attach_session_is_navigation_without_binding_or_topology_mutation() -> crate::TestResult {
+        let workspace = exec_binding_workspace()?;
+        let (mut plan, _) = exec_binding_fixture(&workspace)?;
         plan.mode = LeaderStartMode::AttachExisting;
         plan.is_external_leader = true;
         plan.argv = vec!["true".into()];
         let path = crate::state::persist::runtime_state_path(&workspace);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(path.parent().ok_or("parent directory")?)?;
         let before = br#"{"session_name":"workers","team_owner":{"pane_id":"%7","tmux_socket":"other-socket"}}"#;
-        std::fs::write(&path, before).unwrap();
-        execute_leader_plan_after_ambient_authority(&plan, &workspace, None).unwrap();
-        assert_eq!(std::fs::read(path).unwrap(), before);
-        std::fs::remove_dir_all(workspace).unwrap();
+        std::fs::write(&path, before)?;
+        execute_leader_plan_after_ambient_authority(&plan, &workspace, None)?;
+        assert_eq!(std::fs::read(path)?, before);
+        std::fs::remove_dir_all(workspace)?;
+        Ok(())
     }
 
-    fn exec_binding_fixture(workspace: &Path) -> (LeaderStartPlan, VerifiedAmbientPaneAuthority) {
+    fn exec_binding_fixture(workspace: &Path) -> crate::TestResult<(LeaderStartPlan, VerifiedAmbientPaneAuthority)> {
         let identity = LeaderIdentity {
             leader_session_uuid: LeaderSessionUuid::derive(
                 "fp", &workspace.to_string_lossy(), "tester", "current",
-            ).unwrap(),
+            )?,
             leader_session_uuid_source: LeaderSessionUuidSource::Derived,
             machine_fingerprint: "fp".into(), workspace_abspath: workspace.into(),
             os_user: "tester".into(), team_id: TeamKey::new("current"),
@@ -2680,43 +2714,44 @@ mod tests {
             },
             endpoint: "/private/tmp/fixture-exec-leader.sock".into(),
         };
-        (plan, authority)
+        Ok((plan, authority))
     }
 
-    fn exec_binding_workspace() -> std::path::PathBuf {
+    fn exec_binding_workspace() -> crate::TestResult<std::path::PathBuf> {
         let workspace = std::env::temp_dir().join(format!("ta-exec-bootstrap-{}-{}",
             std::process::id(), std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir(&workspace).unwrap();
-        workspace
+                .duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+        std::fs::create_dir(&workspace)?;
+        Ok(workspace)
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn exec_provider_non_prefixed_receiver_produces_fresh_quick_start_bootstrap() {
+    fn exec_provider_non_prefixed_receiver_produces_fresh_quick_start_bootstrap() -> crate::TestResult {
         let _home = crate::cli::IsolatedHome::enter("leader");
-        let workspace = exec_binding_workspace();
-        let (plan, authority) = exec_binding_fixture(&workspace);
-        persist_exec_provider_leader_binding(&plan, &workspace, &authority, false).unwrap();
-        let state = crate::state::persist::load_runtime_state(&workspace).unwrap();
+        let workspace = exec_binding_workspace()?;
+        let (plan, authority) = exec_binding_fixture(&workspace)?;
+        persist_exec_provider_leader_binding(&plan, &workspace, &authority, false)?;
+        let state = crate::state::persist::load_runtime_state(&workspace)?;
         let before = state.clone();
         assert!(state["session_name"].is_null());
         assert!(state["teams"]["current"]["session_name"].is_null());
         assert_eq!(state["teams"]["current"]["leader_receiver"]["session_name"], "cursor-gate-leader");
         assert!(!crate::lifecycle::launch::quick_start_has_runtime_for_test(&state, "current"));
         assert_eq!(state, before);
-        std::fs::remove_dir_all(workspace).unwrap();
+        std::fs::remove_dir_all(workspace)?;
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn exec_provider_preserves_existing_workers_and_never_clears_runtime_markers() {
+    fn exec_provider_preserves_existing_workers_and_never_clears_runtime_markers() -> crate::TestResult {
         let _home = crate::cli::IsolatedHome::enter("leader");
         for status in ["running", "stopped", "unknown"] {
-            let workspace = exec_binding_workspace();
-            let (plan, authority) = exec_binding_fixture(&workspace);
+            let workspace = exec_binding_workspace()?;
+            let (plan, authority) = exec_binding_fixture(&workspace)?;
             let path = crate::state::persist::runtime_state_path(&workspace);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(path.parent().ok_or("parent directory")?)?;
             std::fs::write(
                 &path,
                 serde_json::json!({
@@ -2726,10 +2761,9 @@ mod tests {
                     "tasks":[{"task_id":"existing-task"}],
                 })
                 .to_string(),
-            )
-            .unwrap();
-            persist_exec_provider_leader_binding(&plan, &workspace, &authority, false).unwrap();
-            let state = crate::state::persist::load_runtime_state(&workspace).unwrap();
+            )?;
+            persist_exec_provider_leader_binding(&plan, &workspace, &authority, false)?;
+            let state = crate::state::persist::load_runtime_state(&workspace)?;
             for row in [&state, &state["teams"]["current"]] {
                 assert_eq!(row["session_name"], "team-existing-workers");
                 assert_eq!(row["agents"]["worker"]["status"], status);
@@ -2747,17 +2781,18 @@ mod tests {
             assert!(crate::lifecycle::launch::quick_start_has_runtime_for_test(
                 &state, "current"
             ));
-            std::fs::remove_dir_all(workspace).unwrap();
+            std::fs::remove_dir_all(workspace)?;
         }
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn default_exec_provider_persists_current_pane_binding_before_provider_exec() {
+    fn default_exec_provider_persists_current_pane_binding_before_provider_exec() -> crate::TestResult {
         let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace =
             std::env::temp_dir().join(format!("ta-current-pane-pre-exec-{}", std::process::id()));
-        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&workspace)?;
         let state_path = crate::state::persist::runtime_state_path(&workspace);
         let command = format!(
             "test -f {path} && grep -q leader_receiver {path}",
@@ -2773,8 +2808,7 @@ mod tests {
                 &workspace.to_string_lossy(),
                 "tester",
                 "current",
-            )
-            .unwrap(),
+            )?,
             leader_session_uuid_source: LeaderSessionUuidSource::Derived,
             machine_fingerprint: "fp".to_string(),
             workspace_abspath: workspace.clone(),
@@ -2816,10 +2850,10 @@ mod tests {
         };
         let outcome =
             execute_leader_plan_after_ambient_authority(&plan, &workspace, Some(&authority))
-                .expect("current pane binding must be present before provider argv runs");
+                .map_err(|e| format!("current pane binding must be present before provider argv runs: {e:?}"))?;
 
         assert_eq!(outcome.status, crate::leader::LeaderLaunchStatus::Exited);
-        let state = crate::state::persist::load_runtime_state(&workspace).unwrap();
+        let state = crate::state::persist::load_runtime_state(&workspace)?;
         assert_eq!(state["is_external_leader"], serde_json::json!(false));
         // Stage 3d: canonical owner/receiver at teams.<team_key>.
         assert_eq!(
@@ -2839,6 +2873,7 @@ mod tests {
             serde_json::json!("exec-provider")
         );
         let _ = std::fs::remove_dir_all(&workspace);
+        Ok(())
     }
 
     #[test]
@@ -2997,13 +3032,13 @@ mod tests {
     // replaced that implementation-shape assertion with the contract guard
     // below. Keep the old name here for audit/search provenance.
     #[test]
-    fn a22_launch_session_inception_never_reuses_a_sibling() {
+    fn a22_launch_session_inception_never_reuses_a_sibling() -> crate::TestResult {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let start_rs = manifest.join("src").join("leader").join("start.rs");
-        let contents = std::fs::read_to_string(&start_rs).expect("read leader/start.rs");
+        let contents = std::fs::read_to_string(&start_rs).map_err(|e| format!("read leader/start.rs: {e:?}"))?;
         let start = contents
             .find("fn leader_start_plan_with_ambient_authority(")
-            .expect("leader_start_plan_with_ambient_authority must exist");
+            .ok_or("leader_start_plan_with_ambient_authority must exist")?;
         let end = contents[start + 1..]
             .find("\nfn ")
             .map(|offset| start + 1 + offset)
@@ -3031,9 +3066,11 @@ mod tests {
             })
         }).collect();
         let names: std::collections::BTreeSet<_> = launches.into_iter()
-            .map(|launch| launch.join().unwrap()).collect();
+            .map(|launch| launch.join().map_err(|_| "launch thread panicked"))
+            .collect::<Result<_, _>>()?;
         assert_eq!(names.len(), 8, "simultaneous inceptions must have independent sessions");
         let _ = std::fs::remove_dir_all(workspace);
+        Ok(())
     }
 
     #[test]
@@ -3105,10 +3142,10 @@ mod tests {
     }
 
     #[test]
-    fn launcher_survives_set_window_option_failure() {
+    fn launcher_survives_set_window_option_failure() -> crate::TestResult {
         let workspace =
             std::env::temp_dir().join(format!("ta-rename-lockdown-fail-{}", std::process::id()));
-        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&workspace)?;
         let transport = ScriptedTransport::with_window_option_error(
             "set-window-option: unknown option: allow-rename",
         );
@@ -3130,11 +3167,11 @@ mod tests {
 
         // The audit event lands in the workspace event log with result=failed.
         write_window_rename_lockdown_event(&workspace, &result, &stderr);
-        let events = crate::event_log::EventLog::new(&workspace).tail(0).unwrap();
+        let events = crate::event_log::EventLog::new(&workspace).tail(0)?;
         let lockdown = events
             .iter()
             .find(|event| event["event"] == "leader.launcher.window_rename_lockdown")
-            .expect("rename_lockdown event must be written even on failure");
+            .ok_or("rename_lockdown event must be written even on failure")?;
         assert_eq!(lockdown["result"], "failed");
         assert!(
             lockdown["tmux_stderr"]
@@ -3145,13 +3182,14 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&workspace).ok();
+        Ok(())
     }
 
     #[test]
-    fn cleanup_managed_leader_kills_own_window_not_server() {
+    fn cleanup_managed_leader_kills_own_window_not_server() -> crate::TestResult {
         let workspace =
             std::env::temp_dir().join(format!("ta-cleanup-own-window-{}", std::process::id()));
-        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&workspace)?;
         let spawned = managed_spawn_result();
         let transport = ScriptedTransport::with_liveness(PaneLiveness::Live);
         super::cleanup_managed_leader_resources(
@@ -3172,13 +3210,14 @@ mod tests {
             "cleanup must not kill-server: {kills:?}"
         );
         let _ = std::fs::remove_dir_all(&workspace);
+        Ok(())
     }
 
     #[test]
-    fn cleanup_managed_leader_clears_stale_pane_pointer() {
+    fn cleanup_managed_leader_clears_stale_pane_pointer() -> crate::TestResult {
         let workspace =
             std::env::temp_dir().join(format!("ta-cleanup-pane-pointer-{}", std::process::id()));
-        std::fs::create_dir_all(workspace.join(".team").join("runtime")).unwrap();
+        std::fs::create_dir_all(workspace.join(".team").join("runtime"))?;
         let state = serde_json::json!({
             "active_team_key": "current",
             "teams": {
@@ -3189,7 +3228,7 @@ mod tests {
                         "pane": "%42",
                         "pane_pid": std::process::id(),
                         "pane_birth_identity": crate::lifecycle::carrier::birth_identity(std::process::id()),
-                        "tmux_socket": crate::tmux_backend::socket_path_for_workspace(&workspace).unwrap()
+                        "tmux_socket": crate::tmux_backend::socket_path_for_workspace(&workspace).ok_or("missing socket path for workspace")?
                     },
                     "team_owner": { "pane_id": "%42" }
                 }
@@ -3197,11 +3236,10 @@ mod tests {
         });
         std::fs::write(
             crate::state::persist::runtime_state_path(&workspace),
-            serde_json::to_vec_pretty(&state).unwrap(),
-        )
-        .unwrap();
+            serde_json::to_vec_pretty(&state)?,
+        )?;
         super::clear_managed_leader_receiver_pane(&workspace, "%42");
-        let loaded = crate::state::persist::load_runtime_state(&workspace).unwrap();
+        let loaded = crate::state::persist::load_runtime_state(&workspace)?;
         let recv = &loaded["teams"]["current"]["leader_receiver"];
         assert_eq!(recv["status"], serde_json::json!("exited"));
         assert!(
@@ -3217,51 +3255,52 @@ mod tests {
             "owner pane_id must be gone: {loaded}"
         );
         let _ = std::fs::remove_dir_all(&workspace);
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn managed_registry_rollback_restores_exact_previous_bytes() {
-        let temp = exec_binding_workspace();
+    fn managed_registry_rollback_restores_exact_previous_bytes() -> crate::TestResult {
+        let temp = exec_binding_workspace()?;
         let home = temp.as_path().join("home");
-        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(&home)?;
         let _env = EnvGuard::set(&[("HOME", home.to_str())]);
-        let plan = persist_test_plan(temp.as_path());
-        let registry = crate::leader::registry::registry_dir().unwrap();
-        std::fs::create_dir_all(&registry).unwrap();
+        let plan = persist_test_plan(temp.as_path())?;
+        let registry = crate::leader::registry::registry_dir().ok_or("registry directory")?;
+        std::fs::create_dir_all(&registry)?;
         let path = registry.join(format!("{}__current.json", crate::leader::registry::workspace_hash(temp.as_path())));
         let previous = b"{\n  \"prior_discovery_record\": true\n}\n";
-        std::fs::write(&path, previous).unwrap();
-        let publication = persist_managed_leader_binding(&plan, temp.as_path(), &managed_spawn_result())
-            .unwrap().expect("inception must return its registry write receipt");
-        assert_ne!(std::fs::read(&path).unwrap(), previous);
-        assert_eq!(publication.restore().unwrap(), crate::leader::registry::RegistryRollback::Restored);
-        assert_eq!(std::fs::read(path).unwrap(), previous);
-        std::fs::remove_dir_all(temp).unwrap();
+        std::fs::write(&path, previous)?;
+        let publication = persist_managed_leader_binding(&plan, temp.as_path(), &managed_spawn_result())?.ok_or("inception must return its registry write receipt")?;
+        assert_ne!(std::fs::read(&path)?, previous);
+        assert_eq!(publication.restore()?, crate::leader::registry::RegistryRollback::Restored);
+        assert_eq!(std::fs::read(path)?, previous);
+        std::fs::remove_dir_all(temp)?;
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn managed_registry_rollback_preserves_a_concurrent_winner() {
-        let temp = exec_binding_workspace();
+    fn managed_registry_rollback_preserves_a_concurrent_winner() -> crate::TestResult {
+        let temp = exec_binding_workspace()?;
         let home = temp.as_path().join("home");
-        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(&home)?;
         let _env = EnvGuard::set(&[("HOME", home.to_str())]);
-        let plan = persist_test_plan(temp.as_path());
-        let publication = persist_managed_leader_binding(&plan, temp.as_path(), &managed_spawn_result())
-            .unwrap().expect("inception must return its registry write receipt");
+        let plan = persist_test_plan(temp.as_path())?;
+        let publication = persist_managed_leader_binding(&plan, temp.as_path(), &managed_spawn_result())?.ok_or("inception must return its registry write receipt")?;
         let winner = crate::leader::registry::build_entry(temp.as_path(), "current", "tmux",
             serde_json::json!({"status":"attached", "pane_id":"%winner"}), 20,
             "concurrent-writer", chrono::Utc::now().to_rfc3339());
-        let path = crate::leader::registry::write_entry_best_effort(&winner).unwrap();
-        let before = std::fs::read(&path).unwrap();
-        assert_eq!(publication.restore().unwrap(), crate::leader::registry::RegistryRollback::Superseded);
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        std::fs::remove_dir_all(temp).unwrap();
+        let path = crate::leader::registry::write_entry_best_effort(&winner).ok_or("winner registry entry was not written")?;
+        let before = std::fs::read(&path)?;
+        assert_eq!(publication.restore()?, crate::leader::registry::RegistryRollback::Superseded);
+        assert_eq!(std::fs::read(&path)?, before);
+        std::fs::remove_dir_all(temp)?;
+        Ok(())
     }
 
     #[test]
-    fn managed_attach_teardown_requires_exit_receipt_not_replayed_markers() {
+    fn managed_attach_teardown_requires_exit_receipt_not_replayed_markers() -> crate::TestResult {
         let spawned = managed_spawn_result();
         let mut transport = ScriptedTransport::new(vec![
             "[team-agent] pi exited with 1\n[team-agent] Provider exited".to_string(),
@@ -3283,7 +3322,7 @@ mod tests {
             );
         }
         assert_eq!(
-            transport.screens.lock().unwrap().len(),
+            transport.screens.lock().map_err(|_| "fixture mutex poisoned")?.len(),
             1,
             "health must not read history"
         );
@@ -3293,6 +3332,7 @@ mod tests {
             super::leader_provider_health(&transport, &spawned.pane_id, "pi"),
             super::LeaderProviderHealth::Unreachable
         );
+        Ok(())
     }
 
     #[test]
@@ -3314,13 +3354,13 @@ mod tests {
     }
 
     #[test]
-    fn managed_attach_wait_watches_provider_exit_grep_guard() {
+    fn managed_attach_wait_watches_provider_exit_grep_guard() -> crate::TestResult {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let start_rs = manifest.join("src").join("leader").join("start.rs");
-        let contents = std::fs::read_to_string(&start_rs).expect("read leader/start.rs");
+        let contents = std::fs::read_to_string(&start_rs).map_err(|e| format!("read leader/start.rs: {e:?}"))?;
         let start = contents
             .find("fn run_leader_argv(")
-            .expect("run_leader_argv must exist");
+            .ok_or("run_leader_argv must exist")?;
         let end = contents[start + 1..]
             .find("\nfn ")
             .map(|offset| start + 1 + offset)
@@ -3332,7 +3372,7 @@ mod tests {
         );
         let cleanup = contents
             .find("fn cleanup_managed_leader_resources(")
-            .expect("cleanup_managed_leader_resources must exist");
+            .ok_or("cleanup_managed_leader_resources must exist")?;
         let cleanup_end = contents[cleanup + 1..]
             .find("\nfn ")
             .map(|offset| cleanup + 1 + offset)
@@ -3350,31 +3390,31 @@ mod tests {
             cleanup_body.contains("clear_managed_leader_receiver_pane"),
             "cleanup must clear state.json pane pointer; body excerpt: {cleanup_body}"
         );
+        Ok(())
     }
 
-    fn persist_test_identity(workspace: &Path) -> LeaderIdentity {
+    fn persist_test_identity(workspace: &Path) -> crate::TestResult<LeaderIdentity> {
         persist_test_identity_named(workspace, "tester")
     }
 
-    fn persist_test_identity_named(workspace: &Path, os_user: &str) -> LeaderIdentity {
-        LeaderIdentity {
+    fn persist_test_identity_named(workspace: &Path, os_user: &str) -> crate::TestResult<LeaderIdentity> {
+        Ok(LeaderIdentity {
             leader_session_uuid: LeaderSessionUuid::derive(
                 "fp",
                 &workspace.to_string_lossy(),
                 os_user,
                 "current",
-            )
-            .unwrap(),
+            )?,
             leader_session_uuid_source: LeaderSessionUuidSource::Derived,
             machine_fingerprint: "fp".to_string(),
             workspace_abspath: workspace.to_path_buf(),
             os_user: os_user.to_string(),
             team_id: TeamKey::new("current"),
-        }
+        })
     }
 
-    fn persist_test_plan(workspace: &Path) -> LeaderStartPlan {
-        LeaderStartPlan {
+    fn persist_test_plan(workspace: &Path) -> crate::TestResult<LeaderStartPlan> {
+        Ok(LeaderStartPlan {
             mode: LeaderStartMode::ManagedTmuxClient,
             provider: Provider::ClaudeCode,
             workspace: workspace.to_path_buf(),
@@ -3387,22 +3427,22 @@ mod tests {
             leader_window: Some(WindowName::new("claude_code")),
             is_external_leader: false,
             leader_env: BTreeMap::new(),
-            identity: Some(persist_test_identity(workspace)),
+            identity: Some(persist_test_identity(workspace)?),
             detached: false,
-        }
+        })
     }
 
     #[cfg(unix)]
     #[test]
-    fn leader_prompt_transport_capture_hides_argv_echo_without_muting_native_exec() {
+    fn leader_prompt_transport_capture_hides_argv_echo_without_muting_native_exec() -> crate::TestResult {
         const TEST: &str = "leader::start::tests::leader_prompt_transport_capture_hides_argv_echo_without_muting_native_exec";
         const KEY: &str = "TEAM_AGENT_TEST_PROMPT_CAPTURE_CASE";
         const BODY: &str = "SENSITIVE_PROMPT_309_CAPTURE";
         if let Ok(case) = std::env::var(KEY) {
             let root = std::env::temp_dir()
                 .join(format!("ta-prompt-capture-{}-{case}", std::process::id()));
-            std::fs::create_dir_all(&root).unwrap();
-            let mut plan = persist_test_plan(&root);
+            std::fs::create_dir_all(&root)?;
+            let mut plan = persist_test_plan(&root)?;
             plan.mode = if case == "exec_configured" {
                 LeaderStartMode::ExecProvider
             } else {
@@ -3424,26 +3464,25 @@ mod tests {
                 BODY.to_string(),
             ];
             let outcome =
-                super::run_leader_argv(&argv, &BTreeMap::new(), &plan, &root, None).unwrap();
+                super::run_leader_argv(&argv, &BTreeMap::new(), &plan, &root, None)?;
             assert_eq!(outcome.status.code(), Some(23));
             if plan.leader_prompt.is_some() {
                 assert!(!outcome.stderr.contains(BODY));
             }
-            std::fs::remove_dir_all(root).unwrap();
-            return;
+            std::fs::remove_dir_all(root)?;
+            return Ok(());
         }
         for case in [
             "transport_configured",
             "transport_absent",
             "exec_configured",
         ] {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
+            let output = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
                 .env(KEY, case)
                 .env_remove("TMUX")
                 .env_remove("TMUX_PANE")
-                .output()
-                .unwrap();
+                .output()?;
             assert!(
                 output.status.success(),
                 "controlled child failed: {:?} {}",
@@ -3458,18 +3497,19 @@ mod tests {
                 );
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn leader_prompt_diagnostics_hide_payload_but_keep_unconfigured_baseline_and_native_cause() {
+    fn leader_prompt_diagnostics_hide_payload_but_keep_unconfigured_baseline_and_native_cause() -> crate::TestResult {
         let root =
             std::env::temp_dir().join(format!("ta-prompt-diagnostics-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&root)?;
         let path = root.join("launcher.log");
-        let mut plan = persist_test_plan(&root);
+        let mut plan = persist_test_plan(&root)?;
         let plain = vec!["tmux".to_string(), "attach-session".to_string()];
-        super::write_launcher_diagnostics_header(&path, &plan, &plain).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(),
+        super::write_launcher_diagnostics_header(&path, &plan, &plain)?;
+        assert_eq!(std::fs::read_to_string(&path)?,
             "startup_stage=prepare\nmode=ManagedTmuxClient\nprovider=claude_code\nargv=tmux attach-session\n");
         const BODY: &str = "LEADER_ONLY_SENSITIVE_309";
         plan.leader_prompt = Some(crate::leader::prompt::PromptMetadata {
@@ -3482,8 +3522,8 @@ mod tests {
             "new-session".to_string(),
             format!("claude --append-system-prompt '{BODY}'"),
         ];
-        super::write_launcher_diagnostics_header(&path, &plan, &shell).unwrap();
-        let header = std::fs::read_to_string(&path).unwrap();
+        super::write_launcher_diagnostics_header(&path, &plan, &shell)?;
+        let header = std::fs::read_to_string(&path)?;
         assert!(!header.contains(BODY));
         assert!(header.contains("leader_prompt={") && header.contains("--append-system-prompt"));
         assert!(!super::prompt_aware_diagnostic_text(&plan, BODY).contains(BODY));
@@ -3496,12 +3536,13 @@ mod tests {
             },
         );
         let crate::leader::LeaderError::Prompt(error) = error else {
-            panic!("typed carrier failure required")
+            return Err("typed carrier failure required".into())
         };
         assert_eq!(error.reason, "leader_prompt_carrier_failed");
         assert_eq!(error.exit_code, Some(7));
         assert!(!error.report().to_string().contains(BODY));
-        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
@@ -3523,7 +3564,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_leader_attach_targets_unique_window() {
+    fn multi_leader_attach_targets_unique_window() -> crate::TestResult {
         let session = SessionName::new("team-agent-leader-claude_code-demo");
         let window = WindowName::new("claude_code-aa-bb");
         let argv = managed_client_argv(
@@ -3531,13 +3572,12 @@ mod tests {
             &session,
             &window,
             ManagedClientAttachMode::AttachSession,
-        )
-        .expect("argv");
+        )?;
         let target = argv
             .windows(2)
             .find(|pair| pair[0] == "-t")
             .map(|pair| pair[1].as_str())
-            .expect("-t target");
+            .ok_or("-t target")?;
         assert_eq!(
             target,
             "team-agent-leader-claude_code-demo:claude_code-aa-bb"
@@ -3546,15 +3586,16 @@ mod tests {
             !target.ends_with(":claude_code"),
             "attach must not collapse to the colliding provider_wire name: {target}"
         );
+        Ok(())
     }
 
-    fn with_live_registered_leader<T>(workspace: &Path, f: impl FnOnce() -> T) -> T {
+    fn with_live_registered_leader<T>(workspace: &Path, f: impl FnOnce() -> crate::TestResult<T>) -> crate::TestResult<T> {
         let state =
-            crate::state::persist::load_runtime_state_without_migrations(workspace).unwrap();
+            crate::state::persist::load_runtime_state_without_migrations(workspace)?;
         let receiver = &state["teams"]["current"]["leader_receiver"];
-        let socket = receiver["tmux_socket"].as_str().unwrap();
+        let socket = receiver["tmux_socket"].as_str().ok_or("registered socket")?;
         let mut pane = managed_pane_info(&managed_spawn_result());
-        pane.pane_id = PaneId::new(receiver["pane_id"].as_str().unwrap());
+        pane.pane_id = PaneId::new(receiver["pane_id"].as_str().ok_or("registered pane")?);
         // d2d7ebc6: a live pane instance includes its recorded PID, not just the pane number.
         pane.pane_pid = receiver["pane_pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
         crate::transport_factory::with_leader_endpoint_transport(
@@ -3566,12 +3607,12 @@ mod tests {
 
     #[test]
     #[serial_test::serial(env)]
-    fn launch_and_cleanup_preserve_a_live_same_numbered_leader_on_another_socket() {
+    fn launch_and_cleanup_preserve_a_live_same_numbered_leader_on_another_socket() -> crate::TestResult {
         let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace =
             std::env::temp_dir().join(format!("ta-launch-no-steal-{}", std::process::id()));
-        std::fs::create_dir_all(&workspace).unwrap();
-        let mut plan = persist_test_plan(&workspace);
+        std::fs::create_dir_all(&workspace)?;
+        let mut plan = persist_test_plan(&workspace)?;
         plan.mode = LeaderStartMode::ExecProvider;
         let spawned = managed_spawn_result();
         let authority = VerifiedAmbientPaneAuthority {
@@ -3581,33 +3622,35 @@ mod tests {
                 .to_string_lossy()
                 .into_owned(),
         };
-        persist_exec_provider_leader_binding(&plan, &workspace, &authority, false).unwrap();
+        persist_exec_provider_leader_binding(&plan, &workspace, &authority, false)?;
         let path = crate::state::persist::runtime_state_path(&workspace);
-        let before = std::fs::read(&path).unwrap();
+        let before = std::fs::read(&path)?;
         plan.mode = LeaderStartMode::ManagedTmuxClient;
         with_live_registered_leader(&workspace, || {
-            persist_managed_leader_binding(&plan, &workspace, &spawned).unwrap()
-        });
+            persist_managed_leader_binding(&plan, &workspace, &spawned)?;
+            Ok(())
+        })?;
         clear_managed_leader_receiver_pane(&workspace, spawned.pane_id.as_str());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        std::fs::remove_dir_all(workspace).unwrap();
+        assert_eq!(std::fs::read(&path)?, before);
+        std::fs::remove_dir_all(workspace)?;
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn multi_leader_persist_keeps_first_pane_id() {
+    fn multi_leader_persist_keeps_first_pane_id() -> crate::TestResult {
         let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace =
             std::env::temp_dir().join(format!("ta-multi-leader-persist-{}", std::process::id()));
-        std::fs::create_dir_all(workspace.join(".team").join("runtime")).unwrap();
-        let plan = persist_test_plan(&workspace);
+        std::fs::create_dir_all(workspace.join(".team").join("runtime"))?;
+        let plan = persist_test_plan(&workspace)?;
         let first = SpawnResult {
             pane_id: PaneId::new("%0"),
             session: SessionName::new("team-agent-leader-claude_code-demo"),
             window: WindowName::new("claude_code"),
             child_pid: Some(1),
         };
-        persist_managed_leader_binding(&plan, &workspace, &first).expect("first persist");
+        persist_managed_leader_binding(&plan, &workspace, &first)?;
         let second = SpawnResult {
             pane_id: PaneId::new("%1"),
             session: SessionName::new("team-agent-leader-claude_code-demo"),
@@ -3615,9 +3658,10 @@ mod tests {
             child_pid: Some(2),
         };
         with_live_registered_leader(&workspace, || {
-            persist_managed_leader_binding(&plan, &workspace, &second).expect("second persist")
-        });
-        let loaded = crate::state::persist::load_runtime_state(&workspace).unwrap();
+            persist_managed_leader_binding(&plan, &workspace, &second)?;
+            Ok(())
+        })?;
+        let loaded = crate::state::persist::load_runtime_state(&workspace)?;
         let recv = &loaded["teams"]["current"]["leader_receiver"];
         assert_eq!(
             recv["pane_id"],
@@ -3629,18 +3673,19 @@ mod tests {
             "a non-stealing launch must not add routing aliases"
         );
         let _ = std::fs::remove_dir_all(&workspace);
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn pi_managed_leader_persists_native_identity_with_the_canonical_pane() {
+    fn pi_managed_leader_persists_native_identity_with_the_canonical_pane() -> crate::TestResult {
         let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace = std::env::temp_dir().join(format!(
             "ta-pi-leader-native-binding-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(workspace.join(".team/runtime")).unwrap();
-        let mut plan = persist_test_plan(&workspace);
+        std::fs::create_dir_all(workspace.join(".team/runtime"))?;
+        let mut plan = persist_test_plan(&workspace)?;
         plan.provider = Provider::Pi;
         plan.session_capture = Some(crate::provider::CaptureSessionContext {
             agent_id: "leader".into(),
@@ -3657,8 +3702,8 @@ mod tests {
             window: WindowName::new("pi"),
             child_pid: Some(1),
         };
-        persist_managed_leader_binding(&plan, &workspace, &pane).unwrap();
-        let first = crate::state::persist::load_runtime_state(&workspace).unwrap();
+        persist_managed_leader_binding(&plan, &workspace, &pane)?;
+        let first = crate::state::persist::load_runtime_state(&workspace)?;
         let receiver = &first["teams"]["current"]["leader_receiver"];
         let native = &receiver["native_session"];
         assert_eq!(native["expected_session_id"], "native-first");
@@ -3679,26 +3724,28 @@ mod tests {
             assert_eq!(native[key], receiver[key]);
         }
         pane.pane_id = PaneId::new("%1");
-        plan.session_capture.as_mut().unwrap().expected_session_id =
+        plan.session_capture.as_mut().ok_or("missing session capture")?.expected_session_id =
             Some(crate::provider::SessionId::new("native-second"));
         with_live_registered_leader(&workspace, || {
-            persist_managed_leader_binding(&plan, &workspace, &pane).unwrap()
-        });
-        let second = crate::state::persist::load_runtime_state(&workspace).unwrap();
+            persist_managed_leader_binding(&plan, &workspace, &pane)?;
+            Ok(())
+        })?;
+        let second = crate::state::persist::load_runtime_state(&workspace)?;
         assert_eq!(
             second["teams"]["current"]["leader_receiver"]["native_session"],
             *native
         );
         let _ = std::fs::remove_dir_all(workspace);
+        Ok(())
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn multi_leader_persist_keeps_first_owner_uuid() {
+    fn multi_leader_persist_keeps_first_owner_uuid() -> crate::TestResult {
         let _home = crate::cli::IsolatedHome::enter("leader");
         let workspace =
             std::env::temp_dir().join(format!("ta-multi-leader-uuid-{}", std::process::id()));
-        std::fs::create_dir_all(workspace.join(".team").join("runtime")).unwrap();
+        std::fs::create_dir_all(workspace.join(".team").join("runtime"))?;
         let original_uuid = "b2b230cfd645e78cf49e8147ba32ff3b";
         let state = serde_json::json!({
             "active_team_key": "current",
@@ -3726,15 +3773,14 @@ mod tests {
         });
         std::fs::write(
             crate::state::persist::runtime_state_path(&workspace),
-            serde_json::to_vec_pretty(&state).unwrap(),
-        )
-        .unwrap();
-        let mut plan = persist_test_plan(&workspace);
-        plan.identity = Some(persist_test_identity_named(&workspace, "second-launcher"));
+            serde_json::to_vec_pretty(&state)?,
+        )?;
+        let mut plan = persist_test_plan(&workspace)?;
+        plan.identity = Some(persist_test_identity_named(&workspace, "second-launcher")?);
         let second_uuid = plan
             .identity
             .as_ref()
-            .unwrap()
+            .ok_or("missing session id")?
             .leader_session_uuid
             .as_str()
             .to_string();
@@ -3746,9 +3792,10 @@ mod tests {
             child_pid: Some(2),
         };
         with_live_registered_leader(&workspace, || {
-            persist_managed_leader_binding(&plan, &workspace, &spawned).expect("second persist")
-        });
-        let loaded = crate::state::persist::load_runtime_state(&workspace).unwrap();
+            persist_managed_leader_binding(&plan, &workspace, &spawned)?;
+            Ok(())
+        })?;
+        let loaded = crate::state::persist::load_runtime_state(&workspace)?;
         let recv = &loaded["teams"]["current"]["leader_receiver"];
         let owner = &loaded["teams"]["current"]["team_owner"];
         assert_eq!(recv["pane_id"], serde_json::json!("%0"));
@@ -3768,13 +3815,14 @@ mod tests {
             "the second launch must not mutate the live receiver"
         );
         let _ = std::fs::remove_dir_all(&workspace);
+        Ok(())
     }
 
     #[test]
-    fn legacy_alternate_panes_do_not_rebind_during_cleanup() {
+    fn legacy_alternate_panes_do_not_rebind_during_cleanup() -> crate::TestResult {
         let workspace =
             std::env::temp_dir().join(format!("ta-multi-leader-promote-{}", std::process::id()));
-        std::fs::create_dir_all(workspace.join(".team").join("runtime")).unwrap();
+        std::fs::create_dir_all(workspace.join(".team").join("runtime"))?;
         let state = serde_json::json!({
             "active_team_key": "current",
             "teams": {
@@ -3783,7 +3831,7 @@ mod tests {
                         "status": "attached",
                         "pane_id": "%0",
                         "pane": "%0",
-                        "tmux_socket": crate::tmux_backend::socket_path_for_workspace(&workspace).unwrap(),
+                        "tmux_socket": crate::tmux_backend::socket_path_for_workspace(&workspace).ok_or("missing socket path for workspace")?,
                         "session_name": "s",
                         "window_name": "claude_code",
                         "bound_panes": [
@@ -3805,15 +3853,14 @@ mod tests {
         });
         std::fs::write(
             crate::state::persist::runtime_state_path(&workspace),
-            serde_json::to_vec_pretty(&state).unwrap(),
-        )
-        .unwrap();
+            serde_json::to_vec_pretty(&state)?,
+        )?;
         clear_managed_leader_receiver_pane(&workspace, "%0");
-        let loaded = crate::state::persist::load_runtime_state(&workspace).unwrap();
+        let loaded = crate::state::persist::load_runtime_state(&workspace)?;
         let recv = &loaded["teams"]["current"]["leader_receiver"];
         assert!(recv.get("pane_id").is_none());
         assert_eq!(recv["status"], serde_json::json!("exited"));
-        let panes = recv["bound_panes"].as_array().expect("bound_panes");
+        let panes = recv["bound_panes"].as_array().ok_or("bound_panes")?;
         assert_eq!(panes.len(), 1);
         assert_eq!(panes[0]["pane_id"], serde_json::json!("%1"));
         assert!(
@@ -3823,16 +3870,17 @@ mod tests {
             "owner pane for the exited leader must be gone: {loaded}"
         );
         let _ = std::fs::remove_dir_all(&workspace);
+        Ok(())
     }
 
     #[test]
-    fn multi_leader_launch_window_dedup_contract() {
+    fn multi_leader_launch_window_dedup_contract() -> crate::TestResult {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let start_rs = manifest.join("src").join("leader").join("start.rs");
-        let contents = std::fs::read_to_string(&start_rs).expect("read leader/start.rs");
+        let contents = std::fs::read_to_string(&start_rs).map_err(|e| format!("read leader/start.rs: {e:?}"))?;
         let start = contents
             .find("fn leader_start_plan_with_ambient_authority(")
-            .expect("leader_start_plan_with_ambient_authority must exist");
+            .ok_or("leader_start_plan_with_ambient_authority must exist")?;
         let end = contents[start + 1..]
             .find("\nfn ")
             .map(|offset| start + 1 + offset)
@@ -3845,7 +3893,7 @@ mod tests {
         );
         let argv_start = contents
             .find("fn managed_client_argv(")
-            .expect("managed_client_argv must exist");
+            .ok_or("managed_client_argv must exist")?;
         let argv_end = contents[argv_start + 1..]
             .find("\nfn ")
             .map(|offset| argv_start + 1 + offset)
@@ -3859,6 +3907,7 @@ mod tests {
             !argv_body.contains("provider_wire(provider)"),
             "attach target must not collapse to provider_wire; body excerpt: {argv_body}"
         );
+        Ok(())
     }
 }
 

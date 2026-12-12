@@ -26,7 +26,6 @@
 
 #[path = "support/composite_source.rs"]
 mod composite_source;
-use std::path::PathBuf;
 
 fn read_src(rel: &str) -> String {
     composite_source::composite_source(&format!("src/{rel}"))

@@ -7,6 +7,7 @@
 //! boundary:
 //!   - 不发现 executable、catalog、adapter 或 MCP 配置
 //!   - 除 resume exact backing 存在性外不读文件；不写文件、不启动进程
+//!
 //! maturity: wired
 //! ---
 

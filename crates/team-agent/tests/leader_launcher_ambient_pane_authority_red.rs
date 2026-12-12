@@ -1027,10 +1027,10 @@ fn b2_matching_workspace_is_not_misdiagnosed_by_doctor() {
     case.seed_foreign_attached_state();
     case.set_mode("matching");
 
-    for (surface, args) in [
-        (
+    {
+        let (surface, args) = (
             "doctor",
-            vec![
+            [
                 "doctor",
                 "--workspace",
                 case.workspace_str(),
@@ -1038,8 +1038,7 @@ fn b2_matching_workspace_is_not_misdiagnosed_by_doctor() {
                 TEAM,
                 "--json",
             ],
-        ),
-    ] {
+        );
         let output = case.run(&args, None);
         let value = json_stdout_even_on_error(surface, &output);
         assert_no_catalog_refusal(
@@ -1969,7 +1968,7 @@ fn write_final_process_tty_measurement(
 ) -> io::Result<()> {
     let dev_tty_fd = unsafe {
         libc::open(
-            b"/dev/tty\0".as_ptr().cast(),
+            c"/dev/tty".as_ptr(),
             libc::O_RDONLY | libc::O_NOCTTY | libc::O_CLOEXEC,
         )
     };

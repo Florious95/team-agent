@@ -37,7 +37,7 @@
 // calls. This declaration is truthful, not a guard bypass.
 
 #[path = "support/mcp_sim_harness.rs"]
-mod mcp_sim_harness;
+pub mod mcp_sim_harness;
 use mcp_sim_harness::McpSimHarness;
 
 use serde_json::{json, Value};
@@ -313,7 +313,7 @@ fn form9c_non_stage_result_class_stays_leader_despite_casefile_request() {
                 "summary": "x",
                 "presentation": {"sink": sink, "class": class}
             });
-            let v = serde_json::to_value(&normalize_report_envelope(&env)).expect("serialize");
+            let v = serde_json::to_value(normalize_report_envelope(&env)).expect("serialize");
             let p = v
                 .get("presentation")
                 .unwrap_or_else(|| panic!("POST-GREEN: presentation present for {sink}/{class}"));
@@ -445,7 +445,7 @@ fn form14_critical_decisions_exactly_once_offline() {
         "timeout",
     ] {
         let env = json!({"summary": "x", "presentation": {"sink": "silent", "class": class}});
-        let v = serde_json::to_value(&normalize_report_envelope(&env)).expect("serialize");
+        let v = serde_json::to_value(normalize_report_envelope(&env)).expect("serialize");
         let eff = v
             .get("presentation")
             .and_then(|p| p.get("effective_sink"))
@@ -472,7 +472,7 @@ fn form15_malformed_casefile_fails_closed_not_silent() {
         "summary": "x",
         "presentation": {"sink": "casefile"}
     });
-    let v = serde_json::to_value(&normalize_report_envelope(&env)).expect("serialize");
+    let v = serde_json::to_value(normalize_report_envelope(&env)).expect("serialize");
     let err = v.get("presentation_error").and_then(Value::as_str);
     assert_eq!(
         err,
@@ -502,7 +502,7 @@ fn form15c_stage_result_nonleader_sink_without_case_id_fails_closed() {
             "summary": "x",
             "presentation": {"sink": sink, "class": "stage_result"}
         });
-        let v = serde_json::to_value(&normalize_report_envelope(&env)).expect("serialize");
+        let v = serde_json::to_value(normalize_report_envelope(&env)).expect("serialize");
         let err = v.get("presentation_error").and_then(Value::as_str);
         assert_eq!(
             err,
@@ -519,7 +519,7 @@ fn form15c_stage_result_nonleader_sink_without_case_id_fails_closed() {
             "summary": "x",
             "presentation": {"sink": sink, "class": "stage_result", "case_id": "bug-42"}
         });
-        let vok = serde_json::to_value(&normalize_report_envelope(&ok)).expect("serialize");
+        let vok = serde_json::to_value(normalize_report_envelope(&ok)).expect("serialize");
         let p = vok
             .get("presentation")
             .expect("POST-GREEN: traceable stage_result accepted");

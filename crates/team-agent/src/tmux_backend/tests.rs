@@ -19,7 +19,7 @@ use crate::layout::worker_env::{
     CALLER_PANE_ENV, CALLER_PROVIDER_ENV,
 };
 use crate::model::enums::{PaneLiveness, Provider};
-use crate::transport::{ normalize_capture, tmux_capture_argv, tmux_query_argv, tmux_send_keys_argv, tmux_spawn_argv, CaptureRange, InjectStage, Key, PaneField, PaneId, SessionName, Target, Transport, TransportError, WindowName };
+use crate::transport::{ normalize_capture, tmux_capture_argv, tmux_query_argv, tmux_send_keys_argv, tmux_spawn_argv, CaptureRange, Key, PaneField, PaneId, SessionName, Target, Transport, TransportError, WindowName };
 
 type RecordedArgv = Arc<Mutex<Vec<Vec<String>>>>;
 type RecordedStdin = Arc<Mutex<Vec<String>>>;
@@ -1740,14 +1740,6 @@ fn backend_folded(pre_submit: &str, post_submit: &str) -> (TmuxBackend, Recorded
     (TmuxBackend::with_runner(Box::new(runner)), recorded)
 }
 
-/// 修复前尺子：token 不在底部 15 行 ⇒ consumed。折叠占位符会打中这条恒真。
-
-
-
-
-
-
-
 fn count_submit_enters(calls: &[Vec<String>]) -> usize {
     calls
         .iter()
@@ -2006,8 +1998,7 @@ impl CommandRunner for CapturePaneFailRunner {
     fn run(&self, argv: &[String]) -> Result<CommandOutput, std::io::Error> {
         self.recorded.lock().unwrap().push(argv.to_vec());
         if argv.get(1).map(String::as_str) == Some("capture-pane") {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
+            return Err(std::io::Error::other(
                 "mock capture missing",
             ));
         }

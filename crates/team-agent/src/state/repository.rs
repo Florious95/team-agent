@@ -54,16 +54,7 @@ use super::persist::{
     save_runtime_state_with_exact_owner_receiver_restore
         as helper_write_root_with_exact_owner_receiver_restore,
 };
-#[cfg(test)]
-#[allow(unused_imports)]
-use super::persist::{
-    save_runtime_state_with_lifecycle_topology_authority as helper_write_root_with_lifecycle_topology_authority,
-    save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip as helper_write_root_with_lifecycle_topology_authority_and_capture_backfill_skip,
-    save_runtime_state_with_team_tombstone_lifecycle_topology_authority as helper_write_root_with_team_tombstone_lifecycle_topology_authority,
-    save_runtime_state_with_team_tombstoned_agents as helper_write_root_with_team_tombstoned_agents,
-};
 use super::projection::{
-    resolve_team_scoped_state as helper_resolve_team_scoped,
     save_team_scoped_state as helper_write_team_scoped,
     save_team_scoped_state_with_deleted_agents as helper_write_team_scoped_with_deleted_agents,
     save_team_scoped_state_with_lifecycle_topology_authority as helper_write_team_scoped_with_lifecycle_topology_authority,
@@ -119,9 +110,7 @@ impl<'a> StateRepository<'a> {
     where
         F: FnOnce(&mut Value),
     {
-        #[cfg(test)]
-        test_support::before_commit();
-        let (targets, skip_capture_backfill): (Vec<(&str, &str)>, Option<(&str, &[&str])>) =
+        let (targets, skip_capture_backfill) =
             match &intent {
                 StateWriteIntent::StartAgent { team_key, agent_id } => {
                     (vec![(*team_key, *agent_id)], None)
@@ -172,8 +161,6 @@ impl<'a> StateRepository<'a> {
         let StateWriteIntent::MessagingDeliveryState { owner_team_id: Some(team) } = intent else {
             return Err(StateError::SaveFailed("checked messaging requires an owner".into()));
         };
-        #[cfg(test)]
-        test_support::before_commit();
         super::persist::update_runtime_state(self.workspace, |latest| {
             if team.is_empty() || !matches!(
                 super::projection::resolve_owner_team_id(latest, team),
@@ -625,20 +612,3 @@ fn route_direct(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-pub(crate) mod test_support {
-    thread_local! {
-        static BEFORE_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {
-            std::cell::RefCell::new(None)
-        };
-    }
-
-    pub(crate) fn set_before_commit(hook: impl FnOnce() + 'static) {
-        BEFORE_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
-    }
-
-    pub(super) fn before_commit() {
-        if let Some(hook) = BEFORE_COMMIT.with(|slot| slot.borrow_mut().take()) { hook(); }
-    }
-}

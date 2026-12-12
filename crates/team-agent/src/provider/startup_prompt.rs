@@ -306,6 +306,7 @@ fn max_two(a: Option<usize>, b: Option<usize>) -> Option<usize> {
 /// + push {prompt:"codex_update_available", action:"sent_skip"}; on `Ready` -> stop. Loops up to
 ///   `checks` (golden default 30), `sleep_s` (golden 0.5) between iterations. Returns the ordered
 ///   `handled` list. Capture is full scrollback (golden `tmux capture-pane -p -S - -t <target>`).
+///
 /// swallow batch 2 ② (A1): the structured startup-prompt outcome — `handled` keeps the
 /// Python golden list shape; `capture_error` carries the FIRST capture failure so the
 /// caller can surface it (an unobservable pane must never be silently treated as

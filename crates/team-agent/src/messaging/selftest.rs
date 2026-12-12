@@ -52,7 +52,7 @@ pub fn run_comms_selftest(
     } else {
         CheckStatus::Fail
     };
-    let contract_checks = run_contract_suite(workspace, team, &run_id);
+    let contract_checks = run_contract_suite(&run_id);
     let contract_status = if contract_checks
         .iter()
         .all(|check| check.status == CheckStatus::Pass)
@@ -100,11 +100,7 @@ pub fn run_comms_selftest(
     })
 }
 
-fn run_contract_suite(
-    workspace: &Path,
-    team: Option<&TeamKey>,
-    run_id: &str,
-) -> Vec<ContractSuiteCheck> {
+fn run_contract_suite(run_id: &str) -> Vec<ContractSuiteCheck> {
     let scratch = std::env::temp_dir().join(format!("ta-comms-contract-{run_id}-{}", std::process::id()));
     let mut checks = Vec::new();
     let probe = (|| -> Result<(), String> {

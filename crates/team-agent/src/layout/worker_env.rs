@@ -26,9 +26,8 @@
 //! YAML `spec.agent.spawn_cwd` and falls through to `workspace`.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::model::yaml::Value as YamlValue;
 use crate::provider::wire::{parse_provider, provider_wire};
 use crate::provider::Provider;
 
@@ -198,6 +197,7 @@ pub(crate) fn invalid_caller_tuple_message(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "resolve the complete caller tuple without reading ambient environment")]
 pub(crate) fn caller_provider_resolution_from_values(
     provider_raw: Option<&str>,
     context_pane: Option<&str>,
@@ -298,7 +298,7 @@ pub(crate) fn isolate_worker_spawn_env(
 }
 
 fn is_stripped(key: &str) -> bool {
-    if STRIP_EXACT.iter().any(|exact| *exact == key) {
+    if STRIP_EXACT.contains(&key) {
         return true;
     }
     if STRIP_PREFIXES.iter().any(|p| key.starts_with(p)) {

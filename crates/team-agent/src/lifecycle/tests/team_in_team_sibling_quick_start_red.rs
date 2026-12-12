@@ -6,8 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -69,8 +68,8 @@ fn quick_start_sibling_teamdir_in_same_workspace_starts_new_team_not_existing_ru
     );
     let sessions = transport.spawned_sessions();
     assert!(
-        sessions.iter().any(|session| *session == session_a)
-            && sessions.iter().any(|session| *session == session_b),
+        sessions.contains(&session_a)
+            && sessions.contains(&session_b),
         "sibling teamdirs must spawn independent tmux sessions derived from requested team identity; sessions={sessions:?}"
     );
 }
@@ -121,8 +120,8 @@ fn quick_start_sibling_teamdir_without_team_arg_infers_compiled_spec_name() {
     );
     let sessions = transport.spawned_sessions();
     assert!(
-        sessions.iter().any(|session| *session == session_a)
-            && sessions.iter().any(|session| *session == session_b),
+        sessions.contains(&session_a)
+            && sessions.contains(&session_b),
         "missing --team must not collapse sibling teamB into teamA's existing runtime; sessions={sessions:?}"
     );
 }
@@ -738,7 +737,7 @@ impl RealSiblingCase {
 
 impl Drop for RealSiblingCase {
     fn drop(&mut self) {
-        let _ = self.backend.kill_server();
+        self.backend.kill_server();
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }

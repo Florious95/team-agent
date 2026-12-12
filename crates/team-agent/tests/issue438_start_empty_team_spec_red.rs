@@ -27,7 +27,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 
 use framework::{run_ta, run_ta_env, tmux_windows_on_socket, wait_for, TaResult, TestWorkspace};
 use serde_json::Value;

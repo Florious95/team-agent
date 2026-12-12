@@ -4,11 +4,9 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 
-#[path = "../../../tests/support/composite_source.rs"]
-mod composite_source;
+use crate::composite_source;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;

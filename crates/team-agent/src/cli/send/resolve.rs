@@ -1,4 +1,3 @@
-//!
 use crate::cli::{CliError, SendArgs};
 use serde_json::{json, Value};
 

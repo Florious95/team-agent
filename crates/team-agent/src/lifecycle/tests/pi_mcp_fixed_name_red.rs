@@ -5,8 +5,7 @@
 //! prompt prefix, so any per-load part would break the prompt cache.
 //! The generated extension runs in a Node/Bun child against a fixture Pi host.
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use hermetic::HermeticTestEnv;
 use serde_json::{json, Value};

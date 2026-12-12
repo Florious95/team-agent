@@ -24,139 +24,6 @@ use super::common::*;
 use super::*;
 use crate::provider::wire::{parse_canonical_provider, requires_resume_backing};
 
-#[cfg(all(test, unix))]
-mod contract_route_tests {
-    use super::*;
-
-    #[test]
-    fn contract_seats_never_enter_legacy_resume_or_fresh_classification() {
-        let state = serde_json::json!({"agents": {
-            "cursor": {"provider":"cursor","runtime_family":"contract","status":"running","session_id":"native-cursor"},
-            "kiro": {"provider":"kiro","runtime_family":"contract","status":"running","session_id":"native-kiro"},
-        }});
-        let ws = crate::lifecycle::tests::TestWorkspace::new();
-        for allow_fresh in [false, true] {
-            let plan = classify_restart_plan_with_resume_validation(ws.path().into(), &state, allow_fresh).unwrap();
-            assert!(plan.decisions.is_empty());
-            assert!(plan.unresumable.is_empty());
-        }
-    }
-
-    #[test]
-    fn mixed_team_retains_legacy_classification_without_native_codex_fallback() {
-        let state = serde_json::json!({"agents": {
-            "native": {"provider":"cursor","runtime_family":"contract","status":"running","session_id":"native-id"},
-            "legacy": {"provider":"pi","status":"running"},
-        }});
-        let ws = crate::lifecycle::tests::TestWorkspace::new();
-        let plan = classify_restart_plan_with_resume_validation(ws.path().into(), &state, false).unwrap();
-        assert_eq!(plan.decisions.len(), 1);
-        assert_eq!(plan.decisions[0].agent_id.as_str(), "legacy");
-        assert_eq!(plan.decisions[0].restart_mode, StartMode::Fresh);
-    }
-}
-
-#[cfg(test)]
-mod stopped_restart_tests {
-    use super::*;
-
-    #[test]
-    fn previously_launched_uncaptured_seats_are_not_unstarted() {
-        for evidence in [
-            serde_json::json!({"spawned_at":"2026-01-01T00:00:00Z"}),
-            serde_json::json!({"_pending_session_id":"uncaptured"}),
-            serde_json::json!({"pane_pid":123}),
-            serde_json::json!({"first_send_at":"2026-01-01T00:00:00Z"}),
-        ] {
-            assert!(has_prior_launch(&evidence));
-        }
-        assert!(!has_prior_launch(
-            &serde_json::json!({"status":"stopped","provider":"claude_code",
-            "session_id":null,"first_send_at":null,"pane_pid":null})
-        ));
-        assert!(!has_prior_launch(
-            &serde_json::json!({"session_history":[{"session_id":"ancestor"}]})
-        ));
-    }
-
-    #[test]
-    fn explicit_fresh_overrides_even_a_present_captured_backing_session() {
-        use super::super::super::seat_start::SessionPolicy;
-        let session = SessionId::new("previous-pi-session");
-        for provider in ["pi", "claude_code"] {
-            assert_eq!(
-                decide_start_mode_with_session(
-                    provider,
-                    Some(&session),
-                    None,
-                    true,
-                    SessionPolicy::Fresh
-                ),
-                StartMode::Fresh
-            );
-            assert_eq!(
-                decide_start_mode_with_session(
-                    provider,
-                    Some(&session),
-                    None,
-                    true,
-                    SessionPolicy::Preserve
-                ),
-                StartMode::Resumed
-            );
-            assert_eq!(
-                decide_start_mode_with_session(
-                    provider,
-                    Some(&session),
-                    None,
-                    true,
-                    SessionPolicy::Auto
-                ),
-                StartMode::Resumed
-            );
-        }
-    }
-
-    #[test]
-    fn contextless_launch_metadata_does_not_require_continuation() {
-        let idle = serde_json::json!({"status":"stopped", "spawned_at":"2026-01-01T00:00:00Z",
-            "pane_pid":123, "_pending_session_id":"planned", "first_send_at":null});
-        assert!(has_prior_launch(&idle));
-        assert!(restart_agent_never_captured(&idle, None));
-        for (key, value) in [
-            ("session_id", serde_json::json!("captured")),
-            ("first_send_at", serde_json::json!("2026-01-01T00:00:00Z")),
-            ("last_result_at", serde_json::json!("2026-01-01T00:00:00Z")),
-            ("task_prompt_delivered", serde_json::json!(true)),
-        ] {
-            let mut used = idle.clone();
-            used[key] = value;
-            assert!(!restart_agent_never_captured(&used, None), "{key}");
-        }
-    }
-
-    #[test]
-    fn stopped_rows_never_enter_validation_or_fresh_spawn_even_with_allow_fresh() {
-        let state = serde_json::json!({"agents": {
-            "stopped": {"provider":"pi","status":"stopped","explicit_stop":true,
-                "session_id":"preserved","generation":7,"first_send_at":false},
-            "legacy_stopped": {"provider":"pi","status":"stopped"},
-            "marker": {"provider":"pi","status":"running","explicit_stop":true},
-            "active": {"provider":"pi","status":"running"}
-        }});
-        let before = state.clone();
-        let ws = crate::lifecycle::tests::TestWorkspace::new();
-        for allow_fresh in [false, true] {
-            let plan = classify_restart_plan_with_resume_validation(ws.path().into(), &state, allow_fresh).unwrap();
-            assert_eq!(plan.decisions.len(), 1);
-            assert_eq!(plan.decisions[0].agent_id.as_str(), "active");
-            assert!(plan.corrupt_entries.is_empty());
-            assert!(plan.unresumable.is_empty());
-            assert_eq!(state, before);
-        }
-    }
-}
-
 /// ---
 /// purpose: 定出该席位这次的启动模式
 /// params:
@@ -640,4 +507,140 @@ pub(crate) fn classify_restart_plan_with_resume_validation(
         corrupt_entries,
         unresumable,
     })
+}
+
+#[cfg(all(test, unix))]
+mod contract_route_tests {
+    use super::*;
+
+    #[test]
+    fn contract_seats_never_enter_legacy_resume_or_fresh_classification() -> crate::TestResult {
+        let state = serde_json::json!({"agents": {
+            "cursor": {"provider":"cursor","runtime_family":"contract","status":"running","session_id":"native-cursor"},
+            "kiro": {"provider":"kiro","runtime_family":"contract","status":"running","session_id":"native-kiro"},
+        }});
+        let ws = crate::lifecycle::tests::TestWorkspace::new();
+        for allow_fresh in [false, true] {
+            let plan = classify_restart_plan_with_resume_validation(ws.path(), &state, allow_fresh)?;
+            assert!(plan.decisions.is_empty());
+            assert!(plan.unresumable.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_team_retains_legacy_classification_without_native_codex_fallback() -> crate::TestResult {
+        let state = serde_json::json!({"agents": {
+            "native": {"provider":"cursor","runtime_family":"contract","status":"running","session_id":"native-id"},
+            "legacy": {"provider":"pi","status":"running"},
+        }});
+        let ws = crate::lifecycle::tests::TestWorkspace::new();
+        let plan = classify_restart_plan_with_resume_validation(ws.path(), &state, false)?;
+        assert_eq!(plan.decisions.len(), 1);
+        assert_eq!(plan.decisions[0].agent_id.as_str(), "legacy");
+        assert_eq!(plan.decisions[0].restart_mode, StartMode::Fresh);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod stopped_restart_tests {
+    use super::*;
+
+    #[test]
+    fn previously_launched_uncaptured_seats_are_not_unstarted() {
+        for evidence in [
+            serde_json::json!({"spawned_at":"2026-01-01T00:00:00Z"}),
+            serde_json::json!({"_pending_session_id":"uncaptured"}),
+            serde_json::json!({"pane_pid":123}),
+            serde_json::json!({"first_send_at":"2026-01-01T00:00:00Z"}),
+        ] {
+            assert!(has_prior_launch(&evidence));
+        }
+        assert!(!has_prior_launch(
+            &serde_json::json!({"status":"stopped","provider":"claude_code",
+            "session_id":null,"first_send_at":null,"pane_pid":null})
+        ));
+        assert!(!has_prior_launch(
+            &serde_json::json!({"session_history":[{"session_id":"ancestor"}]})
+        ));
+    }
+
+    #[test]
+    fn explicit_fresh_overrides_even_a_present_captured_backing_session() {
+        use super::super::super::seat_start::SessionPolicy;
+        let session = SessionId::new("previous-pi-session");
+        for provider in ["pi", "claude_code"] {
+            assert_eq!(
+                decide_start_mode_with_session(
+                    provider,
+                    Some(&session),
+                    None,
+                    true,
+                    SessionPolicy::Fresh
+                ),
+                StartMode::Fresh
+            );
+            assert_eq!(
+                decide_start_mode_with_session(
+                    provider,
+                    Some(&session),
+                    None,
+                    true,
+                    SessionPolicy::Preserve
+                ),
+                StartMode::Resumed
+            );
+            assert_eq!(
+                decide_start_mode_with_session(
+                    provider,
+                    Some(&session),
+                    None,
+                    true,
+                    SessionPolicy::Auto
+                ),
+                StartMode::Resumed
+            );
+        }
+    }
+
+    #[test]
+    fn contextless_launch_metadata_does_not_require_continuation() {
+        let idle = serde_json::json!({"status":"stopped", "spawned_at":"2026-01-01T00:00:00Z",
+            "pane_pid":123, "_pending_session_id":"planned", "first_send_at":null});
+        assert!(has_prior_launch(&idle));
+        assert!(restart_agent_never_captured(&idle, None));
+        for (key, value) in [
+            ("session_id", serde_json::json!("captured")),
+            ("first_send_at", serde_json::json!("2026-01-01T00:00:00Z")),
+            ("last_result_at", serde_json::json!("2026-01-01T00:00:00Z")),
+            ("task_prompt_delivered", serde_json::json!(true)),
+        ] {
+            let mut used = idle.clone();
+            used[key] = value;
+            assert!(!restart_agent_never_captured(&used, None), "{key}");
+        }
+    }
+
+    #[test]
+    fn stopped_rows_never_enter_validation_or_fresh_spawn_even_with_allow_fresh() -> crate::TestResult {
+        let state = serde_json::json!({"agents": {
+            "stopped": {"provider":"pi","status":"stopped","explicit_stop":true,
+                "session_id":"preserved","generation":7,"first_send_at":false},
+            "legacy_stopped": {"provider":"pi","status":"stopped"},
+            "marker": {"provider":"pi","status":"running","explicit_stop":true},
+            "active": {"provider":"pi","status":"running"}
+        }});
+        let before = state.clone();
+        let ws = crate::lifecycle::tests::TestWorkspace::new();
+        for allow_fresh in [false, true] {
+            let plan = classify_restart_plan_with_resume_validation(ws.path(), &state, allow_fresh)?;
+            assert_eq!(plan.decisions.len(), 1);
+            assert_eq!(plan.decisions[0].agent_id.as_str(), "active");
+            assert!(plan.corrupt_entries.is_empty());
+            assert!(plan.unresumable.is_empty());
+            assert_eq!(state, before);
+        }
+        Ok(())
+    }
 }

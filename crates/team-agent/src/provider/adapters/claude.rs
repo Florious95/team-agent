@@ -8,7 +8,7 @@
 //! resolver (`claude_context_model`) stay in `adapter.rs`; capture scanning
 //! helpers now live under `provider/session_scan/claude.rs`.
 
-use crate::model::enums::{AuthMode, Provider};
+use crate::model::enums::AuthMode;
 use crate::provider::adapter::{next_session_token, prompt_needs_native_mcp, BasicProviderAdapter};
 use crate::provider::{McpConfig, ProviderAdapter, ProviderError};
 use crate::provider::command_helpers::{append_opt_pair, append_pair};
@@ -35,6 +35,7 @@ pub(crate) fn claude_launch_command(
     Ok(argv)
 }
 
+#[expect(clippy::too_many_arguments, reason = "preserve the shared provider adapter command signature")]
 pub(crate) fn claude_base_command(
     adapter: &BasicProviderAdapter,
     auth_mode: AuthMode,
@@ -50,9 +51,7 @@ pub(crate) fn claude_base_command(
     let mut argv = vec!["claude".to_string()];
     if dangerously_skip_permissions {
         // 0.5.66 bypass 单源:flag 由 provider_bypass_flag 表供给(单源)。
-        let flag = crate::provider::bypass_flags::provider_bypass_flag(Provider::Claude)
-            .expect("claude provider must define a bypass flag");
-        argv.push(flag.to_string());
+        argv.push(crate::provider::bypass_flags::CLAUDE_FLAG.to_string());
     } else {
         append_pair(&mut argv, "--permission-mode", "default");
     }

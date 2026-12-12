@@ -7,6 +7,7 @@
 //! boundary:
 //!   - 不改 claude/codex/copilot 能力断言
 //!   - 基线红必须是断言失败，不是 unresolved import
+//!
 //! maturity: wired
 //! ---
 

@@ -16,8 +16,7 @@ use crate::provider::session_scan::{CaptureSessionContext, scan_session_candidat
 use crate::provider::{McpConfig, Provider, SessionId};
 use crate::transport::test_support::OfflineTransport;
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 use hermetic_guard::HermeticTestEnv;
 
 const CATALOG_DIGEST: &str = "726cedb6c3f6fe80a0d7b98918d8ed5063695e01f510a48f46c4bad5daab49fe";
@@ -150,7 +149,7 @@ fn pi_standard_npm_symlink_is_a_verified_launch_entry() {
         std::fs::create_dir_all(&later_bin).expect("create later bin");
         let real = root.join("cli.js");
         let script = "#!/bin/sh\ncase \"$1\" in\n  --version) printf '0.84.4\\n' ;;\n  --list-models) printf 'provider model\\nteam-agent qwen3.8-27b\\n' ;;\n  list) exit 64 ;;\n  *) exit 64 ;;\nesac\n";
-        std::fs::write(&real, &script).expect("write protocol-capable Pi entry");
+        std::fs::write(&real, script).expect("write protocol-capable Pi entry");
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755))
             .expect("make Pi entry executable");
         std::os::unix::fs::symlink(&real, bin.join("pi")).expect("create npm-style symlink");
@@ -840,7 +839,7 @@ fn pi_materializer_and_worker_routes_body(hermetic: &HermeticTestEnv) {
                 session_dir: None,
             },
             &session_id,
-            &outside,
+            outside,
             &isolated_workspace,
         );
         assert!(

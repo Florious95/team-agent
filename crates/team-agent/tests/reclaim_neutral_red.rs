@@ -18,7 +18,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[path = "support/mcp_sim_harness.rs"]
-mod mcp_sim_harness;
+pub mod mcp_sim_harness;
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;

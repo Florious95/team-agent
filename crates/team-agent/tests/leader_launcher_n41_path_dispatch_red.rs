@@ -324,8 +324,8 @@ impl Case {
             "fixture socket paths must stay below the portable Unix sun_path budget of {SUN_LEN}"
         );
         assert!(
-            target_endpoint.as_os_str().as_encoded_bytes().len() + 1 <= SUN_LEN
-                && source_endpoint.as_os_str().as_encoded_bytes().len() + 1 <= SUN_LEN,
+            target_endpoint.as_os_str().as_encoded_bytes().len() < SUN_LEN
+                && source_endpoint.as_os_str().as_encoded_bytes().len() < SUN_LEN,
             "fixture socket paths including the terminating NUL must fit SUN_LEN={SUN_LEN}"
         );
         let target_socket =

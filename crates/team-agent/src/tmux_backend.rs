@@ -24,6 +24,7 @@
 //!   - 不把「没能判断」(consumed=None) 落到成功值
 //!   - turn_verification 不是投递闸门；分辨不出不得报开跑
 //!   - 补发只重按回车，不重粘、不用 Escape/C-c；闸是折行缺口（A 看不到、拼接身份还在），不是提示符字符串、也不是 pane 忙闲；A 已覆盖的 latch 滞留不走 B
+//!
 //! maturity: wired
 //! ---
 //!
@@ -1209,8 +1210,7 @@ impl Default for TmuxBackend {
 impl TmuxBackend {
     fn spawn(
         &self,
-        session: &SessionName,
-        window: &WindowName,
+        (session, window): (&SessionName, &WindowName),
         argv: &[String],
         cwd: &Path,
         env: &BTreeMap<String, String>,
@@ -1225,6 +1225,7 @@ impl TmuxBackend {
     /// (used by `spawn_first_with_leader_shell_wrapper` /
     /// `spawn_into_with_leader_shell_wrapper` to inject the leader wrapper
     /// shape without going through `shell_command`'s `exec`-only template).
+    #[expect(clippy::too_many_arguments, reason = "managed launcher mirrors the transport hook plus exit notification")]
     pub(crate) fn spawn_managed_leader(&self, session: &SessionName, window: &WindowName,
         argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, unset: &[String],
         label: &str, first: bool, exit_pipe: Option<&Path>) -> Result<SpawnResult, TransportError> {
@@ -1480,7 +1481,7 @@ impl TmuxBackend {
     /// 发 Enter 前归零接收态。A1/A3/A4/A6 唯一入口。
     ///
     /// 1. 非 0 pane_mode → `tmux_cancel_mode_argv`（按真实 mode 分派，不是硬编码 Copy）
-    /// cancel 失败不 fail 提交。E55：不送 Escape/C-c。
+    ///    cancel 失败不 fail 提交。E55：不送 Escape/C-c。
     ///
     /// 用户裁定 2026-08-23：**不发 ESC，也不发 ESC 的替代品**（含字面 CSI 201~）。
     /// 发 ESC/CSI 的唯一好处是让消息当场直接上屏；本项目只要求「下一次工具调用时能上屏」
@@ -1750,7 +1751,7 @@ pub fn worker_shell_wrapper_command(
 ///   1. cd <cwd>                    — same as `shell_command`
 ///   2. unset <KEY> ...             — provider env_unset block
 ///   3. KEY=val ... <provider>      — env exports + provider invocation
-///                                    (NO `exec` — runs as child)
+///      (NO `exec` — runs as child)
 ///   4. printf exit marker; exec inert sh tail
 ///
 /// `provider_label` is a human-readable provider name (e.g. "claude",
@@ -1913,7 +1914,7 @@ impl Transport for TmuxBackend {
         cwd: &Path,
         env: &BTreeMap<String, String>,
     ) -> Result<SpawnResult, TransportError> {
-        self.spawn(session, window, argv, cwd, env, &[], true)
+        self.spawn((session, window), argv, cwd, env, &[], true)
     }
 
     fn spawn_first_with_env_unset(
@@ -1925,7 +1926,7 @@ impl Transport for TmuxBackend {
         env: &BTreeMap<String, String>,
         env_unset: &[String],
     ) -> Result<SpawnResult, TransportError> {
-        self.spawn(session, window, argv, cwd, env, env_unset, true)
+        self.spawn((session, window), argv, cwd, env, env_unset, true)
     }
 
     fn spawn_into_with_env_unset(
@@ -1937,7 +1938,7 @@ impl Transport for TmuxBackend {
         env: &BTreeMap<String, String>,
         env_unset: &[String],
     ) -> Result<SpawnResult, TransportError> {
-        self.spawn(session, window, argv, cwd, env, env_unset, false)
+        self.spawn((session, window), argv, cwd, env, env_unset, false)
     }
 
     fn spawn_into(
@@ -1948,7 +1949,7 @@ impl Transport for TmuxBackend {
         cwd: &Path,
         env: &BTreeMap<String, String>,
     ) -> Result<SpawnResult, TransportError> {
-        self.spawn(session, window, argv, cwd, env, &[], false)
+        self.spawn((session, window), argv, cwd, env, &[], false)
     }
 
     fn spawn_split_with_env_unset(

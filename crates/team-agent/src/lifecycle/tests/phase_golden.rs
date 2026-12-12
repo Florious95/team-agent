@@ -475,7 +475,7 @@ fn normalize_deps_team_agent_by_structure(text: &str) -> String {
         // `/` — if the containing token is not absolute, skip
         // rewriting so we don't eat unrelated text.
         let path_start = text[..marker_idx]
-            .rfind(|c: char| matches!(c, '"' | '\'' | ' ' | '[' | '(' | ',' | '\n' | '\t'))
+            .rfind(['"', '\'', ' ', '[', '(', ',', '\n', '\t'])
             .map(|idx| idx + 1)
             .unwrap_or(0);
         // Confirm the token starts with `/` (absolute path).
@@ -511,7 +511,7 @@ fn replace_path_with_marker(mut text: String, marker: &str, token: &str) -> Stri
     while let Some(offset) = text[search_from..].find(marker) {
         let marker_idx = search_from + offset;
         let start = text[..marker_idx]
-            .rfind(|c: char| matches!(c, '"' | '\'' | ' ' | '[' | '('))
+            .rfind(['"', '\'', ' ', '[', '('])
             .map(|idx| idx + 1)
             .unwrap_or(0);
         let mut end = marker_idx + marker.len();

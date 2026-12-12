@@ -468,8 +468,8 @@ pub(super) fn workspace_tmux(
                 if !id.strip_prefix('$').is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) {
                     return Err(ContractError::Invalid("workspace session ID").into());
                 }
-                if name == session_name {
-                    if session.replace(id.to_owned()).is_some() { return Err(BackendError::Fence { reason: "workspace_session_ambiguous" }); }
+                if name == session_name && session.replace(id.to_owned()).is_some() {
+                    return Err(BackendError::Fence { reason: "workspace_session_ambiguous" });
                 }
             }
         } else if !(result.end == CommandEnd::Exited && result.exit_code == Some(1) && result.child_reaped
@@ -484,10 +484,12 @@ pub(super) fn workspace_tmux(
             && target.identity().scope == binding.scope && &target.identity().seat == seat
             && target.endpoint == endpoint && target.session == *id
             && Some((target.socket_device, target.socket_inode)) == socket);
-        if !owner.as_ref().is_some_and(|owner| Path::new(&owner.workspace) == binding.workspace.path
-            && owner.team == binding.team && owner.generation == generation)
-            && !(owner.is_none() && may_claim)
-        { return Err(ContractError::Mismatch("workspace session ownership").into()); }
+        if !owner.as_ref().map_or(may_claim, |owner| {
+            Path::new(&owner.workspace) == binding.workspace.path
+                && owner.team == binding.team && owner.generation == generation
+        }) {
+            return Err(ContractError::Mismatch("workspace session ownership").into());
+        }
     } else if claim.is_some() { return Err(ContractError::Mismatch("committed workspace session disappeared").into()); }
     if claim.is_some_and(|target| target.endpoint != endpoint
         || session.as_deref() != Some(target.session.as_str()))
@@ -1229,7 +1231,7 @@ pub(crate) fn start_with_peer_transfer(
     let routing = Routing {
         pane: "unpublished".into(),
         binding_key: format!("binding-{}", request.identity.instance.as_str()),
-        server_key: server_key.into(),
+        server_key,
     };
     let mut lifecycle = Lifecycle { store: &mut backend.store, host: &mut physical, io: &mut io };
     let record = if let Some(peer) = peer.as_ref().filter(|_| transfer_peer) {
@@ -2981,7 +2983,7 @@ mod tests {
         assert!(!advice.contains("migrate"), "recovery advice must not route to migrate without a legacy store: {advice}");
         // CLI migrate reaches the importer only through this classification; the raw importer
         // would fingerprint the missing contract.db and leak Io(NotFound).
-        let classified = authority_check(&workspace, "test").err().expect("purged authority must be classified");
+        let classified = authority_check(&workspace, "test").expect_err("purged authority must be classified");
         assert!(matches!(classified, BackendError::AuthorityLost { .. }), "{classified}");
         assert!(!classified.to_string().contains("Io(NotFound)"), "{classified}");
         let source = include_str!("backend.rs").split("#[cfg(test)]\nmod tests").next().unwrap();

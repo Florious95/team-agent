@@ -23,17 +23,17 @@
 //! - (4) The result is a false `partial` that skips the clean-stop consequences.
 //!
 //!   S1a incident replica: a foreign shutdown team row names a live root daemon pid,
-//!       spawned before boot -> seat stop and team stop of the target succeed and complete.
+//!   spawned before boot -> seat stop and team stop of the target succeed and complete.
 //!   S1b scope: the same with a post-boot spawn, so the foreign carrier is genuinely
-//!       unverifiable even after the reuse fix. A foreign row never fails the target stop.
+//!   unverifiable even after the reuse fix. A foreign row never fails the target stop.
 //!   S2  (macOS) the target's own stopped seat row names a root daemon pid spawned before
-//!       boot -> classified reused. Stop is an already_stopped no-op, start works, and team
-//!       stop succeeds.
+//!   boot -> classified reused. Stop is an already_stopped no-op, start works, and team
+//!   stop succeeds.
 //!   S3  GUARD (green on base): the target's own running seat names a test-owned live pid
-//!       with an unreadable recorded birth. That pid is never signalled, and neither seat stop
-//!       nor team stop reports a clean success.
+//!   with an unreadable recorded birth. That pid is never signalled, and neither seat stop
+//!   nor team stop reports a clean success.
 //!   S4a envelope on the clean path: ok/exit 0, no `configuration_note`, `current_state` not
-//!       "unknown", and `killed_sessions` consistent with `session_killed`.
+//!   "unknown", and `killed_sessions` consistent with `session_killed`.
 //!   S4b the same envelope rules in the S1b foreign-row scenario.
 //!
 //! Fixture: the frozen team_stop_clean_path_red lifetime machinery, unchanged in substance:

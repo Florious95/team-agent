@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[path = "support/mcp_sim_harness.rs"]
-mod mcp_sim_harness;
+pub mod mcp_sim_harness;
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
@@ -21,7 +21,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mcp_sim_harness::McpSimHarness;
-use rusqlite::params;
 use serde_json::{json, Value};
 use serial_test::serial;
 use team_agent::cli::{

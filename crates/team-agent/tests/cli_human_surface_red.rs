@@ -242,6 +242,7 @@ fn help_property(command: &str) {
     )
     .unwrap();
     let before = snapshot(env.root());
+    let references = Regex::new(r"team-agent\s+([a-z][a-z-]*)").unwrap();
     for flag in ["-h", "--help"] {
         let out = env.run_cli_env(
             &cwd,
@@ -264,7 +265,6 @@ fn help_property(command: &str) {
             !help.trim().is_empty(),
             "H4/H5 empty launcher help: {command} {flag}"
         );
-        let references = Regex::new(r"team-agent\s+([a-z][a-z-]*)").unwrap();
         for reference in references.captures_iter(&help) {
             assert!(
                 !MACHINE.contains(&&reference[1]) && !RETIRED.contains(&&reference[1]),

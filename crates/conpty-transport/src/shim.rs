@@ -74,6 +74,8 @@ pub struct PaneEntry {
     pub runtime: Arc<dyn PaneRuntime>,
 }
 
+type PaneFactory = dyn Fn(&SpawnRequest) -> Result<Arc<dyn PaneRuntime>, String> + Send + Sync;
+
 /// The shim's in-memory state. Never persisted (CR C-1).
 pub struct Shim {
     workspace_hash: String,
@@ -89,7 +91,7 @@ pub struct Shim {
     /// Injected factory for constructing PaneRuntimes on spawn. The
     /// test-side factory returns a `FakePaneRuntime`; the Windows
     /// binary-side factory returns a real ConPTY handle.
-    pane_factory: Box<dyn Fn(&SpawnRequest) -> Result<Arc<dyn PaneRuntime>, String> + Send + Sync>,
+    pane_factory: Box<PaneFactory>,
 }
 
 impl Shim {
@@ -99,9 +101,7 @@ impl Shim {
         shim_pid: u32,
         shim_version: impl Into<String>,
         pipe_token: impl Into<String>,
-        pane_factory: Box<
-            dyn Fn(&SpawnRequest) -> Result<Arc<dyn PaneRuntime>, String> + Send + Sync,
-        >,
+        pane_factory: Box<PaneFactory>,
     ) -> Self {
         Self {
             workspace_hash: workspace_hash.into(),
@@ -614,11 +614,6 @@ impl PipeClient for LocalShimClient {
 mod tests {
     use super::*;
 
-    fn fake_factory(
-    ) -> Box<dyn Fn(&SpawnRequest) -> Result<Arc<dyn PaneRuntime>, String> + Send + Sync> {
-        Box::new(|_spawn| Ok(Arc::new(FakePaneRuntime::new()) as Arc<dyn PaneRuntime>))
-    }
-
     fn make_shim() -> Arc<Shim> {
         Arc::new(Shim::new(
             "wshash",
@@ -626,7 +621,7 @@ mod tests {
             1234,
             "test-shim-0.1",
             "tok-abc",
-            fake_factory(),
+            Box::new(|_| Ok(Arc::new(FakePaneRuntime::new()))),
         ))
     }
 

@@ -258,7 +258,7 @@ fn candidate_gate_files() -> Vec<(String, String)> {
 fn missing_requirements(requirements: &[(&str, bool)]) -> Vec<String> {
     requirements
         .iter()
-        .filter_map(|(name, ok)| (!*ok).then(|| (*name).to_string()))
+        .filter(|(_, ok)| !*ok).map(|(name, _)| (*name).to_string())
         .collect()
 }
 

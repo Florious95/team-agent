@@ -265,7 +265,7 @@ fn wakes_a_stopped_seat_and_preserves_its_session_by_default() {
 
 #[test]
 #[serial_test::serial(env)]
-fn preserve_never_replaces_unverified_context_with_a_fresh_session() {
+fn preserve_never_replaces_unverified_context_with_a_fresh_session() -> crate::TestResult {
     // Live H11 A6: launched and talked to, but no verified session. The receipt
     // must not promise a resume, and preserve must not silently start fresh.
     let root = team(&[("one", "stopped")]);
@@ -277,7 +277,7 @@ fn preserve_never_replaces_unverified_context_with_a_fresh_session() {
     });
     let before = snapshot(root.path());
     let error = dry_run(root.path(), true, &["one"], Observation::StoppedVerified)
-        .expect_err("preserve must refuse instead of discarding delivered context");
+        .err().ok_or("preserve must refuse instead of discarding delivered context")?;
     refusal_names(&error, "start");
     assert!(error.to_string().contains("--session fresh"), "{error}");
     assert_eq!(snapshot(root.path()), before, "refusal precedes writes");
@@ -290,6 +290,7 @@ fn preserve_never_replaces_unverified_context_with_a_fresh_session() {
     let virgin = team(&[("two", "stopped")]);
     let plan = dry_run(virgin.path(), true, &["two"], Observation::StoppedVerified).unwrap();
     assert_eq!(op(&plan, "two"), "fresh", "{plan}");
+    Ok(())
 }
 
 #[test]
@@ -331,7 +332,7 @@ fn identical_live_seat_is_a_clean_noop() {
 
 #[test]
 #[serial_test::serial(env)]
-fn live_seat_mutation_refuses_before_writes_and_names_stop() {
+fn live_seat_mutation_refuses_before_writes_and_names_stop() -> crate::TestResult {
     let root = team(&[("one", "running")]);
     let before = snapshot(root.path());
     for argv in [
@@ -340,10 +341,11 @@ fn live_seat_mutation_refuses_before_writes_and_names_stop() {
         vec!["one", "--session", "fresh"],
     ] {
         let error = dry_run(root.path(), true, &argv, Observation::Live)
-            .expect_err("a live seat must not be mutated in place");
+            .err().ok_or("a live seat must not be mutated in place")?;
         refusal_names(&error, "stop");
         assert_eq!(snapshot(root.path()), before, "refusal precedes writes");
     }
+    Ok(())
 }
 
 // ---- in-place provider/model migration ---------------------------------------
@@ -423,7 +425,7 @@ fn migration_does_not_inherit_provider_scoped_settings() {
 
 #[test]
 #[serial_test::serial(env)]
-fn provider_change_without_fresh_refuses_with_fresh_guidance() {
+fn provider_change_without_fresh_refuses_with_fresh_guidance() -> crate::TestResult {
     let root = team(&[("one", "stopped")]);
     let before = snapshot(root.path());
     for argv in [
@@ -432,12 +434,13 @@ fn provider_change_without_fresh_refuses_with_fresh_guidance() {
         vec!["one", "--provider", "claude", "--session", "auto"],
     ] {
         let error = dry_run(root.path(), true, &argv, Observation::StoppedVerified)
-            .expect_err("a provider change cannot keep the old native session");
+            .err().ok_or("a provider change cannot keep the old native session")?;
         let text = error.to_string();
         assert!(text.contains("--session fresh"), "must name --session fresh: {text}");
         refusal_names(&error, "start");
         assert_eq!(snapshot(root.path()), before, "refusal precedes writes");
     }
+    Ok(())
 }
 
 // ---- poisoned (half-migrated) seats and rollback ---------------------------
@@ -521,7 +524,7 @@ fn poisoned_seat_retry_and_plain_start_are_admitted_or_refused_by_native_admissi
 /// and the state row exactly as they were, so the seat stays startable on its old provider.
 #[test]
 #[serial_test::serial(env)]
-fn failed_native_admission_leaves_the_declaration_and_row_untouched() {
+fn failed_native_admission_leaves_the_declaration_and_row_untouched() -> crate::TestResult {
     struct PathGuard(Option<std::ffi::OsString>);
     impl Drop for PathGuard {
         fn drop(&mut self) {
@@ -539,7 +542,7 @@ fn failed_native_admission_leaves_the_declaration_and_row_untouched() {
     let args: Vec<String> = ["one", "--provider", "cursor", "--model", "composer-2.5", "--session", "fresh",
         "--workspace", workspace.as_str(), "--team", "fixture", "--json"]
         .iter().map(|value| (*value).to_string()).collect();
-    let outcome = run("start", &args, root.path()).expect("start is a lifecycle command");
+    let outcome = run("start", &args, root.path()).ok_or("start is a lifecycle command")?;
     let failed = match &outcome {
         Ok(result) => match &result.output {
             CmdOutput::Json(value) => value["ok"] != json!(true),
@@ -553,35 +556,37 @@ fn failed_native_admission_leaves_the_declaration_and_row_untouched() {
     for row in [&state["agents"]["one"], &state["teams"]["fixture"]["agents"]["one"]] {
         assert_eq!(row["provider"], json!("pi"), "the row keeps its previous provider: {row}");
     }
+    Ok(())
 }
 
 // ---- refusals that must point somewhere admitted --------------------------
 
 #[test]
 #[serial_test::serial(env)]
-fn unknown_identity_refusal_names_an_admitted_diagnosis() {
+fn unknown_identity_refusal_names_an_admitted_diagnosis() -> crate::TestResult {
     let root = team(&[("one", "running")]);
     let error = dry_run(root.path(), true, &["one"], Observation::Unknown)
-        .expect_err("unknown identity performs no action");
+        .err().ok_or("unknown identity performs no action")?;
     let text = error.to_string();
     assert_admitted(&text);
     assert!(
         admitted_verbs(&text).iter().any(|verb| verb == "status" || verb == "doctor"),
         "must name `team-agent status` or `team-agent doctor`: {text}"
     );
+    Ok(())
 }
 
 // ---- one seat verb ---------------------------------------------------------
 
 #[test]
 #[serial_test::serial(env)]
-fn agent_add_is_not_a_second_engine() {
+fn agent_add_is_not_a_second_engine() -> crate::TestResult {
     let root = team(&[("one", "stopped")]);
     let workspace = root.path().to_string_lossy().into_owned();
     let args: Vec<String> = ["add", "newbie", "--provider", "claude", "--bypass", "false",
         "--workspace", workspace.as_str(), "--team", "fixture", "--dry-run", "--json"]
         .iter().map(|value| (*value).to_string()).collect();
-    match run("agent", &args, root.path()).expect("agent is a lifecycle command") {
+    match run("agent", &args, root.path()).ok_or("agent is a lifecycle command")? {
         Ok(result) => {
             let CmdOutput::Json(value) = result.output else { panic!("JSON expected") };
             assert_eq!(value["action"], json!("start"), "agent add must be start: {value}");
@@ -590,6 +595,7 @@ fn agent_add_is_not_a_second_engine() {
         }
         Err(error) => refusal_names(&error, "start"),
     }
+    Ok(())
 }
 
 #[test]

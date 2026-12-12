@@ -381,8 +381,8 @@ mod tests {
     }
 
     #[test]
-    fn send_mailbox_and_s011_compatibility_map_to_one_bit() {
-        let mailbox = normalize_send_presentation(Some(&json!(true)), None).unwrap();
+    fn send_mailbox_and_s011_compatibility_map_to_one_bit() -> crate::TestResult {
+        let mailbox = normalize_send_presentation(Some(&json!(true)), None)?;
         assert_eq!(mailbox.request.sink, PresentationSink::Casefile);
         assert_eq!(mailbox.deprecation, None);
 
@@ -393,20 +393,22 @@ mod tests {
             ("timeout", PresentationSink::Leader),
         ] {
             let legacy = json!({"sink": "silent", "class": class});
-            let mapped = normalize_send_presentation(None, Some(&legacy)).unwrap();
+            let mapped = normalize_send_presentation(None, Some(&legacy))?;
             assert_eq!(mapped.request.sink, sink, "{class}");
             assert!(mapped.deprecation.is_some(), "{class}");
         }
+        Ok(())
     }
 
     #[test]
-    fn s011_stage_classes_require_result_route() {
+    fn s011_stage_classes_require_result_route() -> crate::TestResult {
         for class in ["stage_result", "stage_pass", "bounce", "final_review"] {
             let legacy = json!({"sink": "leader", "class": class});
             assert_eq!(
-                normalize_send_presentation(None, Some(&legacy)).unwrap_err(),
+                normalize_send_presentation(None, Some(&legacy)).err().ok_or("expected an error")?,
                 format!("deprecated_message_class:{class}_requires_result_route")
             );
         }
+        Ok(())
     }
 }

@@ -553,14 +553,13 @@ fn plan_with_observer(
         raw.as_ref()
             .zip(plan.intent.team.as_deref())
             .is_some_and(|(raw, team)| {
-                team != "current"
-                    && !crate::lifecycle::launch::surface_has_runtime_team(raw, team)
-                    && !(crate::state::projection::team_state_key(raw) == team
-                        && crate::lifecycle::launch::surface_is_leader_bootstrap(raw))
-                    && !raw
-                        .get("teams")
+                !(team == "current"
+                    || crate::lifecycle::launch::surface_has_runtime_team(raw, team)
+                    || crate::state::projection::team_state_key(raw) == team
+                        && crate::lifecycle::launch::surface_is_leader_bootstrap(raw)
+                    || raw.get("teams")
                         .and_then(|t| t.get(team))
-                        .is_some_and(crate::lifecycle::launch::surface_is_leader_bootstrap)
+                        .is_some_and(crate::lifecycle::launch::surface_is_leader_bootstrap))
             });
     let selected = if has_state && !new_named_team {
         Some(resolve_active_team_readonly(
@@ -1111,7 +1110,7 @@ pub(super) fn advance_topology(plan: &mut Plan, step: &Step, receipt: &Value) ->
         else { crate::tmux_backend::socket_path_for_name(&endpoint).ok_or_else(|| refusal("invalid recovered endpoint"))? };
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let metadata = std::fs::metadata(&endpoint)?;
-    if endpoint.canonicalize()? != PathBuf::from(&target.endpoint)
+    if endpoint.canonicalize()? != target.endpoint
         || !metadata.file_type().is_socket()
         || (metadata.dev(), metadata.ino()) != (target.socket_device, target.socket_inode)
     {

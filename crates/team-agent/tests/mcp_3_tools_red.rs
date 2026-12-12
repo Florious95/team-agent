@@ -6,8 +6,7 @@ mod sim;
 #[path = "e2e/framework.rs"]
 #[allow(dead_code)]
 mod cli_fixture;
-#[path = "support/hermetic.rs"]
-mod hermetic;
+use cli_fixture::hermetic_guard as hermetic;
 
 use hermetic::HermeticTestEnv;
 use std::collections::BTreeSet;
@@ -301,7 +300,7 @@ fn write_fake_pi(root: &Path) -> (PathBuf, String) {
 
 struct OwnedTmuxBackend(TmuxBackend);
 impl Drop for OwnedTmuxBackend {
-    fn drop(&mut self) { let _ = self.0.kill_server(); }
+    fn drop(&mut self) { self.0.kill_server(); }
 }
 
 struct PathGuard(Option<std::ffi::OsString>);

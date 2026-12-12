@@ -593,7 +593,7 @@ exit 77
                 assert_eq!(item["vendor"], "anthropic");
                 assert_eq!(item["model_id"], item["role_model"]);
                 assert_eq!(item["current"], Value::Null);
-                assert_eq!(item["aliases"].as_array().is_some(), true);
+                assert!(item["aliases"].as_array().is_some());
             }
             assert!(!String::from_utf8_lossy(&output.stdout).contains(RAW_SENTINEL));
         }

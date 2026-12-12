@@ -9,6 +9,7 @@
 //!     - crate::cli::diagnose::append_registry_channel_unbound_to_report
 //! boundary:
 //!   - Does not run full workspace verification or complete GitHub workflows
+//!
 //! maturity: wired
 //! ---
 //! E2E-REC-002 Doctor emits provider/tmux health checks; the retired coordinator reports not_required.

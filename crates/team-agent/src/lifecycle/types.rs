@@ -396,6 +396,7 @@ pub struct StopAgentReport {
 /// `reset_agent(...)` 结果(`operations.py:104/133`)。**必须 `discard_session=true`**,
 /// 否则 `Refused{ DiscardSessionRequired }`(`test_reset_agent_discard`)。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::large_enum_variant, reason = "Reset exposes its action envelope by value")]
 pub enum ResetAgentOutcome {
     /// discard + 重起成功。
     Reset {

@@ -233,13 +233,13 @@ mod tests {
         format!("You are Team Agent worker `{id}` (role `{role}`), {S1_TAIL} {s2} {S3}")
     }
 
-    fn agent(json: serde_json::Value, provider: Provider) -> WorkerCommandAgent {
-        WorkerCommandAgent::from_json(&json, None, provider).unwrap()
+    fn agent(json: serde_json::Value, provider: Provider) -> Result<WorkerCommandAgent, LifecycleError> {
+        WorkerCommandAgent::from_json(&json, None, provider)
     }
 
     // Census-protected name (stage3_test_census.tsv); body re-ruled 2026-12-05 (prompt-slim).
     #[test]
-    fn system_prompt_uses_identity_then_runtime_contract_python_order() {
+    fn system_prompt_uses_identity_then_runtime_contract_python_order() -> crate::TestResult {
         let prompt = compile_worker_system_prompt(&agent(
             serde_json::json!({
                 "id": "coder",
@@ -247,8 +247,7 @@ mod tests {
                 "system_prompt": {"inline": "Implement the assigned slice."},
             }),
             Provider::Codex,
-        ))
-        .unwrap();
+        )?)?;
         let expected = format!(
             "{}\n\nImplement the assigned slice.",
             core("coder", "Runtime Developer", Provider::Codex, CommunicationMode::LeaderCentric)
@@ -257,35 +256,36 @@ mod tests {
             prompt, expected,
             "spawned-teammate L2 State/Branches: the prompt is the three-sentence teammate core, one blank line, then the role body"
         );
+        Ok(())
     }
 
     #[test]
-    fn output_contract_metadata_does_not_add_completion_instructions() {
+    fn output_contract_metadata_does_not_add_completion_instructions() -> crate::TestResult {
         let json = serde_json::json!({
             "id": "worker",
             "output_contract": { "format": "result_envelope_v1" },
         });
         let yaml = crate::model::yaml::loads(
             "id: worker\noutput_contract:\n  format: result_envelope_v1\n",
-        )
-        .unwrap();
+        )?;
         let expected = core("worker", "developer", Provider::Codex, CommunicationMode::LeaderCentric);
         for agent in [
-            WorkerCommandAgent::from_json(&json, None, Provider::Codex).unwrap(),
-            WorkerCommandAgent::from_yaml(&yaml, None, Provider::Codex).unwrap(),
+            WorkerCommandAgent::from_json(&json, None, Provider::Codex)?,
+            WorkerCommandAgent::from_yaml(&yaml, None, Provider::Codex)?,
         ] {
-            let prompt = compile_worker_system_prompt(&agent).unwrap();
+            let prompt = compile_worker_system_prompt(&agent)?;
             assert!(!prompt.contains("report_result"), "spawned-teammate L2 Boundary: never report_result");
             assert_eq!(
                 prompt, expected,
                 "spawned-teammate L2: an empty body adds nothing, so the prompt is the core alone; output metadata adds no text"
             );
         }
+        Ok(())
     }
 
     // Census-protected name (stage3_test_census.tsv); body re-ruled 2026-12-05 (prompt-slim).
     #[test]
-    fn all_provider_mode_prompts_share_silence_contract_without_unconditional_replies() {
+    fn all_provider_mode_prompts_share_silence_contract_without_unconditional_replies() -> crate::TestResult {
         for provider in [
             Provider::Claude,
             Provider::ClaudeCode,
@@ -305,8 +305,7 @@ mod tests {
                         "system_prompt": {"inline": "worker body"},
                     }),
                     provider,
-                ))
-                .unwrap();
+                )?)?;
                 assert_eq!(
                     prompt,
                     format!("{}\n\nworker body", core("worker", "developer", provider, mode)),
@@ -341,5 +340,6 @@ mod tests {
                 }
             }
         }
+        Ok(())
     }
 }

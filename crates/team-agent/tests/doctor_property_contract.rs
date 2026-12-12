@@ -7,14 +7,12 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
-use std::time::Duration;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_team-agent")
@@ -150,9 +148,9 @@ fn p3_human_doctor_is_bounded_and_control_clean_for_generated_inputs() {
         // no-runtime L1 failure. JSON keeps the full evidence.
         for (line_no, line) in human.lines().enumerate() {
             assert!(
-                line.as_bytes().len() <= 160,
+                line.len() <= 160,
                 "P3 RED: case={index} triage line={line_no} is {} bytes: {line:?}",
-                line.as_bytes().len()
+                line.len()
             );
             assert!(
                 !line.chars().any(char::is_control),
@@ -445,10 +443,6 @@ fn run_with_env(args: &[&str], cwd: &Path, home: &Path, path_prefix: Option<&Pat
 
 fn write_poison_command(path: &Path, marker: &Path) {
     write_poison_script(path, marker, false);
-}
-
-fn write_delayed_poison_command(path: &Path, marker: &Path) {
-    write_poison_script(path, marker, true);
 }
 
 fn write_poison_script(path: &Path, marker: &Path, delayed: bool) {

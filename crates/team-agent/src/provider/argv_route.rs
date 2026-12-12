@@ -344,10 +344,10 @@ fn write_config(path: &Path, config: &Config) -> Result<(), RouteError> {
 
 pub fn mutate(path: &Path, mutation: Mutation) -> Result<(Config, bool), RouteError> {
     match &mutation {
-        Mutation::Set(provider, tokens) | Mutation::Add(provider, tokens) => {
-            if route_key(*provider).is_none() || tokens.is_empty() || !valid_tokens(tokens) {
-                return Err(RouteError::invalid(path));
-            }
+        Mutation::Set(provider, tokens) | Mutation::Add(provider, tokens)
+            if route_key(*provider).is_none() || tokens.is_empty() || !valid_tokens(tokens) =>
+        {
+            return Err(RouteError::invalid(path));
         }
         Mutation::Clear(provider) if route_key(*provider).is_none() => {
             return Err(RouteError::invalid(path))

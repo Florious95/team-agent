@@ -9,7 +9,7 @@ fn clean_shutdown_releases_only_its_unchanged_receiver() -> Result<(), Box<dyn s
             "shutdown-receiver-{}", crate::provider::adapter::next_session_token()
         ));
         let path = super::helper_workspace_path(&workspace);
-        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::create_dir_all(path.parent().ok_or("parent directory")?)?;
         let initial = json!({"active_team_key":"parent", "teams":{
             "parent":{"status":"alive","session_name":"team-parent",
                 "agents":{"manager":{"status":"running","provider":"pi","pane_id":"%manager"}},
@@ -105,7 +105,7 @@ fn stopped_start_commit_updates_exact_target_and_both_mirrors()
             "teams":{"team-a":{"session_name":"team-a","status":"alive","agents":agents},
                      "team-b":{"session_name":"team-b","status":"alive","agents":agents}}});
         let path = super::helper_workspace_path(&workspace);
-        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::create_dir_all(path.parent().ok_or("parent directory")?)?;
         std::fs::write(&path, serde_json::to_vec(&initial)?)?;
         let repository = super::StateRepository::new(&workspace);
         let before = crate::state::persist::load_runtime_state(repository.workspace)?;

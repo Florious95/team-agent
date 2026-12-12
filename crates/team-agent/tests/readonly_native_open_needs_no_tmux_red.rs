@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[path = "support/direct_native_fixture.rs"]
-mod direct_native_fixture;
+pub mod direct_native_fixture;
 
 const CHILD: &str = "readonly_open_child_process";
 

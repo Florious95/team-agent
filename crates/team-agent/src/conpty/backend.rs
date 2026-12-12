@@ -57,7 +57,7 @@ use crate::transport::{
 };
 
 use conpty_transport::{
-    protocol, CaptureRequest, HelloResult, InjectRequest, Op, ProtocolError, Request, Response,
+    protocol, CaptureRequest, HelloResult, Op, ProtocolError, Request, Response,
     SpawnRequest, SpawnResult as ProtoSpawnResult,
 };
 

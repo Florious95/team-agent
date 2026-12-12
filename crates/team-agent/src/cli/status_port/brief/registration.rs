@@ -24,11 +24,10 @@ pub(super) fn registered_nodes(state: &Value, selected: Option<&str>) -> Vec<Reg
         .iter()
         .filter(|(name, _)| selected.is_none_or(|selected| selected == name.as_str()))
         .filter(|(name, _)| {
-            !lifecycle
+            lifecycle
                 .and_then(|entries| entries.get(*name))
                 .and_then(|entry| entry.get("state"))
-                .and_then(Value::as_str)
-                .is_some_and(|state| state == "retired")
+                .and_then(Value::as_str) != Some("retired")
         })
         .map(|(name, value)| registered_node(name, value, defaults))
         .collect()

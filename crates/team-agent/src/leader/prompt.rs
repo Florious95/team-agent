@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) const OPERATING_PREAMBLE: &str = "Operate teams only through `team-agent` (start with `team-agent --help`) and your team tools; receipts and Next Action lines are authoritative. Do not read other workspaces, binaries, runtime state files or worker terminals.";
 
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 pub(crate) fn inject_operating_preamble(provider: Provider, argv: &mut Vec<String>) -> Result<(), PromptError> {
     inject(provider, argv, OPERATING_PREAMBLE, Path::new("<built-in leader preamble>"))
         .map_err(|mut error| { error.config_path = None; error })
@@ -103,6 +104,7 @@ fn carrier(provider: Provider) -> &'static str {
     }
 }
 
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 fn path_from_home(home: Option<std::ffi::OsString>) -> Result<PathBuf, PromptError> {
     home.map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -115,6 +117,7 @@ fn path_from_home(home: Option<std::ffi::OsString>) -> Result<PathBuf, PromptErr
             )
         })
 }
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 pub(crate) fn config_path() -> Result<PathBuf, PromptError> {
     let home = std::env::var_os("HOME");
     #[cfg(windows)]
@@ -124,6 +127,7 @@ pub(crate) fn config_path() -> Result<PathBuf, PromptError> {
     path_from_home(home)
 }
 
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 fn regular_target(path: &Path, reason: &'static str) -> Result<bool, PromptError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => Ok(true),
@@ -155,6 +159,7 @@ pub(crate) fn valid_text(text: &str) -> bool {
     !text.is_empty() && !text.contains('\0')
 }
 
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 pub(crate) fn validate_input(text: &str, path: &Path) -> Result<(), PromptError> {
     if !valid_text(text) {
         return Err(PromptError::new(
@@ -165,6 +170,7 @@ pub(crate) fn validate_input(text: &str, path: &Path) -> Result<(), PromptError>
     }
     Ok(())
 }
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 pub(crate) fn read(path: &Path) -> Result<Option<String>, PromptError> {
     if !regular_target(path, "leader_prompt_unreadable")? {
         return Ok(None);
@@ -203,6 +209,7 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>, PromptError> {
     Ok((!text.is_empty()).then_some(text))
 }
 /// Missing HOME retains historical launch behavior. A determined, bad file does not.
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 pub(crate) fn load() -> Result<Option<StoredPrompt>, PromptError> {
     let path = match config_path() {
         Ok(path) => path,
@@ -216,6 +223,7 @@ pub(crate) enum Mutation {
     Append(String),
     Clear,
 }
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 fn acquire_lock(path: &Path) -> Result<LockGuard, PromptError> {
     let parent = path.parent().ok_or_else(|| {
         PromptError::new(
@@ -275,6 +283,7 @@ fn acquire_lock(path: &Path) -> Result<LockGuard, PromptError> {
             )
         })
 }
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 fn write_atomic(path: &Path, text: &str) -> Result<(), PromptError> {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
@@ -317,6 +326,7 @@ pub(crate) fn concatenate(old: &str, input: &str) -> String {
         format!("{old}\n\n{input}")
     }
 }
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 pub(crate) fn mutate(path: &Path, mutation: Mutation) -> Result<bool, PromptError> {
     if let Mutation::Set(text) | Mutation::Append(text) = &mutation {
         validate_input(text, path)?;
@@ -357,6 +367,7 @@ fn conflict(provider: Provider, path: &Path) -> PromptError {
     error
 }
 /// Returns the value token and whether the flag/value share that token.
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 fn inline_slot(
     argv: &[String],
     flag: &str,
@@ -406,6 +417,7 @@ fn inline_slot(
 }
 /// Validate routed Pi options before materializing any MCP files. The existing
 /// Leader contract stays first, so arbitrary supplemental text is not a file carrier.
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 pub(crate) fn compose_pi_contract(
     contract: &str,
     routed: &[String],
@@ -422,6 +434,7 @@ pub(crate) fn compose_pi_contract(
     inject(Provider::Pi, &mut preview, text, path)?;
     Ok(preview[index].clone())
 }
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 pub(crate) fn inject(
     provider: Provider,
     argv: &mut Vec<String>,
@@ -465,6 +478,7 @@ pub(crate) fn inject(
     }
     Ok(())
 }
+#[expect(clippy::result_large_err, reason = "preserve all public PromptError diagnostic fields")]
 fn inject_codex(argv: &mut Vec<String>, text: &str, path: &Path) -> Result<(), PromptError> {
     let provider = Provider::Codex;
     let end = argv

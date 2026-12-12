@@ -17,11 +17,11 @@
 //!   the two as members of the same "eligible for claim requeue" set is
 //!   a contract violation.
 //! - Contract is RED at 5b847e4 because:
-//!     (a) claim/attach both directly re-write `messages.status` rather
-//!         than publishing a typed incident consumed by a separate
-//!         recovery owner, and
-//!     (b) the two typed variants above do not exist yet — the code
-//!         necessarily conflates them via string status.
+//!   (a) claim/attach both directly re-write `messages.status` rather
+//!   than publishing a typed incident consumed by a separate
+//!   recovery owner, and
+//!   (b) the two typed variants above do not exist yet — the code
+//!   necessarily conflates them via string status.
 //!
 //! TEETH (RED at 5b847e4):
 //!   1. `claim_or_attach_never_directly_writes_messages_status` — scanning

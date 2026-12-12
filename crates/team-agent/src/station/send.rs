@@ -257,7 +257,8 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 // An unbound operator's default label is not a seat identity.
                 // report_result routes implicitly to the leader, rather than
                 // accepting an explicit user-selected self target.
-                if !broadcast && !(req.envelope.is_some() && recipient == "leader") && recipient == &sender
+                let implicit_target = broadcast || req.envelope.is_some() && recipient == "leader";
+                if !implicit_target && recipient == &sender
                     && !matches!(authority, Authority::Operator { sender }
                         if sender == "operator" || message_source(authority, req.workspace).0 == "leader") {
                     return Err(AddressError::new("self_target", "explicit self target"));

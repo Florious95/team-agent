@@ -15,8 +15,7 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 use hermetic_guard::HermeticTestEnv;
 
 fn row(ws: &Path) -> Value {

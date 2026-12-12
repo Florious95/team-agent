@@ -65,8 +65,7 @@ mod tests;
 pub(crate) use tests::IsolatedHome;
 
 #[cfg(test)]
-#[path = "../../tests/support/hermetic.rs"]
-mod hermetic_test_support;
+use crate::hermetic as hermetic_test_support;
 pub mod status_port;
 
 /// Shared team-creation, stop, restart, and explicit maintenance ports.

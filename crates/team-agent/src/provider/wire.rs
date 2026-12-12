@@ -301,10 +301,9 @@ mod tests {
             assert_eq!(parse_provider(retired), None, "no legacy engine to parse into");
         }
         // The leader keys still parse: a leader is never an `agents` row.
-        for leader in ["codex"] {
-            assert!(is_retired_provider(leader), "{leader}");
-            assert!(parse_provider(leader).is_some(), "{leader}");
-        }
+        let leader = "codex";
+        assert!(is_retired_provider(leader), "{leader}");
+        assert!(parse_provider(leader).is_some(), "{leader}");
         // Claude Code and Pi keep their legacy worker runtimes.
         for legacy in ["claude", "claude_code", "claude-code", "pi"] {
             assert!(!is_retired_provider(legacy), "{legacy}");

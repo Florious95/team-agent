@@ -9,6 +9,7 @@
 //! boundary:
 //!   - 只递归 recorded provider_projects_root，不扫描 HOME 或消息正文
 //!   - 不以文件名、mtime 或唯一文件替代 header 匹配
+//!
 //! maturity: wired
 //! ---
 

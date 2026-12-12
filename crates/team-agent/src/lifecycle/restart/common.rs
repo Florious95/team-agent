@@ -2271,15 +2271,16 @@ mod session_namespace_tests {
     }
 
     #[test]
-    fn missing_legacy_session_moves_without_destroying_foreign_resources() {
+    fn missing_legacy_session_moves_without_destroying_foreign_resources() -> crate::TestResult {
         let workspace = std::env::temp_dir().join("ta-mpp-recovery-owner");
         let transport = OfflineTransport::default();
         let mut state = dead_state();
-        recover_missing_legacy_session(workspace.as_path(), "current", &mut state, &transport).unwrap();
+        recover_missing_legacy_session(workspace.as_path(), "current", &mut state, &transport)?;
         assert_eq!(state["session_name"], crate::compiler::default_session_name(workspace.as_path(), "current"));
         assert!(state["agents"]["researcher"].get("pane_id").is_none());
         assert_eq!(state["agents"]["researcher"]["session_id"], "preserved-context");
         assert_eq!(state["agents"]["researcher"]["rollout_path"], "preserved-journal");
+        Ok(())
     }
 
     #[test]
@@ -2296,16 +2297,17 @@ mod session_namespace_tests {
     }
 
     #[test]
-    fn missing_legacy_session_keeps_live_and_unknown_process_identity() {
+    fn missing_legacy_session_keeps_live_and_unknown_process_identity() -> crate::TestResult {
         let workspace = std::env::temp_dir().join("ta-mpp-recovery-owner");
         for pid in [Some(std::process::id()), None] {
             let mut state = dead_state();
             state["agents"]["researcher"]["pane_pid"] = serde_json::json!(pid);
             state["agents"]["researcher"]["provider"] = serde_json::json!("pi");
             let original = state.clone();
-            recover_missing_legacy_session(workspace.as_path(), "current", &mut state, &OfflineTransport::default()).unwrap();
+            recover_missing_legacy_session(workspace.as_path(), "current", &mut state, &OfflineTransport::default())?;
             assert_eq!(state, original);
         }
+        Ok(())
     }
 }
 
@@ -2315,11 +2317,11 @@ mod e36_transcript_backing_tests {
 
     struct ScratchDir(PathBuf);
     impl ScratchDir {
-        fn new(tag: &str) -> Self {
+        fn new(tag: &str) -> std::io::Result<Self> {
             let pid = std::process::id();
             let base = std::env::temp_dir().join(format!("ta-e36-{tag}-{pid}"));
-            std::fs::create_dir_all(&base).expect("scratch dir");
-            ScratchDir(base)
+            std::fs::create_dir_all(&base)?;
+            Ok(ScratchDir(base))
         }
         fn path(&self) -> &Path {
             &self.0
@@ -2332,7 +2334,7 @@ mod e36_transcript_backing_tests {
     }
 
     #[test]
-    fn agent_rollout_path_keeps_captured_exact_session_file() {
+    fn agent_rollout_path_keeps_captured_exact_session_file() -> crate::TestResult {
         // Live T1 public session.captured (events-before.jsonl / events-after-t1.jsonl):
         // rollout_path was already assigned before shutdown; resume must not
         // invent a different file or drop the captured path.
@@ -2341,7 +2343,7 @@ mod e36_transcript_backing_tests {
             "session_id": "0dac7250-aa88-45be-aa3e-03a6833f9552",
             "rollout_path": captured,
         });
-        let path = agent_rollout_path(&agent).expect("captured exact path");
+        let path = agent_rollout_path(&agent).ok_or("captured exact path")?;
         assert_eq!(path.as_path().to_string_lossy(), captured);
         assert!(
             agent_rollout_path(&serde_json::json!({
@@ -2350,11 +2352,12 @@ mod e36_transcript_backing_tests {
             .is_none(),
             "session_id alone is not an exact session path"
         );
+        Ok(())
     }
 
     #[test]
-    fn convergence_event_uses_central_scrub_and_preserves_required_failure() {
-        let scratch = ScratchDir::new("event-log-central");
+    fn convergence_event_uses_central_scrub_and_preserves_required_failure() -> crate::TestResult {
+        let scratch = ScratchDir::new("event-log-central")?;
         let marker = "synthetic-convergence-marker";
         write_session_convergence_progress_event(
             scratch.path(),
@@ -2364,19 +2367,18 @@ mod e36_transcript_backing_tests {
                 "pending_agent_ids": ["worker"],
             }),
         )
-        .expect("central EventLog write");
+        .map_err(|e| format!("central EventLog write: {e:?}"))?;
         let bytes = std::fs::read_to_string(
             scratch
                 .path()
                 .join(".team")
                 .join("logs")
                 .join("events.jsonl"),
-        )
-        .expect("events");
+        )?;
         assert!(!bytes.contains(marker));
         assert!(bytes.contains("[REDACTED]"));
 
-        let blocked = ScratchDir::new("event-log-required");
+        let blocked = ScratchDir::new("event-log-required")?;
         std::fs::create_dir_all(
             blocked
                 .path()
@@ -2384,12 +2386,13 @@ mod e36_transcript_backing_tests {
                 .join("logs")
                 .join("events.jsonl"),
         )
-        .expect("occupy event path with directory");
+        .map_err(|e| format!("occupy event path with directory: {e:?}"))?;
         assert!(write_session_convergence_progress_event(
             blocked.path(),
             serde_json::json!({"pending_agent_ids": ["worker"]}),
         )
         .is_err());
+        Ok(())
     }
 
     // E36 fix-B RED→GREEN: a real Claude worker that sent a message has its session
@@ -2398,46 +2401,49 @@ mod e36_transcript_backing_tests {
     // Before the fix, claude_project_transcript_exists did not exist and restart
     // refused such a worker. This asserts the landed transcript is recognized.
     #[test]
-    fn claude_project_transcript_is_recognized_without_rollout_or_capture_event() {
-        let scratch = ScratchDir::new("recognized");
+    fn claude_project_transcript_is_recognized_without_rollout_or_capture_event() -> crate::TestResult {
+        let scratch = ScratchDir::new("recognized")?;
         let projects_root = scratch.path().join("projects");
         let slug_dir = projects_root.join("-Users-runner-Documents-code---rust---9");
-        std::fs::create_dir_all(&slug_dir).expect("mkdir slug");
+        std::fs::create_dir_all(&slug_dir)?;
         let session_id = "87742d3f-0b4e-4fc1-ad35-447ac2340b65";
-        std::fs::write(slug_dir.join(format!("{session_id}.jsonl")), b"{}\n").expect("transcript");
+        std::fs::write(slug_dir.join(format!("{session_id}.jsonl")), b"{}\n")?;
 
         let agent = serde_json::json!({
             "claude_projects_root": projects_root.to_string_lossy(),
         });
         assert!(
             claude_project_transcript_exists_under(
-                &claude_projects_root_for_agent(&agent).unwrap(),
+                &claude_projects_root_for_agent(&agent).ok_or("missing claude projects root for agent")?,
                 session_id,
             ),
             "landed claude transcript must count as resume backing (E36 fix-B)"
         );
+        Ok(())
     }
 
     #[test]
-    fn missing_claude_transcript_is_not_backing() {
-        let scratch = ScratchDir::new("missing");
+    fn missing_claude_transcript_is_not_backing() -> crate::TestResult {
+        let scratch = ScratchDir::new("missing")?;
         let projects_root = scratch.path().join("projects");
-        std::fs::create_dir_all(&projects_root).expect("mkdir");
+        std::fs::create_dir_all(&projects_root)?;
         let agent = serde_json::json!({
             "claude_projects_root": projects_root.to_string_lossy(),
         });
         assert!(
             !claude_project_transcript_exists_under(
-                &claude_projects_root_for_agent(&agent).unwrap(),
+                &claude_projects_root_for_agent(&agent).ok_or("missing claude projects root for agent")?,
                 "deadbeef-0000-0000-0000-000000000000",
             ),
             "no transcript file => no backing"
         );
+        Ok(())
     }
 
     #[test]
-    fn empty_session_id_is_not_backing() {
-        let scratch = ScratchDir::new("empty-session");
+    fn empty_session_id_is_not_backing() -> crate::TestResult {
+        let scratch = ScratchDir::new("empty-session")?;
         assert!(!claude_project_transcript_exists_under(scratch.path(), ""));
+        Ok(())
     }
 }

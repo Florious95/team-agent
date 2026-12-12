@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use team_agent::tmux_backend::{CommandOutput, CommandRunner, RealCommandRunner, TmuxBackend};
+use team_agent::tmux_backend::{CommandOutput, RealCommandRunner, TmuxBackend};
 use team_agent::transport::{ Key, PaneId, Target, Transport };
 
 /// 判据:注入后 reader 是否收到 `GOT:[<msg>]`(=消息真被提交,Enter 没被吃)。
@@ -56,7 +56,6 @@ fn tmux_ok(socket: &str, args: &[&str]) -> bool {
 struct CopymodeFixture {
     socket: String,
     pane: String,
-    submitted: String, // 供后续扩展
 }
 
 impl CopymodeFixture {
@@ -87,7 +86,6 @@ impl CopymodeFixture {
         Self {
             socket,
             pane,
-            submitted: String::new(),
         }
     }
 

@@ -1194,7 +1194,7 @@ fn write_final_process_tty_measurement(
 ) -> io::Result<()> {
     let dev_tty_fd = unsafe {
         libc::open(
-            b"/dev/tty\0".as_ptr().cast(),
+            c"/dev/tty".as_ptr(),
             libc::O_RDONLY | libc::O_NOCTTY | libc::O_CLOEXEC,
         )
     };

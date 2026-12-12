@@ -268,7 +268,7 @@ mod native_ps_batch_regressions {
     #[test]
     fn issue338_confirmed_zombie_is_not_reported_as_unexplained_unknown() {
         let node = registered("e1", "%7");
-        let probe = sample_native_panes("hp\tw\t%7\t123\tpi\n", "e1", &[node.clone()], |_| {
+        let probe = sample_native_panes("hp\tw\t%7\t123\tpi\n", "e1", std::slice::from_ref(&node), |_| {
             BTreeMap::from([(123, ProcessSnapshot { zombie: true })])
         });
         let value = project_node(&node, Some(&Some(probe))).into_json();

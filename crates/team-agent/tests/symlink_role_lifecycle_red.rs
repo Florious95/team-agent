@@ -15,7 +15,7 @@
 //! Black-box: real CLI binary, real tmux, fake-worker panes, isolated HOME.
 
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 
 use framework::{run_ta, TaResult, TestWorkspace};
 use serde_json::Value;

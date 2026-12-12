@@ -5,8 +5,7 @@
 //! half-initialized runtime. The command should still complete once the pane has been spawned.
 //! Copilot is the surviving legacy worker with a startup (folder-trust) prompt handler.
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 

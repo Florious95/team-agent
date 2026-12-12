@@ -321,7 +321,7 @@ fn scan_orphans(scope: &OrphanScanScope) -> ScanReport {
             });
         }
     }
-    for orphan in coordinator_pid_file_orphans(scope, !live.is_empty(), &owned_pids)
+    if let Some(orphan) = coordinator_pid_file_orphans(scope, !live.is_empty(), &owned_pids)
         .filter(|record| record.pid.is_none_or(|pid| !leader_pids.contains(&pid.get()))) {
         scanned += 1;
         orphans.push(orphan);

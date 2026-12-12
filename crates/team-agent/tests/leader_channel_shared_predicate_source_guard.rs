@@ -33,10 +33,6 @@ fn named_src() -> String {
     composite_source::composite_source("src/cli/named_address.rs")
 }
 
-fn delivery_src() -> String {
-    composite_source::composite_source("src/messaging/delivery.rs")
-}
-
 fn leader_channel_src() -> String {
     composite_source::composite_source("src/messaging/leader_channel.rs")
 }
@@ -45,8 +41,7 @@ fn leader_channel_src() -> String {
 /// both the named path and the delivery path must reference that same symbol —
 /// binding one shared function is the structural anchor that keeps the two
 /// paths' socket authority identical.
-
-
+///
 /// Teeth (positive structural lock, smell34 form): the named path's leader
 /// resolver `resolve_leader` must ROUTE THROUGH the shared resolver — its body
 /// must contain a `resolve_live_leader_channel` call. The parent's split was a

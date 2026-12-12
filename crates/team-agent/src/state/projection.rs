@@ -303,10 +303,10 @@ pub(crate) fn team_is_alive_candidate(team: &Value) -> bool {
     if let Some(status) = status_raw {
         return status.eq_ignore_ascii_case("alive");
     }
-    if !team
+    if team
         .get("agents")
         .and_then(Value::as_object)
-        .is_some_and(|agents| !agents.is_empty())
+        .is_none_or(|agents| agents.is_empty())
         && team_has_live_leader_binding(team)
     {
         return false;

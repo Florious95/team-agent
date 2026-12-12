@@ -482,6 +482,7 @@ fn filesystem_probe(
     ))
 }
 
+#[expect(clippy::too_many_arguments, reason = "keep the shared doctor renderer independent of runtime lookups")]
 fn render(
     links: Vec<Link>,
     workspace: &Path,

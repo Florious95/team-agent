@@ -35,6 +35,7 @@
 //!   - 不启动/销毁席位，不决定 restart 走向;只提供事实与诊断态
 //!   - capture_state 只是诊断字段，写它不等于写权威四元组
 //!   - 歧义只在 finalize_ambiguous=true 的那一趟才落盘;收敛超时的那趟不 finalize
+//!
 //! maturity: wired
 //! ---
 use std::collections::{BTreeMap, BTreeSet};
@@ -347,8 +348,9 @@ pub(crate) fn recorded_user_turn(row: &Value, provider: &str, text: &str, submit
                 "codex" if turn["type"] == "response_item" && turn["payload"]["type"] == "message" => &turn["payload"],
                 _ => return false,
             };
-            if message["role"] != "user" || !turn["timestamp"].as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).is_some_and(|time| time > submitted) { return false; }
+            if message["role"] != "user" || turn["timestamp"].as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .is_none_or(|time| time <= submitted) { return false; }
             let content = &message["content"];
             content.as_str() == Some(text) || content.as_array().is_some_and(|blocks| {
                 blocks.iter().map(|block| match block["type"].as_str()? {
@@ -612,12 +614,9 @@ where
                         spawn_cwd: item.context.spawn_cwd.to_string_lossy().to_string(),
                     });
                 }
-                if finalize_ambiguous {
-                    if ambiguity_changed {
-                        agent_obj
-                            .insert("attribution_ambiguous".to_string(), serde_json::json!(true));
-                        report.changed = true;
-                    }
+                if finalize_ambiguous && ambiguity_changed {
+                    agent_obj.insert("attribution_ambiguous".to_string(), serde_json::json!(true));
+                    report.changed = true;
                     // 0.4.6 tuple-atomic contract (audit:93): do NOT write
                     // `captured_at` for ambiguity diagnostics. `captured_at`
                     // is part of the authoritative tuple and may only be
@@ -653,17 +652,15 @@ where
                     spawn_cwd: item.context.spawn_cwd.to_string_lossy().to_string(),
                 });
             }
-            if finalize_ambiguous {
-                if ambiguity_changed {
-                    agent_obj.insert("attribution_ambiguous".to_string(), serde_json::json!(true));
-                    agent_obj.insert(
-                        "capture_state".to_string(),
-                        serde_json::json!("attribution_ambiguous"),
-                    );
-                    // 0.4.6 tuple-atomic contract: see comment above. Removed
-                    // `captured_at` ambiguity write.
-                    report.changed = true;
-                }
+            if finalize_ambiguous && ambiguity_changed {
+                agent_obj.insert("attribution_ambiguous".to_string(), serde_json::json!(true));
+                agent_obj.insert(
+                    "capture_state".to_string(),
+                    serde_json::json!("attribution_ambiguous"),
+                );
+                // 0.4.6 tuple-atomic contract: see comment above. Removed
+                // `captured_at` ambiguity write.
+                report.changed = true;
             }
             continue;
         }
@@ -1043,17 +1040,6 @@ struct PendingSessionCapture {
     context: CaptureSessionContext,
 }
 
-fn pending_session_capture<F>(
-    agent_id: &str,
-    agent: &Value,
-    adapter_for: &mut F,
-) -> Option<PendingSessionCapture>
-where
-    F: FnMut(Provider) -> Box<dyn ProviderAdapter>,
-{
-    pending_session_capture_with_policy(agent_id, agent, adapter_for, false)
-}
-
 fn pending_session_capture_with_policy<F>(
     agent_id: &str,
     agent: &Value,
@@ -1216,26 +1202,25 @@ mod stopped_capture_tests {
 
     #[test]
     fn explicit_stop_is_checked_before_adapter_or_backing_probes() {
+        let calls = std::cell::Cell::new(0);
+        let mut lookup = |provider| {
+            calls.set(calls.get() + 1);
+            crate::provider::get_adapter(provider)
+        };
         for row in [
             serde_json::json!({"status":"stopped","provider":"pi","spawn_cwd":"/controlled"}),
             serde_json::json!({"status":"running","explicit_stop":true,"provider":"pi","spawn_cwd":"/controlled"}),
             serde_json::json!({"status":"running","explicit_stop":"false","provider":"pi","spawn_cwd":"/controlled"}),
         ] {
-            assert!(incomplete_resumable_provider(&row, &mut |_| panic!(
-                "held seat reached adapter lookup"
-            ))
-            .is_none());
+            assert!(incomplete_resumable_provider(&row, &mut lookup).is_none());
+            assert_eq!(calls.get(), 0, "held seat reached adapter lookup");
         }
-        let mut calls = 0;
         let _ = incomplete_resumable_provider(
             &serde_json::json!({"status":"running","explicit_stop":false,"provider":"pi","spawn_cwd":"/controlled"}),
-            &mut |provider| {
-                calls += 1;
-                crate::provider::get_adapter(provider)
-            },
+            &mut lookup,
         );
         assert_eq!(
-            calls, 1,
+            calls.get(), 1,
             "active control must still be eligible for capture"
         );
     }
@@ -2475,6 +2460,17 @@ mod u1_tests {
             super::classify_pending_capture_state(&agent, 0),
             "transcript_missing"
         );
+    }
+
+    fn pending_session_capture<F>(
+        agent_id: &str,
+        agent: &Value,
+        adapter_for: &mut F,
+    ) -> Option<PendingSessionCapture>
+    where
+        F: FnMut(Provider) -> Box<dyn ProviderAdapter>,
+    {
+        pending_session_capture_with_policy(agent_id, agent, adapter_for, false)
     }
 
     #[test]

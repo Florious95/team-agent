@@ -82,19 +82,19 @@ pub fn runtime_state_path(workspace: &Path) -> PathBuf {
     runtime_dir(workspace).join(RUNTIME_STATE_FILENAME)
 }
 
-fn fingerprint(state: &Value) -> [u8; 32] {
+fn fingerprint(state: &Value) -> Option<[u8; 32]> {
     let mut hash = Sha256::new();
-    serde_json::to_writer(&mut hash, state).expect("serializing a JSON value into a hash cannot fail");
-    hash.finalize().into()
+    serde_json::to_writer(&mut hash, state).ok()?;
+    Some(hash.finalize().into())
 }
 fn cache_equals(path: &Path, state: &Value) -> bool {
     let digest = RECENT_DOCUMENTS.lock().ok().and_then(|writes| {
         writes.iter().find(|(p, _)| p == path).map(|(_, digest)| *digest)
     });
-    digest.is_some_and(|digest| digest == fingerprint(state))
+    digest.is_some_and(|digest| Some(digest) == fingerprint(state))
 }
 fn cache_set(path: &Path, state: &Value) {
-    let digest = fingerprint(state);
+    let Some(digest) = fingerprint(state) else { return };
     if let Ok(mut writes) = RECENT_DOCUMENTS.lock() {
         writes.retain(|(p, _)| p != path);
         if writes.len() == 64 { writes.pop_front(); }
@@ -254,8 +254,9 @@ pub(crate) fn acquire_state_save_lock(
     RuntimeLock::acquire(workspace, "state-save", timeout)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum SeatMerge {
+    #[default]
     Standard,
     KeepForkTargets,
     DiscardSession,
@@ -404,6 +405,7 @@ pub(crate) fn save_runtime_state_with_team_tombstone_lifecycle_topology_authorit
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "shared state writers pass explicit seat and receiver authorities")]
 fn save_runtime_state_with_merge_options(
     workspace: &Path,
     state: &Value,
@@ -416,9 +418,7 @@ fn save_runtime_state_with_merge_options(
     exact_owner_seed_to_clear: Option<&Value>,
     seat_merge: SeatMerge,
 ) -> Result<(), StateError> {
-    persist_runtime_state_with_merge_options_and_expected(
-        workspace,
-        state,
+    persist_runtime_state_with_merge_options_and_expected(workspace, state, MergeOptions {
         deleted_agent_ids,
         skip_capture_backfill_team_key,
         skip_capture_backfill_agent_ids,
@@ -426,11 +426,9 @@ fn save_runtime_state_with_merge_options(
         topology_update_agent_ids,
         receiver_update_team_key,
         exact_owner_seed_to_clear,
-        None,
-        None,
-        None,
         seat_merge,
-    )
+        ..MergeOptions::default()
+    })
 }
 
 pub(crate) fn save_runtime_state_with_receiver_authority_and_expected(
@@ -440,21 +438,11 @@ pub(crate) fn save_runtime_state_with_receiver_authority_and_expected(
     expected_owner: &Value,
     expected_receiver: &Value,
 ) -> Result<(), StateError> {
-    persist_runtime_state_with_merge_options_and_expected(
-        workspace,
-        state,
-        &[],
-        None,
-        &[],
-        None,
-        &[],
-        Some(receiver_team_key),
-        None,
-        Some((expected_owner, expected_receiver, false)),
-        None,
-        None,
-        SeatMerge::Standard,
-    )
+    persist_runtime_state_with_merge_options_and_expected(workspace, state, MergeOptions {
+        receiver_update_team_key: Some(receiver_team_key),
+        expected_owner_receiver: Some((expected_owner, expected_receiver, false)),
+        ..MergeOptions::default()
+    })
 }
 
 pub(crate) fn save_runtime_state_with_exact_owner_receiver_cleanup(
@@ -464,21 +452,11 @@ pub(crate) fn save_runtime_state_with_exact_owner_receiver_cleanup(
     expected_owner: &Value,
     expected_receiver: &Value,
 ) -> Result<(), StateError> {
-    persist_runtime_state_with_merge_options_and_expected(
-        workspace,
-        state,
-        &[],
-        None,
-        &[],
-        None,
-        &[],
-        Some(team_key),
-        None,
-        None,
-        Some((team_key, expected_owner, expected_receiver)),
-        None,
-        SeatMerge::Standard,
-    )
+    persist_runtime_state_with_merge_options_and_expected(workspace, state, MergeOptions {
+        receiver_update_team_key: Some(team_key),
+        exact_owner_receiver_to_clear: Some((team_key, expected_owner, expected_receiver)),
+        ..MergeOptions::default()
+    })
 }
 
 pub(crate) fn save_runtime_state_with_exact_owner_receiver_restore(
@@ -490,44 +468,41 @@ pub(crate) fn save_runtime_state_with_exact_owner_receiver_restore(
     previous_owner: &Value,
     previous_receiver: &Value,
 ) -> Result<(), StateError> {
-    persist_runtime_state_with_merge_options_and_expected(
-        workspace,
-        state,
-        &[],
-        None,
-        &[],
-        None,
-        &[],
-        Some(team_key),
-        None,
-        None,
-        None,
-        Some((
-            team_key,
-            expected_owner,
-            expected_receiver,
-            previous_owner,
-            previous_receiver,
+    persist_runtime_state_with_merge_options_and_expected(workspace, state, MergeOptions {
+        receiver_update_team_key: Some(team_key),
+        exact_owner_receiver_to_restore: Some((
+            team_key, expected_owner, expected_receiver, previous_owner, previous_receiver,
         )),
-        SeatMerge::Standard,
-    )
+        ..MergeOptions::default()
+    })
+}
+
+#[derive(Default)]
+struct MergeOptions<'a> {
+    deleted_agent_ids: &'a [&'a str],
+    skip_capture_backfill_team_key: Option<&'a str>,
+    skip_capture_backfill_agent_ids: &'a [&'a str],
+    topology_update_team_key: Option<&'a str>,
+    topology_update_agent_ids: &'a [&'a str],
+    receiver_update_team_key: Option<&'a str>,
+    exact_owner_seed_to_clear: Option<&'a Value>,
+    expected_owner_receiver: Option<(&'a Value, &'a Value, bool)>,
+    exact_owner_receiver_to_clear: Option<(&'a str, &'a Value, &'a Value)>,
+    exact_owner_receiver_to_restore: Option<(&'a str, &'a Value, &'a Value, &'a Value, &'a Value)>,
+    seat_merge: SeatMerge,
 }
 
 fn persist_runtime_state_with_merge_options_and_expected(
     workspace: &Path,
     state: &Value,
-    deleted_agent_ids: &[&str],
-    skip_capture_backfill_team_key: Option<&str>,
-    skip_capture_backfill_agent_ids: &[&str],
-    topology_update_team_key: Option<&str>,
-    topology_update_agent_ids: &[&str],
-    receiver_update_team_key: Option<&str>,
-    exact_owner_seed_to_clear: Option<&Value>,
-    expected_owner_receiver: Option<(&Value, &Value, bool)>,
-    exact_owner_receiver_to_clear: Option<(&str, &Value, &Value)>,
-    exact_owner_receiver_to_restore: Option<(&str, &Value, &Value, &Value, &Value)>,
-    seat_merge: SeatMerge,
+    options: MergeOptions<'_>,
 ) -> Result<(), StateError> {
+    let MergeOptions {
+        deleted_agent_ids, skip_capture_backfill_team_key, skip_capture_backfill_agent_ids,
+        topology_update_team_key, topology_update_agent_ids, receiver_update_team_key,
+        exact_owner_seed_to_clear, expected_owner_receiver, exact_owner_receiver_to_clear,
+        exact_owner_receiver_to_restore, seat_merge,
+    } = options;
     let path = runtime_state_path(workspace);
     // Python `state.py:497`:先对入参 state 跑 `_migrate_state_identity`(就地填缺失 leader uuid)。
     // 我们 `&Value` 不可变 → 克隆后迁移,后续比较/写入/缓存/self-heal 全走 `migrated`。
@@ -734,10 +709,11 @@ pub(super) fn commit_scoped_claim(
     expected_owner: &Value,
     expected_receiver: &Value,
 ) -> Result<(), StateError> {
-    persist_runtime_state_with_merge_options_and_expected(
-        workspace, state, &[], None, &[], None, &[], Some(team), None,
-        Some((expected_owner, expected_receiver, true)), None, None, SeatMerge::Standard,
-    )
+    persist_runtime_state_with_merge_options_and_expected(workspace, state, MergeOptions {
+        receiver_update_team_key: Some(team),
+        expected_owner_receiver: Some((expected_owner, expected_receiver, true)),
+        ..MergeOptions::default()
+    })
 }
 
 /// Apply a bounded writer to disk under state-save, without a cache shortcut.
@@ -836,22 +812,22 @@ fn write_state_under_lock(
     let delays = [0.05_f64, 0.2, 0.5];
 
     for attempt in 0..=delays.len() {
-        let tmp = unique_tmp(&path, "tmp");
+        let tmp = unique_tmp(path, "tmp");
         let result: io::Result<()> = (|| {
             std::fs::write(&tmp, payload.as_bytes())?;
-            atomic_replace(&tmp, &path)
+            atomic_replace(&tmp, path)
         })();
         let _ = std::fs::remove_file(&tmp); // finally: unlink missing_ok
         match result {
             Ok(()) => {
-                cache_set(&path, &migrated);
+                cache_set(path, migrated);
                 return Ok(());
             }
             Err(e) => {
                 let retryable = retryable_replace_error(&e);
                 if !retryable || attempt >= delays.len() {
                     if retryable {
-                        return self_heal(workspace, &path, &payload, &migrated, attempt + 1, &e);
+                        return self_heal(workspace, path, &payload, migrated, attempt + 1, &e);
                     }
                     return Err(StateError::Io(e));
                 }
@@ -886,30 +862,24 @@ fn read_latest_state_under_lock(workspace: &Path, path: &Path) -> Option<Value> 
 fn apply_persist_merge_contract(
     incoming: &mut Value,
     latest: &Value,
-    deleted_agent_ids: &BTreeSet<String>,
-    skip_capture_backfill_team_key: Option<&str>,
-    skip_capture_backfill_agent_ids: &BTreeSet<String>,
-    topology_updates: &BTreeSet<(String, String)>,
     receiver_updates: &BTreeSet<String>,
-    exact_owner_seed_to_clear: Option<(&str, &Value)>,
-    exact_owner_receiver_to_clear: Option<(&str, &Value, &Value)>,
-    exact_owner_receiver_to_restore: Option<(&str, &Value, &Value, &Value, &Value)>,
 ) -> Result<(), StateError> {
     apply_persist_merge_contract_with_fork_target_preservation(
         incoming,
         latest,
-        deleted_agent_ids,
-        skip_capture_backfill_team_key,
-        skip_capture_backfill_agent_ids,
-        topology_updates,
+        &BTreeSet::new(),
+        None,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
         receiver_updates,
-        exact_owner_seed_to_clear,
-        exact_owner_receiver_to_clear,
-        exact_owner_receiver_to_restore,
+        None,
+        None,
+        None,
         SeatMerge::Standard,
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "the merge contract distinguishes each scoped write authority")]
 fn apply_persist_merge_contract_with_fork_target_preservation(
     incoming: &mut Value,
     latest: &Value,
@@ -963,7 +933,7 @@ fn apply_persist_merge_contract_with_fork_target_preservation(
         let latest_projection = canonical_projection.as_ref().unwrap_or(latest);
         // Stage 3c keeps owner epochs on canonical team entries, not the root.
         let incoming_projection = canonical_projection.as_ref()
-            .and_then(|_| top_level_team.as_deref())
+            .and(top_level_team.as_deref())
             .and_then(|team| incoming.get("teams")?.get(team))
             .unwrap_or(incoming);
         let mut topology_update_agent_ids =
@@ -2458,7 +2428,7 @@ pub(crate) fn save_runtime_state_without_migrations(
         let ws = temp_ws();
         let state = json!({"v":1});
         save_runtime_state(&ws, &state).unwrap(); // 填充缓存
-        let _held = RuntimeLock::acquire(&ws, "state-save", 2.0).unwrap(); // 占锁
+        let _held = acquire_state_save_lock(&ws, 2.0).unwrap(); // 占锁
                                                                            // 若 deep-equal 不早返回,会去抢已被占的锁 → 2s timeout → Locked。Ok 即证早返回。
         assert!(
             save_runtime_state(&ws, &state).is_ok(),
@@ -2498,10 +2468,10 @@ pub(crate) fn save_runtime_state_without_migrations(
     fn runtime_lock_serializes() {
         let ws = temp_ws();
         std::fs::create_dir_all(runtime_dir(&ws)).unwrap();
-        let held = RuntimeLock::acquire(&ws, "state-save", 2.0).unwrap();
+        let held = acquire_state_save_lock(&ws, 2.0).unwrap();
         // 另一线程在短 timeout 内尝试 → 应 Locked(flock 进程内/跨 fd 互斥)。
         let ws2 = ws.clone();
-        let r = std::thread::spawn(move || RuntimeLock::acquire(&ws2, "state-save", 0.2))
+        let r = std::thread::spawn(move || acquire_state_save_lock(&ws2, 0.2))
             .join()
             .unwrap();
         assert!(
@@ -3732,7 +3702,7 @@ pub(crate) fn save_runtime_state_without_migrations(
     /// backfilled together. This is the concurrent-capture protection
     /// (A0/R2) that must still work after the tuple-atomic rewrite.
     #[test]
-    fn backfill_capture_atomically_copies_complete_tuple() {
+    fn backfill_capture_atomically_copies_complete_tuple() -> crate::TestResult {
         let mut incoming = json!({
             "session_id": Value::Null,
             "rollout_path": Value::Null,
@@ -3770,6 +3740,33 @@ pub(crate) fn save_runtime_state_without_migrations(
             Some("high"),
             "attribution_confidence rides with the tuple"
         );
+
+        // A complete tuple still must not return to a deliberately cleared seat.
+        let ws = temp_ws();
+        let saved = json!({"active_team_key":"team-a","agents":{"worker":latest}});
+        let cleared = json!({"active_team_key":"team-a","agents":{"worker":{}}});
+        write_state(&ws, &saved);
+        save_runtime_state(&ws, &cleared)?;
+        assert_eq!(read_state(&ws)["agents"]["worker"]["session_id"], "real-uuid");
+        std::fs::remove_dir_all(ws)?;
+        for save in [
+            save_runtime_state_with_team_tombstoned_agents,
+            save_runtime_state_with_team_tombstone_lifecycle_topology_authority,
+            |ws: &Path, state: &Value, team: &str, ids: &[&str]| {
+                save_runtime_state_with_lifecycle_topology_authority_and_capture_backfill_skip(
+                    ws, state, team, ids, ids,
+                )
+            },
+        ] {
+            let ws = temp_ws();
+            write_state(&ws, &saved);
+            save(&ws, &cleared, "team-a", &["worker"])?;
+            let state = read_state(&ws);
+            let worker = &state["agents"]["worker"];
+            assert!(worker.is_object() && worker["session_id"].is_null(), "{worker}");
+            std::fs::remove_dir_all(ws)?;
+        }
+        Ok(())
     }
 
     /// 0.4.6 tuple-atomic contract test #3 (audit, line 266):
@@ -3974,19 +3971,7 @@ pub(crate) fn save_runtime_state_without_migrations(
     fn equal_epoch_ordinary_writer_preserves_latest_receiver_observation() {
         let mut incoming = ownership_projection("stale-session", "/dev/stale");
         let latest = ownership_projection("refreshed-session", "/dev/refreshed");
-        apply_persist_merge_contract(
-            &mut incoming,
-            &latest,
-            &BTreeSet::new(),
-            None,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        apply_persist_merge_contract(&mut incoming, &latest, &BTreeSet::new()).unwrap();
 
         assert_eq!(
             incoming.pointer("/teams/team-authority-merge/leader_receiver/session_name"),
@@ -4011,19 +3996,7 @@ pub(crate) fn save_runtime_state_without_migrations(
         let mut incoming = ownership_projection("refreshed-session", "/dev/refreshed");
         let latest = ownership_projection("stale-session", "/dev/stale");
         let receiver_updates = BTreeSet::from(["team-authority-merge".to_string()]);
-        apply_persist_merge_contract(
-            &mut incoming,
-            &latest,
-            &BTreeSet::new(),
-            None,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            &receiver_updates,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        apply_persist_merge_contract(&mut incoming, &latest, &receiver_updates).unwrap();
 
         assert_eq!(
             incoming.pointer("/teams/team-authority-merge/leader_receiver/session_name"),
@@ -4282,7 +4255,7 @@ pub(crate) fn save_runtime_state_without_migrations(
     fn state_save_lock_serializes_raw_writer_and_prune_reader() {
         let ws = temp_ws();
         save_runtime_state(&ws, &json!({"teams": {"fresh": {}}})).unwrap();
-        let lock = RuntimeLock::acquire(&ws, "state-save", 2.0).unwrap();
+        let lock = acquire_state_save_lock(&ws, 2.0).unwrap();
 
         let writer_ws = ws.clone();
         let writer = std::thread::spawn(move || {
@@ -4293,7 +4266,7 @@ pub(crate) fn save_runtime_state_without_migrations(
         drop(lock);
         writer.join().unwrap().unwrap();
 
-        let lock = RuntimeLock::acquire(&ws, "state-save", 2.0).unwrap();
+        let lock = acquire_state_save_lock(&ws, 2.0).unwrap();
         let reader_ws = ws.clone();
         let reader = std::thread::spawn(move || {
             with_runtime_state_lock_without_migrations(&reader_ws, |state| state.is_some())

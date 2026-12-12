@@ -14,12 +14,15 @@
 
 use crate::model::enums::Provider;
 
+pub(super) const CLAUDE_FLAG: &str = "--dangerously-skip-permissions";
+pub(super) const COPILOT_FLAG: &str = "--allow-all";
+
 /// 某 provider 的 bypass argv flag;未定义 → `None`。
 pub(crate) fn provider_bypass_flag(provider: Provider) -> Option<&'static str> {
     match provider {
-        Provider::Claude | Provider::ClaudeCode => Some("--dangerously-skip-permissions"),
+        Provider::Claude | Provider::ClaudeCode => Some(CLAUDE_FLAG),
         Provider::Codex => Some("--dangerously-bypass-approvals-and-sandbox"),
-        Provider::Copilot => Some("--allow-all"),
+        Provider::Copilot => Some(COPILOT_FLAG),
         Provider::Grok => Some("--always-approve"),
         Provider::Pi => None,
         // TODO: 查 gemini_cli 的等价 bypass 参数;未定义前 fail-loud。
@@ -39,16 +42,16 @@ pub(crate) fn provider_bypass_flag(provider: Provider) -> Option<&'static str> {
 /// TODO(0.6.0): remove
 pub(crate) fn detect_bypass_flag_in_argv(argv_tokens: &[String]) -> Option<&'static str> {
     for token in argv_tokens {
-        if token == "--dangerously-skip-permissions"
+        if token == CLAUDE_FLAG
             || token == "--dangerously-skip-permission"
         {
-            return Some("--dangerously-skip-permissions");
+            return Some(CLAUDE_FLAG);
         }
         if token == "--dangerously-bypass-approvals-and-sandbox" {
             return Some("--dangerously-bypass-approvals-and-sandbox");
         }
-        if token == "--allow-all" || token == "--yolo" {
-            return Some("--allow-all");
+        if token == COPILOT_FLAG || token == "--yolo" {
+            return Some(COPILOT_FLAG);
         }
         if token == "--always-approve" {
             return Some("--always-approve");

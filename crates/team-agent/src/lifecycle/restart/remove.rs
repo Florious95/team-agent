@@ -390,10 +390,8 @@ fn remove_agent_at_paths(
         agent_id,
         &preflight.seat.spec,
         preflight.seat.state,
-        preflight.seat.physical,
+        if force { preflight.seat.physical } else { None },
         &preflight.seat.team_key,
-        force,
-        team,
         transport,
     )
     .and_then(|success| {
@@ -561,8 +559,6 @@ pub(crate) fn remove_contract_records_locked(
         inputs.state.clone(),
         None,
         &inputs.team_key,
-        false,
-        team,
         &inputs.transport,
     );
     match result {
@@ -604,10 +600,8 @@ fn remove_agent_inner(
     agent_id: &AgentId,
     spec: &YamlValue,
     state: serde_json::Value,
-    physical: Option<crate::transport::PaneInfo>,
+    stop_pane: Option<crate::transport::PaneInfo>,
     team_key: &str,
-    force: bool,
-    _team: Option<&str>,
     transport: &dyn crate::transport::Transport,
 ) -> Result<RemoveSuccess, LifecycleError> {
     // golden agents.py:75-79: when force-stopping a running worker, RE-RESOLVE the team-scoped state
@@ -617,19 +611,17 @@ fn remove_agent_inner(
     let recorded_role_file = recorded_dynamic_role_file(&working_state, agent_id);
     let mut stopped = false;
     let mut cleared_locations = Vec::new();
-    if force {
-        if let Some(pane) = physical {
-            super::common::require_safe_carrier_targets(&working_state, transport, |target| target.pane_id == pane.pane_id)?;
-            transport.kill_pane(&pane.pane_id).map_err(|error| {
-                LifecycleError::Transport(format!(
-                    "failed to stop exact seat pane {} for {agent_id}: {error}",
-                    pane.pane_id.as_str()
-                ))
-            })?;
-            stopped = true;
-            let target = pane.pane_id.as_str().to_string();
-            write_remove_step_event(paths.run_workspace, agent_id, "stop", &target, Some(true))?;
-        }
+    if let Some(pane) = stop_pane {
+        super::common::require_safe_carrier_targets(&working_state, transport, |target| target.pane_id == pane.pane_id)?;
+        transport.kill_pane(&pane.pane_id).map_err(|error| {
+            LifecycleError::Transport(format!(
+                "failed to stop exact seat pane {} for {agent_id}: {error}",
+                pane.pane_id.as_str()
+            ))
+        })?;
+        stopped = true;
+        let target = pane.pane_id.as_str().to_string();
+        write_remove_step_event(paths.run_workspace, agent_id, "stop", &target, Some(true))?;
     }
     // golden agents.py:81-83: removed_state = deepcopy(state); pop the agent; save_team_scoped_state
     // (team projection) — NOT a raw save, so other teams in a multi-team workspace are preserved.

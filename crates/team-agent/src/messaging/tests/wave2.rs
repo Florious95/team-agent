@@ -8,31 +8,6 @@
 //! Codex trust-prompt recognizer lives in `provider/startup_prompt.rs`
 //! (`has_actionable_trust_shape`) and is guarded by its own tests.
 
-use super::*;
-use crate::transport::test_support::OfflineTransport;
-use crate::transport::{PaneId, PaneLiveness, SessionName, WindowName};
-
-fn pane_info_w(pane_id: &str, session: &str, window: &str) -> PaneInfo {
-    PaneInfo {
-        pane_id: PaneId::new(pane_id),
-        session: SessionName::new(session),
-        window_index: None,
-        window_name: Some(WindowName::new(window)),
-        pane_index: None,
-        tty: None,
-        current_command: None,
-        current_path: None,
-        active: true,
-        pane_pid: None,
-        leader_env: BTreeMap::new(),
-    }
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
-// U1-A — LEADER pane_id drift fallback chain
-// ═════════════════════════════════════════════════════════════════════════════
-
-
 /// **Regression guard**: when NEITHER the team entry NOR the root state has
 /// `session_name`, projection must still produce a `session_name` key with
 /// JSON null (Python `setdefault(null)` contract — keeps the existing

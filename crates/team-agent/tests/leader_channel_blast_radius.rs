@@ -10,6 +10,7 @@
 //! boundary:
 //!   - 不测跨 workspace 同 pane 覆盖（那是 LC3）
 //!   - 不把 mailbox 改成直接失败
+//!
 //! maturity: wired
 //! ---
 //!
@@ -31,14 +32,6 @@ use team_agent::leader::registry::{
 };
 use team_agent::lifecycle::launch::launched_team_receiver_is_attached;
 use team_agent::state::persist::save_runtime_state;
-
-fn mailbox_source() -> String {
-    fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/cli/send/mailbox.rs"
-    ))
-    .expect("read mailbox module")
-}
 
 fn seed_attached_state(workspace: &std::path::Path, team: &str, pane: &str, socket: &str) {
     save_runtime_state(

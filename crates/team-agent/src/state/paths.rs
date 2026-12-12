@@ -102,7 +102,7 @@ mod tests {
 
     // ─────────────── Stage 4: CommandScope tests ───────────────
 
-    fn tmp_workspace(label: &str) -> PathBuf {
+    fn tmp_workspace(label: &str) -> std::io::Result<PathBuf> {
         let n = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -113,52 +113,54 @@ mod tests {
             std::process::id(),
             n
         ));
-        std::fs::create_dir_all(&ws).unwrap();
-        ws
+        std::fs::create_dir_all(&ws)?;
+        Ok(ws)
     }
 
     #[test]
-    fn command_scope_explicit_team_always_wins() {
-        let ws = tmp_workspace("explicit");
+    fn command_scope_explicit_team_always_wins() -> crate::TestResult {
+        let ws = tmp_workspace("explicit")?;
         let scope = CommandScope::resolve(&ws, Some("alpha"));
         assert!(matches!(scope, CommandScope::Resolved));
         assert!(!scope.is_ambiguous());
+        Ok(())
     }
 
     #[test]
-    fn command_scope_empty_workspace_falls_through() {
-        let ws = tmp_workspace("empty");
+    fn command_scope_empty_workspace_falls_through() -> crate::TestResult {
+        let ws = tmp_workspace("empty")?;
         // No state file written.
         let scope = CommandScope::resolve(&ws, None);
         assert!(!scope.is_ambiguous());
         assert!(matches!(scope, CommandScope::EmptyWorkspace));
+        Ok(())
     }
 
     #[test]
-    fn command_scope_single_alive_team_resolves_automatically() {
-        let ws = tmp_workspace("single");
+    fn command_scope_single_alive_team_resolves_automatically() -> crate::TestResult {
+        let ws = tmp_workspace("single")?;
         crate::state::persist::save_runtime_state(
             &ws,
             &serde_json::json!({
                 "teams": {"alpha": {"status": "alive"}},
             }),
-        )
-        .unwrap();
+        )?;
         let scope = CommandScope::resolve(&ws, None);
         assert!(matches!(scope, CommandScope::Resolved));
         assert_eq!(
-            team_state_candidates(&load_runtime_state(&ws).unwrap())
+            team_state_candidates(&load_runtime_state(&ws)?)
                 .keys()
                 .cloned()
                 .collect::<Vec<_>>(),
             ["alpha"]
         );
         assert!(!scope.is_ambiguous());
+        Ok(())
     }
 
     #[test]
-    fn command_scope_two_alive_teams_no_explicit_team_is_ambiguous() {
-        let ws = tmp_workspace("multi");
+    fn command_scope_two_alive_teams_no_explicit_team_is_ambiguous() -> crate::TestResult {
+        let ws = tmp_workspace("multi")?;
         crate::state::persist::save_runtime_state(
             &ws,
             &serde_json::json!({
@@ -167,19 +169,19 @@ mod tests {
                     "beta": {"status": "alive"},
                 },
             }),
-        )
-        .unwrap();
+        )?;
         let scope = CommandScope::resolve(&ws, None);
         assert!(scope.is_ambiguous());
         assert_eq!(
             scope.candidates(),
             &["alpha".to_string(), "beta".to_string()]
         );
+        Ok(())
     }
 
     #[test]
-    fn command_scope_archived_team_does_not_count_as_alive() {
-        let ws = tmp_workspace("archived");
+    fn command_scope_archived_team_does_not_count_as_alive() -> crate::TestResult {
+        let ws = tmp_workspace("archived")?;
         crate::state::persist::save_runtime_state(
             &ws,
             &serde_json::json!({
@@ -188,18 +190,18 @@ mod tests {
                     "beta": {"archived_at": "2026-06-01T00:00:00Z"},
                 },
             }),
-        )
-        .unwrap();
+        )?;
         let scope = CommandScope::resolve(&ws, None);
         // Only alpha counts → not ambiguous, resolves to alpha.
         assert!(matches!(scope, CommandScope::Resolved));
         assert_eq!(
-            team_state_candidates(&load_runtime_state(&ws).unwrap())
+            team_state_candidates(&load_runtime_state(&ws)?)
                 .keys()
                 .cloned()
                 .collect::<Vec<_>>(),
             ["alpha"]
         );
         assert!(!scope.is_ambiguous());
+        Ok(())
     }
 }

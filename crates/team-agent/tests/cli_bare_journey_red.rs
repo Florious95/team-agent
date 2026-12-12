@@ -8,8 +8,7 @@
 mod app_server_test_support;
 #[path = "e2e/framework.rs"]
 mod framework;
-#[path = "support/hermetic.rs"]
-mod hermetic;
+use framework::hermetic_guard as hermetic;
 
 use hermetic::HermeticTestEnv;
 use serde_json::{json, Value};

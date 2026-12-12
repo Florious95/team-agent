@@ -5,8 +5,8 @@
 //!   - Case B: a half-typed human draft is concatenated with the worker text and submitted as one turn.
 //!   - Gap B: a message queued while Pi is busy is pulled back into the editor on Escape, merged into the draft and
 //!     never reaches the model.
-//! A first native implementation (#442) was reverted (#443): it failed closed with "pi native receiver unavailable"
-//! for leaders that were already running before the upgrade.
+//!     A first native implementation (#442) was reverted (#443): it failed closed with "pi native receiver unavailable"
+//!     for leaders that were already running before the upgrade.
 //!
 //! Scope of this contract:
 //!   - Native delivery is for Pi 1.6.x only. It must use the existing Team MCP extension (`team-mcp.ts`, materialized
@@ -54,10 +54,10 @@
 //!   - Pre-upgrade team-agent (T8): `TEAM_AGENT_PI_RED_PREUPGRADE_TEAM_AGENT` points at a `team-agent` binary built
 //!     from `PREUPGRADE_SHA`. Otherwise it is built once from `git archive PREUPGRADE_SHA` into
 //!     `$TEAM_AGENT_PI_RED_CACHE/team-agent-<sha12>/`.
-//! Isolation: scratch HOME (Pi config = scratch `~/.pi/agent`), scratch workspace, own tmux servers, in-process
-//! deterministic mock model (prompt with `SLOW` streams for 14 s, otherwise instant `MOCK-ACK`). A scratch-only
-//! observer extension reports editor text, idle/pending state, settle events and user message ingestion.
-//! Receipts: `$CARGO_TARGET_TMPDIR/pi-16-delivery-red/<test>-pi-<v>.json`. `TEAM_AGENT_PI_RED_KEEP=1` keeps scratch.
+//!     Isolation: scratch HOME (Pi config = scratch `~/.pi/agent`), scratch workspace, own tmux servers, in-process
+//!     deterministic mock model (prompt with `SLOW` streams for 14 s, otherwise instant `MOCK-ACK`). A scratch-only
+//!     observer extension reports editor text, idle/pending state, settle events and user message ingestion.
+//!     Receipts: `$CARGO_TARGET_TMPDIR/pi-16-delivery-red/<test>-pi-<v>.json`. `TEAM_AGENT_PI_RED_KEEP=1` keeps scratch.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -1362,7 +1362,7 @@ fn run_t5_honest_ack(version: &str) {
     let reply = rig.worker_send(&Rig::content(&busy_tag), &busy_tag);
     let ingested_now = !rig.with_tag(&busy_tag).is_empty();
     rig.check(
-        !(reply["accepted"] == true && !ingested_now),
+        reply["accepted"] != true || ingested_now,
         "T5 a held (busy) delivery must not report accepted:true",
         format!("reply={reply}"),
     );

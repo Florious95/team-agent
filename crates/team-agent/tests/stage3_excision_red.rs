@@ -545,11 +545,11 @@ fn run_reach_probe() -> Result<Vec<(String, String)>, String> {
     let src = tree.join("crates/team-agent/src");
     let lib = std::fs::read_to_string(src.join("lib.rs")).map_err(|e| e.to_string())?;
     let main = std::fs::read_to_string(src.join("main.rs")).map_err(|e| e.to_string())?;
+    // Only the self alias belongs in the binary probe. Keep shared test fixtures gated.
+    let lib = lib.replace("#[cfg(test)]\nextern crate self as team_agent;", "extern crate self as team_agent;");
     let mut root = String::new();
     for line in lib.lines() {
-        let line = if line == "#[cfg(test)]" && lib.contains("#[cfg(test)]\nextern crate self as team_agent;") {
-            continue;
-        } else if let Some(rest) = line.strip_prefix("pub mod ") {
+        let line = if let Some(rest) = line.strip_prefix("pub mod ") {
             format!("mod {rest}")
         } else if let Some(rest) = line.strip_prefix("pub(crate) mod ") {
             format!("mod {rest}")

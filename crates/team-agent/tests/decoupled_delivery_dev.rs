@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use team_agent::mcp_server::TeamOrchestratorTools;
 use team_agent::messaging::MessageTarget;
-use team_agent::model::enums::ResultStatus;
 use team_agent::model::ids::{AgentId, TeamKey};
 
 #[path = "support/direct_fixture.rs"]

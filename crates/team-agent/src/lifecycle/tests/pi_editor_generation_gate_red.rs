@@ -16,8 +16,7 @@ use std::path::Path;
 use crate::lifecycle::launch::pi_mcp::{materialize_pi_plan, PiMaterializeRequest, PiSessionScope};
 use crate::provider::McpConfig;
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 use hermetic_guard::HermeticTestEnv;
 
 const CHILD: &str = "TEAM_AGENT_TEST_PI_EDITOR_GATE_CHILD";

@@ -3,9 +3,12 @@ use serde_json::json;
 use std::path::Path;
 
 #[cfg(test)]
+type ProcessTableProbe = fn() -> Result<Vec<String>, String>;
+
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct ShutdownTestProbes {
-    process_table: Option<fn() -> Result<Vec<String>, String>>,
+    process_table: Option<ProcessTableProbe>,
     pid_is_alive: Option<fn(u32) -> bool>,
 }
 
@@ -28,7 +31,7 @@ impl Drop for ShutdownTestProbeRestore {
 
 #[cfg(test)]
 pub(crate) fn with_process_table_test_probe<T>(
-    probe: fn() -> Result<Vec<String>, String>,
+    probe: ProcessTableProbe,
     run: impl FnOnce() -> T,
 ) -> T {
     let previous = SHUTDOWN_TEST_PROBES.with(|probes| {

@@ -400,6 +400,32 @@ pub(super) fn caller_provider_for_seed_with_lookup(
         .and_then(provider_wire_string)
 }
 
+/// ---
+/// purpose: 判断该 pane 是否已经是别的团队的 owner pane
+/// params:
+///   launched_key: 本次团队键，比较时被排除
+/// returns: 存在另一团队的 team_owner.pane_id 等于它则为 true
+/// ---
+pub(super) fn owner_pane_belongs_to_other_team(
+    existing: &serde_json::Value,
+    launched_key: &str,
+    pane: &str,
+) -> bool {
+    existing
+        .get("teams")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|teams| {
+            teams.iter().any(|(key, team)| {
+                key != launched_key
+                    && team
+                        .get("team_owner")
+                        .and_then(|owner| owner.get("pane_id"))
+                        .and_then(serde_json::Value::as_str)
+                        == Some(pane)
+            })
+        })
+}
+
 #[cfg(test)]
 mod e22_unbound_owner_provider_tests {
     use super::*;
@@ -526,30 +552,4 @@ mod e22_unbound_owner_provider_tests {
             "unknown caller pane must not silently become codex: {state}"
         );
     }
-}
-
-/// ---
-/// purpose: 判断该 pane 是否已经是别的团队的 owner pane
-/// params:
-///   launched_key: 本次团队键，比较时被排除
-/// returns: 存在另一团队的 team_owner.pane_id 等于它则为 true
-/// ---
-pub(super) fn owner_pane_belongs_to_other_team(
-    existing: &serde_json::Value,
-    launched_key: &str,
-    pane: &str,
-) -> bool {
-    existing
-        .get("teams")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|teams| {
-            teams.iter().any(|(key, team)| {
-                key != launched_key
-                    && team
-                        .get("team_owner")
-                        .and_then(|owner| owner.get("pane_id"))
-                        .and_then(serde_json::Value::as_str)
-                        == Some(pane)
-            })
-        })
 }

@@ -1,9 +1,5 @@
 //! Guarded legacy native-input effects. Shared contract parsers remain observation-only.
 
-use std::time::{Duration, Instant};
-
-use sha2::{Digest, Sha256};
-
 use super::*;
 #[cfg(test)]
 use crate::lifecycle::pane_input_lock::{acquire_required, PaneInputLockRequest};

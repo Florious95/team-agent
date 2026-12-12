@@ -62,7 +62,7 @@ impl RealLaunchCase {
 
 impl Drop for RealLaunchCase {
     fn drop(&mut self) {
-        let _ = self.backend.kill_server();
+        self.backend.kill_server();
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }

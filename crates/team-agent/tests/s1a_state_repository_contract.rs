@@ -237,9 +237,7 @@ fn red2_new_direct_state_saves_are_blocked_outside_repository_or_allowlist() {
         .join(REPOSITORY_PATH)
         .exists()
     {
-        failures.push(format!(
-            "state/repository.rs is missing; new direct-save gate cannot distinguish repository internals from legacy allowlist"
-        ));
+        failures.push("state/repository.rs is missing; new direct-save gate cannot distinguish repository internals from legacy allowlist".to_string());
     }
 
     let mut line_hints = Vec::new();

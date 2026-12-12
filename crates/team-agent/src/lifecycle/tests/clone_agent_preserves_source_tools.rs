@@ -22,8 +22,7 @@ use std::process::Output;
 
 use serde_json::{json, Value as JsonValue};
 
-#[path = "../../../tests/support/hermetic.rs"]
-mod hermetic_guard;
+use crate::hermetic as hermetic_guard;
 use hermetic_guard::HermeticTestEnv;
 
 use team_agent::model::yaml::Value;
@@ -251,7 +250,7 @@ fn relevant_event_marks(workspace: &Path) -> JsonValue {
                 event
                     .get(field)
                     .and_then(JsonValue::as_str)
-                    .filter(|value| OBSERVED_AGENT_IDS.contains(&value))
+                    .filter(|value| OBSERVED_AGENT_IDS.contains(value))
             });
         let Some(agent_id) = event_agent else {
             continue;

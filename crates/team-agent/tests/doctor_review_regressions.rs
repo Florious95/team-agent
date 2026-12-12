@@ -154,7 +154,8 @@ fn r1_selected_team_status_is_independent_of_the_top_level_sibling() {
                 }
             }).to_string();
             fs::write(runtime.join("state.json"), &state).unwrap();
-            for command in ["doctor"] {
+            {
+                let command = "doctor";
                 let out = f.run(command, &f.workspace, &["--team", "beta", "--json"]);
                 let value = report(&out);
                 assert_eq!(value["team"], "beta", "{value}");
@@ -178,7 +179,8 @@ fn r1_selected_team_status_is_independent_of_the_top_level_sibling() {
 fn r2_existing_bad_retired_database_is_ignored_without_state_and_never_rewritten() {
     // R-M4: the SQLite message store is retired; doctor never opens it, so a corrupt legacy file
     // is neither a schema failure nor ever rewritten, and doctor creates no state.
-    for command in ["doctor"] {
+    {
+        let command = "doctor";
         let f = Fixture::new("bad-db");
         let runtime = f.workspace.join(".team/runtime");
         fs::create_dir_all(&runtime).unwrap();
@@ -222,7 +224,8 @@ fn r3_each_finding_keeps_its_target_in_json_repairs_and_human_lines() {
 #[test]
 fn r4_comms_human_has_only_summary_issue_and_repair_lines() {
     let f = Fixture::new("comms");
-    for command in ["doctor"] {
+    {
+        let command = "doctor";
         let value = report(&f.run(command, &f.workspace, &["--comms", "--json"]));
         let output = f.run(command, &f.workspace, &["--comms"]);
         let text = String::from_utf8(output.stdout).unwrap();

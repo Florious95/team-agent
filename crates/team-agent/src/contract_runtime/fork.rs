@@ -345,8 +345,7 @@ impl Undo {
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/temp_workspace.rs"]
-mod rollback_workspace;
+use crate::temp_workspace as rollback_workspace;
 
 #[cfg(test)]
 mod tests {

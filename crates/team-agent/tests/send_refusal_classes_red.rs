@@ -8,7 +8,7 @@
 //!   raw operating-system error text.
 //! - A refusal lists each runtime team key once in `available_team_keys`.
 //! - A send to a stopped teammate stays a stored message.
-//! Driven through the shipped `team-agent mcp-server` and `team-agent send`.
+//!   Driven through the shipped `team-agent mcp-server` and `team-agent send`.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

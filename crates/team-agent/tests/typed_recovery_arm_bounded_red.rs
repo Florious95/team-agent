@@ -14,7 +14,7 @@
 //! - Baseline: 5b847e4 (0.5.56 tested tip).
 //! - Distillation §3.1 Recovery block (RetryBlocked / RetrySubmittedExplicit)
 //!   + §3.3#3 (null result / old epoch / incident_before boundaries) +
-//!   §3.3#5 (Submitted→Delivered irreversibility).
+//!     §3.3#5 (Submitted→Delivered irreversibility).
 //! - at-least-once three questions (canonical, leader-signed
 //!   msg_d3861e8991a8 + verifier-signed
 //!   at-least-once-three-questions-criteria.md).
@@ -66,13 +66,6 @@ fn walk_texts(root: &Path) -> Vec<(PathBuf, String)> {
     }
     go(root, &mut out);
     out
-}
-
-fn any_file_contains<F: Fn(&str) -> bool>(pred: F) -> Option<PathBuf> {
-    walk_texts(&crate_src())
-        .into_iter()
-        .find(|(_, t)| pred(t))
-        .map(|(p, _)| p)
 }
 
 // ---------------------------------------------------------------------------

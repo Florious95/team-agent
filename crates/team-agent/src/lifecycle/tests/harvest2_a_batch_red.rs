@@ -19,9 +19,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../tests/support/mcp_sim_harness.rs"]
-#[allow(dead_code)]
-mod mcp_sim_harness;
+use crate::mcp_sim_harness;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

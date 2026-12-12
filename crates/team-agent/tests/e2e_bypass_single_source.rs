@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 #[path = "e2e/framework.rs"]
-mod framework;
+pub mod framework;
 use framework::*;
 
 struct Fixture {

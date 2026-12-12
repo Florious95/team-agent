@@ -311,205 +311,6 @@ pub fn launched_team_receiver_is_attached(workspace: &Path, team_key: &str) -> b
     classify_leader_binding(workspace, team_key) == LeaderBindingClass::Attached
 }
 
-#[cfg(test)]
-mod claim_rework_class_tests {
-    use super::*;
-    use crate::transport::test_support::OfflineTransport;
-    use crate::transport::{PaneId, PaneInfo, SessionName};
-    use serde_json::json;
-
-    fn isolated() -> (std::path::PathBuf, std::path::PathBuf, Option<std::ffi::OsString>) {
-        let root = std::env::temp_dir().join(format!(
-            "ta-class-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let home = root.join("home");
-        let workspace = root.join("ws");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&workspace).unwrap();
-        let previous = std::env::var_os("HOME");
-        std::env::set_var("HOME", &home);
-        (root, workspace, previous)
-    }
-
-    fn restore_home(previous: Option<std::ffi::OsString>, root: &Path) {
-        match previous {
-            Some(home) => std::env::set_var("HOME", home),
-            None => std::env::remove_var("HOME"),
-        }
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn classify_bad_registry_json_is_unknown() {
-        let (root, workspace, previous) = isolated();
-        crate::state::persist::save_runtime_state(
-            &workspace,
-            &json!({"teams": {"alpha": {"team_owner": {"pane_id": "%1", "owner_epoch": 1}}}}),
-        )
-        .unwrap();
-        let dir = crate::leader::registry::registry_dir().unwrap();
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!(
-            "{}__alpha.json",
-            crate::leader::registry::workspace_hash(&workspace)
-        ));
-        std::fs::write(&path, "{not json").unwrap();
-        let class = classify_leader_binding(&workspace, "alpha");
-        restore_home(previous, &root);
-        assert_eq!(class, LeaderBindingClass::Unknown);
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn classify_null_owner_is_not_index_missing() {
-        let (root, workspace, previous) = isolated();
-        crate::state::persist::save_runtime_state(
-            &workspace,
-            &json!({"teams": {"alpha": {"team_owner": null}}}),
-        )
-        .unwrap();
-        let class = classify_leader_binding(&workspace, "alpha");
-        restore_home(previous, &root);
-        assert_eq!(class, LeaderBindingClass::Unbound);
-    }
-
-    fn live_pane(workspace: &Path, pane: &str) -> PaneInfo {
-        PaneInfo {
-            pane_id: PaneId::new(pane),
-            session: SessionName::new("s"),
-            window_index: None,
-            window_name: None,
-            pane_index: None,
-            tty: None,
-            current_command: Some("codex".to_string()),
-            current_path: Some(workspace.to_path_buf()),
-            active: true,
-            pane_pid: None,
-            leader_env: Default::default(),
-        }
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn classify_missing_index_requires_a_live_receiver() {
-        let (root, workspace, previous) = isolated();
-        let endpoint = "/tmp/ta-class-missing.sock";
-        let state = json!({"teams": {"alpha": {
-            "team_owner": {"pane_id": "%1", "owner_epoch": 3, "provider": "codex"},
-            "leader_receiver": {"status": "attached", "pane_id": "%1", "owner_epoch": 3, "tmux_socket": endpoint}
-        }}});
-        let live = OfflineTransport::default().with_tmux_endpoint(endpoint)
-            .with_targets(vec![live_pane(&workspace, "%1")]);
-        let absent = OfflineTransport::default().with_tmux_endpoint(endpoint);
-        let wrong_pane = OfflineTransport::default().with_tmux_endpoint(endpoint)
-            .with_targets(vec![live_pane(&workspace, "%2")]);
-        let foreign = OfflineTransport::default().with_tmux_endpoint(endpoint)
-            .with_targets(vec![live_pane(&root.join("foreign"), "%1")]);
-        let results = [&live, &absent, &wrong_pane, &foreign].map(|transport|
-            classify_leader_binding_at(&workspace, "alpha", &state, Some(transport)));
-        restore_home(previous, &root);
-        assert_eq!(results, [LeaderBindingClass::IndexMissing, LeaderBindingClass::Unbound,
-            LeaderBindingClass::Unbound, LeaderBindingClass::Unbound]);
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn classify_attached_requires_identity_and_live() {
-        let (root, workspace, previous) = isolated();
-        let endpoint = "/tmp/ta-class-live.sock";
-        let state = json!({
-            "teams": {
-                "alpha": {
-                    "team_owner": {"pane_id": "%1", "owner_epoch": 3, "provider": "codex"},
-                    "leader_receiver": {
-                        "status": "attached",
-                        "pane_id": "%1",
-                        "owner_epoch": 3,
-                        "tmux_socket": endpoint
-                    }
-                }
-            }
-        });
-        crate::state::persist::save_runtime_state(&workspace, &state).unwrap();
-        let outcome = crate::leader::registry::register_binding_from_state_best_effort(
-            &workspace,
-            Some("alpha"),
-            "classify-attached",
-        );
-        assert_eq!(
-            outcome.as_ref().map(|value| value.status),
-            Some("registered")
-        );
-        let transport = OfflineTransport::default()
-            .with_tmux_endpoint(endpoint)
-            .with_targets(vec![live_pane(&workspace, "%1")]);
-        let class = crate::transport_factory::with_leader_endpoint_transport(
-            endpoint,
-            transport,
-            || classify_leader_binding(&workspace, "alpha"),
-        );
-        restore_home(previous, &root);
-        assert_eq!(class, LeaderBindingClass::Attached);
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn classify_registry_socket_mismatch_is_unknown() {
-        let (root, workspace, previous) = isolated();
-        let endpoint = "/tmp/ta-class-live.sock";
-        let state = json!({
-            "teams": {
-                "alpha": {
-                    "team_owner": {"pane_id": "%1", "owner_epoch": 3, "provider": "codex"},
-                    "leader_receiver": {
-                        "status": "attached",
-                        "pane_id": "%1",
-                        "owner_epoch": 3,
-                        "tmux_socket": endpoint
-                    }
-                }
-            }
-        });
-        crate::state::persist::save_runtime_state(&workspace, &state).unwrap();
-        let mut entry = crate::leader::registry::build_entry(
-            &workspace,
-            "alpha",
-            "direct_tmux",
-            json!({
-                "pane_id": "%1",
-                "tmux_socket": "/tmp/other-leader.sock"
-            }),
-            3,
-            "mismatch",
-            "2026-01-01T00:00:00Z".to_string(),
-        );
-        entry.status = "attached".to_string();
-        let dir = crate::leader::registry::registry_dir().unwrap();
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!(
-            "{}__alpha.json",
-            crate::leader::registry::workspace_hash(&workspace)
-        ));
-        std::fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
-        let transport = OfflineTransport::default()
-            .with_tmux_endpoint(endpoint)
-            .with_targets(vec![live_pane(&workspace, "%1")]);
-        let class = crate::transport_factory::with_leader_endpoint_transport(
-            endpoint,
-            transport,
-            || classify_leader_binding(&workspace, "alpha"),
-        );
-        restore_home(previous, &root);
-        assert_eq!(class, LeaderBindingClass::Unknown);
-    }
-}
-
 enum RegistryDeliverability {
     Attached,
     Unbound,
@@ -558,4 +359,207 @@ fn same_workspace_path(left: &Path, right: &Path) -> bool {
     let left = std::fs::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
     let right = std::fs::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
     left == right
+}
+
+#[cfg(test)]
+mod claim_rework_class_tests {
+    use super::*;
+    use crate::transport::test_support::OfflineTransport;
+    use crate::transport::{PaneId, PaneInfo, SessionName};
+    use serde_json::json;
+
+    type IsolatedHome = (std::path::PathBuf, std::path::PathBuf, Option<std::ffi::OsString>);
+
+    fn isolated() -> crate::TestResult<IsolatedHome> {
+        let root = std::env::temp_dir().join(format!(
+            "ta-class-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let home = root.join("home");
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(&workspace)?;
+        let previous = std::env::var_os("HOME");
+        std::env::set_var("HOME", &home);
+        Ok((root, workspace, previous))
+    }
+
+    fn restore_home(previous: Option<std::ffi::OsString>, root: &Path) {
+        match previous {
+            Some(home) => std::env::set_var("HOME", home),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn classify_bad_registry_json_is_unknown() -> crate::TestResult {
+        let (root, workspace, previous) = isolated()?;
+        crate::state::persist::save_runtime_state(
+            &workspace,
+            &json!({"teams": {"alpha": {"team_owner": {"pane_id": "%1", "owner_epoch": 1}}}}),
+        )?;
+        let dir = crate::leader::registry::registry_dir().ok_or("registry directory")?;
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!(
+            "{}__alpha.json",
+            crate::leader::registry::workspace_hash(&workspace)
+        ));
+        std::fs::write(&path, "{not json")?;
+        let class = classify_leader_binding(&workspace, "alpha");
+        restore_home(previous, &root);
+        assert_eq!(class, LeaderBindingClass::Unknown);
+        Ok(())
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn classify_null_owner_is_not_index_missing() -> crate::TestResult {
+        let (root, workspace, previous) = isolated()?;
+        crate::state::persist::save_runtime_state(
+            &workspace,
+            &json!({"teams": {"alpha": {"team_owner": null}}}),
+        )?;
+        let class = classify_leader_binding(&workspace, "alpha");
+        restore_home(previous, &root);
+        assert_eq!(class, LeaderBindingClass::Unbound);
+        Ok(())
+    }
+
+    fn live_pane(workspace: &Path, pane: &str) -> PaneInfo {
+        PaneInfo {
+            pane_id: PaneId::new(pane),
+            session: SessionName::new("s"),
+            window_index: None,
+            window_name: None,
+            pane_index: None,
+            tty: None,
+            current_command: Some("codex".to_string()),
+            current_path: Some(workspace.to_path_buf()),
+            active: true,
+            pane_pid: None,
+            leader_env: Default::default(),
+        }
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn classify_missing_index_requires_a_live_receiver() -> crate::TestResult {
+        let (root, workspace, previous) = isolated()?;
+        let endpoint = "/tmp/ta-class-missing.sock";
+        let state = json!({"teams": {"alpha": {
+            "team_owner": {"pane_id": "%1", "owner_epoch": 3, "provider": "codex"},
+            "leader_receiver": {"status": "attached", "pane_id": "%1", "owner_epoch": 3, "tmux_socket": endpoint}
+        }}});
+        let live = OfflineTransport::default().with_tmux_endpoint(endpoint)
+            .with_targets(vec![live_pane(&workspace, "%1")]);
+        let absent = OfflineTransport::default().with_tmux_endpoint(endpoint);
+        let wrong_pane = OfflineTransport::default().with_tmux_endpoint(endpoint)
+            .with_targets(vec![live_pane(&workspace, "%2")]);
+        let foreign = OfflineTransport::default().with_tmux_endpoint(endpoint)
+            .with_targets(vec![live_pane(&root.join("foreign"), "%1")]);
+        let results = [&live, &absent, &wrong_pane, &foreign].map(|transport|
+            classify_leader_binding_at(&workspace, "alpha", &state, Some(transport)));
+        restore_home(previous, &root);
+        assert_eq!(results, [LeaderBindingClass::IndexMissing, LeaderBindingClass::Unbound,
+            LeaderBindingClass::Unbound, LeaderBindingClass::Unbound]);
+        Ok(())
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn classify_attached_requires_identity_and_live() -> crate::TestResult {
+        let (root, workspace, previous) = isolated()?;
+        let endpoint = "/tmp/ta-class-live.sock";
+        let state = json!({
+            "teams": {
+                "alpha": {
+                    "team_owner": {"pane_id": "%1", "owner_epoch": 3, "provider": "codex"},
+                    "leader_receiver": {
+                        "status": "attached",
+                        "pane_id": "%1",
+                        "owner_epoch": 3,
+                        "tmux_socket": endpoint
+                    }
+                }
+            }
+        });
+        crate::state::persist::save_runtime_state(&workspace, &state)?;
+        let outcome = crate::leader::registry::register_binding_from_state_best_effort(
+            &workspace,
+            Some("alpha"),
+            "classify-attached",
+        );
+        assert_eq!(
+            outcome.as_ref().map(|value| value.status),
+            Some("registered")
+        );
+        let transport = OfflineTransport::default()
+            .with_tmux_endpoint(endpoint)
+            .with_targets(vec![live_pane(&workspace, "%1")]);
+        let class = crate::transport_factory::with_leader_endpoint_transport(
+            endpoint,
+            transport,
+            || classify_leader_binding(&workspace, "alpha"),
+        );
+        restore_home(previous, &root);
+        assert_eq!(class, LeaderBindingClass::Attached);
+        Ok(())
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn classify_registry_socket_mismatch_is_unknown() -> crate::TestResult {
+        let (root, workspace, previous) = isolated()?;
+        let endpoint = "/tmp/ta-class-live.sock";
+        let state = json!({
+            "teams": {
+                "alpha": {
+                    "team_owner": {"pane_id": "%1", "owner_epoch": 3, "provider": "codex"},
+                    "leader_receiver": {
+                        "status": "attached",
+                        "pane_id": "%1",
+                        "owner_epoch": 3,
+                        "tmux_socket": endpoint
+                    }
+                }
+            }
+        });
+        crate::state::persist::save_runtime_state(&workspace, &state)?;
+        let mut entry = crate::leader::registry::build_entry(
+            &workspace,
+            "alpha",
+            "direct_tmux",
+            json!({
+                "pane_id": "%1",
+                "tmux_socket": "/tmp/other-leader.sock"
+            }),
+            3,
+            "mismatch",
+            "2026-01-01T00:00:00Z".to_string(),
+        );
+        entry.status = "attached".to_string();
+        let dir = crate::leader::registry::registry_dir().ok_or("registry directory")?;
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!(
+            "{}__alpha.json",
+            crate::leader::registry::workspace_hash(&workspace)
+        ));
+        std::fs::write(&path, serde_json::to_vec(&entry)?)?;
+        let transport = OfflineTransport::default()
+            .with_tmux_endpoint(endpoint)
+            .with_targets(vec![live_pane(&workspace, "%1")]);
+        let class = crate::transport_factory::with_leader_endpoint_transport(
+            endpoint,
+            transport,
+            || classify_leader_binding(&workspace, "alpha"),
+        );
+        restore_home(previous, &root);
+        assert_eq!(class, LeaderBindingClass::Unknown);
+        Ok(())
+    }
 }

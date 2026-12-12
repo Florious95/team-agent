@@ -6,6 +6,7 @@
 //!       what: 按 Provider 分发 launch/capability
 //! boundary:
 //!   - 不把 observation 写成 ownership
+//!
 //! maturity: wired
 //! ---
 //!

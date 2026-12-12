@@ -18,14 +18,13 @@ mod hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rusqlite::params;
-use serde_json::{json, Value};
+use serde_json::json;
 use team_agent::state::persist::{load_runtime_state, save_runtime_state};
 
 const DELETED_COMMANDS: &[&str] = &[
@@ -576,34 +575,6 @@ fn stderr(output: &Output) -> String {
 
 fn output_text(output: &Output) -> String {
     format!("{}{}", stdout(output), stderr(output))
-}
-
-fn json_stdout(label: &str, output: &Output) -> Value {
-    assert!(
-        output.status.success(),
-        "{label} must exit 0 before JSON assertion; status={} stdout={} stderr={}",
-        output.status,
-        stdout(output),
-        stderr(output)
-    );
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "{label} stdout must be JSON: {error}; stdout={} stderr={}",
-            stdout(output),
-            stderr(output)
-        )
-    })
-}
-
-fn json_output(label: &str, output: &Output) -> Value {
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "{label} stdout must be JSON even when the command exits nonzero: {error}; status={} stdout={} stderr={}",
-            output.status,
-            stdout(output),
-            stderr(output)
-        )
-    })
 }
 
 fn exact_visible_contract(_help: &str) -> BTreeSet<String> {

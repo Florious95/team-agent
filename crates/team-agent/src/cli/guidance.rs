@@ -43,9 +43,8 @@ pub(crate) fn append_send_guidance(value: &mut Value, workspace: &Path, team: Op
 pub(crate) fn split_shell_argv(command: &str) -> Vec<String> {
     let mut argv = Vec::new();
     let mut current = String::new();
-    let mut chars = command.chars().peekable();
     let mut quote: Option<char> = None;
-    while let Some(ch) = chars.next() {
+    for ch in command.chars() {
         match (quote, ch) {
             (None, '\'') | (None, '"') => quote = Some(ch),
             (Some(q), c) if c == q => quote = None,

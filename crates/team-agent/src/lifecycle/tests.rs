@@ -38,7 +38,7 @@ fn classify_restart_plan_at(
     allow_fresh: bool,
 ) -> Result<crate::lifecycle::types::RestartPlan, crate::lifecycle::types::LifecycleError> {
     crate::lifecycle::restart::classify_restart_plan_with_resume_validation(
-        workspace.into(),
+        workspace,
         state,
         allow_fresh,
     )

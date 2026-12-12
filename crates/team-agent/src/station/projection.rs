@@ -309,14 +309,14 @@ pub(crate) fn read_workspace(workspace: &Path) -> Result<Option<Value>, String> 
                 view = seat.extra.get("legacy_context").cloned();
             }
             if seat.desired == "removed" {
-                retired.insert(id.into(), json!({"state":"retired"}));
+                retired.insert(id, json!({"state":"retired"}));
                 continue;
             }
             if let Some(row) = seat.extra.get("legacy_row") {
                 let mut row = row.clone();
                 row[INSTANCE] = json!(seat.instance_id);
                 row["explicit_stop"] = json!(seat.desired == "stopped");
-                agents.insert(id.into(), row);
+                agents.insert(id, row);
             }
         }
         if let Some(mut view) = view {
@@ -340,6 +340,10 @@ pub(crate) fn read_workspace(workspace: &Path) -> Result<Option<Value>, String> 
     result["teams"] = Value::Object(teams);
     result["station_projection"] = json!(true);
     Ok(Some(result))
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 #[cfg(test)]
@@ -367,8 +371,4 @@ mod tests {
         assert_eq!(state["coordinator"], cache, "publishing must not delete the caller's source data");
         std::fs::remove_dir_all(workspace).unwrap();
     }
-}
-
-fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }

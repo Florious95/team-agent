@@ -525,7 +525,7 @@ fn append_worker_pane_binding_issues(
             .as_ref()
             .map(|window| window.as_str())
             .unwrap_or_default();
-        let classification = classify_worker_pane_binding(agent_id, agent, &session, observed);
+        let classification = classify_worker_pane_binding(agent_id, agent, session, observed);
         if matches!(
             classification,
             WorkerPaneBindingMatch::LiveSameWorker { .. } | WorkerPaneBindingMatch::NoMatch

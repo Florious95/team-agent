@@ -41,6 +41,7 @@ use super::*;
 /// returns: 含状态、provider、模型、auth_mode、窗口、MCP 配置路径、spawn 时间与 pane 信息的行
 /// errors: 取 provider MCP 配置失败返回 Provider，写 MCP 配置文件失败返回 StatePersist
 /// ---
+#[expect(clippy::too_many_arguments, reason = "project the full launch receipt without looking up mutable runtime state")]
 pub(super) fn running_agent_state(
     agent: &Value,
     id: &str,

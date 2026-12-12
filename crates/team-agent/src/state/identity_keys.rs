@@ -94,18 +94,19 @@ mod tests {
     }
 
     #[test]
-    fn accepts_well_formed_key_and_preserves_fields() {
+    fn accepts_well_formed_key_and_preserves_fields() -> crate::TestResult {
         let key = SessionAttributionKey::new(
             Provider::Claude,
             "alpha",
             "reviewer",
             "36dd1d1a-2766-4636-856c-03f14a4bb803",
         )
-        .unwrap();
+        .ok_or("valid session attribution key")?;
         assert_eq!(key.provider(), Provider::Claude);
         assert_eq!(key.team_key(), "alpha");
         assert_eq!(key.agent_id(), "reviewer");
         assert_eq!(key.session_id(), "36dd1d1a-2766-4636-856c-03f14a4bb803");
+        Ok(())
     }
 
     /// Same provider + agent_id + session_id but different team_key → distinct
@@ -113,20 +114,22 @@ mod tests {
     /// requires (architect §1 cross point: tombstone/claimed by full
     /// (provider, team_key, agent_id, session_id) tuple).
     #[test]
-    fn different_team_keys_produce_different_keys() {
+    fn different_team_keys_produce_different_keys() -> crate::TestResult {
         let alpha =
-            SessionAttributionKey::new(Provider::Claude, "alpha", "reviewer", "s1").unwrap();
-        let beta = SessionAttributionKey::new(Provider::Claude, "beta", "reviewer", "s1").unwrap();
+            SessionAttributionKey::new(Provider::Claude, "alpha", "reviewer", "s1").ok_or("valid session attribution key")?;
+        let beta = SessionAttributionKey::new(Provider::Claude, "beta", "reviewer", "s1").ok_or("valid session attribution key")?;
         assert_ne!(alpha, beta);
+        Ok(())
     }
 
     /// Same team but different agent_id → distinct (per-worker isolation).
     #[test]
-    fn different_agent_ids_produce_different_keys() {
+    fn different_agent_ids_produce_different_keys() -> crate::TestResult {
         let reviewer =
-            SessionAttributionKey::new(Provider::Claude, "alpha", "reviewer", "s1").unwrap();
+            SessionAttributionKey::new(Provider::Claude, "alpha", "reviewer", "s1").ok_or("valid session attribution key")?;
         let frontend =
-            SessionAttributionKey::new(Provider::Claude, "alpha", "frontend", "s1").unwrap();
+            SessionAttributionKey::new(Provider::Claude, "alpha", "frontend", "s1").ok_or("valid session attribution key")?;
         assert_ne!(reviewer, frontend);
+        Ok(())
     }
 }

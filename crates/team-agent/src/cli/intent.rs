@@ -15,7 +15,7 @@ mod tests;
 
 #[cfg(test)]
 #[test]
-fn explicit_fresh_team_restart_preserves_frozen_legacy_route() {
+fn explicit_fresh_team_restart_preserves_frozen_legacy_route() -> crate::TestResult {
     let sandbox = tests::Sandbox::new();
     assert!(run("restart", &[], sandbox.path()).is_none());
     let args = vec!["--allow-fresh".into(), "--workspace".into(),
@@ -24,7 +24,8 @@ fn explicit_fresh_team_restart_preserves_frozen_legacy_route() {
     let mut team_args = vec!["restart".into()];
     team_args.extend(args);
     assert!(run("team", &team_args, sandbox.path()).is_some());
-    assert_eq!(std::fs::read_dir(sandbox.path()).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(sandbox.path())?.count(), 0);
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -346,10 +347,11 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
         explicit_agent,
         explicit_team,
     )?;
-    if intent.verb == Verb::Start {
-        if matches!(intent.subject, Subject::Team { .. }) && intent.session == SessionPolicy::Fresh {
-            return Err(usage("--session fresh requires an explicit agent; team start preserves stopped seats"));
-        }
+    if intent.verb == Verb::Start
+        && matches!(intent.subject, Subject::Team { .. })
+        && intent.session == SessionPolicy::Fresh
+    {
+        return Err(usage("--session fresh requires an explicit agent; team start preserves stopped seats"));
     }
     // Do not claim, migrate or select a recovered projection as authority to stop.
     if intent.verb == Verb::Stop && matches!(intent.subject, Subject::Team { .. }) {

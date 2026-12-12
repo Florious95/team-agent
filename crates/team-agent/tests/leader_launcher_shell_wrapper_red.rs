@@ -22,7 +22,7 @@ use team_agent::tmux_backend::{
     leader_provider_exit_marker, leader_shell_wrapper_command, worker_shell_wrapper_command,
     LEADER_PROVIDER_EXIT_MARKER_PREFIX, LEADER_PROVIDER_EXIT_MARKER_SUFFIX,
 };
-use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
+use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, Key, PaneField, PaneId, PaneInfo, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
 #[allow(unused_imports)]
 use team_agent::transport::PaneLiveness as TransportPaneLiveness;

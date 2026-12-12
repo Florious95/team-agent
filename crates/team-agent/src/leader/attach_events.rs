@@ -156,7 +156,7 @@ impl Signals {
     /// True when the provider wrapper closed its descriptor. Otherwise the
     /// caller checks SIGTERM and reaps its own (and only its own) attach child.
     pub fn wait(&self, pipe: &mut WrapperPipe) -> io::Result<bool> {
-        let mut rx = &WAKE.get().unwrap().0;
+        let mut rx = &WAKE.get().ok_or_else(|| io::Error::other("signal wake pipe not installed"))?.0;
         let fd = |fd| libc::pollfd {
             fd,
             events: libc::POLLIN,
@@ -181,7 +181,8 @@ impl Signals {
         }
         let mut bytes = [0; 128];
         if fds[0].revents != 0 {
-            rx.read(&mut bytes)?;
+            // Notifications coalesce; the caller rechecks both signal sources.
+            let _ = rx.read(&mut bytes)?;
         }
         if fds[1].revents != 0 {
             let n = pipe.reader.read(&mut bytes)?;

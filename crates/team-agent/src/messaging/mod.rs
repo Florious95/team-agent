@@ -7,15 +7,6 @@
 
 use thiserror::Error;
 
-#[cfg(test)]
-use crate::event_log::EventLog;
-#[cfg(test)]
-use crate::model::enums::Provider;
-#[cfg(test)]
-use crate::model::ids::{LeaderSessionUuid, OwnerEpoch, TaskId, TeamKey};
-#[cfg(test)]
-use crate::transport::{PaneId, Target, Transport};
-
 pub use crate::model::routing::{route_task, RouteResult};
 
 pub mod address;
