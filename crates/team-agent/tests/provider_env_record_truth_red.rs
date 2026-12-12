@@ -238,7 +238,7 @@ impl Transport for RecordingTransport {
         Ok(())
     }
     fn capture(&self, _target: &Target, range: CaptureRange) -> Result<CapturedText, TransportError> {
-        Ok(CapturedText { text: String::new(), range })
+        Ok(CapturedText { text: "Claude Code\n> ".into(), range })
     }
     fn query(&self, _target: &Target, _field: PaneField) -> Result<Option<String>, TransportError> {
         Ok(None)

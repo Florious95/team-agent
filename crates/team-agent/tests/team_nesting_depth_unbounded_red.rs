@@ -133,6 +133,7 @@ fn stub_claude(dump_dir: &Path) -> String {
 if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
 id="${{TEAM_AGENT_AGENT_ID:-${{TEAM_AGENT_ID:-unknown}}}}"
 /usr/bin/perl -e 'open(my $f, ">", $ARGV[0]) or exit 0; for my $k (sort keys %ENV) {{ print $f "$k=$ENV{{$k}}\0" }} close $f; rename $ARGV[0], $ARGV[1]' "{dump}/$id.env.tmp.$$" "{dump}/$id.env"
+printf 'Claude Code\n> '
 exec /usr/bin/perl -e 'exec {{"/bin/sleep"}} "claude", "600"'
 "#,
         dump = dump_dir.display()
@@ -257,6 +258,8 @@ impl Fixture {
             .current_dir(&self.root)
             .env_clear()
             .env("HOME", &self.home)
+            // Keep replayed seat sends' input locks in this fixture after env_clear.
+            .env("TMPDIR", &self.root)
             .env("PATH", &self.path_env)
             .env("TERM", "xterm-256color")
             .env("TMUX_TMPDIR", &self.tmux_tmpdir)

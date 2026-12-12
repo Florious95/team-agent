@@ -617,9 +617,10 @@ endpoint="default"
 target=""
 previous=""
 for arg in "$@"; do
-  if [ "$previous" = "-S" ] || [ "$previous" = "-L" ]; then
-    endpoint="$arg"
-  fi
+  # The second -S in capture-pane -S - is a scrollback offset, not the socket.
+  case "$endpoint:$previous" in
+    default:-S|default:-L) endpoint="$arg" ;;
+  esac
   if [ "$previous" = "-t" ]; then
     target="$arg"
   fi
@@ -682,6 +683,12 @@ case " $* " in
     printf '%s\n' '{spawned_worker_pane}'
     exit 0
     ;;
+  *" capture-pane "*)
+    if [ "$is_new" = "true" ] && [ "$spawned" = "true" ] && [ "$target" = "{spawned_worker_pane}" ]; then
+      printf '%s\n' '{copilot_ready}'
+    fi
+    exit 0
+    ;;
   *" display-message "*)
     case "$target" in
       %*) printf '%s\n' "$target"; exit 0 ;;
@@ -699,6 +706,7 @@ esac
             old_socket = OLD_SOCKET,
             caller_line = shell_single_quoted_payload(&caller_line),
             worker_line = shell_single_quoted_payload(&worker_line),
+            copilot_ready = shell_single_quoted_payload(team_agent::provider::COPILOT_READY_MARKER),
             leader_session = LEADER_SESSION,
             team_session = TEAM_SESSION,
             team_session_mode = team_session_mode,

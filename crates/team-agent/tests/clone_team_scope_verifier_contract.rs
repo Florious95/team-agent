@@ -260,7 +260,7 @@ if [ -n "$sid" ]; then
   mkdir -p "$dir"
   printf '{"sessionId":"%s","type":"clone-backing"}\n' "$sid" > "$dir/$sid.jsonl"
 fi
-echo "claude shim ready"
+printf 'Claude Code\n> '
 exec sleep 3600
 "#,
     )

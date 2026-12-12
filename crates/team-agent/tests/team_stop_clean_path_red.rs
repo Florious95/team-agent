@@ -41,6 +41,7 @@ const LONG_AGO_SECS: i64 = 180;
 /// observation matches the provider command), hard 110 s lifetime via `sleep`.
 const STUB_CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
+printf 'Claude Code\n> '
 exec /usr/bin/perl -e 'exec {"/bin/sleep"} "claude", "110"'
 "#;
 
