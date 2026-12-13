@@ -13,6 +13,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "linux")]
+use std::{collections::BTreeSet, process::Stdio, thread, time::Duration};
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_team-agent")
@@ -59,7 +61,7 @@ fn p2_empty_workspace_has_zero_child_processes_and_zero_disk_writes() {
         for command in [
             "claude", "codex", "gemini", "grok", "agent", "tmux", "sysctl",
         ] {
-            write_delayed_poison_command(&poison_dir.join(command), &marker);
+            write_poison_script(&poison_dir.join(command), &marker, true);
         }
         let before = snapshot(&workspace);
         let workspace_arg = path(&workspace);
