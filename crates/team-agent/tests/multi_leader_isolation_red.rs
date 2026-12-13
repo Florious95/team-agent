@@ -55,7 +55,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -305,14 +305,23 @@ impl Rig {
     }
 
     fn launch_in(&self, workspace: &Path, provider: &str, extra_env: &[(&str, &str)]) -> Leader {
+        self.launch_cli(workspace, provider, extra_env, false)
+    }
+
+    fn launch_cli(&self, workspace: &Path, provider: &str, extra_env: &[(&str, &str)], external: bool) -> Leader {
         let before = self.provider_dirs(provider);
         let mut env = self.base_env();
         for (k, v) in extra_env {
             env.insert((*k).into(), (*v).into());
         }
         let assignments = env.iter().map(|(k, v)| format!("{k}={}", shell_quote(v))).collect::<Vec<_>>().join(" ");
+        let (terminal, option) = if external {
+            (r#"TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" "#, " --external-leader")
+        } else {
+            ("", "")
+        };
         let command = format!(
-            "env -i {assignments} {} {provider}; echo LAUNCHER_EXIT=$?; exec sleep 600",
+            "env -i {terminal}{assignments} {} {provider}{option}; echo LAUNCHER_EXIT=$?; exec sleep 600",
             shell_quote(ta_binary().to_str().unwrap())
         );
         let n = self.windows.fetch_add(1, Ordering::SeqCst);
@@ -1308,6 +1317,107 @@ fn r20_codex_cli_leader_gets_a_per_launch_team_mcp_override_and_no_global_config
     let config = rig.home.join(".codex/config.toml");
     assert!(!fs::read_to_string(&config).unwrap_or_default().contains("TEAM_AGENT_OWNER_TEAM_ID"),
         "K2: ~/.codex/config.toml must not carry a shared team binding");
+}
+
+// Apply the public Codex shell-environment policy to the actual launched
+// provider's environment. Replaying that environment unchanged (as for Pi)
+// would hide the loss of the caller's terminal at the tool boundary.
+fn codex_tool_env(leader: &Leader) -> Env {
+    let probe = r#"
+import fnmatch, json, os, sys, tomllib
+argv = json.loads(sys.argv[1])
+policy = {}
+for option, arg in zip(argv, argv[1:]):
+    if option not in ('-c', '--config') or not arg.startswith('shell_environment_policy'):
+        continue
+    key, value = arg.split('=', 1)
+    try:
+        value = tomllib.loads('value=' + value)['value']
+    except tomllib.TOMLDecodeError:
+        pass  # Codex treats an unquoted string as a literal.
+    parts = key.split('.')[1:]
+    if not parts:
+        policy = value
+    elif len(parts) == 1:
+        policy[parts[0]] = value
+    else:
+        policy.setdefault(parts[0], {})[parts[1]] = value
+inherit = policy.get('inherit', 'core')
+core = {'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL'}
+env = {k:v for k,v in os.environ.items() if inherit == 'all' or (inherit == 'core' and k in core)}
+def matches(key, globs):
+    return any(fnmatch.fnmatchcase(key.upper(), pat.upper()) for pat in globs)
+if not policy.get('ignore_default_excludes'):
+    env = {k:v for k,v in env.items() if not matches(k, ['*KEY*','*SECRET*','*TOKEN*'])}
+env = {k:v for k,v in env.items() if not matches(k, policy.get('exclude', []))}
+env.update(policy.get('set', {}))
+only = policy.get('include_only', [])
+print(json.dumps({k:v for k,v in env.items() if not only or matches(k, only)}))
+"#;
+    let out = Command::new(which("python3")).env_clear().envs(&leader.env)
+        .args(["-I", "-c", probe]).arg(serde_json::to_string(&leader.argv).unwrap()).output().unwrap();
+    assert!(out.status.success(), "shell policy fixture: {}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn check_codex_native_shell(external: bool) {
+    let rig = Rig::new(if external { "cx-ext" } else { "cx-own" });
+    std::os::unix::fs::symlink(ta_binary(), rig.stub.join("team-agent")).unwrap();
+    let dirs = ["TMPDIR", "TEAM_AGENT_AGENDA_RUNTIME_DIR", "PI_CODING_AGENT_DIR",
+        "PI_CODING_AGENT_SESSION_DIR", "CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_LOG_DIR"];
+    let locations = dirs.map(|key| {
+        let path = rig.root.join(key);
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        path.display().to_string()
+    });
+    let wrapper_config = rig.home.join("wrapper-config");
+    fs::write(&wrapper_config, "configuration-sentinel").unwrap();
+    let mut extra: Vec<_> = dirs.into_iter().zip(locations.iter().map(String::as_str)).collect();
+    let excluded = [
+        ("TEAM_AGENT_CALLER_PROVIDER", "pi"), ("TEAM_AGENT_CALLER_PANE_ID", "%9999"),
+        ("TEAM_AGENT_CALLER_TMUX_ENDPOINT", "/unrelated/socket"), ("TEAM_AGENT_ID", "not-leader"),
+        ("TEAM_AGENT_OWNER_TEAM_ID", "unrelated"), ("TEAM_AGENT_AGENT_ID", "unrelated"),
+        ("UNRELATED_PRIVATE_VALUE", "must-not-be-forwarded"), ("UNRELATED_API_TOKEN", "credential-sentinel"),
+    ];
+    extra.extend(excluded);
+    extra.push(("TEAM_AGENT_MACHINE_FINGERPRINT", "fixture-host"));
+    extra.push(("CODEX_PROXY_ENV", wrapper_config.to_str().unwrap()));
+    let leader = rig.launch_cli(&rig.ws, "codex", &extra, external);
+    let env = codex_tool_env(&leader);
+    assert_eq!(leader.team(), "current");
+    assert_eq!(leader.env["TEAM_AGENT_LEADER_PROVIDER"], "codex");
+    assert_eq!(leader.socket == rig.outer.to_str().unwrap(), external);
+    assert!(!leader.argv.iter().any(|arg| arg.contains("must-not-be-forwarded")
+        || arg.contains("credential-sentinel") || arg == "--dangerously-bypass-approvals-and-sandbox"));
+    assert!(!leader.argv.iter().any(|arg| arg.contains("configuration-sentinel")));
+    for (key, _) in excluded {
+        assert!(!env.contains_key(key), "unrelated {key} reached the tool shell");
+    }
+    let missing: Vec<_> = dirs.into_iter().chain(["HOME", "TMUX_TMPDIR", "TMUX", "TMUX_PANE", "TEAM_AGENT_TEAM_ID",
+        "TEAM_AGENT_WORKSPACE", "TEAM_AGENT_LEADER_PROVIDER", "TEAM_AGENT_LEADER_SESSION_UUID",
+        "TEAM_AGENT_MACHINE_FINGERPRINT", "CODEX_PROXY_ENV"])
+        .filter(|&key| !leader.env.get(key).is_some_and(|value| !value.is_empty() && env.get(key) == Some(value)))
+        .collect();
+    assert!(missing.is_empty(), "Codex native shell lost {missing:?} (external={external})");
+    let resolved = Command::new("/bin/sh").env_clear().envs(&env)
+        .args(["-c", "command -v team-agent; command -v pi; command -v codex"]).output().unwrap();
+    let expected: Vec<_> = ["team-agent", "pi", "codex"].map(|name| rig.stub.join(name)).into();
+    let actual: Vec<_> = String::from_utf8(resolved.stdout).unwrap().lines().map(PathBuf::from).collect();
+    assert_eq!(actual, expected, "native tool shell must keep the public PATH wrappers first");
+    let shell = Leader { env, ..leader };
+    let out = rig.start_fake(&shell, "echo", None);
+    assert_eq!(ok(&out, "start from Codex shell")["scope"]["team"], "current");
+    ok(&rig.as_leader(&shell, &["stop", "--json"]), "stop from Codex shell");
+}
+
+#[test]
+fn managed_codex_native_shell_keeps_only_the_authorized_team_context() {
+    check_codex_native_shell(false);
+}
+
+#[test]
+fn external_codex_native_shell_keeps_only_the_authorized_team_context() {
+    check_codex_native_shell(true);
 }
 
 #[test]

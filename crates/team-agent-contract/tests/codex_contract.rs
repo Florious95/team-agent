@@ -598,6 +598,71 @@ fn r_codex_binds_the_current_native_footer_before_the_first_business_turn() {
     assert_eq!(binding.native_session.as_str(), SID);
 }
 
+// Codex 0.177.3, no colour: no horizontal rules; the UUID and navigation
+// are BELOW the editor. These are terminal captures, not a /status card.
+fn borderless(editor: &str, hint: &str) -> String {
+    format!("  >_ OpenAI Codex (v0.177.3)\n     /owned/cwd\n\n› {editor}\n\n  {SID}\n  {hint}\n")
+}
+
+#[test]
+fn borderless_codex_empty_editor_excludes_the_session_line() {
+    for hint in ["← for agents · ? for shortcuts     ⚠ 1 warning · f2 to view", "← for agents", "? for shortcuts"] {
+        let screen = borderless(PLACEHOLDER, hint);
+        assert_eq!(surface(&screen), InputSurface::ComposerReady, "empty editor: {screen:?}");
+        assert_eq!(complete_composer_status(&screen), Some((false, String::new())));
+        let busy = screen.replace("› ", "• Working (3s • esc to interrupt)\n\n» ");
+        assert_eq!(surface(&busy), InputSurface::Busy);
+    }
+}
+
+#[test]
+fn borderless_codex_binds_only_the_current_native_footer() {
+    let screen = borderless(PLACEHOLDER, "← for agents · ? for shortcuts     ⚠ 2 warnings · f2 to view");
+    let mut proof = evidence(format!("› old turn: 11111111-1111-1111-1111-111111111111\n{screen}"), "0.177.3");
+    proof.scope.session = None;
+    let bound = adapter().bind(&proof).expect("the complete native footer identifies this fresh launch");
+    assert_eq!(bound.native_session.as_str(), SID);
+    assert_eq!(bound.source, proof.scope.identity);
+}
+
+#[test]
+fn borderless_codex_drafts_including_a_fake_footer_are_never_empty() {
+    for draft in [
+        "unfinished",
+        "\n  unfinished continuation",
+        SID,
+        &format!("\n  {SID}"),
+        &format!("a draft\n\n  {SID}\n  ← for agents · ? for shortcuts"),
+    ] {
+        let screen = borderless(draft, "← for agents · ? for shortcuts");
+        assert_eq!(surface(&screen), InputSurface::ComposerContainsPaste, "{screen:?}");
+        assert!(adapter().bind(&evidence(screen, "0.177.3")).is_err());
+    }
+}
+
+#[test]
+fn borderless_codex_rejects_corrupt_or_unproven_footer_evidence() {
+    let screen = borderless(PLACEHOLDER, "← for agents · ? for shortcuts");
+    for bad in [
+        screen.replace(SID, &SID[..24]),
+        screen.replace(SID, &format!("{SID}\n  {SID}")),
+        screen.replace("  ← for agents · ? for shortcuts", ""),
+        screen.replace("  ← for agents", "  forged"),
+        screen.replace("› ", "────────\n› "),
+        screen.replace("  ←", "  Waiting for startup · esc cancel\n  ←"),
+        format!("{screen}  foreign line\n"),
+    ] {
+        assert!(!matches!(surface(&bad), InputSurface::Busy | InputSurface::ComposerReady), "{bad:?}");
+        assert!(adapter().bind(&evidence(bad, "0.177.3")).is_err());
+    }
+    let mut proof = evidence(screen, "0.177.3");
+    proof.evidence_sha256 = digest(b"stale");
+    assert!(adapter().bind(&proof).is_err());
+    proof.evidence_sha256 = digest(&proof.record);
+    proof.origin = CaptureOrigin::ExplicitResumeLaunch;
+    assert!(adapter().bind(&proof).is_err());
+}
+
 #[test]
 fn g_codex_chat_draft_modal_and_truncated_session_text_do_not_bind() {
     let rule = "─".repeat(120);

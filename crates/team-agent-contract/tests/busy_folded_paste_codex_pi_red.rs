@@ -321,13 +321,18 @@ fn send_on_screen(leaf: &Leaf<'_>, before: Before, screens: fn(Stage<'_>) -> Str
 fn send_prepared<F: Fn(Stage<'_>) -> String>(
     leaf: &Leaf<'_>, before: Before, screens: F, envelope: &PreparedEnvelope,
 ) -> (InjectionReport, Pane<F>) {
+    inject(leaf, before, screens, Operation::OrdinarySend, &PreparedInput::business(envelope))
+}
+
+fn inject<F: Fn(Stage<'_>) -> String>(
+    leaf: &Leaf<'_>, before: Before, screens: F, operation: Operation, input: &PreparedInput,
+) -> (InjectionReport, Pane<F>) {
     let mut target = target();
     target.provider = ProviderId::new(leaf.id).unwrap();
     target.native.harness = leaf.harness.into();
     target.native.ui = "tui".into();
     target.native.platform = Platform::MacOs;
     target.native_session = leaf.session.map(|id| NativeSessionId::new(id).unwrap());
-    let operation = Operation::OrdinarySend;
     let evidence = CapabilityEvidence {
         provider: target.provider.clone(),
         native: target.native.clone(),
@@ -354,7 +359,6 @@ fn send_prepared<F: Fn(Stage<'_>) -> String>(
         },
     )
     .expect("the leaf's profile resolves for the fixture seat");
-    let input = PreparedInput::business(envelope);
     let attempt = AttemptId::new("attempt-one").unwrap();
     let clock = FakeClock::default();
     let proto = protocol(&target, clock.now());
@@ -364,7 +368,7 @@ fn send_prepared<F: Fn(Stage<'_>) -> String>(
         &mut pane,
         InjectionRequest {
             target: &target,
-            input: &input,
+            input,
             attempt: &attempt,
             operation,
             policy: &policy,
@@ -591,6 +595,85 @@ fn assert_never_entered(leaf: &Leaf<'_>, before: Before, state: &str) {
          submitted; report={report:?}",
         leaf.id
     );
+}
+
+fn codex_session_screen(stage: Stage<'_>, border: &str) -> String {
+    let id = "01a13e52-77d5-7580-81cc-2f5d4749aba1";
+    let prompt = format!("› {CODEX_EMPTY}");
+    let (history, editor) = match stage {
+        Stage::Before(Before::IdleDraftBelow) => (String::new(), format!("›\n  unsent\n  {id}")),
+        Stage::Before(Before::Busy) => (CODEX_WORKING.into(), prompt),
+        Stage::Before(_) => (String::new(), prompt),
+        Stage::Pasted(_, text) => (String::new(), turn("› ", text)),
+        Stage::Entered(_, "/exit", _) => return "Session closed".into(),
+        Stage::Entered(_, text, _) => (format!("{}\n\n{CODEX_WORKING}", turn("› ", text)), prompt),
+    };
+    format!("  >_ OpenAI Codex (v0.177.3)\n     /owned/cwd\n{history}\n{border}\n{editor}\n{border}\n  {id}\n  ← for agents · ? for shortcuts   ⚠ 1 warning · f2 to view\n")
+}
+
+fn borderless_codex(stage: Stage<'_>) -> String {
+    codex_session_screen(stage, "")
+}
+
+fn exit_input() -> PreparedInput {
+    PreparedInput::control(
+        OperationId::new("stop-one").unwrap(),
+        &team_agent_contract::contract::fork::NativeControl::Exit,
+        &codex::interaction::CONTROLS[0],
+    ).unwrap()
+}
+
+fn check_first_message(screen: fn(Stage<'_>) -> String) {
+    with_codex(|leaf| {
+        let message = PreparedInput::business(&envelope("message-one", "Reply to leader with OK."));
+        let (report, pane) = inject(leaf, Before::Idle, screen, Operation::FirstBusiness, &message);
+        assert_eq!(report.disposition, InjectionDisposition::NativeAccepted, "empty native editor: {:?}", report.problems);
+        assert_eq!(pane.inner.pasted, [message.bytes()]);
+        assert_eq!(pane.inner.keys, [PhysicalKey::Enter]);
+    });
+}
+
+fn check_idle_exit(screen: fn(Stage<'_>) -> String) {
+    with_codex(|leaf| {
+        let (report, pane) = inject(leaf, Before::Idle, screen, Operation::Stop, &exit_input());
+        // Only the physical host can attest process exit; here we require the actual submission.
+        assert_eq!(report.counts.initial.confirmed, 1, "idle exit withheld: {:?}", report.problems);
+        assert_eq!(pane.inner.pasted, [b"/exit".as_slice()]);
+        assert_eq!(pane.inner.staged_modes, [PasteMode::DirectTyping]);
+        assert_eq!(pane.inner.keys, [PhysicalKey::Enter]);
+    });
+}
+
+#[test]
+fn bordered_codex_first_message_and_idle_stop_control() {
+    fn bordered(stage: Stage<'_>) -> String { codex_session_screen(stage, &rule()) }
+    check_first_message(bordered);
+    check_idle_exit(bordered);
+}
+
+#[test]
+fn borderless_codex_first_message_reaches_history_exactly_once() {
+    check_first_message(borderless_codex);
+}
+
+#[test]
+fn borderless_codex_idle_stop_submits_its_native_exit_once() {
+    check_idle_exit(borderless_codex);
+}
+
+#[test]
+fn borderless_codex_never_overwrites_drafts_or_exits_a_busy_turn() {
+    with_codex(|leaf| {
+        let message = PreparedInput::business(&envelope("message-one", "New task"));
+        for (before, operation, input) in [
+            (Before::IdleDraftBelow, Operation::FirstBusiness, message),
+            (Before::IdleDraftBelow, Operation::Stop, exit_input()),
+            (Before::Busy, Operation::Stop, exit_input()),
+        ] {
+            let (report, pane) = inject(leaf, before, borderless_codex, operation, &input);
+            assert!(pane.inner.pasted.is_empty() && pane.inner.keys.is_empty(), "{report:?}");
+        }
+    });
 }
 
 #[test]
