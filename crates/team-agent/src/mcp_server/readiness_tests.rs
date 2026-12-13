@@ -2,16 +2,12 @@
 
 use super::*;
 use crate::model::enums::Provider;
-use crate::transport::{PaneId, SessionName};
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 
 struct Case {
     ws: PathBuf,
     state: Value,
-    target: Target,
-    panes: Vec<PaneInfo>,
     started: DateTime<Utc>,
 }
 
@@ -43,24 +39,9 @@ impl Case {
             "spawned_at": (started - chrono::Duration::seconds(10)).to_rfc3339(),
             "pane_id": "%1", "pane_pid": carrier
         }}});
-        let panes = vec![PaneInfo {
-            pane_id: PaneId::new("%1"),
-            session: SessionName::new("owned"),
-            window_index: None,
-            window_name: None,
-            pane_index: None,
-            tty: None,
-            current_command: None,
-            current_path: None,
-            active: true,
-            pane_pid: Some(carrier),
-            leader_env: BTreeMap::new(),
-        }];
         Self {
             ws,
             state,
-            target: Target::Pane(PaneId::new("%1")),
-            panes,
             started,
         }
     }
@@ -98,24 +79,12 @@ impl Drop for Case {
 
 #[test]
 fn issue345_missing_mcp_config_does_not_disable_eager_admission() {
-    for provider in ["copilot"] {
-        let mut case = Case::new();
-        case.state["agents"]["worker"]["provider"] = json!(provider);
-        case.state["agents"]["worker"]
-            .as_object_mut()
-            .unwrap()
-            .remove("mcp_config");
-        assert!(
-            case.admission().is_err(),
-            "missing config cannot disable {provider} admission"
-        );
-        for value in [Value::Null, json!(false), json!(""), json!(" ")] {
-            case.state["agents"]["worker"]["mcp_config"] = value;
-            assert!(
-                case.admission().is_err(),
-                "invalid config cannot disable {provider} admission"
-            );
-        }
+    let mut case = Case::new();
+    case.state["agents"]["worker"].as_object_mut().unwrap().remove("mcp_config");
+    assert!(case.admission().is_err(), "missing config cannot disable admission");
+    for value in [Value::Null, json!(false), json!(""), json!(" ")] {
+        case.state["agents"]["worker"]["mcp_config"] = value;
+        assert!(case.admission().is_err(), "invalid config cannot disable admission");
     }
 }
 

@@ -281,9 +281,22 @@ pub(crate) fn preflight(
         .and_then(Value::as_str)
         .and_then(crate::provider::wire::parse_provider)
         .ok_or("mcp_handshake_provider_missing")?;
-    if !crate::provider::get_adapter(provider).requires_worker_mcp_handshake() {
+    if provider == crate::provider::Provider::Fake {
         return Ok(None);
     }
+    // Startup policy makes a receipt optional, not invisible to diagnostics.
+    match verified_receipt(workspace, owner, agent_id, agent) {
+        Err(_) if !crate::provider::get_adapter(provider).requires_worker_mcp_handshake() => Ok(None),
+        evidence => evidence.map(Some),
+    }
+}
+
+fn verified_receipt(
+    workspace: &Path,
+    owner: Option<&str>,
+    agent_id: &str,
+    agent: &Value,
+) -> Result<Admission> {
     let config = agent
         .get("mcp_config")
         .and_then(Value::as_str)
@@ -298,7 +311,7 @@ pub(crate) fn preflight(
     let mut error = "mcp_handshake_missing";
     for path in receipt_paths(&workspace, owner, agent_id)? {
         match validate_receipt(&path, &workspace, owner, agent_id, agent, config) {
-            Ok(admission) => return Ok(Some(admission)),
+            Ok(admission) => return Ok(admission),
             Err(reason) => error = reason,
         }
     }

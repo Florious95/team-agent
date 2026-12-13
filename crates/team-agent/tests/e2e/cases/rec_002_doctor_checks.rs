@@ -1,18 +1,4 @@
-//! ---
-//! purpose: Exercise unified doctor runtime health and the explicit comms attachment gate
-//! contract:
-//!   provides:
-//!     - name: rec_002_doctor_checks
-//!       what: Verifies unattached and host-failure JSON/exit contracts for doctor
-//!   depends:
-//!     - crate::cli::diagnose_port::doctor
-//!     - crate::cli::diagnose::append_registry_channel_unbound_to_report
-//! boundary:
-//!   - Does not run full workspace verification or complete GitHub workflows
-//!
-//! maturity: wired
-//! ---
-//! E2E-REC-002 Doctor emits provider/tmux health checks; the retired coordinator reports not_required.
+//! Ordinary doctor on an unattached team and on a running Pi team.
 
 use crate::framework::*;
 
@@ -41,17 +27,8 @@ fn rec_002_doctor_checks() {
     );
     let j = out.json();
     assert_json_field_eq_bool(&j, "/ok", false);
-    // 262f6cdb: doctor answers with the six-link v1 report (a report, not an
-    // error). The coordinator/*, profile_smoke and grok_slot inventory is retired
-    // with it (R-M3; CHANGELOG 0.6.0).
     assert_json_field_eq_str(&j, "/schema", "team-agent.doctor.v1");
     assert_eq!(doctor_link(&j, "L2")["status"], "PASS", "the tmux host must be reachable: {j}");
-    assert!(
-        j["links"]
-            .as_array()
-            .is_some_and(|links| links.iter().any(|link| link["status"] != "PASS")),
-        "unattached host doctor must report a failing link: {j}"
-    );
     assert_eq!(
         doctor_link(&j, "L6")["status"],
         "FAIL",
@@ -70,8 +47,6 @@ fn rec_002_doctor_checks() {
         "unattached host doctor must retain the attachment repair: {j}"
     );
 
-    // R-M3: the coordinator-metadata destruction case is gone with the coordinator (nothing writes
-    // coordinator.json any more); the comms gate below keeps the attachment contract.
     let comms = run_ta(
         &ws,
         &[
@@ -100,4 +75,94 @@ fn rec_002_doctor_checks() {
             "--json",
         ],
     );
+}
+
+/// Only the provider is scripted. The CLI launches the seat and its actual
+/// stdio server publishes the handshake from inside the worker pane.
+#[cfg(unix)]
+#[test]
+fn pi_worker_with_live_mcp_passes_doctor() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let ws = TestWorkspace::new("rec002pi").with_owned_caller();
+    let pi = ws.path().join("pi");
+    fs::write(&pi, r#"#!/usr/bin/env python3
+import json, os, subprocess, sys
+
+if sys.argv[1] == "--version":
+    print("0.84.4")
+elif sys.argv[1] == "--list-models":
+    print("provider model\nfixture test-model")
+else:
+    with open(sys.argv[sys.argv.index("-e") + 1]) as extension:
+        server = json.loads(extension.readline().split("=", 1)[1].strip().rstrip(";"))
+    with subprocess.Popen([server["command"], *server["args"]],
+                          env={**os.environ, **server["env"]}, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as mcp:
+        def rpc(i, method, **params):
+            print(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)),
+                  file=mcp.stdin, flush=True)
+            return json.loads(mcp.stdout.readline())["result"]
+        rpc(1, "initialize")
+        rpc(2, "tools/list")
+        for line in sys.stdin:
+            if "doctor-ping" in line:
+                rpc(3, "tools/call", name="send_message",
+                    arguments={"to": "leader", "content": "doctor-pong"})
+                break
+        mcp.wait()
+"#).unwrap();
+    fs::set_permissions(&pi, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("{}:{}", ws.path().display(), std::env::var("PATH").unwrap());
+    let start = run_ta_env(&ws, &[
+        "start", "worker", "--provider", "pi", "--model", "fixture/test-model",
+        "--effort", "high", "--team", "rec002pi", "--json",
+    ], &[("PATH", &path)]);
+    assert!(start.is_success(), "{start:?}");
+    let state = ws.read_state();
+    ws.register_owned_tmux_socket(std::path::Path::new(state["tmux_socket"].as_str().unwrap()));
+    let handshakes = ws.path().join(".team/runtime/mcp-handshakes");
+    wait_for_or_panic("Pi worker's MCP handshake", || {
+        fs::read_dir(&handshakes).into_iter().flatten().flatten()
+            .any(|file| file.path().extension().is_some_and(|ext| ext == "json"))
+    }, Duration::from_secs(30));
+
+    let status = run_ta(&ws, &["status", "--team", "rec002pi"]);
+    let doctor = run_ta(&ws, &["doctor", "--team", "rec002pi", "--json"]);
+    let send = run_ta(&ws, &["send", "worker", "doctor-ping", "--team", "rec002pi", "--json"]);
+    assert_eq!(send.json()["delivery"], "physical", "{send:?}");
+    let mut capture = std::process::Command::new(hermetic_guard::fixture_tmux_binary());
+    ws.caller.as_ref().unwrap().configure_command(&mut capture);
+    capture.args(["capture-pane", "-p"]);
+    wait_for_or_panic("live reply on the leader pane", || {
+        let output = capture.output().unwrap();
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("doctor-pong")
+    }, Duration::from_secs(10));
+    let inbox = run_ta(&ws, &["inbox", "leader", "-n", "1", "--team", "rec002pi", "--json"]);
+    let stop = run_ta(&ws, &["stop", "--team", "rec002pi", "--json"]);
+    assert!(stop.is_success(), "{stop:?}");
+    let receipt = &stop.json()["steps"][0]["receipt"];
+    assert_eq!(receipt["session_closed"], true);
+    for key in ["owned_files", "processes", "sessions"] {
+        assert!(receipt["residuals"][key].as_array().unwrap().is_empty());
+    }
+    let reply = &inbox.json()["messages"][0];
+    assert_eq!(reply["sender"], "worker");
+    assert_eq!(reply["recipient"], "leader");
+    assert_eq!(reply["content"], "doctor-pong");
+    assert!(status.is_success() && status.stdout.contains("runtime_status: running"), "{status:?}");
+    let report = doctor.json();
+    let links = report["links"].as_array().unwrap();
+    assert_eq!(links.len(), 6);
+    for link in links.iter().filter(|link| link["id"] != "L2") {
+        assert_eq!(link["status"], "PASS", "{link}");
+    }
+    let host = doctor_link(&report, "L2");
+    assert_eq!(host["status"], "PASS", "doctor exit={} ok={}: {}",
+        doctor.exit_code, report["ok"], host["message"]);
+    assert!(!host["message"].as_str().unwrap().contains("helper loaded image unverified"));
+    assert_eq!(report["ok"], true);
+    assert_eq!(doctor.exit_code, 0);
 }
