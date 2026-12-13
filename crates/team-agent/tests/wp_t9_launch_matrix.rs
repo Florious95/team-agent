@@ -320,6 +320,9 @@ fn leader(p: &str) {
         assert_eq!(
             keys,
             [
+                "shell_environment_policy.inherit",
+                "shell_environment_policy.include_only",
+                "allow_login_shell",
                 "mcp_servers.team_orchestrator.command",
                 "mcp_servers.team_orchestrator.args",
                 "mcp_servers.team_orchestrator.env.TEAM_AGENT_WORKSPACE",

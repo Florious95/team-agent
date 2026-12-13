@@ -55,10 +55,15 @@ fn modal(lines: &[&str], index: usize) -> Option<&'static str> {
 }
 fn horizontal_rule(row: &str) -> bool { !row.is_empty() && row.chars().all(|c| c == '─') }
 
-fn bordered_footer<'a>(lines: &'a [&'a str], index: usize) -> Option<&'a [&'a str]> {
-    let border = *lines.get(index.checked_sub(1)?)?;
-    if !horizontal_rule(border) { return None; }
-    lines[index + 1..].strip_prefix(&[border])
+/// Codex replaces the closing rule with a blank row in a plain terminal.
+/// Mixed layouts, extra draft rows and incomplete footers are not evidence.
+fn session_footer<'a>(lines: &[&'a str], index: usize) -> Option<&'a str> {
+    let boundary = lines[..index].last().copied().filter(|row| horizontal_rule(row)).unwrap_or("");
+    let [separator, row, hint, tail @ ..] = &lines[index + 1..] else { return None; };
+    if *separator != boundary || !navigation_hint(hint) || tail.iter().any(|line| !line.is_empty()) {
+        return None;
+    }
+    row.strip_prefix("  ").filter(|id| uuid(id))
 }
 
 fn navigation_hint(row: &str) -> bool {
@@ -108,8 +113,10 @@ pub fn complete_composer_status(text: &str) -> Option<(bool, String)> {
     if starting(&lines, index) || numbered(&first) { return None; }
     let tail = &lines[index + 1..];
     let end = match lines[..index].last() {
-        Some(border) if !border.is_empty() && border.chars().all(|c| c == '─') => tail.iter().position(|row| row == border),
-        _ => tail.iter().position(|row| composer_footer(row)),
+        Some(border) if horizontal_rule(border) => tail.iter().position(|row| row == border),
+        _ if session_footer(&lines, index).is_some() => Some(0),
+        _ => tail.iter().rposition(|row| !row.is_empty())
+            .filter(|&i| composer_footer(tail[i]) || navigation_hint(tail[i])),
     }?;
     let mut input = if empty(&first) { String::new() } else { first };
     for row in &tail[..end] {
@@ -261,9 +268,7 @@ impl SessionHook for CodexAdapter {
         let lines = rows(text);
         let native_session = composer(&lines).and_then(|(index, first)| {
             if !empty(&first) || starting(&lines, index) { return None; }
-            let [row, hint, tail @ ..] = bordered_footer(&lines, index)? else { return None; };
-            let id = row.strip_prefix("  ")?;
-            (uuid(id) && navigation_hint(hint) && tail.iter().all(|row| row.is_empty())).then_some(id)
+            session_footer(&lines, index)
         }).ok_or(PENDING_NATIVE_SESSION)?;
         let native_session = NativeSessionId::new(native_session)?;
         Ok(ResumeBinding { provider: evidence.provider.clone(), native_session,

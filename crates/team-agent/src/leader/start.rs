@@ -384,14 +384,21 @@ fn leader_start_plan_with_ambient_authority(
             let config = leader_mcp_config()?;
             let server = &config.raw["team_orchestrator"];
             if provider == Provider::Codex {
-                let mut overrides = Vec::new();
+                // Select names, not values: tmux mints the pane identity after
+                // planning. A login shell would reorder the wrapper PATH.
+                let mut allowed = vec!["TMUX", "TMUX_PANE", "TERM", "COLORTERM", "NO_COLOR",
+                    "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE"];
+                allowed.extend(leader_env.keys().map(String::as_str));
+                let mut overrides = vec![
+                    "-c".into(), "shell_environment_policy.inherit=\"all\"".into(),
+                    "-c".into(), format!("shell_environment_policy.include_only={}", serde_json::json!(allowed)),
+                    "-c".into(), "allow_login_shell=false".into(),
+                ];
                 for field in ["command", "args"] {
                     overrides.extend(["-c".to_string(), format!("mcp_servers.team_orchestrator.{field}={}", server[field])]);
                 }
-                if let Some(env) = server["env"].as_object() {
-                    for (key,value) in env {
-                        overrides.extend(["-c".to_string(), format!("mcp_servers.team_orchestrator.env.{key}={value}")]);
-                    }
+                for (key, value) in server["env"].as_object().into_iter().flatten() {
+                    overrides.extend(["-c".into(), format!("mcp_servers.team_orchestrator.env.{key}={value}")]);
                 }
                 provider_argv.splice(1..1, overrides);
             } else {
@@ -446,27 +453,20 @@ pub(crate) fn leader_env_for_identity(
     provider: Provider,
     identity: &LeaderIdentity,
 ) -> BTreeMap<String, String> {
-    let mut leader_env = BTreeMap::new();
-    leader_env.insert(
-        "TEAM_AGENT_LEADER_PROVIDER".to_string(),
-        provider_wire(provider).to_string(),
-    );
-    leader_env.insert(
-        "TEAM_AGENT_LEADER_SESSION_UUID".to_string(),
-        identity.leader_session_uuid.as_str().to_string(),
-    );
-    leader_env.insert(
-        "TEAM_AGENT_MACHINE_FINGERPRINT".to_string(),
-        identity.machine_fingerprint.clone(),
-    );
-    leader_env.insert(
-        "TEAM_AGENT_WORKSPACE".to_string(),
-        identity.workspace_abspath.to_string_lossy().into_owned(),
-    );
-    leader_env.insert(
-        "TEAM_AGENT_TEAM_ID".to_string(),
-        identity.team_id.as_str().to_string(),
-    );
+    let mut leader_env = BTreeMap::from([
+        ("TEAM_AGENT_LEADER_PROVIDER".into(), provider_wire(provider).to_string()),
+        ("TEAM_AGENT_LEADER_SESSION_UUID".into(), identity.leader_session_uuid.as_str().to_string()),
+        ("TEAM_AGENT_MACHINE_FINGERPRINT".into(), identity.machine_fingerprint.clone()),
+        ("TEAM_AGENT_WORKSPACE".into(), identity.workspace_abspath.to_string_lossy().into_owned()),
+        ("TEAM_AGENT_TEAM_ID".into(), identity.team_id.as_str().to_string()),
+    ]);
+    if provider == Provider::Codex {
+        // A reused tmux server may have different provider and runtime roots.
+        let roots = ["HOME", "TMPDIR", "TMUX_TMPDIR", "TEAM_AGENT_AGENDA_RUNTIME_DIR",
+            "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "CODEX_HOME",
+            "CODEX_SQLITE_HOME", "CODEX_LOG_DIR", "CODEX_PROXY_ENV"];
+        leader_env.extend(roots.into_iter().filter_map(|name| std::env::var(name).ok().map(|v| (name.into(), v))));
+    }
     if provider == Provider::Copilot {
         leader_env.insert(
             "COPILOT_DISABLE_TERMINAL_TITLE".to_string(),
