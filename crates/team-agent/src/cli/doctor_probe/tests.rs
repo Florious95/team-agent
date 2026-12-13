@@ -61,6 +61,70 @@ fn contract_incarnation_ignores_only_its_legacy_helper_records() -> crate::TestR
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn host_requires_current_image_evidence_even_for_pi() -> crate::TestResult {
+    use crate::lifecycle::launch::{resolve_mcp_config, write_worker_mcp_config_for_provider};
+    use crate::provider::{AuthMode, Provider};
+
+    let tmp = Scratch::new()?;
+    let ws = tmp.0.canonicalize()?;
+    let config = crate::provider::get_adapter(Provider::Pi).mcp_config(AuthMode::Subscription)?;
+    let config = resolve_mcp_config(config, &ws, "worker", "owner");
+    let path = write_worker_mcp_config_for_provider(
+        &ws, "owner", "worker", &config, Some(Provider::Pi),
+    )?;
+    let started = chrono::Utc::now();
+    let mut state = json!({"agents": {"worker": {
+        "provider": "pi", "status": "running", "mcp_config": path,
+        "pane_pid": crate::platform::process::current_parent_pid(), "pane_id": "%1",
+        "spawned_at": started.to_rfc3339()
+    }}});
+    let probe = |state: &Value| -> crate::TestResult<_> {
+        let agents = state["agents"].as_object().ok_or("missing agents")?;
+        Ok(host_images(&ws, "owner", agents, state))
+    };
+    for provider in ["pi", "copilot"] {
+        state["agents"]["worker"]["provider"] = json!(provider);
+        let (status, message, _) = probe(&state)?;
+        assert_eq!(status, "WARN", "{provider}: {message}");
+        assert!(message.contains("worker: helper loaded image unverified"));
+    }
+
+    crate::mcp_server::readiness::publish(&ws, "owner", "worker", started)?;
+    // The same process and receipt must work independently of startup policy.
+    assert_eq!(probe(&state)?.0, "PASS", "eager worker control");
+    state["agents"]["worker"]["provider"] = json!("pi");
+    let mut stale = state.clone();
+    stale["agents"]["worker"]["spawned_at"] =
+        json!((started + chrono::Duration::seconds(1)).to_rfc3339());
+    assert_eq!(probe(&stale)?.0, "WARN", "previous incarnation");
+    let (status, message, _) = probe(&state)?;
+    assert_eq!(status, "PASS", "current Pi handshake: {message}");
+
+    state["agents"]["peer"] = json!({"provider": "copilot", "status": "running"});
+    let (status, message, _) = probe(&state)?;
+    assert_eq!(status, "WARN");
+    assert!(message.contains("peer: helper loaded image unverified"));
+    assert!(!message.contains("worker:"));
+
+    // A proven image mismatch takes precedence over an unverified peer.
+    let receipt = fs::read_dir(ws.join(".team/runtime/mcp-handshakes"))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .ok_or("missing receipt")?;
+    let mut evidence: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+    evidence["server"]["identity"]["executable_sha256"] =
+        json!(team_agent_contract::host::digest(b"previous build"));
+    fs::write(receipt, serde_json::to_vec(&evidence)?)?;
+    let (status, message, seat) = probe(&state)?;
+    assert_eq!(status, "FAIL", "{message}");
+    assert!(message.contains("binary_skew: worker"));
+    assert_eq!(seat.as_deref(), Some("worker"));
+    Ok(())
+}
+
 fn args(workspace: PathBuf) -> DoctorArgs {
     DoctorArgs {
         spec: None,

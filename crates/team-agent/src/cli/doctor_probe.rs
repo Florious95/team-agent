@@ -361,20 +361,19 @@ fn host_images(
         // Reuse the production birth/image/ancestry receipt. A disk pathname,
         // current file hash, or alive PID alone cannot attest an old loaded image.
         #[cfg(unix)]
-        if let Ok(Some(admission)) =
-            crate::mcp_server::readiness::preflight(workspace, Some(team), agent, state)
-        {
-            if let Ok(expected) = &expected {
-                if *expected != admission.server().identity.executable_sha256 {
-                    return (
-                        "FAIL",
-                        format!("binary_skew: {agent} helper differs from invoked executable"),
-                        Some(agent.clone()),
-                    );
-                }
-                checked += 1;
-                continue;
+        if let (Ok(expected), Ok(Some(admission))) = (
+            &expected,
+            crate::mcp_server::readiness::preflight(workspace, Some(team), agent, state),
+        ) {
+            if *expected != admission.server().identity.executable_sha256 {
+                return (
+                    "FAIL",
+                    format!("binary_skew: {agent} helper differs from invoked executable"),
+                    Some(agent.clone()),
+                );
             }
+            checked += 1;
+            continue;
         }
         unknown.push(format!("{agent}: helper loaded image unverified"));
     }
