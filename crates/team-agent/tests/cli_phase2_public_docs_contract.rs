@@ -14,6 +14,7 @@ use std::process::Output;
 const LEGACY: &[&str] = &[
     "quick-start",
     "shutdown",
+    "leader-prompt",
     "add-agent",
     "start-agent",
     "stop-agent",
@@ -101,6 +102,7 @@ fn actual_help_keeps_new_and_legacy_commands_discoverable_without_effects() {
         let retired = match command {
             "quick-start" => Some("team-agent start --from"),
             "shutdown" => Some("team-agent stop"),
+            "leader-prompt" => Some("team-agent leader-role"),
             _ => None,
         };
         if let Some(successor) = retired {
@@ -180,6 +182,156 @@ fn restart_help_states_the_two_defaults_and_context_loss_boundary() {
         assert!(help.contains(phrase), "missing {phrase}: {help}");
     }
     assert!(!help.to_ascii_lowercase().contains("paused"), "restart help still names the removed paused state: {help}");
+}
+
+#[test]
+#[serial_test::serial(env)]
+fn role_help_separates_launch_from_task_dispatch() {
+    let case = Case::new();
+    let before = inventory(&case.root);
+    for cmd in [
+        "",
+        "start",
+        "agent",
+        "team",
+        "send",
+        "leader-role",
+        "start-agent",
+        "add-agent",
+    ] {
+        let out = if cmd.is_empty() {
+            case.run(&["--help"])
+        } else {
+            case.run(&[cmd, "--help"])
+        };
+        assert!(out.status.success(), "{cmd}: {out:?}");
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            !help.contains("--prompt") && !help.contains("team-agent leader-prompt"),
+            "{cmd}: {help}"
+        );
+        assert!(
+            help.contains("team-agent send") && help.contains("task"),
+            "{cmd}: {help}"
+        );
+        if matches!(cmd, "start" | "agent" | "start-agent" | "add-agent") {
+            assert!(
+                help.contains("--role ROLE_DEFINITION")
+                    && help.contains("--role-file")
+                    && help.contains("trailing"),
+                "{cmd}: {help}"
+            );
+        }
+        if matches!(cmd, "" | "start" | "agent") {
+            let examples: Vec<_> = help.lines().collect();
+            let pair = examples.iter().enumerate().any(|(i, line)| {
+                let Some((_, args)) = line.split_once("start ") else {
+                    return false;
+                };
+                let Some(seat) = args.split_whitespace().next() else {
+                    return false;
+                };
+                args.contains("--role ")
+                    && examples[i + 1..]
+                        .iter()
+                        .any(|next| next.contains(&format!("team-agent send {seat} ")))
+            });
+            assert!(
+                pair,
+                "{cmd} needs separate role and task examples for one agent: {help}"
+            );
+        }
+    }
+    assert_eq!(inventory(&case.root), before);
+}
+
+#[test]
+fn public_role_recipes_use_the_new_flag_and_a_separate_send() {
+    let handbook = read(&repo().join("docs/reference/team-agent-operator.md"));
+    let coverage: Value =
+        serde_json::from_str(&read(&skill().join("command-coverage.json"))).unwrap();
+    let mut role_commands = 0;
+    for entry in coverage["commands"].as_array().unwrap() {
+        let command = entry["command"].as_str().unwrap();
+        assert!(
+            !command.contains("--prompt") && !command.starts_with("team-agent leader-prompt"),
+            "{command}"
+        );
+        if command.starts_with("team-agent start ") && command.contains("--role ") {
+            assert!(handbook.contains(command), "{command}");
+            role_commands += 1;
+        }
+    }
+    assert!(
+        role_commands > 0,
+        "no inline role example in command coverage"
+    );
+    for path in [
+        skill().join("SKILL.md"),
+        repo().join("docs/reference/team-agent-operator.md"),
+        repo().join("README.md"),
+        repo().join("README.zh.md"),
+    ] {
+        let doc = read(&path);
+        let mut demonstrated = false;
+        for line in doc.lines().map(str::trim) {
+            if let Some(args) = line.strip_prefix("team-agent start ") {
+                assert!(!args.contains("--prompt"), "{}: {line}", path.display());
+                if args.contains("--role ") {
+                    let seat = args.split_whitespace().next().unwrap();
+                    assert!(
+                        doc.contains(&format!("team-agent send {seat} ")),
+                        "{}: {line}",
+                        path.display()
+                    );
+                    demonstrated = true;
+                }
+            }
+        }
+        assert!(demonstrated, "{}: no inline role example", path.display());
+    }
+}
+
+#[test]
+#[serial_test::serial(env)]
+fn role_release_matches_the_cli_installer_and_all_platforms() {
+    let version = env!("CARGO_PKG_VERSION");
+    let series = (
+        env!("CARGO_PKG_VERSION_MAJOR").parse::<u64>().unwrap(),
+        env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap(),
+    );
+    assert!(
+        series >= (0, 7),
+        "the incompatible role CLI must not ship as {version}"
+    );
+    let output = Case::new().run(&["--version"]);
+    assert!(output.status.success() && output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("team-agent {version}\n")
+    );
+    let package: Value = serde_json::from_str(&read(&repo().join("package.json"))).unwrap();
+    assert_eq!(package["version"], version);
+    assert_eq!(
+        package["optionalDependencies"].as_object().unwrap().len(),
+        3
+    );
+    for name in ["cli-darwin-arm64", "cli-darwin-x64", "cli-linux-x64"] {
+        let path = repo()
+            .join("npm/platform-packages")
+            .join(name)
+            .join("package.json");
+        let platform: Value = serde_json::from_str(&read(&path)).unwrap();
+        let id = format!("@team-agent/{name}");
+        assert_eq!(platform["name"], id);
+        assert_eq!(platform["version"], version);
+        assert_eq!(package["optionalDependencies"][&id], version);
+    }
+    let workflow = read(&repo().join(".github/workflows/publish-npm.yml"));
+    assert!(
+        workflow.contains(&format!("version: \"{version}\",")),
+        "publish version differs from {version}"
+    );
 }
 
 #[test]

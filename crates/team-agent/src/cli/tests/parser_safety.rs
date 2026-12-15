@@ -168,7 +168,7 @@ fn consumed_prompt_help_does_not_trigger_global_help_or_scope_fallback() {
     sandbox.reject(&[
         "add-agent",
         "worker",
-        "--prompt",
+        "--role",
         "--help",
         "--provider",
         "pi",
@@ -193,7 +193,7 @@ fn real_control_help_remains_an_effect_free_short_circuit() {
 fn every_dispatch_command_has_a_closed_control_schema() {
     for spec in COMMAND_SPECS {
         if !matches!(spec.kind, CommandKind::Dispatch(_))
-            || matches!(spec.name, "route" | "leader-prompt")
+            || matches!(spec.name, "route" | "leader-role")
         {
             continue;
         }
@@ -259,7 +259,7 @@ fn canonical_scope_equal_and_split_share_one_directory_and_reject_conflicts() {
 fn payload_help_is_not_control_and_compatibility_flags_do_not_delete_literals() {
     let checked = super::super::arguments::parse(
         "add-agent",
-        &strings(&["w", "--provider=pi", "--bypass=false", "--prompt", "--help"]),
+        &strings(&["w", "--provider=pi", "--bypass=false", "--role", "--help"]),
     )
     .unwrap();
     assert!(!checked.help);
@@ -284,7 +284,7 @@ fn payload_help_is_not_control_and_compatibility_flags_do_not_delete_literals() 
     assert!(super::super::arguments::parse("status", &strings(&["--yes"])).is_err());
     assert!(!super::super::arguments::has_flag(
         "add-agent",
-        &strings(&["--prompt", "--json"]),
+        &strings(&["--role", "--json"]),
         "--json"
     ));
 }

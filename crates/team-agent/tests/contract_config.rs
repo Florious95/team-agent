@@ -478,7 +478,7 @@ fn legacy_role_named_leader_cannot_shadow_the_framework_route_of_a_contract_team
 #[test]
 fn an_empty_contract_role_body_is_accepted_and_a_nul_body_is_still_refused() {
     // Routes L2 (ruling 2026-12-05, Option A): a contract role body must be free of
-    // NUL and may be empty, so a seat started by name without --prompt is admitted.
+    // NUL and may be empty, so a seat started by name without --role is admitted.
     let (_sandbox, args) = fixture();
     let header = "---\nprovider: claude_tui\nmodel: claude-haiku-5-5\ndangerously_skip_permissions: true\n---\n";
     std::fs::write(args.agents_dir.join("agents/worker.md"), header).unwrap();

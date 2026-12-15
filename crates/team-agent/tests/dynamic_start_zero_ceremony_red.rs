@@ -3,7 +3,7 @@
 //! A leader opened in a brand-new directory runs `team-agent start <agent>
 //! [args]` with no TEAM.md, no agents/ and no team name. The seat must be
 //! admitted under the implicit team `current` and its pane must come up.
-//! Trailing `--provider/--bypass/--model/--prompt` customize the new seat;
+//! Trailing `--provider/--bypass/--model/--role` customize the new seat;
 //! without them the role defaults from the calling leader (provider) and the
 //! safe bypass value (false).
 //!
@@ -200,21 +200,54 @@ fn start_without_trailing_args_defaults_role_from_calling_leader() {
 
 #[test]
 fn trailing_arguments_customize_the_new_agent() {
+    role_then_send(&["--role", "You are a parser reviewer."]);
+}
+
+#[test]
+fn trailing_words_remain_role_text_until_the_first_explicit_send() {
+    role_then_send(&["You are", "a parser reviewer."]);
+}
+
+fn role_then_send(role_args: &[&str]) {
     let ws = TestWorkspace::new("dynstart-args").with_owned_caller();
     assert_virgin(&ws);
-    let prompt = "Own the parser module and report findings.";
-
-    let out = start(
-        &ws,
-        "worker-2",
-        &["--provider", "fake", "--bypass", "false", "--model", "fake", "--prompt", prompt],
-    );
+    let mut flags = vec!["--provider", "fake", "--bypass", "false", "--model", "fake"];
+    flags.extend_from_slice(role_args);
+    let out = start(&ws, "worker-2", &flags);
     own_sockets(&ws);
-    ok(&out, "start with trailing customization");
+    let receipt = ok(&out, "start with trailing customization");
     assert_seat_up(&ws, "worker-2", "fake");
     let spec = spec_agent(&ws, "worker-2");
     assert_eq!(spec.get("model").and_then(Yaml::as_str), Some("fake"), "{spec:?}");
-    assert!(format!("{spec:?}").contains(prompt), "--prompt must become the role prompt: {spec:?}");
+    assert_eq!(
+        spec.get("system_prompt")
+            .and_then(|p| p.get("inline"))
+            .and_then(Yaml::as_str),
+        Some("You are a parser reviewer."),
+        "{spec:?}"
+    );
+    let note = receipt["task_note"].as_str().unwrap();
+    assert!(note.contains("team-agent send"), "{note}");
+    let inbox = || team_agent::inbox_store::read(ws.path(), "worker-2", 10, Some(TEAM)).unwrap();
+    assert_eq!(
+        inbox()["messages"],
+        serde_json::json!([]),
+        "starting a role is not dispatch"
+    );
+    let task = "Review parser changes.";
+    let sent = ok(
+        &run_ta(&ws, &["send", "worker-2", task, "--json"]),
+        "send the first task",
+    );
+    framework::assert_receipt_names_inbox_record(&ws, &sent);
+    let after = inbox();
+    let messages = after["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{after}");
+    assert_eq!(messages[0]["content"], task);
+    assert!(
+        !note.contains("--prompt"),
+        "start recommended a retired control: {note}"
+    );
 }
 
 #[test]

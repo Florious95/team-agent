@@ -96,7 +96,7 @@ pub fn run(argv: &[String], cwd: &Path) -> ExitCode {
     if command == "route" {
         return super::route::run(&argv[1..]);
     }
-    if command == "leader-prompt" {
+    if command == "leader-role" {
         return super::leader_prompt::run(&argv[1..]);
     }
     if is_leader_passthrough_command(command) {
@@ -146,7 +146,7 @@ pub fn run(argv: &[String], cwd: &Path) -> ExitCode {
             DispatchKind::InstallSkill => Some(PreparedCommand::InstallSkill),
             DispatchKind::Profile => Some(PreparedCommand::Profile),
             DispatchKind::Start | DispatchKind::Stop | DispatchKind::Team | DispatchKind::Agent
-            | DispatchKind::AddAgent | DispatchKind::StartAgent | DispatchKind::Route | DispatchKind::LeaderPrompt => None,
+            | DispatchKind::AddAgent | DispatchKind::StartAgent | DispatchKind::Route | DispatchKind::LeaderRole => None,
         },
         Some(CommandKind::LeaderPassthrough { .. }) | None => MachineCommand::parse(command).map(PreparedCommand::Machine),
     };
@@ -351,6 +351,7 @@ pub(crate) fn __test_dispatch(
 
 fn dispatch(command: &str, _args: &[String], _cwd: &Path) -> Result<ExitCode, CliError> {
     let message = match command {
+        "leader-prompt" => "'leader-prompt' is retired; use team-agent leader-role".into(),
         "shutdown" => "'shutdown' is retired; use team-agent stop [--workspace WORKSPACE] [--team TEAM]".into(),
         "quick-start" => "'quick-start' is retired; use team-agent start --from TEAMDIR [--workspace WORKSPACE] [--team TEAM]".into(),
         "coordinator" => "'coordinator' is retired; use 'team-agent schedule' for timed work.".into(),
@@ -480,7 +481,7 @@ pub(crate) fn is_leader_passthrough_command(command: &str) -> bool {
 
 
 pub(crate) fn default_help() -> String {
-    let mut out = String::from("Team Agent: create a team, send tasks, read replies and shut down safely.\n\n1. Prepare agents\n   Run team-agent start worker for a new or stopped seat; no files are required. Omitted launch settings use safe defaults and are reported in defaulted. Existing agents/*.md declarations are adopted. Use --from for a prepared team source.\n2. Open a leader and create the team\n   With a provider installed and signed in, run team-agent pi (or claude/codex).\n   Provider launch automatically binds the leader and publishes its discovery entry when no live leader exists.\n   A live leader on another terminal is preserved; claim-leader --confirm is the explicit recovery/preemption path.\n   Run team-agent start in that leader's tool context. Verified live members stay unchanged; explicitly stopped members remain stopped. Use team-agent start worker to reactivate one seat.\n   Use team restart for a deliberate restart (session auto); legacy bare restart retains preserve. To deliberately discard one agent's session, use team-agent agent reset worker --discard-session; this is not preserve recovery. Do not take over or delete an existing team.\n3. Send tasks and read replies\n   team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\n   Sending is not completion; stop tool calls and wait for a pushed reply.\n   Use team-agent inbox leader -n 3 or team-agent status only for a deliberate one-shot inspection; do not poll.\n4. Diagnose and stop\n   team-agent doctor --workspace .\n   team-agent stop --workspace . --json\n   Verify this team's residual resources are empty, then diagnose the selected workspace.\n\nSelect workspace/team scope with --workspace/--team. Discover model names with models.\nWindows ConPTY requires a Windows host and an installed shim; tmux commands are not a generic Windows path.\n");
+    let mut out = String::from("Team Agent: create a team, send tasks, read replies and shut down safely.\n\n1. Prepare agents\n   For one new or stopped seat, choose a standing role; no files are required. Omitted launch settings use safe defaults and are reported in defaulted. Existing agents/*.md declarations are adopted. Use --from for a prepared team source.\n2. Open a leader and create the team\n   With a provider installed and signed in, run team-agent pi (or claude/codex).\n   Provider launch automatically binds the leader and publishes its discovery entry when no live leader exists.\n   A live leader on another terminal is preserved; claim-leader --confirm is the explicit recovery/preemption path.\n   In that leader's tool context, define a role and start the agent. Start does not send a task.\n   team-agent start worker --role 'You check arithmetic and explain the results.'\n   For an existing team, run team-agent start. Verified live members stay unchanged; explicitly stopped members remain stopped. Use team-agent start worker to reactivate one seat.\n   Use team restart for a deliberate restart (session auto); legacy bare restart retains preserve. To deliberately discard one agent's session, use team-agent agent reset worker --discard-session; this is not preserve recovery. Do not take over or delete an existing team.\n3. Send tasks and read replies\n   Assign the first task separately with team-agent send AGENT MESSAGE:\n   team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\n   Sending is not completion; stop tool calls and wait for a pushed reply.\n   Use team-agent inbox leader -n 3 or team-agent status only for a deliberate one-shot inspection; do not poll.\n4. Diagnose and stop\n   team-agent doctor --workspace .\n   team-agent stop --workspace . --json\n   Verify this team's residual resources are empty, then diagnose the selected workspace.\n\nSelect workspace/team scope with --workspace/--team. Discover model names with models.\nWindows ConPTY requires a Windows host and an installed shim; tmux commands are not a generic Windows path.\n");
     append_help_section(
         &mut out,
         "Getting started",
@@ -500,7 +501,7 @@ pub(crate) fn default_help() -> String {
     append_help_section(
         &mut out,
         "Configuration",
-        &["route", "leader-prompt", "profile", "install-skill"],
+        &["route", "leader-role", "profile", "install-skill"],
     );
     append_help_section(
         &mut out,
@@ -554,11 +555,11 @@ pub(super) fn command_help(command: Option<&str>) -> String {
     if name == "route" {
         return super::route::HELP.to_string();
     }
-    if name == "leader-prompt" {
+    if name == "leader-role" {
         return super::leader_prompt::HELP.to_string();
     }
     let (details, examples, next) = match name {
-        "send" => ("<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane %N --dialect PROVIDER sends directly without a workspace snapshot. Automatic snapshot provider aliases select the native sequence: Claude/Cursor 100ms, Grok 150ms, Pi/Codex no floor, then one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. No automatic retry or third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
+        "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane %N --dialect PROVIDER sends directly without a workspace snapshot. Automatic snapshot provider aliases select the native sequence: Claude/Cursor 100ms, Grok 150ms, Pi/Codex no floor, then one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. No automatic retry or third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
             "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send worker 'Read this when next available' --mailbox",
             "Physical submission is not acceptance or completion. Wait for pushed replies; use inbox/status/doctor only for a deliberate one-shot inspection, never polling or repeated sends."),
         "locate" => ("Read the endpoint snapshot and list live tmux panes without starting or contacting the coordinator.",
@@ -816,6 +817,7 @@ fn emit_parser_usage(command: &str, args: &[String], error: &CliError) -> ExitCo
         "takeover" | "attach-leader" => "claim-leader",
         "coordinator" => "schedule",
         "quick-start" => "start",
+        "leader-prompt" => "leader-role",
         "shutdown" => "stop",
         "remove-agent" => "agent remove",
         "reset-agent" => "agent reset",
@@ -1740,7 +1742,7 @@ fn role_agent_args(
                 | "--model"
                 | "--effort"
                 | "--bypass"
-                | "--prompt"
+                | "--role"
                 | "--profile"
                 | "--workspace"
                 | "--team"
@@ -1754,7 +1756,7 @@ fn role_agent_args(
         } else {
             index += 1;
             args.get(index)
-                .filter(|value| flag == "--prompt" || !value.starts_with("--"))
+                .filter(|value| flag == "--role" || !value.starts_with("--"))
                 .ok_or_else(|| CliError::Usage(format!("missing value for {flag}")))?
                 .clone()
         };
@@ -1793,7 +1795,7 @@ fn role_agent_args(
                 }
                 role.effort = Some(value);
             }
-            "--prompt" => role.prompt = Some(value),
+            "--role" => role.prompt = Some(value),
             "--profile" => role.profile = Some(value),
             _ => {
                 forwarded.push(flag.to_string());
@@ -2328,7 +2330,7 @@ mod tests {
             DispatchKind::Doctor,
             DispatchKind::Approvals,
             DispatchKind::Route,
-            DispatchKind::LeaderPrompt,
+            DispatchKind::LeaderRole,
             DispatchKind::Profile,
             DispatchKind::InstallSkill,
             DispatchKind::ClaimLeader,

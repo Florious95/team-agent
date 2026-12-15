@@ -193,7 +193,7 @@ fn reject_invalid_text_with_the_shared_leader_prompt_validation_message() {
     fs::write(rig.root.join(PATH), b"").unwrap();
     let reference = rig
         .operator_command(CLI, None)
-        .args(["leader-prompt", "set", "--file", PATH, "--json"])
+        .args(["leader-role", "set", "--file", PATH, "--json"])
         .output()
         .unwrap();
     assert_eq!(response(reference, 2)["error"], INVALID_TEXT);

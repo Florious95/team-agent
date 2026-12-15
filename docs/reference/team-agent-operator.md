@@ -48,7 +48,8 @@ team-agent start --from ./my-team --workspace . --team project-team
 team-agent start --from .team/current --workspace . --team project-team
 team-agent start --help
 team-agent start --workspace . --team project-team
-team-agent start reviewer --provider pi --bypass false --prompt "You are a code reviewer."
+team-agent start reviewer --provider pi --bypass false --role "You are a code reviewer."
+team-agent send reviewer "Review this change"
 team-agent start auditor --role-file /absolute/path/to/auditor.md
 team-agent start reviewer --effort high --bypass false
 team-agent start reviewer --effort high --bypass false --workspace . --team project-team
@@ -105,7 +106,6 @@ team-agent send --watch-result
 team-agent send --watch-result coder "Do the bounded task"
 team-agent send TO MESSAGE
 team-agent send reviewer "..."
-team-agent send reviewer "Review this change"
 team-agent stop --workspace .
 team-agent start <agent>
 team-agent start <agent_id> --workspace .
@@ -168,12 +168,21 @@ Supported role metadata:
 One `start AGENT` contract creates absent seats, adopts existing role files, and resumes stopped seats. No prewritten file or repeated provider/bypass decision is required for an ad-hoc start. Receipts include `session_policy`, an effective `declaration`, and the `defaulted` field list:
 
 ```sh
-team-agent start auditor --role-file /absolute/path/to/auditor.md
-team-agent start reviewer --provider pi --bypass false --prompt "You are a code reviewer."
+team-agent start reviewer --provider pi --bypass false --role "You are a code reviewer."
 team-agent send reviewer "Review this change"
 ```
 
+Start does not send a task. The success receipt’s `task_note` confirms that no task message was sent. Use `team-agent send` in the same workspace and team, then wait for a reply. Use either `--role ROLE_DEFINITION` or trailing role text, not both. Either sets the agent’s standing instructions and overrides the body selected by `--role-file PATH`, not the `role` label in the front matter.
+
+To import a declaration instead:
+
+```sh
+team-agent start auditor --role-file /absolute/path/to/auditor.md
+```
+
 An imported external role goes into this team's `agents/ID.md`; the original stays untouched. A file already at that destination is used in place. Explicit CLI fields override the selected declaration. Omitted existing fields and role instructions remain unchanged; genuinely omitted defaults are identified in receipts.
+
+`leader-role` manages supplemental instructions for future Leader launches only. It neither changes worker roles nor sends tasks.
 
 Hidden spelling aliases delegate directly to `start AGENT`. There is no second strict-add contract and no start `--force` option. Unknown ownership or liveness refuses rather than granting permission to replace a process.
 
@@ -184,7 +193,7 @@ team-agent stop reviewer --workspace . --team project-team
 team-agent start reviewer --effort high --bypass false --workspace . --team project-team
 ```
 
-Stop first before applying edited instructions or launch settings. A running seat with requested changes or known drift refuses rather than claiming a successful no-op. `--prompt` and trailing role text define the agent’s permanent role. Assign tasks separately with `team-agent send`. `--bypass` requires explicit true/false. A stopped seat may change provider/model with `start AGENT --provider PROVIDER --model MODEL --session fresh`. Its logical ID and history are retained. Provider changes under preserve or auto refuse and instruct fresh. A live seat with identical configuration is a no-op; any changed configuration or fresh-session request requires `stop AGENT` first.
+Stop first before applying edited instructions or launch settings. A running seat with requested changes or known drift refuses rather than claiming a successful no-op. `--bypass` requires explicit true/false. A stopped seat may change provider/model with `start AGENT --provider PROVIDER --model MODEL --session fresh`. Its logical ID and history are retained. Provider changes under preserve or auto refuse and instruct fresh. A live seat with identical configuration is a no-op; any changed configuration or fresh-session request requires `stop AGENT` first.
 
 The original role/spec transaction and provider admission remain authoritative. A failure can follow a committed declaration or uncertain launch; never assume a partial/unknown native replacement was rolled back or is safe to retry. Inspect the exact scoped receipt, status and doctor first.
 

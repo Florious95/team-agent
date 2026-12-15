@@ -197,7 +197,7 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False):
                     if provider == "pi" else "codex --model gpt-6.3-astra")
         terminal = "TERM=dumb NO_COLOR=1 COLORTERM='' " if require_borderless else ""
         receipt(terminal + "team-agent start echo --provider " + settings
-                + " --prompt 'Wait for a task. Reply only via send_message to leader.'", "start.json")
+                + " --role 'Wait for a task. Reply only via send_message to leader.'", "start.json")
         agent = team()["agents"]["echo"]
         worker = endpoint(agent.get("tmux_socket") or team()["tmux_socket"])
         pane = agent["pane_id"]

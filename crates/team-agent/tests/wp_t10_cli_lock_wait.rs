@@ -172,16 +172,16 @@ fn absent(path: &Path) {
 #[test]
 fn g1_concurrent_appends_preserve_both_updates() {
     let f = Fixture::new();
-    f.spawn(&["leader-prompt", "set", "--json", "--", "base"])
+    f.spawn(&["leader-role", "set", "--json", "--", "base"])
         .finish(true);
     let held = f.hold(PROMPT_LOCK);
-    let left = f.spawn(&["leader-prompt", "append", "--json", "--", "left"]);
-    let right = f.spawn(&["leader-prompt", "append", "--json", "--", "right"]);
+    let left = f.spawn(&["leader-role", "append", "--json", "--", "left"]);
+    let right = f.spawn(&["leader-role", "append", "--json", "--", "right"]);
     held.unlock().unwrap();
     left.finish(true);
     right.finish(true);
-    let (shown, _) = f.spawn(&["leader-prompt", "show", "--json"]).finish(true);
-    let body = shown["prompt"].as_str().unwrap();
+    let (shown, _) = f.spawn(&["leader-role", "show", "--json"]).finish(true);
+    let body = shown["role"].as_str().unwrap();
     assert!(
         matches!(body, "base\n\nleft\n\nright" | "base\n\nright\n\nleft"),
         "{body:?}"
@@ -191,7 +191,7 @@ fn g1_concurrent_appends_preserve_both_updates() {
 #[test]
 fn g2_clear_missing_creates_no_lock_apparatus() {
     let f = Fixture::new();
-    let (report, _) = f.spawn(&["leader-prompt", "clear", "--json"]).finish(true);
+    let (report, _) = f.spawn(&["leader-role", "clear", "--json"]).finish(true);
     assert_eq!(report["configured"], false);
     absent(&f.path(PROMPT_LOCK));
     absent(&f.path(PROMPT));
@@ -201,7 +201,7 @@ fn g2_clear_missing_creates_no_lock_apparatus() {
 #[test]
 fn g3_unwritable_parents_report_exact_paths() {
     let mut f = Fixture::new();
-    let set = &["leader-prompt", "set", "--json", "--", "x"];
+    let set = &["leader-role", "set", "--json", "--", "x"];
     fs::write(f.home.join(".team-agent"), b"not a directory").unwrap();
     let (error, _) = f.spawn(set).finish(false);
     assert_eq!(error["reason"], "leader_prompt_write_failed");
@@ -267,7 +267,7 @@ fn g6_prompt_rejects_symlinked_lock_but_route_accepts_it() {
         symlink(&target, f.path(name)).unwrap();
     }
     let (error, _) = f
-        .spawn(&["leader-prompt", "set", "--json", "--", "text"])
+        .spawn(&["leader-role", "set", "--json", "--", "text"])
         .finish(false);
     assert_eq!(error["reason"], "leader_prompt_write_failed");
     assert_eq!(error["config_path"], json!(f.path(PROMPT)));
@@ -281,7 +281,7 @@ fn g6_prompt_rejects_symlinked_lock_but_route_accepts_it() {
 #[test]
 fn g7_prompt_timeout_and_acquire_after_release() {
     let f = Fixture::new();
-    let set = |text| ["leader-prompt", "set", "--json", "--", text];
+    let set = |text| ["leader-role", "set", "--json", "--", text];
     f.spawn(&set("seed")).finish(true);
     f.timed_out(
         PROMPT_LOCK,

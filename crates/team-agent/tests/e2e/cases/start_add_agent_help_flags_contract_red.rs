@@ -28,7 +28,7 @@ fn start_agent_help_lists_all_supported_overrides() {
     assert_help_options(
         "start-agent-help",
         "start-agent",
-        &["--model", "--effort", "--bypass", "--prompt", "--provider", "--profile"],
+        &["--model", "--effort", "--bypass", "--role ROLE_DEFINITION", "--role-file", "--provider", "--profile"],
     );
 }
 
@@ -37,6 +37,6 @@ fn add_agent_help_lists_all_supported_role_fields() {
     assert_help_options(
         "add-agent-help",
         "add-agent",
-        &["--provider", "--bypass", "--model", "--effort", "--prompt", "--profile"],
+        &["--provider", "--bypass", "--model", "--effort", "--role ROLE_DEFINITION", "--role-file", "--profile"],
     );
 }

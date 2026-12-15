@@ -435,7 +435,7 @@ pub(crate) fn describe_resolved(
             "already_running"
         } else if migration {
             if request.session != SessionPolicy::Fresh {
-                return Err(refused(format!("provider_change_requires_fresh: run `{}` to retain the logical seat and history; retain any explicit prompt from the original request", fresh_command(request))));
+                return Err(refused(format!("provider_change_requires_fresh: run `{}` to retain the logical seat and history; retain any explicit role instructions from the original request", fresh_command(request))));
             }
             "provider_changed"
         } else if request.session == SessionPolicy::Fresh {

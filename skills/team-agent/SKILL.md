@@ -15,7 +15,7 @@ All three commands carry the guidance in a human `[Advisory: do not poll]` foote
 
 ## Check the actual CLI
 
-Check `team-agent --version`, `team-agent start --help` and `team-agent team --help` before using this guide. It requires the intuitive `start`, `stop`, `team` and `agent` surface. A version string or this skill's compatibility floor is not proof those commands exist. If missing, ask for an authorized installation of a supporting build; do not silently switch binaries, rewrite bindings or fall back to an old creation recipe.
+Check `team-agent --version`, `team-agent start --help` and `team-agent team --help` before using this guide. Check that `start` lists `--role` before using it. This guide requires the `start`, `stop`, `team` and `agent` surface. A version string or this skill's compatibility floor is not proof those commands exist. If missing, ask for an authorized installation of a supporting build; do not silently switch binaries, rewrite bindings or fall back to an old creation recipe.
 
 ## User decisions come first
 
@@ -37,7 +37,16 @@ False is **not** a read-only or sandbox guarantee. Different workers may use dif
 
 Open the intended workspace in a terminal and run `team-agent pi` (or another supported provider). With no live leader, launch automatically publishes the complete leader binding and discovery entry. A live leader on another terminal is preserved. Use `team-agent claim-leader --confirm` only for intentional recovery/preemption; repeated claims refresh the same binding and readiness. Provider `--attach-existing` is a claim alias, not another binding mechanism.
 
-For an ad-hoc worker, run `team-agent start reviewer`; no source files are required. Receipts expose `declaration`, `defaulted`, and `session_policy`. New omitted settings default safely (supported leader provider or Pi, bypass=false, native model/effort where supported); unsupported native capabilities still refuse rather than inventing values.
+For an ad-hoc worker, no source files are required. Use `team-agent start reviewer` without role text to keep existing instructions or leave a new role body empty. Receipts expose `declaration`, `defaulted`, and `session_policy`. New omitted settings default safely (supported leader provider or Pi, bypass=false, native model/effort where supported); unsupported native capabilities still refuse rather than inventing values.
+
+**Start does not send a task.** To set standing instructions at startup, use `--role` instead. Send the first assignment separately to the same worker in the same workspace and team:
+
+```sh
+team-agent start reviewer --provider pi --bypass false --role "You are a code reviewer."
+team-agent send reviewer "Review this change"
+```
+
+Wait for a pushed reply only after sending. The start receipt’s `task_note` confirms that no task message was sent. The separate `leader-role` setting only supplements future Leader launches; it never assigns work.
 
 For a reusable team, keep the goal in `TEAM.md` and instructions in `agents/*.md`. The filename stem is the worker's in-team short name:
 
@@ -54,7 +63,7 @@ Record explicit provider and permission choices when needed. This example pins P
 provider: pi
 dangerously_skip_permissions: false
 ---
-Review the change and report concrete regression risks.
+You are a code reviewer focused on regression risks.
 ```
 
 From the authorized Leader context, select the intended workspace/team:
@@ -124,13 +133,13 @@ For strict recovery, prefer `team-agent team restart --session preserve --worksp
 
 ```sh
 team-agent start auditor --role-file /absolute/path/to/auditor.md
-team-agent start reviewer --provider pi --bypass false --prompt "You are a code reviewer."
-team-agent send reviewer "Review this change"
+
+# To change an existing reviewer after its work is done:
 team-agent stop reviewer
 team-agent start reviewer --effort high --bypass false
 ```
 
-Explicit CLI fields override the selected declaration; omitted values preserve existing settings or appear in `defaulted`. `--prompt` and trailing role text define the agent’s permanent role. Neither sends a task. Stop a running worker before changing configuration or requesting a fresh session. A stopped provider/model migration uses `team-agent start AGENT --provider PROVIDER --model MODEL --session fresh`; identity and old history are retained. `preserve` refuses provider changes. `fresh` and `--allow-fresh` cannot be combined. Unknown/partial startup does not promise rollback: inspect scoped evidence before retrying.
+Explicit CLI fields override the selected declaration; omitted values preserve existing settings or appear in `defaulted`. Use either `--role ROLE_DEFINITION` or trailing role text, not both. Either sets the agent’s standing instructions and overrides the body selected by `--role-file PATH`, not the `role` label in the front matter. Stop a running worker before changing configuration or requesting a fresh session. A stopped provider/model migration uses `team-agent start AGENT --provider PROVIDER --model MODEL --session fresh`; identity and old history are retained. `preserve` refuses provider changes. `fresh` and `--allow-fresh` cannot be combined. Unknown/partial startup does not promise rollback: inspect scoped evidence before retrying.
 
 Use `agent remove/reset/clone/fork` only for those distinct operations; never remove a seat merely to change provider/model. Reset needs intentional approval and `--discard-session`. Remove and reset refuse a seat that is still working: wait for it or `stop` it first (remove also needs `--force` for a running idle seat). Fork requires `--as NEW_ID`, and `--in-place` is not supported. See [the operator reference](references/team-agent-operator.md) for capability, profile, force and import boundaries. Never put secrets in role text or copy authentication from another directory.
 
@@ -162,6 +171,6 @@ Finish with `team-agent stop --workspace . --team project-team --json` when auth
 
 ## Compatibility bridges, not the daily workflow
 
-Use `team-agent start` for creation, adoption and activation; use `stop` and the corresponding `agent` operations for deliberate lifecycle changes. Older spellings remain hidden compatibility aliases, not separate creation contracts or operational recipes.
+Use `team-agent start` for creation, adoption and activation; use `stop` and the corresponding `agent` operations for deliberate lifecycle changes. The older single-agent start spellings remain hidden compatibility aliases, not separate creation contracts or operational recipes.
 
 The unified start aliases share defaults, session policy, no-op/refusal rules and receipts. Bare or explicit-path `restart` retains its preserve default; deliberate `team restart` defaults to auto. Do not assume unsupported provider capabilities or infer deployment from package metadata.

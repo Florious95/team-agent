@@ -58,7 +58,7 @@ const HUMAN: &[&str] = &[
     "clone-agent",
     "approvals",
     "route",
-    "leader-prompt",
+    "leader-role",
     "profile",
     "install-skill",
     "inbox",
@@ -481,7 +481,7 @@ human_properties! {
     send => "send", status => "status", models => "models",
     restart => "restart", stop_agent => "stop-agent",
     doctor => "doctor", approvals => "approvals", leaders => "leaders",
-    route => "route", leader_prompt => "leader-prompt", profile => "profile", install_skill => "install-skill",
+    route => "route", leader_prompt => "leader-role", profile => "profile", install_skill => "install-skill",
     claim_leader => "claim-leader",
     pi => "pi", codex => "codex", claude => "claude", copilot => "copilot", grok => "grok", kiro => "kiro", inbox => "inbox",
 }
@@ -756,10 +756,10 @@ fn unified_start_aliases_are_read_only_equivalent_plans() {
     let before = snapshot(env.root());
     let mut expected = None;
     for prefix in [
-        vec!["start"], vec!["add-agent"], vec!["start-agent"], vec!["agent", "add"],
+        vec!["start"], vec!["add-agent"], vec!["start-agent"], vec!["agent", "add"], vec!["agent", "start"],
     ] {
         let mut args = prefix;
-        args.extend(["reviewer", "--provider", "pi", "--model", "openai-codex/gpt-6-luna", "--dry-run", "--json"]);
+        args.extend(["reviewer", "--provider", "pi", "--model", "openai-codex/gpt-6-luna", "--role", "Code reviewer", "--dry-run", "--json"]);
         let out = env.run_cli_env(&cwd, &args, &[("PATH", &path)]);
         assert!(out.status.success(), "{}", text(&out));
         let receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -767,6 +767,95 @@ fn unified_start_aliases_are_read_only_equivalent_plans() {
         if let Some(steps) = &expected { assert_eq!(&receipt["steps"], steps); }
         else { expected = Some(receipt["steps"].clone()); }
         assert_eq!(snapshot(env.root()), before, "dry-run wrote files or invoked native code");
+    }
+}
+
+#[test]
+#[serial(env)]
+fn retired_prompt_is_a_usage_error_before_workspace_or_native_effects() {
+    let env = HermeticTestEnv::enter("retired-role-option");
+    let cwd = env.workspace("empty");
+    let path = canary_path(&env);
+    let before = snapshot(env.root());
+    for prefix in [
+        &["start", "worker"][..],
+        &["agent", "start", "worker"],
+        &["agent", "add", "worker"],
+        &["start-agent", "worker"],
+        &["add-agent", "worker"],
+        &["team", "start"],
+    ] {
+        for tail in [
+            &["--prompt=ROLE_SENTINEL", "--dry-run", "--json"][..],
+            &["--prompt", "ROLE_SENTINEL"],
+            &["--role", "Reviewer", "--prompt=ROLE_SENTINEL", "--json"],
+            &["--prompt"],
+            &["--help", "--prompt", "ROLE_SENTINEL"],
+            &["--prompt", "ROLE_SENTINEL", "--help"],
+            &["--workspace", "missing", "--prompt", "ROLE_SENTINEL"],
+        ] {
+            let args = [prefix, tail].concat();
+            let out = env.run_cli_env(&cwd, &args, &[("PATH", &path)]);
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+            if tail.contains(&"--json") {
+                let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(result["ok"], false);
+                assert_eq!(result["log"], "");
+            } else {
+                assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "{out:?}");
+            }
+            let message = text(&out);
+            assert!(
+                words(&message).contains("--role")
+                    && message.contains("team-agent send")
+                    && !message.contains("ROLE_SENTINEL"),
+                "{args:?}: {message}"
+            );
+            assert_eq!(snapshot(env.root()), before, "{args:?} had effects");
+        }
+    }
+}
+
+#[test]
+#[serial(env)]
+fn role_syntax_errors_refuse_instead_of_sending_or_writing() {
+    let env = HermeticTestEnv::enter("role-syntax");
+    let cwd = env.workspace("empty");
+    let path = canary_path(&env);
+    let before = snapshot(env.root());
+    for (args, problem) in [
+        (
+            &["start", "worker", "--role"][..],
+            "Provide the required argument: value for --role.",
+        ),
+        (
+            &["start", "worker", "--role=  "],
+            "invalid value for --role",
+        ),
+        (
+            &["start", "worker", "--role", "one", "--role=two"],
+            "duplicate option: --role",
+        ),
+        (
+            &["start", "worker", "one", "--role=two"],
+            "trailing role text",
+        ),
+        (
+            &["team", "start", "--role", "one"],
+            "team start does not apply per-agent role patches",
+        ),
+        (
+            &["agent", "restart", "worker", "--role=one"],
+            "unknown option",
+        ),
+    ] {
+        let out = env.run_cli_env(&cwd, args, &[("PATH", &path)]);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+        assert!(
+            text(&out).contains(problem) && !text(&out).contains("--prompt"),
+            "{out:?}"
+        );
+        assert_eq!(snapshot(env.root()), before, "{args:?} had effects");
     }
 }
 

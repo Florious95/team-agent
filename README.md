@@ -51,7 +51,16 @@ Use `--workspace PATH --team KEY` to select the leader. Durations are positive i
 
 Check the selected binary with `team-agent start --help` and `team-agent team --help`. If these are missing, obtain an authorized supporting build; a version string alone is not a feature guarantee. Lifecycle commands run in the authorized native **Leader's tool context**, not an ordinary worker's pane.
 
-The Leader prepares `TEAM.md` and `agents/*.md` once, recording the user's provider and boolean permission-bypass choices. For example:
+**Start does not send a task.** For one teammate, define a standing role, then send a specific assignment. No files are required:
+
+```sh
+team-agent start reviewer --role "You are a code reviewer." --workspace . --team project-team
+team-agent send reviewer "Review the change and report the main risk" --workspace . --team project-team
+```
+
+Wait for a reply after `send`, not after `start`. Use either `--role ROLE_DEFINITION` or trailing role text, not both. Either sets the agent’s standing instructions and overrides the body selected by `--role-file PATH`, not the `role` label in the front matter.
+
+For a reusable team, the Leader prepares `TEAM.md` and `agents/*.md` once, recording the user's provider and boolean permission-bypass choices. For example:
 
 ```text
 .team/current/
@@ -89,6 +98,8 @@ New agent/team restart defaults to `--session auto`: resume when proven, otherwi
 A running seat with identical effective configuration is a no-op; changed configuration or `--session fresh` refuses until that seat is stopped. A stopped seat can change provider/model with `team-agent start AGENT --provider PROVIDER --model MODEL --session fresh`, retaining its logical identity and session history. `preserve` refuses provider changes; `auto` is only legal fallback, not consent to migration. No-op does not prove business readiness. Stop before applying worker changes. A queued send is not the reply. Verify actual results and, after final `stop`, empty scoped residual resources; never clean up sibling teams or shared servers. Team sources use `--from DIR`/explicit paths; `reviewer.v2` is an agent ID, and `agent restart ID` disambiguates a same-named directory. Native unsupported capabilities remain refusals; `--in-place` fork is not implemented.
 
 ### Compatibility bridges
+
+**Breaking in 0.7.0:** Replace the retired `--prompt` option with `--role` for standing instructions, or use `team-agent send` for tasks. Replace `leader-prompt` with `leader-role` and read `role` instead of `prompt` in `show --json`. Saved instructions still apply to new Leader launches only. Both retired spellings exit 2.
 
 `add-agent`, `agent add`, and `start-agent` are hidden spelling aliases of `start AGENT`: they share resolution, defaults, session policy, safety checks and receipts. There is no separate strict-add workflow, and `--force` is not a start option. `shutdown` is retired; use `team-agent stop` to stop a team. Other legacy commands remain compatibility interfaces; old bare/explicit-path `restart` retains preserve, while `team restart` defaults to auto. See the [operation skill](skills/team-agent/SKILL.md) and [operator reference](skills/team-agent/references/team-agent-operator.md). `quick-start` was removed in 0.6.0; create teams with `team-agent start --from DIR`.
 

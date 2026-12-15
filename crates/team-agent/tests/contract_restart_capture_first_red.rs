@@ -216,7 +216,7 @@ fi
 #[test]
 fn r_executed_start_distinguishes_role_from_task_in_cli_receipts() {
     let lab = Lab::new("note", Composer::Ready, History::Worked);
-    for machine in [false, true] {
+    for machine in [true, false] {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_team-agent"));
         cmd.env_clear().current_dir(&lab.root).env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", lab.root.join("home")).env("TMPDIR", "/tmp")
@@ -225,8 +225,14 @@ fn r_executed_start_distinguishes_role_from_task_in_cli_receipts() {
         let out = cmd.output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
         assert!(out.status.success(), "expected successful repeated start: {text} {}", String::from_utf8_lossy(&out.stderr));
-        assert!(text.contains("role") && text.contains("team-agent send")
-            && (text.contains("no task") || text.contains("not sent") || text.contains("does not send") || text.contains("no message")),
+        let note = if machine {
+            let receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            receipt["task_note"].as_str().unwrap().to_ascii_lowercase()
+        } else {
+            text.clone()
+        };
+        assert!(!note.contains("--prompt") && note.contains("role") && note.contains("team-agent send")
+            && (note.contains("no task") || note.contains("not sent") || note.contains("does not send") || note.contains("no message")),
             "the start receipt must distinguish the role from a task and name the separate send: {text}");
     }
 }
