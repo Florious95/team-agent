@@ -18,14 +18,10 @@
 //! no rescue they fail fast on the receipt clause. The ineligible cases are
 //! preservation guards: green before and after the fix.
 //!
-//! Issue #590 (the rescue notifies the leader only on a positively stuck message):
-//! a message the recipient's own native session or a result carrying its `task_id`
-//! shows consumed reads `not_needed(consumed)` before any pane read; a check that
-//! cannot positively see the message unsubmitted (unreadable or scrolled editor,
-//! unproven folded capsule, gone pane, changed carrier, input lock held for the
-//! whole window) is a silent `unconfirmed(<reason>)` with a short `rescue_detail`;
-//! only `failed(busy)`, `failed(mode_cancel)` and `failed(interrupted)` send the
-//! leader one notice. The check reads the pane as the delivery path's readers do.
+//! A Pi worker may notify the leader only after its one later submit actually
+//! failed. A busy-looking row, interrupted executor or failed mode cancellation
+//! cannot establish that. A user turn matching Pi's trimmed submission wins
+//! even when the user has recalled the exact same message in the editor.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
 
@@ -38,11 +34,11 @@ use std::time::{Duration, Instant};
 #[path = "send/input_sources.rs"]
 mod send_input_sources;
 
-/// Rescue contract (#572): one check at about 90 s and one conclusion within
+/// Rescue contract (#572): checks begin at 90 s with one conclusion within
 /// 120 s, plus CLI/scheduling slack.
 const CONCLUSION_BUDGET: Duration = Duration::from_secs(140);
 /// The earliest a later submit may land: the follow-up checks at about 90 s.
-const EARLIEST_LATER_SUBMIT: Duration = Duration::from_secs(60);
+const EARLIEST_LATER_SUBMIT: Duration = Duration::from_secs(89);
 /// The latest a later submit may land: the conclusion is reached within 120 s.
 const LATEST_LATER_SUBMIT: Duration = Duration::from_secs(125);
 const TEAM: &str = "alpha";
@@ -59,7 +55,8 @@ const GENERATION: &str = "hf1-rescue-generation-1";
 /// `busy`, `normal`, `clear` (the user empties the box), `garble` (no editor drawn),
 /// `draft:<text>` (the box now holds another draft, for example a folded paste capsule).
 const FAKE_COMPOSER: &str = r#"
-import json, os, select, signal, sys, time, tty
+import hashlib, json, os, select, signal, sys, time, tty
+from pathlib import Path
 signal.alarm(420)  # bounded lifetime even if the owning test never drops
 import textwrap
 root, seat, dialect, swallow = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
@@ -76,13 +73,18 @@ os.write(1, b"\x1b[?2004h")
 events = open(os.path.join(root, seat + ".events"), "a", buffering=1)
 def ev(kind, **kw):
     events.write(json.dumps(dict(t=time.time(), ev=kind, **kw)) + "\n")
-st = dict(input=prefill, history=[], mode="normal", enters=0)
+st = dict(input=prefill, history=[], mode="normal", enters=0, edited=0)
+editor = Path(root) / ".team/runtime/pi/alpha" / seat
+last_probe = None
 RULE = "─" * 100
 def render():
     if dialect == "raw":
         return
     if st["mode"] == "garble":
         lines = [" fake agent screen without any editor", " " + st["input"].replace("\n", " "), " ..."]
+    elif st["mode"] == "menu":
+        lines = [RULE, "Scope: all | scoped", "tab scope (all/scoped)", ">", "→ ✓ fake-model",
+                 "  Enter to select · Ctrl+S to set as default · Escape/Ctrl+C to cancel", RULE, " fake-model"]
     elif dialect == "pi":
         lines = [" pi fake 1.8.0"] + ["  " + h for h in st["history"]] + [""]
         if st["mode"] == "busy":
@@ -140,6 +142,7 @@ while True:
             buf = buf[end + 6:]
             text = paste.decode("utf-8", "replace").replace("\r", "\n")
             st["input"] += text
+            st["edited"] = time.time_ns() // 1_000_000
             ev("paste", text=text)
             in_paste, paste = False, b""
             render()
@@ -158,6 +161,7 @@ while True:
             ev("ctrl_c")
         else:
             st["input"] += byte.decode("utf-8", "replace")
+            st["edited"] = time.time_ns() // 1_000_000
             ev("typed", byte=byte.decode("utf-8", "replace"))
             render()
     try:
@@ -166,9 +170,15 @@ while True:
         word = None
     if word and word != last_ctl:
         last_ctl = word
+        if word in ("clear", "recall", "braille") or word.startswith("draft:"):
+            st["edited"] = time.time_ns() // 1_000_000
         if word == "clear":
             st["input"] = ""
             ev("cleared")
+        elif word in ("recall", "braille"):
+            st["input"] = "\n".join(st["history"]).strip()
+            st["history"].append("⠋" if word == "braille" else "OK")
+            ev("mode", mode=word)
         elif word.startswith("draft:"):
             st["input"] = word[6:]
             ev("draft", text=st["input"])
@@ -176,6 +186,24 @@ while True:
             st["mode"] = word
             ev("mode", mode=word)
         render()
+    # Only report the actual editor. No session acceptance or screen reconstruction.
+    if dialect != "pi":
+        continue
+    for probe in editor.glob("editor-probe-*"):
+        if probe.name == last_probe:
+            continue
+        last_probe = probe.name
+        if st["mode"] == "offline":
+            ev("unanswered")
+            continue
+        text = st["input"]
+        result = dict(name=probe.name, generation=(editor / "editor-submit-ready").read_text(),
+                      digest=hashlib.sha256(text.strip().encode()).hexdigest(), empty=not text,
+                      editedAt=st["edited"], idle=st["mode"] != "busy", selecting=st["mode"] == "menu")
+        tmp = editor / "observation.tmp"
+        tmp.write_text(json.dumps(result))
+        tmp.replace(editor / "editor-observation")
+        ev("observed")
 "#;
 
 /// Scripted `tmux` on PATH. Interrupted case (`HF1_PANE`): it forwards everything,
@@ -398,6 +426,13 @@ impl Rig {
                 "provider": provider, "status": "running", "pane_id": seat.pane,
                 "pane_pid": seat.pid, "window": seat.name, "spawned_at": seat.spawned_at,
             });
+            if *provider == "pi" {
+                let dir = self.root.join(".team/runtime/pi").join(TEAM).join(&seat.name);
+                std::fs::create_dir_all(&dir).unwrap();
+                let generation = fake_uuid();
+                std::fs::write(dir.join("editor-submit-ready"), &generation).unwrap();
+                row["pi_editor_generation"] = json!(generation);
+            }
             if let Some(session) = &seat.session {
                 row.as_object_mut().unwrap().extend(session.row().as_object().unwrap().clone());
             }
@@ -468,7 +503,7 @@ impl Rig {
     fn inbox(&self, seat: &str) -> Vec<Value> {
         let (output, _) = self.cli(&["inbox", seat, "-n", "200"], None, &[]);
         let value: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
-        value["messages"].as_array().cloned().unwrap_or_default()
+        value["messages"].as_array().unwrap_or_else(|| panic!("fixture: cannot read {seat} inbox: {value}")).clone()
     }
 
     /// The `rescue` value the inbox read shows for `message_id`, wherever the
@@ -627,26 +662,17 @@ fn find_field(value: &Value, key: &str) -> Option<String> {
     }
 }
 
-/// Rescue contract (Issue #590): only a message positively seen unsubmitted that could not be submitted
-/// notifies the leader.
-fn notifies(verdict: &str) -> bool {
-    matches!(verdict, "failed(busy)" | "failed(mode_cancel)" | "failed(interrupted)")
-}
-
-/// Rescue contract (Issue #590, expected output): the leader notices for `id` are exactly one
-/// `rescue failed for <recipient> message <id>: <reason>` for busy, mode_cancel and interrupted, and none otherwise.
-fn assert_notices(rig: &Rig, recipient: &str, id: &str, verdict: &str) {
+/// A notice requires more than a failure label. The caller supplies the positive witness.
+fn assert_notices(rig: &Rig, recipient: &str, id: &str, verdict: &str, expect_notice: bool) {
     let notices = rig.leader_notices();
-    if notifies(verdict) {
+    if expect_notice {
         let reason = &verdict["failed(".len()..verdict.len() - 1];
         let text = format!("rescue failed for {recipient} message {id}: {reason}");
         assert!(notices.len() == 1 && notices[0].contains(&text),
             "rescue contract (states and branches / expected output): {verdict} sends exactly one leader notice `{text}`; \
              notices={notices:?}");
     } else {
-        assert!(notices.is_empty(),
-            "rescue contract (states and branches, Issue #590): {verdict} is recorded silently and never notifies the leader; \
-             only failed(busy), failed(mode_cancel) and failed(interrupted) do; notices={notices:?}");
+        assert!(notices.is_empty(), "{verdict} must be silent; notices={notices:?}");
     }
 }
 
@@ -783,13 +809,7 @@ const LONG_TASK: &str = "hf1 rescue wrap witness: read the release checklist in 
 const WRAPPED_TASK: &str = "hf1 rescue wrap witness: read the release checklist in docs/release.md and follow it \
     strictly, then send only your compliant frontstage output back to the leader.";
 
-/// Rescue contract (states and branches): "the input box still shows this paste unsubmitted … → submitted";
-/// "the input box no longer holds this text … → not_needed".
-/// A message the editor soft-wraps across rows is still in the input box: never `not_needed`.
-/// `strict`: every row of the paste is visible, so the conclusion is `submitted` with exactly one later Enter.
-/// Otherwise (Pi scrolled its top rows away under `↑ N more`) the paste cannot be positively seen: the conclusion
-/// is the silent `unconfirmed(surface_unreadable)`, with no key and no leader notice (Issue #590).
-fn wrapped_stuck_message(dialect: &str, provider: &str, task: &str, strict: bool) {
+fn wrapped_stuck_message(dialect: &str, provider: &str, task: &str) {
     let mut rig = Rig::new(&format!("wrap-{provider}-{}", task.len()));
     let worker = rig.spawn("worker", dialect, 1, None);
     let leader = rig.spawn("leader", "raw", 0, None);
@@ -800,53 +820,44 @@ fn wrapped_stuck_message(dialect: &str, provider: &str, task: &str, strict: bool
     assert_send_did_not_wait(elapsed);
     rig.delivered("worker", "swallowed");
     let id = message_id(&receipt);
+    if task.lines().count() == 24 {
+        let before = rig.screen(&worker.pane);
+        assert!(before.contains("↑ ") && before.contains(" more "), "not scrolled: {before}");
+    }
     let conclusion = rig.conclusion("worker", &id, sent_at, CONCLUSION_BUDGET);
     std::thread::sleep(Duration::from_secs(5));
     let enters = rig.enters("worker");
     let screen = rig.screen(&worker.pane);
-    assert_ne!(conclusion.as_deref(), Some("not_needed"),
-        "rescue contract (states and branches): not_needed only when the input box no longer holds the text; the {provider} editor \
-         still holds the soft-wrapped message unsubmitted; enters={enters:?}; screen=\n{screen}");
+    assert_eq!(conclusion.as_deref(), Some("submitted"),
+        "an unchanged {provider} paste needs one later submit even when scrolled; enters={enters:?}; screen=\n{screen}");
     assert_eq!(rig.count("worker", "paste"), 1, "rescue contract (boundary rules): never re-typed");
     assert_eq!(rig.count("worker", "escape") + rig.count("worker", "ctrl_c"), 0, "no Escape or Ctrl-C");
-    let notices = rig.leader_notices();
-    if strict {
-        assert_eq!(conclusion.as_deref(), Some("submitted"),
-            "rescue contract (states and branches): every row of the paste is visible in the idle, unchanged {provider} input box, so it \
-             gets exactly one later submit; enters={enters:?}; screen=\n{screen}");
-        assert_eq!(enters.len(), 2, "one delivery Enter and exactly one rescue Enter: {enters:?}");
-        assert_eq!(enters[1]["action"], "submitted", "the later submit submits the waiting paste: {enters:?}");
-        assert!(enters[1]["input"].as_str().is_some_and(|input| input.contains(task)), "{enters:?}");
-        assert!(notices.is_empty(), "submitted does not notify the leader: {notices:?}");
-    } else {
-        assert_eq!(conclusion.as_deref(), Some("unconfirmed(surface_unreadable)"),
-            "rescue contract (states and branches, Issue #590): a paste scrolled under `↑ N more` cannot be positively seen, so \
-             it concludes the silent unconfirmed(surface_unreadable), never failed(...), scheduled or not_needed; \
-             enters={enters:?}; screen=\n{screen}");
-        assert_eq!(enters.len(), 1, "unconfirmed sends no key: {enters:?}");
-        assert_notices(&rig, "worker", &id, "unconfirmed(surface_unreadable)");
-        assert_detail(&rig, "worker", &id, "unconfirmed(surface_unreadable)", &[task]);
-    }
+    assert_eq!(enters.len(), 2, "one delivery Enter and exactly one rescue Enter: {enters:?}");
+    assert_eq!(enters[1]["action"], "submitted");
+    assert_eq!(enters[1]["input"], rig.pasted("worker"), "submit the entire original paste");
+    let later = Duration::from_secs_f64(enters[1]["t"].as_f64().unwrap() - enters[0]["t"].as_f64().unwrap());
+    assert!((EARLIEST_LATER_SUBMIT..=LATEST_LATER_SUBMIT).contains(&later), "later submit at {later:?}");
+    assert_notices(&rig, "worker", &id, "submitted", false);
 }
 
 #[test]
 fn rescue_pi_message_wrapped_across_editor_rows_still_gets_its_one_later_enter() {
-    wrapped_stuck_message("pi-wrap", "pi", WRAPPED_TASK, true);
+    wrapped_stuck_message("pi-wrap", "pi", WRAPPED_TASK);
 }
 
 #[test]
-fn rescue_pi_long_message_scrolled_under_the_more_ruler_reads_silent_unconfirmed_never_not_needed() {
-    wrapped_stuck_message("pi-wrap", "pi", LONG_TASK, false);
+fn rescue_pi_scrolled_24_line_task_with_trailing_lf_gets_one_later_enter() {
+    let task: String = (1..=24).map(|n| format!("line {n}: wrap witness\n")).collect();
+    wrapped_stuck_message("pi-wrap", "pi", &task);
 }
 
 #[test]
 fn rescue_claude_message_wrapped_across_composer_rows_still_gets_its_one_later_enter() {
-    wrapped_stuck_message("claude-wrap", "claude", LONG_TASK, true);
+    wrapped_stuck_message("claude-wrap", "claude", LONG_TASK);
 }
 
 /// Eligible worker; `prepare` changes the world after the delivery (whose Enter is swallowed when `swallow` > 0).
-/// Expect `expected` within 120 s: one later Enter for `submitted`, otherwise no key at all; leader notices only
-/// for failed(busy), failed(mode_cancel) and failed(interrupted) (Issue #590).
+/// Only Claude retains its original busy notice policy.
 fn stuck_then(tag: &str, dialect: &str, swallow: u32, expected: &str, prepare: impl FnOnce(&mut Rig, &Seat)) {
     stuck_then_with(tag, dialect, swallow, false, &[], expected, |rig, seat| prepare(rig, seat));
 }
@@ -881,8 +892,12 @@ fn stuck_then_with(tag: &str, dialect: &str, swallow: u32, session: bool, flags:
     }
     assert_eq!(rig.count("worker", "paste"), 1, "rescue contract (boundary rules): never re-typed");
     assert_eq!(rig.count("worker", "escape") + rig.count("worker", "ctrl_c"), 0, "no Escape or Ctrl-C");
-    assert_notices(&rig, "worker", &id, expected);
+    assert_notices(&rig, "worker", &id, expected, dialect == "claude" && expected == "failed(busy)");
     assert_detail(&rig, "worker", &id, expected, &[STUCK]);
+    if rig.events("worker").iter().any(|e| e["mode"] == "offline") {
+        assert!(rig.count("worker", "unanswered") >= 2, "recheck a missing native observation");
+        assert_eq!(rig.count("worker", "observed"), 0);
+    }
 }
 
 #[test]
@@ -900,8 +915,87 @@ fn rescue_cleared_input_box_reads_not_needed_and_sends_no_key() {
 }
 
 #[test]
-fn rescue_busy_pi_recipient_reads_failed_busy_and_sends_no_key() {
-    stuck_then("busy-pi", "pi", 1, "failed(busy)", |rig, _| rig.control("worker", "busy"));
+fn rescue_pi_different_input_is_never_submitted() {
+    stuck_then("different", "pi", 1, "not_needed", |rig, _| rig.control("worker", "draft:a private draft"));
+}
+
+#[test]
+fn rescue_pi_temporary_obstruction_at_first_check_is_revisited_before_deadline() {
+    stuck_then("transient", "pi", 1, "submitted", |rig, _| {
+        rig.control("worker", "garble");
+        std::thread::sleep(Duration::from_secs(97));
+        rig.control("worker", "normal");
+    });
+}
+
+#[test]
+fn rescue_pi_busy_surface_alone_never_notifies_the_leader() {
+    obstructed_pi("busy");
+}
+
+#[test]
+fn rescue_pi_model_picker_is_never_confirmed_and_never_pages_the_leader() {
+    obstructed_pi("menu");
+}
+
+fn obstructed_pi(mode: &str) {
+    let mut rig = Rig::new(mode);
+    let worker = rig.spawn("worker", "pi", 1, None);
+    let leader = rig.spawn("leader", "raw", 0, None);
+    rig.write_state(&[(&worker, "pi")], Rig::leader_record(&leader, None, None));
+    let (receipt, _) = rig.send("worker", STUCK, &[]);
+    assert_scheduled(&receipt, "Pi");
+    rig.delivered("worker", "swallowed");
+    rig.control("worker", mode);
+    let id = message_id(&receipt);
+    let verdict = rig.conclusion("worker", &id, Instant::now(), CONCLUSION_BUDGET).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    if mode == "menu" {
+        assert_eq!(rig.enters("worker").len(), 1, "do not select a model");
+        assert_eq!(rig.count("worker", "escape") + rig.count("worker", "ctrl_c"), 0, "do not close the picker");
+    }
+    assert_ne!(verdict, "scheduled");
+    assert_ne!(verdict, "submitted");
+    assert_notices(&rig, "worker", &id, &verdict, false);
+}
+
+fn consumed_pi_draft(mode: &str, ending: &str) {
+    let mut rig = Rig::new(mode);
+    let mut worker = rig.spawn("worker", "pi", 0, None);
+    rig.capture_session(&mut worker, "pi");
+    let leader = rig.spawn("leader", "raw", 0, None);
+    rig.write_state(&[(&worker, "pi")], Rig::leader_record(&leader, None, None));
+    let (receipt, _) = rig.send("worker", &format!("{STUCK}{ending}"), &[]);
+    assert_scheduled(&receipt, "Pi");
+    rig.delivered("worker", "submitted");
+    let pasted = rig.pasted("worker");
+    assert!(pasted.ends_with(&format!("{STUCK}{ending}")), "delivery changed the original text");
+    let reply = if mode == "braille" { "⠋" } else { "OK" };
+    worker.session.as_ref().unwrap().turn(pasted.trim(), reply, chrono::Utc::now());
+    rig.control("worker", mode);
+    let id = message_id(&receipt);
+    let verdict = rig.conclusion("worker", &id, Instant::now(), CONCLUSION_BUDGET);
+    std::thread::sleep(Duration::from_secs(3));
+    let enters = rig.enters("worker");
+    let inbox = rig.inbox("leader");
+    assert!(verdict.as_deref() == Some("not_needed(consumed)") && enters.len() == 1 && inbox.is_empty(),
+        "a recalled, answered Pi user turn must not run twice or page the leader: {verdict:?}, {enters:?}, {inbox:?}");
+    assert_eq!(rig.count("worker", "paste"), 1);
+}
+
+#[test]
+fn rescue_pi_answered_recalled_draft_without_lf_is_untouched() {
+    consumed_pi_draft("recall", "");
+}
+
+#[test]
+fn rescue_pi_answered_trimmed_lf_recalled_draft_is_not_executed_twice() {
+    consumed_pi_draft("recall", "\n");
+}
+
+#[test]
+fn rescue_pi_answered_trimmed_lf_with_braille_output_is_not_a_busy_alert() {
+    consumed_pi_draft("braille", "\n");
 }
 
 #[test]
@@ -961,17 +1055,20 @@ fn rescue_guard_unrelated_turns_and_replies_are_not_evidence_that_the_message_wa
         let session = worker.session.as_ref().unwrap();
         session.turn(&rig.pasted("worker"), "ready", chrono::Utc::now() - chrono::Duration::minutes(10));
         session.turn("Team Agent message from operator:\n\nan earlier, unrelated task", "done", chrono::Utc::now());
+        // Pi strips the outside of the entire input, not whitespace inside the message.
+        session.turn(&rig.pasted("worker").replace("witness:", "witness:  "), "other", chrono::Utc::now());
         rig.publish("worker", Some("rescue-task-1"), "rescue witness result for another task");
         rig.publish("worker", None, "rescue witness progress note without a task");
     });
 }
 
-/// Rescue contract (step 5, Issue #590): a folded paste capsule whose identity is unproven (here a newer paste,
-/// after this message was submitted) is the silent `unconfirmed(folded_paste)`: no key, no leader notice.
+/// The screen shows a different paste capsule, but the native editor cannot
+/// expand it. No response is not permission to submit or to notify the leader.
 #[test]
-fn rescue_folded_capsule_of_another_paste_reads_silent_unconfirmed_folded_paste() {
-    stuck_then("capsule-pi", "pi", 0, "unconfirmed(folded_paste)", |rig, _| {
+fn rescue_pi_folded_capsule_without_native_response_stays_unconfirmed_and_silent() {
+    stuck_then("capsule-pi", "pi", 0, "unconfirmed(surface_unreadable)", |rig, _| {
         rig.control("worker", "draft:[paste #2 +12 lines]");
+        rig.control("worker", "offline");
     });
 }
 
@@ -1022,7 +1119,7 @@ fn input_lock_held(tag: &str, release_at: Option<Duration>, expected: &str) {
     assert_eq!(enters.len(), if expected == "submitted" { 2 } else { 1 },
         "rescue contract (states and branches): {expected}; enters={enters:?}");
     assert_eq!(rig.count("worker", "paste"), 1, "rescue contract (boundary rules): never re-typed");
-    assert_notices(&rig, "worker", &id, expected);
+    assert_notices(&rig, "worker", &id, expected, false);
     assert_detail(&rig, "worker", &id, expected, &[STUCK]);
 }
 
@@ -1067,7 +1164,7 @@ fn rescue_changed_carrier_reads_silent_unconfirmed_carrier_changed_and_never_key
     assert!(rig.enters("respawned").is_empty() && rig.count("respawned", "paste") == 0,
         "rescue contract (states and branches): unconfirmed(carrier_changed) sends no key to the new process; events={:?}",
         rig.events("respawned"));
-    assert_notices(&rig, "worker", &id, "unconfirmed(carrier_changed)");
+    assert_notices(&rig, "worker", &id, "unconfirmed(carrier_changed)", false);
     assert_detail(&rig, "worker", &id, "unconfirmed(carrier_changed)", &[STUCK]);
 }
 
@@ -1132,16 +1229,13 @@ fn rescue_interrupted_after_press_intent_reads_failed_interrupted_and_never_pres
     assert_eq!(attempts, 2, "rescue contract: an interrupted record is never pressed again; key attempts={attempts}");
     assert_eq!(rig.enters("worker").len(), 1, "no key reached the interrupted recipient: {:?}", rig.enters("worker"));
     assert_eq!(rig.count("worker", "paste"), 1, "never re-typed");
-    let notices = rig.leader_notices();
-    assert!(notices.iter().filter(|n| n.contains(&format!("rescue failed for worker message {id}: interrupted"))).count() == 1,
-        "rescue contract: failed(interrupted) sends exactly one leader notice; notices={notices:?}");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_notices(&rig, "worker", &id, "failed(interrupted)", false);
 }
 
-/// Rescue contract (states and branches, step 3, Issue #590): the paste is positively seen unsubmitted in an idle
-/// input box, but the pane is in tmux copy mode and cancelling it fails: `failed(mode_cancel)`, no key, and exactly
-/// one leader notice `rescue failed for worker message <id>: mode_cancel` (a kept true positive).
+/// A failed mode cancellation is not evidence that a rescue Enter failed.
 #[test]
-fn rescue_copy_mode_that_cannot_be_cancelled_reads_failed_mode_cancel_with_one_notice_and_no_key() {
+fn rescue_pi_copy_mode_cancellation_failure_is_silent_and_sends_no_key() {
     let mut rig = Rig::new("mode");
     let worker = rig.spawn("worker", "pi", 1, None);
     let leader = rig.spawn("leader", "raw", 0, None);
@@ -1166,7 +1260,7 @@ fn rescue_copy_mode_that_cannot_be_cancelled_reads_failed_mode_cancel_with_one_n
     assert_eq!(rig.enters("worker").len(), 1, "failed(mode_cancel) sends no key: {:?}", rig.enters("worker"));
     assert_eq!(rig.count("worker", "paste"), 1, "never re-typed");
     assert_eq!(rig.count("worker", "escape") + rig.count("worker", "ctrl_c"), 0, "no Escape or Ctrl-C");
-    assert_notices(&rig, "worker", &id, "failed(mode_cancel)");
+    assert_notices(&rig, "worker", &id, "failed(mode_cancel)", false);
     assert_detail(&rig, "worker", &id, "failed(mode_cancel)", &[STUCK]);
 }
 

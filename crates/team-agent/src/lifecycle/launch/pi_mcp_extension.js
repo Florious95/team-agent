@@ -173,7 +173,35 @@ export default function teamAgentMcp(pi) {
   // Each load owns its receipt, but the model-facing tool names stay fixed.
   const receipt = join(teamMcpReceiptRoot, `team_${randomUUID().replaceAll("-", "")}.json`);
   let backend, surface, registration, timer, failure, bindingReady = false, stopped = false, starting = false;
-  let wireSuffix;
+  let wireSuffix, editorWatch, unsubscribeInput, accepted;
+  let editedAt = 0;
+  const digest = (text) => createHash("sha256").update(text.trim()).digest("hex");
+
+  // Read the expanded editor only on demand. A fresh challenge prevents a stale
+  // snapshot from authorizing a key after a blocked event loop or seat restart.
+  function observeEditor(ctx) {
+    let selecting = false;
+    unsubscribeInput = ctx.ui.onTerminalInput((data) => {
+      // Ctrl+L moves focus to the model filter, not the underlying draft.
+      if (data === "\x0c") selecting = true;
+      else if (selecting) {
+        if (["\x1b", "\x03", "\r", "\n"].includes(data)) selecting = false;
+      } else if (data !== "\r" && data !== "\n") editedAt = Date.now();
+    });
+    editorWatch = watch(teamMcpReceiptRoot, (_event, name) => {
+      if (!/^editor-probe-[a-f0-9-]{36}$/.test(name)) return;
+      const temp = join(teamMcpReceiptRoot, name + ".tmp");
+      try {
+        if (statSync(join(teamMcpReceiptRoot, name)).size !== 0) return;
+        const text = ctx.ui.getEditorText();
+        const state = { name, generation: editorSubmitGeneration, editedAt, accepted, selecting,
+          digest: digest(text), empty: !text, idle: ctx.isIdle() };
+        writeFileSync(temp, JSON.stringify(state), { flag: "wx", mode: 0o600 });
+        renameSync(temp, join(teamMcpReceiptRoot, "editor-observation"));
+      } catch { /* A withdrawn or unreadable probe cannot authorize submission. */ }
+    });
+    editorWatch.on("error", () => editorWatch.close());
+  }
   let nativeOwned = false;
   const returned = new Set();
   let frame = {
@@ -261,6 +289,7 @@ export default function teamAgentMcp(pi) {
       // Pi installs the real editor submit handler before emitting session_start.
       // Do not wait for MCP: discovery may be unavailable on a healthy input surface.
       if (editorSubmitGeneration) {
+        observeEditor(ctx);
         const ready = join(teamMcpReceiptRoot, "editor-submit-ready");
         const temp = `${ready}.${editorSubmitGeneration}.tmp`;
         writeFileSync(temp, editorSubmitGeneration, { flag: "wx", mode: 0o600 });
@@ -330,7 +359,8 @@ export default function teamAgentMcp(pi) {
   }
 
   // before_agent_start exceptions are diagnostic in Pi; input must be handled to stop a new run.
-  pi.on("input", async (_event, ctx) => {
+  pi.on("input", async (event, ctx) => {
+    if (editorWatch) accepted = { at: Date.now(), digest: digest(event.text) };
     await waitForBinding();
     if (failure || stopped) {
       ctx.shutdown();
@@ -380,6 +410,8 @@ export default function teamAgentMcp(pi) {
   pi.on("session_shutdown", async (_event, ctx) => {
     if (stopped) return;
     stopped = true;
+    editorWatch?.close();
+    unsubscribeInput?.();
     clearInterval(timer);
     const current = registration;
     registration = undefined;

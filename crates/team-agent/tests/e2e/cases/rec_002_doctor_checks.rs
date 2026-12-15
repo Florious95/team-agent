@@ -107,6 +107,9 @@ else:
             return json.loads(mcp.stdout.readline())["result"]
         rpc(1, "initialize")
         rpc(2, "tools/list")
+        ready = os.path.join(os.path.dirname(extension.name), "editor-submit-ready")
+        with open(ready, "w") as marker:
+            marker.write(server["editorSubmitGeneration"])
         for line in sys.stdin:
             if "doctor-ping" in line:
                 rpc(3, "tools/call", name="send_message",

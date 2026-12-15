@@ -13,6 +13,8 @@ pub(crate) struct Target {
     birth: Option<String>,
     pub submitted_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    editor_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     native: Option<NativeSubmission>,
 }
 
@@ -64,6 +66,7 @@ pub(crate) struct SubmittedMessage<'a> {
     pub fingerprint: &'a str,
     pub rendered: Option<&'a str>,
     pub task_id: Option<&'a str>,
+    pub pressed: bool,
 }
 
 const UNREADABLE: &str = "unconfirmed(surface_unreadable)";
@@ -78,12 +81,43 @@ fn probe_error(error: &str) -> Verdict {
     else { (UNREADABLE, "tmux_observation_failed") }
 }
 
+// A challenge carries no input bytes. Only this request's live reply is usable.
+fn pi_editor(root: &Path, deadline: Instant) -> Option<Value> {
+    let name = format!("editor-probe-{}", crate::provider::adapter::next_session_token());
+    let probe = root.join(&name);
+    std::fs::File::create_new(&probe).ok()?;
+    let response = root.join("editor-observation");
+    let until = deadline.min(Instant::now() + Duration::from_millis(250));
+    let mut result = None;
+    while Instant::now() < until {
+        if let Some(state) = std::fs::read(&response).ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).filter(|v| v["name"] == name) {
+            result = Some(state);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10).min(until.saturating_duration_since(Instant::now())));
+    }
+    let _ = std::fs::remove_file(probe);
+    result
+}
+
 impl Target {
-    pub(super) fn at_submit(endpoint: &Endpoint, info: &Value, identity: String, expected_pid: Option<u32>) -> Self {
+    pub(crate) fn pi_worker(&self) -> bool {
+        self.native.is_none() && self.provider == "pi" && self.endpoint.agent != "leader"
+    }
+
+    pub(super) fn at_submit(endpoint: &Endpoint, info: &Value, identity: String, expected_pid: Option<u32>, entered_at: i64) -> Self {
         let pid = expected_pid.or_else(|| identity.split('|').nth(1)?.parse().ok()).unwrap_or(0);
         let birth = crate::lifecycle::carrier::birth_identity(pid);
-        Self { endpoint: endpoint.clone(), identity, pid, birth, lock_dir: std::env::temp_dir(), submitted_at_ms: chrono::Utc::now().timestamp_millis(),
-            provider: canonical_dialect(info["provider"].as_str().unwrap_or(&endpoint.dialect)), native: None }
+        let mut target = Self { endpoint: endpoint.clone(), identity, pid, birth, lock_dir: std::env::temp_dir(),
+            submitted_at_ms: chrono::Utc::now().timestamp_millis(), editor_generation: None,
+            provider: canonical_dialect(info["provider"].as_str().unwrap_or(&endpoint.dialect)), native: None };
+        if target.pi_worker() {
+            // Pi may record the turn before tmux returns or the task receipt is saved.
+            target.submitted_at_ms = entered_at;
+            target.editor_generation = info["pi_editor_generation"].as_str().map(str::to_owned);
+        }
+        target
     }
 
     #[cfg(unix)]
@@ -94,7 +128,7 @@ impl Target {
         let (body, token) = rest.rsplit_once("\n\n").ok_or("native submission token missing")?;
         Ok(Self { endpoint: endpoint.clone(), identity, pid: carrier.pid, birth: Some(carrier.birth_identity.clone()),
             lock_dir: std::env::temp_dir(), submitted_at_ms: chrono::Utc::now().timestamp_millis(),
-            provider: canonical_dialect(seat.provider.as_str()),
+            provider: canonical_dialect(seat.provider.as_str()), editor_generation: None,
             native: Some(NativeSubmission { instance: seat.identity.instance.as_str().into(), generation: seat.identity.generation.0,
                 header: header.into(), token: token.into(), prompt: body != content, fingerprint: fingerprint(rendered) }) })
     }
@@ -126,7 +160,10 @@ impl Target {
         if let Some(original) = original {
             let consumed = directory(workspace, Some(team)).ok().is_some_and(|dir| {
                 dir.recipient(&endpoint.agent).is_ok_and(|row| {
-                    (self.native.is_none() || row["session_id"].as_str().is_some_and(|id| !id.is_empty())) && crate::provider::session::capture::recorded_user_turn(row, &self.provider, original, self.submitted_at_ms)
+                    // Pi submits trim() of the whole editor, never of individual lines.
+                    let text = if self.pi_worker() { original.trim() } else { original };
+                    (self.native.is_none() || row["session_id"].as_str().is_some_and(|id| !id.is_empty()))
+                        && crate::provider::session::capture::recorded_user_turn(row, &self.provider, text, self.submitted_at_ms)
                 })
             });
             if consumed { return Ok(("not_needed(consumed)", "native_user_turn")); }
@@ -157,6 +194,7 @@ impl Target {
             let row = dir.recipient(&endpoint.agent).map_err(|_| changed)?;
             let (current, legacy) = dir.resolved_endpoint(&endpoint.agent).map_err(|_| changed)?;
             if crate::lifecycle::carrier::pane_pid(row).is_some_and(|pid| pid != self.pid)
+                || (self.pi_worker() && (self.editor_generation.is_none() || row["pi_editor_generation"].as_str() != self.editor_generation.as_deref()))
                 || !legacy || !eligible(&endpoint.agent, row) || current.pane_id != *pane
                 || current.socket != endpoint.socket || current.dialect != endpoint.dialect
                 || row["pane_birth_identity"].as_str().zip(self.birth.as_deref())
@@ -172,11 +210,46 @@ impl Target {
             Err(_) => return Ok((UNREADABLE, "input_lock_unavailable")),
         };
         if let Err(verdict) = verify() { return Ok(verdict); }
-        let frame = match native_output(tmux(socket).args(["capture-pane", "-p", "-t", pane]), deadline) {
-            Ok(frame) if frame.success => frame,
-            Ok(_) => return Ok((UNREADABLE, "tmux_capture_failed")),
-            Err(e) => return Ok(probe_error(&e)),
+        let capture = || match native_output(tmux(socket).args(["capture-pane", "-p", "-t", pane]), deadline) {
+            Ok(frame) if frame.success => Ok(frame),
+            Ok(_) => Err((UNREADABLE, "tmux_capture_failed")),
+            Err(e) => Err(probe_error(&e)),
         };
+        if self.pi_worker() {
+            let Some(original) = original else { return Ok((UNREADABLE, "original_unavailable")); };
+            let root = crate::lifecycle::launch::pi_mcp::pi_runtime_root(workspace, team, &endpoint.agent);
+            let Some(editor) = pi_editor(&root, deadline) else { return Ok((UNREADABLE, "editor_unavailable")); };
+            if editor["generation"].as_str() != self.editor_generation.as_deref() {
+                return Ok((CHANGED, "editor_generation_changed"));
+            }
+            let digest = format!("{:x}", Sha256::digest(original.trim().as_bytes()));
+            if editor["accepted"]["at"].as_i64().is_some_and(|at| at > self.submitted_at_ms)
+                && editor["accepted"]["digest"] == digest {
+                return Ok(("not_needed(consumed)", "native_input"));
+            }
+            if editor["selecting"] != false { return Ok((UNREADABLE, "editor_obscured")); }
+            if editor["empty"] == true { return Ok(("not_needed", "empty_editor")); }
+            if editor["digest"] != digest { return Ok(("not_needed", "different_input")); }
+            if editor["idle"] != true { return Ok((UNREADABLE, "editor_busy")); }
+            if let Err(verdict) = verify() { return Ok(verdict); }
+            let frame = match capture() { Ok(frame) => frame, Err(v) => return Ok(v) };
+            // A compact selector also has two rulers, while getEditorText still
+            // returns the hidden draft. Reject foreign rows (e.g. Enter to select)
+            // inside the viewport, never assistant output or the spinner above it.
+            let Some((_, view)) = pi::interaction::composer_status(&frame.stdout) else {
+                return Ok((UNREADABLE, "composer_not_found"));
+            };
+            if view.is_empty() || view.lines().any(|row| !original.contains(row) && !row.starts_with("[paste #")) {
+                return Ok((UNREADABLE, "editor_obscured"));
+            }
+            if editor["editedAt"].as_i64().is_none_or(|at| at > self.submitted_at_ms) {
+                return Ok(("not_needed", "editor_changed"));
+            }
+            if Instant::now() >= deadline { return Ok(LATE); }
+            if message.pressed { return Ok(("unconfirmed(pending)", "original_still_in_editor")); }
+            return press_enter(socket, pane, deadline, journal);
+        }
+        let frame = match capture() { Ok(frame) => frame, Err(v) => return Ok(v) };
         if self.native.is_some() && self.provider == "claude" && !matches!(claude::interaction::surface(&frame.stdout),
             InputSurface::Busy | InputSurface::ComposerReady | InputSurface::ComposerContainsPaste) {
             return Ok((UNREADABLE, "composer_not_found"));
@@ -205,12 +278,16 @@ impl Target {
         if let Err(verdict) = verify() { return Ok(verdict); }
         if Instant::now() >= deadline { return Ok(LATE); }
         if busy { return Ok(("failed(busy)", "matching_input_busy")); }
-        journal()?;
-        if cancel_copy_mode(socket, pane, deadline).is_err() { return Ok(("failed(mode_cancel)", "mode_cancel_failed")); }
-        let press = native_output(tmux(socket).args(["send-keys", "-t", pane, "Enter"]), deadline);
-        if press.is_ok_and(|r| r.success) { Ok(("submitted", "enter_confirmed")) }
-        else { Ok(("failed(interrupted)", "enter_unconfirmed")) }
+        press_enter(socket, pane, deadline, journal)
     }
+}
+
+fn press_enter(socket: &str, pane: &str, deadline: Instant, journal: impl FnOnce() -> Result<(), String>) -> Result<Verdict, String> {
+    journal()?;
+    if cancel_copy_mode(socket, pane, deadline).is_err() { return Ok(("failed(mode_cancel)", "mode_cancel_failed")); }
+    let press = native_output(tmux(socket).args(["send-keys", "-t", pane, "Enter"]), deadline);
+    if press.is_ok_and(|r| r.success) { Ok(("submitted", "enter_confirmed")) }
+    else { Ok(("failed(interrupted)", "enter_unconfirmed")) }
 }
 
 fn current_input(provider: &str, frame: &str) -> Result<(bool, String), &'static str> {

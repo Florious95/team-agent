@@ -158,7 +158,12 @@ mod unix {
             while let Ok((id, result)) = completed_rx.try_recv() {
                 active.remove(&id);
                 match result {
-                    Ok(value) if value["claim_lock_busy"] != true => continue,
+                    Ok(value) if value["claim_lock_busy"] != true => {
+                        if let Some(ms) = value["recheck_ms"].as_u64().filter(|_| submits) {
+                            retry.insert(id, Instant::now() + Duration::from_millis(ms));
+                        }
+                        continue;
+                    }
                     Ok(_) => {}
                     Err(error) if submits => return Err(format!("submit ticket {id}: {error}")),
                     Err(error) => eprintln!("agenda job {id}: {error}"),

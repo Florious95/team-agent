@@ -355,7 +355,15 @@ fn team(
 ) -> Value {
     let mut map = serde_json::Map::new();
     for (name, pane, provider) in agents {
-        map.insert((*name).to_string(), row(*pane, provider));
+        let mut agent = row(*pane, provider);
+        if let Some(pane) = pane.filter(|_| *provider == "pi") {
+            let editor = station.root.join(".team/runtime/pi").join(key).join(name);
+            fs::create_dir_all(&editor).unwrap();
+            let generation = format!("receiver-{}", pane.pid);
+            fs::write(editor.join("editor-submit-ready"), &generation).unwrap();
+            agent["pi_editor_generation"] = json!(generation);
+        }
+        map.insert((*name).to_string(), agent);
     }
     json!({"team_id": key, "team_name": key, "status": "running", "tmux_socket": station.socket,
         "leader": row(leader, "pi"), "agents": map})

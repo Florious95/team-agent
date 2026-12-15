@@ -509,12 +509,11 @@ impl Directory {
             else { info.get("pane_pid").or_else(|| info.get("pid")).or_else(|| info.get("native_pid")) };
         let expected_pid = expected_pid.and_then(|value| value.as_u64().or_else(|| value.as_str().and_then(|s| s.parse().ok())))
             .and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0);
-        // Only newly managed Pi workers advertise this per-launch editor contract.
-        // Older seats and other providers retain physical-only delivery.
-        let mut generation = info["pi_editor_generation"].as_str().filter(|_| {
-            agent != "leader" && framing == Framing::Framed && info["provider"] == "pi"
-        });
-        let observed = direct_send_checked((&endpoint.socket, &endpoint.pane_id, &endpoint.dialect), text, expected_pid, target, framing, submitted,
+        let mut generation = if legacy && agent != "leader" && framing == Framing::Framed && info["provider"] == "pi" {
+            Some(info["pi_editor_generation"].as_str().filter(|s| !s.trim().is_empty())
+                .ok_or("target_not_ready: restart this Pi worker to enable editor readiness")?)
+        } else { None };
+        let (observed, entered_at) = direct_send_checked((&endpoint.socket, &endpoint.pane_id, &endpoint.dialect), text, expected_pid, target, framing, submitted,
             |deadline| {
                 if agent == "leader" && leader_target_is_sender(&endpoint,
                     crate::tmux_backend::socket_name_from_tmux_env().as_deref(),
@@ -536,7 +535,7 @@ impl Directory {
             })?;
         if let Some(capture) = capture.filter(|_| legacy && framing == Framing::Framed
             && followup::eligible(agent, info)) {
-            *capture = Some(followup::Target::at_submit(&endpoint, info, observed, expected_pid));
+            *capture = Some(followup::Target::at_submit(&endpoint, info, observed, expected_pid, entered_at));
         }
         Ok(json!({"status":"sent","recipient":endpoint.agent,"pane_id":endpoint.pane_id,
             "dialect":endpoint.dialect,"delivery":"physical","accepted":null}))
@@ -663,7 +662,7 @@ fn direct_send_checked(
     framing: Framing,
     submitted: impl FnOnce() -> Result<(), String>,
     mut verify_owner: impl FnMut(Instant) -> Result<(), String>,
-) -> Result<String, String> {
+) -> Result<(String, i64), String> {
     if !pane_id
         .strip_prefix('%')
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
@@ -761,12 +760,13 @@ fn direct_send_checked(
     if enter_count == 2 {
         command.args([";", "send-keys", "-t", pane_id, "Enter"]);
     }
+    let entered_at = chrono::Utc::now().timestamp_millis();
     command.output().map_err(|e| e.to_string()).and_then(check_output)
         .map_err(|error| format!("uncertain: submit was issued: {error}; do not replay"))?;
     // The submission receipt/task hint is published before releasing the input
     // lock, so concurrent assignments cannot reverse their attribution order.
     submitted().map_err(|error| format!("uncertain: submission receipt failed: {error}; do not replay"))?;
-    Ok(observed)
+    Ok((observed, entered_at))
 }
 
 fn guard_bare_composer(socket: &str, pane: &str, dialect: &str, expected: Option<&str>, deadline: Instant) -> Result<(), String> {
