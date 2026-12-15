@@ -1387,7 +1387,7 @@ fn issue381_every_cursor_name_adds_through_the_contract_leaf_never_legacy_agent(
                     provider: Some(name.into()),
                     model: Some("gpt-5.6-luna-xhigh".into()),
                     bypass: Some(true),
-                    // An omitted --prompt still yields a valid contract role body.
+                    // An omitted --role still yields a valid contract role body.
                     prompt: (index > 0).then(|| "Reply to every task.".into()),
                     ..Default::default()
                 },

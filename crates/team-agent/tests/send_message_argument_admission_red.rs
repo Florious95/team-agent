@@ -156,6 +156,16 @@ fn r_undeclared_arguments_are_named_in_sorted_order() {
 }
 
 #[test]
+fn role_controls_never_become_send_message_arguments() {
+    for key in ["prompt", "role"] {
+        assert_invalid_arguments(
+            json!({"to":"peer-c", "content":"task", "mailbox":true, (key):"reviewer"}),
+            &format!("send_message got undeclared argument(s): {key}"),
+        );
+    }
+}
+
+#[test]
 fn g_declared_arguments_still_store_one_message() {
     let root = Root::new("declared");
     let (result, body) = call(&root.0, json!({"to": "peer-c", "content": "hello peer", "mailbox": true}));

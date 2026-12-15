@@ -670,7 +670,7 @@ fn e6_leader_port_claim_and_registry() {
 const CATALOG: &[&str] = &[
     "start", "stop", "team", "agent", "send", "migrate", "schedule", "status", "models", "locate", "inbox",
     "restart", "add-agent", "start-agent", "stop-agent", "reset-agent", "clone-agent",
-    "fork-agent", "remove-agent", "leaders", "doctor", "approvals", "route", "leader-prompt", "profile",
+    "fork-agent", "remove-agent", "leaders", "doctor", "approvals", "route", "leader-role", "profile",
     "install-skill", "claim-leader", "kiro", "pi", "codex", "claude", "copilot", "grok",
 ];
 

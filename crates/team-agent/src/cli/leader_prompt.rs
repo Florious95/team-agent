@@ -5,7 +5,7 @@ use serde_json::json;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-pub(crate) const HELP: &str = "Purpose:\nPersist supplemental system instructions for future Team Agent Leader launches only.\nUsage: team-agent leader-prompt [show|set|append|clear] [--json] [--file PATH | -- TEXT]\n\nOptions:\nshow (default) prints the exact text; set replaces it; append joins old and new text with two newlines; clear removes it.\nset/append require exactly one TEXT token after --, or --file PATH containing UTF-8 text. No implicit stdin.\nEverything after -- is literal text, including --json and --help. Empty text and NUL are rejected.\nConfiguration: ~/.team-agent/leader-prompt.txt, independent of the workspace. Mutations do not echo the text.\nOnly new Pi, Claude, Codex and Grok Leaders apply it; Worker launches never read it. Copilot is refused when configured.\nCodex merges explicit argv developer_instructions, but overrides that user/profile configuration slot; migrate its existing text here.\nNative core prompts and unrelated launch arguments remain unchanged. Attach does not update an existing session.\nExamples:\nteam-agent leader-prompt show\nteam-agent leader-prompt set -- 'Keep replies concise.'\nteam-agent leader-prompt clear\n\nNext Action:\nUse show to inspect the text, then start a new Leader with team-agent pi (or claude/codex/grok).\nset/append/clear affect the next new process, not running Leaders or their conversation history.";
+pub(crate) const HELP: &str = "Purpose:\nPersist supplemental role instructions for future Team Agent Leader launches only.\nThis does not send a task. Assign work separately with team-agent send AGENT MESSAGE.\nUsage: team-agent leader-role [show|set|append|clear] [--json] [--file PATH | -- TEXT]\n\nOptions:\nshow (default) prints the exact text; set replaces it; append joins old and new text with two newlines; clear removes it.\nset/append require exactly one TEXT token after --, or --file PATH containing UTF-8 text. No implicit stdin.\nEverything after -- is literal text, including --json and --help. Empty text and NUL are rejected.\nThis host-wide setting is independent of the workspace. Use show --json for the config_path and role. Mutations do not echo the text.\nOnly new Pi, Claude, Codex and Grok Leaders apply it; Worker launches never read it. Copilot is refused when configured.\nCodex merges explicit argv developer_instructions, but overrides that user/profile configuration slot; migrate its existing text here.\nNative core prompts and unrelated launch arguments remain unchanged. Attach does not update an existing session.\nExamples:\nteam-agent leader-role show\nteam-agent leader-role set -- 'Keep replies concise.'\nteam-agent leader-role clear\n\nNext Action:\nUse show to inspect the text, then start a new Leader with team-agent pi (or claude/codex/grok).\nset/append/clear affect the next new process, not running Leaders or their conversation history.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Operation {
@@ -39,7 +39,7 @@ struct Request {
 fn usage() -> PromptError {
     PromptError::new(
         "leader_prompt_invalid_input",
-        "Invalid or incomplete leader-prompt arguments; use one input for set/append",
+        "Invalid or incomplete leader-role arguments; use one input for set/append",
         None,
     )
 }
@@ -60,7 +60,7 @@ fn parse(args: &[String]) -> Result<Request, PromptError> {
             "--stdin" => {
                 return Err(PromptError::new(
                     "leader_prompt_invalid_input",
-                    "--stdin is not supported for leader-prompt; use -- TEXT or --file PATH instead",
+                    "--stdin is not supported for leader-role; use -- TEXT or --file PATH instead",
                     None,
                 ));
             }
@@ -112,7 +112,7 @@ fn execute(request: Request) -> Result<(), PromptError> {
         if request.json {
             println!(
                 "{}",
-                json!({"configured": !text.is_empty(), "config_path": path, "prompt": text})
+                json!({"configured": !text.is_empty(), "config_path": path, "role": text})
             );
         } else {
             // Unlike mutation diagnostics, explicit show must preserve every byte.
@@ -148,7 +148,7 @@ fn execute(request: Request) -> Result<(), PromptError> {
         );
     } else {
         println!(
-            "Leader prompt {}: configured={configured}; config={}",
+            "Leader role {}: configured={configured}; config={}",
             request.operation.name(),
             path.display()
         );
@@ -220,7 +220,7 @@ mod tests {
             assert_eq!(error.reason, "leader_prompt_invalid_input");
             assert_eq!(
                 error.error,
-                "--stdin is not supported for leader-prompt; use -- TEXT or --file PATH instead"
+                "--stdin is not supported for leader-role; use -- TEXT or --file PATH instead"
             );
             assert!(error.config_path.is_none());
             assert_eq!(error.report()["reason"], "leader_prompt_invalid_input");

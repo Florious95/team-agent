@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.7.0]
+
+- **Breaking — agent roles:** Replace `--prompt` with `--role` on single-agent starts and their aliases. Start defines a standing role without sending a task. Run `team-agent start reviewer --role "You are a code reviewer."`, then `team-agent send reviewer "Review this change."`.
+- **Breaking — Leader roles:** Replace `leader-prompt` with `leader-role`. Read `role` instead of `prompt` in `show --json`. Stored instructions are unchanged and apply only to new Leader launches. Both retired spellings now exit 2 with migration guidance.
+
 ## [0.6.0]
 
 - **Breaking — retired CLI:** `quick-start` has been removed. Create teams with `team-agent start --from TEAMDIR [--workspace WS] [--team TEAM]`; the team name comes from TEAM.md `name:`. `--yes`, `--name` and `--backend` have no replacement. `team-agent quick-start` now exits 2 with that guidance and has no effects.

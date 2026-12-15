@@ -21,7 +21,7 @@ pub const HUMAN_COMMANDS: &[&str] = &[
     "doctor",
     "approvals",
     "route",
-    "leader-prompt",
+    "leader-role",
     "profile",
     "install-skill",
     "claim-leader",
@@ -67,6 +67,7 @@ pub const RETIRED_COMMANDS: &[&str] = &[
     "coordinator",
     "quick-start",
     "shutdown",
+    "leader-prompt",
 ];
 
 pub fn expected_human_commands() -> BTreeSet<String> {

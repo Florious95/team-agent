@@ -60,7 +60,7 @@ impl Fixture {
         output
     }
     fn set(&self, text: &str) {
-        let output = self.run(&["leader-prompt", "set", "--json", "--", text]);
+        let output = self.run(&["leader-role", "set", "--json", "--", text]);
         assert!(
             output.status.success(),
             "{}",
@@ -94,6 +94,68 @@ fn json(output: &Output) -> Value {
 }
 
 #[test]
+fn retired_leader_prompt_refuses_even_writes_and_points_to_leader_role() {
+    if !in_isolated_case("retired_leader_prompt_refuses_even_writes_and_points_to_leader_role") {
+        return;
+    }
+    let f = Fixture::new();
+    for args in [
+        &["leader-prompt", "--help"][..],
+        &["leader-prompt", "show", "--json"],
+        &["leader-prompt", "set", "--", SENTINEL],
+        &["leader-prompt", "clear"],
+    ] {
+        let out = f.run(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        let message = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            message.contains("retired") && message.contains("team-agent leader-role"),
+            "{message}"
+        );
+        assert!(
+            !message.contains(SENTINEL) && !message.contains("team-agent leader-prompt --help")
+        );
+        assert!(!f.home.join(".team-agent").exists());
+    }
+}
+
+#[test]
+fn leader_role_reads_existing_settings_without_migrating_or_echoing_them() {
+    if !in_isolated_case("leader_role_reads_existing_settings_without_migrating_or_echoing_them") {
+        return;
+    }
+    let f = Fixture::new();
+    fs::create_dir(f.path().parent().unwrap()).unwrap();
+    fs::write(f.path(), SENTINEL).unwrap();
+    let show = f.run(&["leader-role", "show", "--json"]);
+    assert!(show.status.success(), "{show:?}");
+    assert_eq!(
+        json(&show),
+        serde_json::json!({"configured":true, "role":SENTINEL, "config_path":f.path()})
+    );
+    let old = f.run(&["leader-prompt", "clear"]);
+    assert_eq!(old.status.code(), Some(2));
+    assert_eq!(fs::read_to_string(f.path()).unwrap(), SENTINEL);
+    let append = f.run(&["leader-role", "append", "--", "Always use concise prose."]);
+    assert!(append.status.success(), "{append:?}");
+    assert_eq!(
+        String::from_utf8(append.stdout).unwrap(),
+        format!(
+            "Leader role append: configured=true; config={}\n",
+            f.path().display()
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(f.path()).unwrap(),
+        format!("{SENTINEL}\n\nAlways use concise prose.")
+    );
+}
+
+#[test]
 fn leader_prompt_absent_show_clear_help_do_not_create_any_host_or_workspace_files() {
     if !in_isolated_case(
         "leader_prompt_absent_show_clear_help_do_not_create_any_host_or_workspace_files",
@@ -102,10 +164,10 @@ fn leader_prompt_absent_show_clear_help_do_not_create_any_host_or_workspace_file
     }
     let f = Fixture::new();
     for args in [
-        vec!["leader-prompt"],
-        vec!["leader-prompt", "show"],
-        vec!["leader-prompt", "clear", "--json"],
-        vec!["leader-prompt", "--help"],
+        vec!["leader-role"],
+        vec!["leader-role", "show"],
+        vec!["leader-role", "clear", "--json"],
+        vec!["leader-role", "--help"],
     ] {
         let output = f
             .command(&args)
@@ -116,10 +178,11 @@ fn leader_prompt_absent_show_clear_help_do_not_create_any_host_or_workspace_file
         assert!(!f.home.join(".team-agent").exists());
         assert!(!f.cwd.join(".team").exists());
     }
-    let output = f.run(&["leader-prompt", "show", "--json"]);
+    let output = f.run(&["leader-role", "show", "--json"]);
     let value = json(&output);
     assert_eq!(value["configured"], false);
-    assert_eq!(value["prompt"], "");
+    assert_eq!(value["role"], "");
+    assert!(value.get("prompt").is_none());
     assert_eq!(value["config_path"], f.path().to_str().unwrap());
 }
 #[test]
@@ -132,34 +195,34 @@ fn leader_prompt_persists_exact_bytes_across_processes_and_cwds_without_mutation
     let f = Fixture::new();
     let text = "  literal --help --json\r\nquote\"\\\t🙂\n";
     f.set(text);
-    assert_eq!(f.run(&["leader-prompt"]).stdout, text.as_bytes());
+    assert_eq!(f.run(&["leader-role"]).stdout, text.as_bytes());
     let other = f.root.join("other-project");
     fs::create_dir(&other).unwrap();
     let output = f
-        .command(&["leader-prompt", "show", "--json"])
+        .command(&["leader-role", "show", "--json"])
         .current_dir(&other)
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert_eq!(json(&output)["prompt"], text);
+    assert_eq!(json(&output)["role"], text);
     assert!(!other.join(".team").exists());
-    let output = f.run(&["leader-prompt", "append", "--json", "--", "--help"]);
+    let output = f.run(&["leader-role", "append", "--json", "--", "--help"]);
     assert!(output.status.success());
     assert!(!String::from_utf8_lossy(&output.stdout).contains("--help"));
     assert_eq!(
         fs::read(f.path()).unwrap(),
         format!("{text}\n\n--help").as_bytes()
     );
-    let output = f.run(&["leader-prompt", "set", "--", "--json"]);
+    let output = f.run(&["leader-role", "set", "--", "--json"]);
     assert!(output.status.success());
     assert_eq!(fs::read(f.path()).unwrap(), b"--json");
     let input = f.root.join("input with 中文.txt");
     fs::write(&input, text).unwrap();
-    let output = f.run(&["leader-prompt", "set", "--file", input.to_str().unwrap()]);
+    let output = f.run(&["leader-role", "set", "--file", input.to_str().unwrap()]);
     assert!(output.status.success());
     fs::write(&input, "changed source, not a permanent reference").unwrap();
-    assert_eq!(f.run(&["leader-prompt", "show"]).stdout, text.as_bytes());
-    assert!(f.run(&["leader-prompt", "clear"]).status.success());
+    assert_eq!(f.run(&["leader-role", "show"]).stdout, text.as_bytes());
+    assert!(f.run(&["leader-role", "clear"]).status.success());
     assert!(!f.path().exists());
 }
 #[test]
@@ -170,10 +233,10 @@ fn leader_prompt_errors_keep_old_text_and_report_actual_io_without_echo() {
     let f = Fixture::new();
     f.set(SENTINEL);
     for args in [
-        vec!["leader-prompt", "set", "--json", "--", ""],
-        vec!["leader-prompt", "append", "--json", "--", "one", "two"],
-        vec!["leader-prompt", "set", "--json", "--unknown"],
-        vec!["leader-prompt", "show", "--json", "--json"],
+        vec!["leader-role", "set", "--json", "--", ""],
+        vec!["leader-role", "append", "--json", "--", "one", "two"],
+        vec!["leader-role", "set", "--json", "--unknown"],
+        vec!["leader-role", "show", "--json", "--json"],
     ] {
         let output = f.run(&args);
         assert!(!output.status.success());
@@ -183,7 +246,7 @@ fn leader_prompt_errors_keep_old_text_and_report_actual_io_without_echo() {
     }
     let missing = f.root.join("missing");
     let output = f.run(&[
-        "leader-prompt",
+        "leader-role",
         "set",
         "--json",
         "--file",
@@ -196,24 +259,24 @@ fn leader_prompt_errors_keep_old_text_and_report_actual_io_without_echo() {
     let input = f.root.join("bad-utf8");
     fs::write(&input, [0xff]).unwrap();
     assert!(!f
-        .run(&["leader-prompt", "set", "--file", input.to_str().unwrap()])
+        .run(&["leader-role", "set", "--file", input.to_str().unwrap()])
         .status
         .success());
     fs::write(&input, b"nul\0bytes").unwrap();
     assert!(!f
-        .run(&["leader-prompt", "append", "--file", input.to_str().unwrap()])
+        .run(&["leader-role", "append", "--file", input.to_str().unwrap()])
         .status
         .success());
     assert_eq!(fs::read_to_string(f.path()).unwrap(), SENTINEL);
     fs::write(f.path(), [0xff]).unwrap();
     assert_eq!(
-        json(&f.run(&["leader-prompt", "append", "--json", "--", "new"]))["reason"],
+        json(&f.run(&["leader-role", "append", "--json", "--", "new"]))["reason"],
         "leader_prompt_unreadable"
     );
     assert_eq!(fs::read(f.path()).unwrap(), [0xff]);
     f.set(SENTINEL); // set repairs corrupt text without first decoding it.
     fs::write(f.path(), [0xff]).unwrap();
-    assert!(f.run(&["leader-prompt", "clear"]).status.success());
+    assert!(f.run(&["leader-role", "clear"]).status.success());
 }
 #[test]
 fn leader_prompt_multiple_cli_appends_serialize_without_lost_updates() {
@@ -225,7 +288,7 @@ fn leader_prompt_multiple_cli_appends_serialize_without_lost_updates() {
     for id in 0..8 {
         children.push(
             f.command(&[
-                "leader-prompt",
+                "leader-role",
                 "append",
                 "--json",
                 "--",
@@ -254,7 +317,7 @@ fn leader_prompt_management_requires_home_and_never_uses_workspace_fallback() {
     let f = Fixture::new();
     let absent_home = f.root.join("missing-home");
     let output = f
-        .command(&["leader-prompt", "set", "--json", "--", "text"])
+        .command(&["leader-role", "set", "--json", "--", "text"])
         .env("HOME", &absent_home)
         .output()
         .unwrap();
@@ -275,7 +338,7 @@ fn leader_prompt_management_requires_home_and_never_uses_workspace_fallback() {
     assert!(!absent_home.exists());
     for home in ["", "relative"] {
         let output = f
-            .command(&["leader-prompt", "show", "--json"])
+            .command(&["leader-role", "show", "--json"])
             .env("HOME", home)
             .output()
             .unwrap();
@@ -323,7 +386,7 @@ fn leader_prompt_permission_failures_are_typed_and_preserve_old_body() {
     )
     .unwrap();
     fs::set_permissions(f.path(), fs::Permissions::from_mode(0o000)).unwrap();
-    let output = run(&["leader-prompt", "show", "--json"]);
+    let output = run(&["leader-role", "show", "--json"]);
     assert!(!output.status.success());
     assert_eq!(json(&output)["reason"], "leader_prompt_unreadable");
     assert_eq!(json(&output)["io_kind"], "PermissionDenied");
@@ -333,7 +396,7 @@ fn leader_prompt_permission_failures_are_typed_and_preserve_old_body() {
         fs::Permissions::from_mode(0o555),
     )
     .unwrap();
-    let output = run(&["leader-prompt", "set", "--json", "--", "new text"]);
+    let output = run(&["leader-role", "set", "--json", "--", "new text"]);
     assert!(!output.status.success());
     assert_eq!(json(&output)["reason"], "leader_prompt_write_failed");
     assert_eq!(json(&output)["io_kind"], "PermissionDenied");
@@ -413,6 +476,10 @@ fn leader_prompt_unreadable_and_unsupported_leaders_fail_before_native_spawn_or_
             .output()
             .unwrap();
         assert_eq!(json(&output)["reason"], "leader_prompt_unsupported");
+        assert_eq!(
+            json(&output)["action"],
+            "Use pi, claude, codex or grok, or run team-agent leader-role clear"
+        );
         assert!(!output.status.success());
         assert!(!f.cwd.join(".cursor").exists());
         assert!(!f.cwd.join(".team").exists());
@@ -465,6 +532,7 @@ fn leader_prompt_native_slot_conflicts_are_typed_without_partial_team_state() {
             "{:?}",
             output
         );
+        assert_eq!(json(&output)["action"], "Move the supplemental text into team-agent leader-role and remove conflicting native arguments");
         assert!(!output.status.success());
         assert!(!f.cwd.join(".team").exists());
         assert!(!String::from_utf8_lossy(&output.stdout).contains(SENTINEL));

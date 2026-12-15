@@ -107,7 +107,7 @@
   },
   {
     "argv": [
-      "leader-prompt",
+      "leader-role",
       "set",
       "--json",
       "--",
@@ -128,7 +128,7 @@
   },
   {
     "argv": [
-      "leader-prompt",
+      "leader-role",
       "append",
       "--json",
       "--",
@@ -145,17 +145,17 @@
   },
   {
     "argv": [
-      "leader-prompt",
+      "leader-role",
       "show",
       "--json"
     ],
     "code": 0,
-    "stdout": "{\"configured\":true,\"config_path\":\"{ROOT}/home/.team-agent/leader-prompt.txt\",\"prompt\":\"--help\\n\\n--json\"}\n",
+    "stdout": "{\"configured\":true,\"config_path\":\"{ROOT}/home/.team-agent/leader-prompt.txt\",\"role\":\"--help\\n\\n--json\"}\n",
     "stderr": ""
   },
   {
     "argv": [
-      "leader-prompt",
+      "leader-role",
       "append",
       "--",
       "",
@@ -163,6 +163,6 @@
     ],
     "code": 2,
     "stdout": "",
-    "stderr": "leader_prompt_invalid_input: Invalid or incomplete leader-prompt arguments; use one input for set/append; provider=None; carrier=None; config=None; io_path=None; io_kind=None; exit_code=None; action: Inspect the reported path; use team-agent leader-prompt --help to set, append or clear the text\n"
+    "stderr": "leader_prompt_invalid_input: Invalid or incomplete leader-role arguments; use one input for set/append; provider=None; carrier=None; config=None; io_path=None; io_kind=None; exit_code=None; action: Inspect the reported path; use team-agent leader-role --help to set, append or clear the text\n"
   }
 ]

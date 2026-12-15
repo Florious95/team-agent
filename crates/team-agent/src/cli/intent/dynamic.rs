@@ -76,7 +76,7 @@ mod tests {
         // Re-ruled 2026-12-05 (prompt-slim): a name-only start generates no default body.
         assert!(
             body.trim().is_empty() && !role.contains("Follow the leader's instructions"),
-            "spawned-teammate L2 Boundary: a seat started by name with no --prompt keeps an empty body; role={role:?}"
+            "spawned-teammate L2 Boundary: a seat started by name with no --role keeps an empty body; role={role:?}"
         );
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
@@ -141,15 +141,39 @@ mod tests {
         let root = Sandbox::new();
         let intent = parse_start(
             root.path(),
-            &["worker-1", "--", "--provider=bogus", "--help"],
+            &["worker-1", "--", "--provider=bogus", "--help", "--prompt"],
         )
         .unwrap();
         assert_eq!(intent.patch.provider, None);
         assert_eq!(
             intent.patch.prompt.as_deref(),
-            Some("--provider=bogus --help")
+            Some("--provider=bogus --help --prompt")
         );
-        assert!(parse_start(root.path(), &["worker-1", "text", "--prompt", "other"]).is_err());
+        assert!(parse_start(root.path(), &["worker-1", "text", "--role", "other"]).is_err());
+    }
+
+    #[test]
+    fn role_body_overrides_the_file_without_changing_its_label_or_source() {
+        let root = Sandbox::new();
+        let path = root.path().join("analyst.md");
+        let source = "---\nrole: Analyst\nprovider: claude\n---\nOriginal role.\n";
+        std::fs::write(&path, source).unwrap();
+        for (args, expected) in [
+            (&[][..], "Original role."),
+            (&["--role", "--prompt"], "--prompt"),
+            (&["--role=Area=a=b"], "Area=a=b"),
+            (&["--role", "Area=a=b"], "Area=a=b"),
+            (&["Data", "analyst"], "Data analyst"),
+        ] {
+            let mut tokens = vec!["analyst", "--role-file", "analyst.md"];
+            tokens.extend_from_slice(args);
+            let intent = parse_start(root.path(), &tokens).unwrap();
+            let role = resolved_role("analyst", intent.role_file.as_deref(), &intent.patch, "pi");
+            let (meta, body) = crate::compiler::split_front_matter(&role);
+            assert_eq!(meta.get("role").and_then(Yaml::as_str), Some("Analyst"));
+            assert_eq!(body.trim(), expected, "{tokens:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        }
     }
 
     #[test]

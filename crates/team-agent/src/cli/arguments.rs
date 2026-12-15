@@ -36,7 +36,7 @@ fn schema(command: &str) -> Option<Schema> {
                 ("--model", Token),
                 ("--effort", Token),
                 ("--bypass", Choice(&["true", "false"])),
-                ("--prompt", Payload),
+                ("--role", Payload),
                 ("--profile", Token),
                 ("--role-file", Path),
             ],
@@ -102,7 +102,7 @@ fn schema(command: &str) -> Option<Schema> {
                 ("--model", Token),
                 ("--effort", Token),
                 ("--bypass", Choice(&["true", "false"])),
-                ("--prompt", Payload),
+                ("--role", Payload),
                 ("--profile", Token),
                 ("--role-file", Path),
                 ("--force", Switch),
@@ -204,7 +204,6 @@ fn option(schema: &Schema, command: &str, flag: &str) -> Option<ValueKind> {
         "--help" | "--json" | "--no-display" => Some(Switch),
         "--workspace" if schema.workspace => Some(Path),
         "--team" if schema.team => Some(Token),
-        "--role-file" if command == "start-agent" => None,
         "--allow-fresh" if command == "add-agent" => None,
         _ => schema
             .flags
@@ -264,6 +263,16 @@ pub(super) fn parse(command: &str, args: &[String]) -> Result<CheckedArgs, CliEr
             .split_once('=')
             .map_or((raw.as_str(), None), |(key, value)| (key, Some(value)));
         let flag = canonical_flag(command, key);
+        if flag == "--prompt"
+            && matches!(
+                command,
+                "intent-start" | "start" | "start-agent" | "add-agent"
+            )
+        {
+            return Err(CliError::Usage(
+                "--prompt is retired; use --role only to define the agent’s role. Start does not send a task. Use team-agent send AGENT MESSAGE to assign work.".into(),
+            ));
+        }
         let Some(kind) = option(&schema, command, flag) else {
             error.get_or_insert_with(|| format!("unknown option for {command}: {key}"));
             i += 1;

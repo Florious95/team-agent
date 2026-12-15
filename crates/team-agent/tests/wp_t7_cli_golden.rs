@@ -60,7 +60,7 @@ fn g1_catalog() {
         "doctor",
         "approvals",
         "route",
-        "leader-prompt",
+        "leader-role",
         "profile",
         "install-skill",
         "claim-leader",
@@ -150,10 +150,10 @@ fn g4_machine_and_literal_tails() {
     }
     let prompt = Sandbox::new();
     for argv in [
-        &["leader-prompt", "set", "--json", "--", "--help"][..],
-        &["leader-prompt", "append", "--json", "--", "--json"],
-        &["leader-prompt", "show", "--json"],
-        &["leader-prompt", "append", "--", "", "extra"],
+        &["leader-role", "set", "--json", "--", "--help"][..],
+        &["leader-role", "append", "--json", "--", "--json"],
+        &["leader-role", "show", "--json"],
+        &["leader-role", "append", "--", "", "extra"],
     ] {
         g.check(&prompt, argv);
     }

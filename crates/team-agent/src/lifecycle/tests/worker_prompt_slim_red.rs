@@ -277,7 +277,7 @@ fn a_name_only_seat_start_writes_no_generated_body_for_legacy_or_contract() {
         assert!(
             role_body(&declaration.text).trim().is_empty()
                 && !declaration.text.contains("Follow the leader's instructions"),
-            "spawned-teammate L2 Boundary ({provider}): no default body is generated for a seat started by name with no --prompt; role file={:?}",
+            "spawned-teammate L2 Boundary ({provider}): no default body is generated for a seat started by name with no --role; role file={:?}",
             declaration.text
         );
         if provider == "claude" {

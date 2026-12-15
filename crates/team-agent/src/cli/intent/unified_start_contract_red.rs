@@ -196,7 +196,7 @@ fn explicit_creation_reports_no_defaulted_decisions() {
     let root = team(&[("one", "stopped")]);
     let plan = dry_run(
         root.path(), true,
-        &["newbie", "--provider", "claude", "--model", "claude-sonnet-x", "--bypass", "true", "--prompt", "Audit"],
+        &["newbie", "--provider", "claude", "--model", "claude-sonnet-x", "--bypass", "true", "--role", "Auditor"],
         Observation::StoppedVerified,
     ).unwrap();
     assert_eq!(op(&plan, "newbie"), "created");
@@ -204,7 +204,7 @@ fn explicit_creation_reports_no_defaulted_decisions() {
     assert_eq!(declared(&plan, "newbie", "model"), json!("claude-sonnet-x"));
     assert_eq!(declared(&plan, "newbie", "bypass"), json!(true));
     let defaulted = defaulted(&plan, "newbie");
-    for field in ["provider", "model", "bypass", "prompt"] {
+    for field in ["provider", "model", "bypass", "role", "prompt"] {
         assert!(!defaulted.iter().any(|name| name == field), "{field} was explicit: {plan}");
     }
 }

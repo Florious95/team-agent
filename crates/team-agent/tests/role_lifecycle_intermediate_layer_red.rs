@@ -219,7 +219,7 @@ fn add_required_values_cli_generation_and_file_completion() {
     // 34d41fc7 / 1d2d4d5a (SKILL:40): an omitted provider is completed with the safe
     // default and reported in `defaulted`, instead of being refused.
     {
-        let (id, source, flags) = ("no-provider", no_provider, ["--role-file", "", "--bypass", "false", "--prompt", "prompt"]);
+        let (id, source, flags) = ("no-provider", no_provider, ["--role-file", "", "--bypass", "false", "--role", "prompt"]);
         let mut flags = flags;
         flags[1] = source.to_str().unwrap();
         let source_bytes = fs::read(&source).unwrap();
@@ -235,12 +235,12 @@ fn add_required_values_cli_generation_and_file_completion() {
     let native_default = run(&ws, &shims, &cli(&ws, "add-agent", "no-bypass", &["--role-file", no_bypass.to_str().unwrap(), "--model", "gpt-5.6-luna"]));
     assert!(native_default.is_success(), "omitted bypass: {} {}", native_default.stdout, native_default.stderr);
     assert_config(&ws, "no-bypass", "copilot", "gpt-5.6-luna", None, false);
-    let generated = run(&ws, &shims, &cli(&ws, "add-agent", "generated", &["--provider", "copilot", "--bypass", "false", "--model", "gpt-5.6-luna", "--effort", "high", "--prompt", "CLI prompt.", "--no-display"]));
+    let generated = run(&ws, &shims, &cli(&ws, "add-agent", "generated", &["--provider", "copilot", "--bypass", "false", "--model", "gpt-5.6-luna", "--effort", "high", "--role", "CLI prompt.", "--no-display"]));
     assert!(generated.is_success(), "CLI-only add: {} {}", generated.stdout, generated.stderr);
     assert!(fs::read_to_string(role_path(&ws, "generated")).unwrap().contains("CLI prompt."));
     assert_config(&ws, "generated", "copilot", "gpt-5.6-luna", Some("high"), false);
     let source = ws.path().join("partial.md"); fs::write(&source, "---\nname: filled\nrole: Filled\n---\nCLI body.\n").unwrap();
-    let filled = run(&ws, &shims, &cli(&ws, "add-agent", "filled", &["--role-file", source.to_str().unwrap(), "--provider", "copilot", "--bypass", "false", "--model", "gpt-5.6-luna", "--prompt", "CLI body."]));
+    let filled = run(&ws, &shims, &cli(&ws, "add-agent", "filled", &["--role-file", source.to_str().unwrap(), "--provider", "copilot", "--bypass", "false", "--model", "gpt-5.6-luna", "--role", "CLI body."]));
     assert!(filled.is_success(), "CLI completion: {} {}", filled.stdout, filled.stderr);
     assert_config(&ws, "filled", "copilot", "gpt-5.6-luna", None, false);
 }
@@ -306,13 +306,13 @@ fn add_file_cli_arbitration_accepts_equal_and_rejects_conflicting_values_atomica
     // the canonical agents/<id>.md carry the CLI value; the external source file
     // is never edited.
     for (id, fields) in [
-        ("same", vec!["--provider", "copilot", "--model", "gpt-5.6-luna", "--effort", "high", "--bypass", "false", "--prompt", "Body."]),
-        ("same-prompt-trim", vec!["--prompt", " \tBody.\n "]),
+        ("same", vec!["--provider", "copilot", "--model", "gpt-5.6-luna", "--effort", "high", "--bypass", "false", "--role", "Body."]),
+        ("same-prompt-trim", vec!["--role", " \tBody.\n "]),
         ("conf-provider", vec!["--provider", "fake"]),
         ("override-bypass", vec!["--bypass", "true"]),
         ("conf-model", vec!["--model", "openai-codex/gpt-6-luna"]),
         ("conf-effort", vec!["--effort", "xhigh"]),
-        ("conf-prompt", vec!["--prompt", "Different body."]),
+        ("conf-prompt", vec!["--role", "Different body."]),
     ] {
         let (ws, shims) = ws_seed("rolelife-arbitration", "copilot", "gpt-6-luna", None);
         let source = ws.path().join(format!("{id}-source.md"));
@@ -434,7 +434,7 @@ fn s5_pi_stop_change_model_effort_restart_updates_frontmatter_spec_and_thinking_
 fn stopped_start_partial_patches_bypass_and_prompt_and_preserves_omitted_values() {
     let (ws, shims) = ws_seed("rolelife-partial", "copilot", "gpt-6-luna", None); stop(&ws, &shims, "seed");
     for (value, expected) in [("true", true), ("false", false)] {
-        let r = run(&ws, &shims, &start(&ws, "seed", &["--bypass", value, "--prompt", "Patched prompt."]));
+        let r = run(&ws, &shims, &start(&ws, "seed", &["--bypass", value, "--role", "Patched prompt."]));
         assert!(r.is_success(), "bypass={value}: {} {}", r.stdout, r.stderr);
         assert_config(&ws, "seed", "copilot", "gpt-6-luna", None, expected);
         assert!(fs::read_to_string(role_path(&ws, "seed")).unwrap().contains("Patched prompt."));
@@ -491,7 +491,7 @@ fn failed_prompt_bypass_start_restores_complete_existing_role_and_spec() {
     let (ws, shims) = ws_seed("rolelife-rollback-prompt-bypass", "copilot", "gpt-6-luna", None); stop(&ws, &shims, "seed");
     let spec = spec_path(&ws); let before = snapshot(&ws, &shims, "seed");
     fs::write(ws.path().join(".role-lifecycle-fail-launch"), b"injected tmux spawn failure").unwrap();
-    let r = run(&ws, &shims, &start(&ws, "seed", &["--bypass", "true", "--prompt", "F2 rollback prompt."]));
+    let r = run(&ws, &shims, &start(&ws, "seed", &["--bypass", "true", "--role", "F2 rollback prompt."]));
     assert!(!r.is_success(), "injected late spawn failure must surface: {} {}", r.stdout, r.stderr);
     let failed_argv = fs::read(&shims.tmux_capture).expect("F2 must reach the tmux spawn boundary").split(|b| *b == 0).filter(|b| !b.is_empty()).map(|b| String::from_utf8(b.to_vec()).unwrap()).collect::<Vec<_>>();
     assert!(failed_argv.iter().any(|arg| ["new-session", "new-window", "split-window"].contains(&arg.as_str())), "F2 must fail at tmux creation: {failed_argv:?}");

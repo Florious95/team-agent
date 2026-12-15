@@ -657,6 +657,8 @@ fn prop_unified_start_dry_run_policy_matrix_is_typed_and_read_only() {
                     code == Some(1)
                         && value["ok"] == false
                         && error.contains("provider_change_requires_fresh")
+                        && !error.contains("explicit prompt")
+                        && error.contains("role")
                         && error.contains("--session fresh"),
                     "{args:?}: a provider change without --session fresh must be refused with the copyable fresh command: {value}"
                 );

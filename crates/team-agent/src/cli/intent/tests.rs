@@ -192,7 +192,7 @@ fn role_guidance(text: &str) {
 fn r_start_help_calls_both_text_forms_role_definitions_and_shows_a_separate_send() {
     let help = help("start");
     let usage = help.split_once("Usage:").unwrap().1.split_once("Options:").unwrap().0;
-    assert!(usage.contains("ROLE_DEFINITION...") && usage.contains("--prompt ROLE_DEFINITION"), "{usage}");
+    assert!(usage.contains("ROLE_DEFINITION...") && usage.contains("--role ROLE_DEFINITION"), "{usage}");
     role_guidance(&help);
 }
 
@@ -486,10 +486,10 @@ fn grammar_is_strict_and_payload_values_are_not_controls() {
         assert!(super::super::arguments::parse(schema, &args(&values)).is_err());
     }
     let checked =
-        super::super::arguments::parse("intent-start", &args(&["one", "--prompt", "--help"]))
+        super::super::arguments::parse("intent-start", &args(&["one", "--role", "--help"]))
             .unwrap();
     assert!(!checked.help);
-    assert!(checked.tokens.contains(&"--prompt=--help".into()));
+    assert!(checked.tokens.contains(&"--role=--help".into()));
 }
 #[test]
 fn frozen_legacy_restart_is_not_rerouted() {
@@ -538,12 +538,12 @@ fn delimiter_and_consumed_prompt_are_never_rendering_or_scope_controls() {
     assert!(flags.is_empty());
     assert!(!super::super::arguments::has_flag(
         "start",
-        &args(&["one", "--prompt", "--json"]),
+        &args(&["one", "--role", "--json"]),
         "--json"
     ));
     assert!(!super::super::arguments::has_flag(
         "agent",
-        &args(&["start", "one", "--prompt", "--json"]),
+        &args(&["start", "one", "--role", "--json"]),
         "--json"
     ));
 }

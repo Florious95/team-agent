@@ -38,7 +38,7 @@ impl PromptError {
         Self {
             reason, error: error.to_string(), config_path: path.map(Path::to_path_buf),
             io_path: None, io_kind: None, provider: None, carrier: None, exit_code: None,
-            action: "Inspect the reported path; use team-agent leader-prompt --help to set, append or clear the text",
+            action: "Inspect the reported path; use team-agent leader-role --help to set, append or clear the text",
         }
     }
     pub(crate) fn io(reason: &'static str, path: &Path, error: io::Error) -> Self {
@@ -363,7 +363,7 @@ fn conflict(provider: Provider, path: &Path) -> PromptError {
         Some(path),
     )
     .for_provider(provider);
-    error.action = "Move the supplemental text into team-agent leader-prompt and remove conflicting native arguments";
+    error.action = "Move the supplemental text into team-agent leader-role and remove conflicting native arguments";
     error
 }
 /// Returns the value token and whether the flag/value share that token.
@@ -455,7 +455,7 @@ pub(crate) fn inject(
                 Some(path),
             )
             .for_provider(provider);
-            error.action = "Use pi, claude, codex or grok, or clear leader-prompt";
+            error.action = "Use pi, claude, codex or grok, or run team-agent leader-role clear";
             return Err(error);
         }
     };

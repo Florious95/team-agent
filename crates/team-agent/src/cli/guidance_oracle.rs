@@ -177,7 +177,7 @@ pub(crate) fn admit(argv: &[String]) -> Result<(), String> {
     };
     let checked = match arguments::parse(schema, args) {
         Ok(checked) => checked,
-        // Route/leader-prompt/provider launch verbs own their payload parsers.
+        // Route/leader-role/provider launch verbs own their payload parsers.
         Err(error) if error.to_string().contains("no argument schema for") => return Ok(()),
         Err(error) => return Err(format!("{}: {error}", render())),
     };
