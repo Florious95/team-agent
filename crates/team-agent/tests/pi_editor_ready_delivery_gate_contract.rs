@@ -4,14 +4,9 @@
 //!
 //! A Pi seat whose runtime entry publishes `pi_editor_generation` accepts a framed message only after its
 //! `editor-submit-ready` file holds that same generation (a value left by an earlier incarnation does not count);
-//! if the file is still wrong at the input deadline the send gets `target_not_ready` and nothing is typed. A seat
-//! that publishes no generation (an unverified Pi line) is typed at once. A ready Pi seat that is busy is typed at
-//! once: the wait is for startup, never for idleness. When the gated message is typed it is one paste and one
-//! Enter, and the #572 rescue follow-up then finds nothing to press: `not_needed`.
-//!
-//! These are preservation guards for the delivery mechanism the version gate feeds (green before and after the
-//! #529 fix; the version gate itself is `lifecycle::tests::pi_editor_generation_gate_red`, the real-Pi runs are
-//! `tests/pi_worker_startup_ready_red.rs`). Every case drives the public `team-agent send` CLI against a private
+//! if the file is still wrong at the input deadline the send gets `target_not_ready` and nothing is typed.
+//! A seat with no generation must be restarted. A ready, busy seat is typed at once: the wait is for
+//! startup, never for idleness. These tests drive the public CLI against a private
 //! tmux server whose panes run a scripted Pi composer that records every paste and key in `<root>/<seat>.events`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
@@ -39,7 +34,8 @@ const MESSAGE: &str = "hf1b editor gate witness: reply with the word ready";
 /// Control file `<root>/<seat>.ctl` (one word, re-read when its content changes):
 /// `busy`, `normal`, `clear` (the user empties the box), `garble` (no editor drawn).
 const FAKE_COMPOSER: &str = r#"
-import json, os, select, signal, sys, time, tty
+import hashlib, json, os, select, signal, sys, time, tty
+from pathlib import Path
 signal.alarm(420)  # bounded lifetime even if the owning test never drops
 root, seat, dialect, swallow = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 prefill = sys.argv[5] if len(sys.argv) > 5 else ""
@@ -48,7 +44,9 @@ os.write(1, b"\x1b[?2004h")
 events = open(os.path.join(root, seat + ".events"), "a", buffering=1)
 def ev(kind, **kw):
     events.write(json.dumps(dict(t=time.time(), ev=kind, **kw)) + "\n")
-st = dict(input=prefill, history=[], mode="normal", enters=0)
+st = dict(input=prefill, history=[], mode="normal", enters=0, edited=0)
+editor = Path(root) / ".team/runtime/pi/alpha" / seat
+last_probe = None
 RULE = "─" * 100
 def render():
     if dialect == "raw":
@@ -106,6 +104,7 @@ while True:
             buf = buf[end + 6:]
             text = paste.decode("utf-8", "replace").replace("\r", "\n")
             st["input"] += text
+            st["edited"] = time.time_ns() // 1_000_000
             ev("paste", text=text)
             in_paste, paste = False, b""
             render()
@@ -124,6 +123,7 @@ while True:
             ev("ctrl_c")
         else:
             st["input"] += byte.decode("utf-8", "replace")
+            st["edited"] = time.time_ns() // 1_000_000
             ev("typed", byte=byte.decode("utf-8", "replace"))
             render()
     try:
@@ -133,12 +133,28 @@ while True:
     if word and word != last_ctl:
         last_ctl = word
         if word == "clear":
+            st["edited"] = time.time_ns() // 1_000_000
             st["input"] = ""
             ev("cleared")
         else:
             st["mode"] = word
             ev("mode", mode=word)
         render()
+    # Only report the actual editor. No session acceptance or screen reconstruction.
+    if dialect != "pi":
+        continue
+    for probe in editor.glob("editor-probe-*"):
+        if probe.name == last_probe:
+            continue
+        last_probe = probe.name
+        text = st["input"]
+        result = dict(name=probe.name, generation=(editor / "editor-submit-ready").read_text(),
+                      digest=hashlib.sha256(text.strip().encode()).hexdigest(), empty=not text,
+                      editedAt=st["edited"], idle=st["mode"] != "busy", selecting=st["mode"] == "menu")
+        tmp = editor / "observation.tmp"
+        tmp.write_text(json.dumps(result))
+        tmp.replace(editor / "editor-observation")
+        ev("observed")
 "#;
 
 #[derive(Clone, Debug)]
@@ -231,7 +247,7 @@ impl Rig {
         std::fs::write(self.root.join(".team/runtime/state.json"), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
     }
 
-    /// What the seat's Pi extension writes at `session_start`.
+    /// What the seat's extension writes once the real submit handler is installed.
     fn editor_ready(&self, seat: &str, generation: &str) {
         let dir = self.root.join(".team/runtime/pi").join(TEAM).join(seat);
         std::fs::create_dir_all(&dir).unwrap();
@@ -373,20 +389,21 @@ fn ready_but_busy_pi_seat_is_typed_at_once_without_waiting_for_idle() {
 }
 
 #[test]
-fn seat_without_editor_generation_is_typed_at_once() {
+fn seat_without_editor_generation_requires_restart_and_gets_zero_keys() {
     let mut rig = Rig::new("nogen");
     let worker = rig.spawn("worker", "pi");
     let leader = rig.spawn("leader", "raw");
-    // An unverified Pi line publishes no generation and writes no readiness file.
     rig.write_state(&worker, None, &leader);
+    rig.editor_ready("worker", EDITOR_BEFORE);
     let (receipt, elapsed) = rig.send("worker");
-    assert_physical(&receipt, "a Pi seat that publishes no pi_editor_generation is not gated");
-    assert!(elapsed < AT_ONCE,
-        "delivery contract (Pi editor readiness): other Pi versions publish no generation, and their first framed message \
-         does not wait; the send took {elapsed:?}");
-    assert!(wait_for_keys(&rig, "worker", 2, Duration::from_secs(5)), "fixture: keys never arrived: {:?}", rig.events("worker"));
-    assert_one_paste_one_enter(&rig, "worker", "submitted");
     rig.stop();
+    let keys = rig.keys("worker");
+    assert!(keys.is_empty() && receipt["stored"] == true && receipt["live"] == false
+        && receipt["delivery_error"].as_str().is_some_and(|e| e.contains("target_not_ready"))
+        && receipt.to_string().to_ascii_lowercase().contains("restart")
+        && receipt.get("rescue").is_none(),
+        "missing generation: store only, require restart and refuse before any input: {receipt}; keys={keys:?}");
+    assert!(elapsed < Duration::from_secs(90), "unbounded wait: {elapsed:?}");
 }
 
 #[test]
@@ -405,7 +422,7 @@ fn earlier_incarnation_readiness_does_not_count_then_one_paste_one_enter_and_res
         "delivery contract (Pi editor readiness): the seat publishes {EDITOR_NOW} and its readiness file still holds the \
          previous incarnation's {EDITOR_BEFORE} (a value left by an earlier incarnation does not count), so nothing \
          may be typed yet; keys={early:?}");
-    // The new incarnation's extension reaches session_start.
+    // The new incarnation's editor can now submit.
     rig.editor_ready("worker", EDITOR_NOW);
     let output = child.wait_with_output().expect("send finishes");
     let receipt = parse_receipt(&output);

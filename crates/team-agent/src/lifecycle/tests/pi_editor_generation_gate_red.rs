@@ -1,10 +1,8 @@
 //! Issue #529: the Pi editor generation gate, deterministic (no real Pi).
 //!
-//! Delivery contract, Pi editor readiness: every start or restart of a managed Pi member on the
-//! legacy runtime publishes a NEW `pi_editor_generation` when the installed Pi is 1.6.x, 1.7.x or 1.8.x (the lines
-//! verified to install the real editor submit handler before `session_start`). Other Pi versions publish none;
-//! their first framed message does not wait (the #572 rescue covers it if it stays in the input box). The Pi leader
-//! path is out of this unit's scope and keeps publishing none.
+//! Every launch of a managed Pi worker must mint a fresh editor generation.
+//! The extension's readiness signal, not the version string, gates input.
+//! A Pi leader is not a managed worker.
 //!
 //! Observable: the `pi_editor_generation` of the launch plan the Pi materializer returns for a seat. The installed
 //! Pi is a fixture `pi` first on PATH that answers `--version` and `--list-models`. Each run is process-isolated
@@ -23,13 +21,12 @@ const CHILD: &str = "TEAM_AGENT_TEST_PI_EDITOR_GATE_CHILD";
 const PARENT_PID: &str = "TEAM_AGENT_TEST_PI_EDITOR_GATE_PARENT_PID";
 const TEST: &str = concat!(
     "lifecycle::tests::pi_editor_generation_gate_red::",
-    "pi_editor_generation_is_minted_per_launch_for_verified_pi_lines_only"
+    "pi_editor_generation_is_fresh_for_every_worker_launch_regardless_of_version"
 );
 
-/// Verified lines: the seat's launch plan publishes a generation, and every launch gets a new one.
-const VERIFIED: &[&str] = &["1.6.0", "1.6.1", "1.6.12", "1.7.0", "1.7.3", "1.8.0", "1.8.11"];
-/// Unverified lines and look-alikes: no generation.
-const UNVERIFIED: &[&str] = &["0.84.4", "1.5.2", "1.9.0", "1.10.0", "1.60.0", "1.80.1", "2.0.0", "2.6.1"];
+const VERSIONS: &[&str] = &[
+    "1.6.1", "1.7.0", "1.8.11", "1.9.0", "1.10.0", "1.5.2", "1.60.0", "2.0.0",
+];
 
 fn install_fixture_pi(bin: &Path, version: &str) {
     let script = format!(
@@ -81,7 +78,7 @@ fn launch_generation(workspace: &Path, candidate: &Path, agent_id: &str) -> Resu
 }
 
 #[test]
-fn pi_editor_generation_is_minted_per_launch_for_verified_pi_lines_only() {
+fn pi_editor_generation_is_fresh_for_every_worker_launch_regardless_of_version() {
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().expect("current lib-test executable"))
             .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
@@ -112,30 +109,22 @@ fn pi_editor_generation_is_minted_per_launch_for_verified_pi_lines_only() {
     let workspace = hermetic.workspace("gate");
 
     let mut violations = Vec::new();
-    for version in VERIFIED {
+    for version in VERSIONS {
         install_fixture_pi(&bin, version);
         let first = launch_generation(&workspace, &candidate, "w1");
         let restart = launch_generation(&workspace, &candidate, "w1");
         match (&first, &restart) {
-            (Ok(Some(a)), Ok(Some(b))) if !a.is_empty() && a != b => {}
+            (Ok(Some(a)), Ok(Some(b))) if !a.is_empty() && !b.is_empty() && a != b => {}
             (Ok(Some(a)), Ok(Some(b))) if a == b => violations.push(format!(
                 "Pi {version}: a restart must publish a NEW pi_editor_generation; both launches published {a:?}")),
             _ => violations.push(format!(
-                "Pi {version} is a verified line: every worker launch must publish a pi_editor_generation; \
+                "Pi {version}: every worker launch must publish a pi_editor_generation; \
                  observed first={first:?} restart={restart:?}")),
         }
     }
-    for version in UNVERIFIED {
-        install_fixture_pi(&bin, version);
-        let observed = launch_generation(&workspace, &candidate, "w1");
-        if !matches!(observed, Ok(None)) {
-            violations.push(format!(
-                "Pi {version} is not a verified line: the worker launch must publish no pi_editor_generation; \
-                 observed {observed:?}"));
-        }
-    }
+
     // Scope guard: the Pi leader delivery path is outside #529.
-    for version in ["1.6.1", "1.8.0"] {
+    for version in ["1.6.1", "1.8.0", "1.10.0"] {
         install_fixture_pi(&bin, version);
         let observed = launch_generation(&workspace, &candidate, "leader");
         if !matches!(observed, Ok(None)) {

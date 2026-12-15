@@ -213,6 +213,11 @@ def run_composer(binary, workspace, agent, lease_fd):
         if startup_child.poll() is not None:
             raise RuntimeError("controlled MCP exited before composer readiness")
         render()
+        argv = events.with_name(f"{agent}.argv").read_text().split("\0")
+        extension = Path(argv[argv.index("-e") + 1])
+        with extension.open() as stream:
+            server = json.loads(stream.readline().split("=", 1)[1].strip().rstrip(";"))
+        extension.with_name("editor-submit-ready").write_text(server["editorSubmitGeneration"])
         record("ready")
         phase("ready")
         while True:

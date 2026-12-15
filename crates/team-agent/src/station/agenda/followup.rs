@@ -59,7 +59,9 @@ impl Store {
         if side["v"] != 1 || side["phase"] != "physical" { return Err("invalid follow-up submission".into()); }
         // A publisher can die between committing the ticket and projecting it
         // onto the already-physical sidecar. The owned ticket remains authoritative.
+        let pi = ticket.target.pi_worker();
         if side["rescue"].is_null() || side["rescue"] == "scheduled" {
+            let pressed = pi && side["pressed"] == true;
             let remaining = (job.due()? + Duration::seconds(30) - Utc::now()).to_std();
             let (verdict, detail) = if side["will_submit"] == true { ("failed(interrupted)", "journaled_intent") }
                 else if stopped { ("failed(stopped)", "recipient_stopped") }
@@ -72,19 +74,45 @@ impl Store {
                         Some(super::super::send::render(&sender, r["content"].as_str()?, &ticket.message_id, r["kind"] == "result"))
                     });
                     let message = SubmittedMessage { fingerprint: &ticket.fingerprint, rendered: original.as_deref(),
-                        task_id: record.as_ref().and_then(|r| r["task_id"].as_str()) };
-                    ticket.target.check(&self.workspace, &self.team, message, deadline, || {
+                        task_id: record.as_ref().and_then(|r| r["task_id"].as_str()), pressed };
+                    let sample = if pi { deadline.min(std::time::Instant::now() + StdDuration::from_secs(1)) } else { deadline };
+                    let outcome = ticket.target.check(&self.workspace, &self.team, message, sample, || {
                         side["will_submit"] = json!(true);
                         seat_store::write_json(&path, &side, 4096)
-                    })?
+                    })?;
+                    // Keep the original due time and release both locks between
+                    // samples. Once journaled, no observation can authorize a second key.
+                    if pi {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        if outcome.0 == "submitted" {
+                            side["pressed"] = json!(true);
+                            side.as_object_mut().unwrap().remove("will_submit");
+                            seat_store::write_json(&path, &side, 4096)?;
+                            return Ok(json!({"recheck_ms":250}));
+                        }
+                        if matches!(outcome.0, "unconfirmed(surface_unreadable)" | "unconfirmed(deadline)" | "unconfirmed(pending)")
+                            && left > StdDuration::from_millis(500) {
+                            let delay = (left.as_millis() - 400).min(2000);
+                            return Ok(json!({"recheck_ms":delay}));
+                        }
+                    }
+                    if pressed && outcome.1 == "original_still_in_editor" {
+                        ("failed(still_pending)", outcome.1)
+                    } else if pressed && (outcome.0 == "not_needed(consumed)" || outcome.1 == "empty_editor") {
+                        ("submitted", outcome.1)
+                    } else { outcome }
                 } else { LATE };
             side["rescue"] = json!(verdict);
             side["rescue_detail"] = json!(detail);
             side.as_object_mut().unwrap().remove("will_submit");
+            if verdict != "failed(still_pending)" { side.as_object_mut().unwrap().remove("pressed"); }
             seat_store::write_json(&path, &side, 4096)?;
         }
         let verdict = side["rescue"].as_str().ok_or("missing follow-up verdict")?;
-        if let Some(reason) = verdict.strip_prefix("failed(").and_then(|r| r.strip_suffix(')')).filter(|r| matches!(*r, "busy" | "mode_cancel" | "interrupted")) {
+        if let Some(reason) = verdict.strip_prefix("failed(").and_then(|r| r.strip_suffix(')')).filter(|r| {
+            if pi { *r == "still_pending" && side["pressed"] == true && side["rescue_detail"] == "original_still_in_editor" }
+            else { matches!(*r, "busy" | "mode_cancel" | "interrupted") }
+        }) {
             // Stable across a runner crash between durable notice and ticket retirement.
             let notice_id = format!("followup-notice:{}", job.id);
             super::super::send::notify_followup(&self.workspace, &self.team, &notice_id,

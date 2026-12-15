@@ -538,6 +538,12 @@ sys.exit(status)
         let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
         let worker = &mut state["teams"]["alpha"]["agents"]["worker"];
         worker["provider"] = json!(provider);
+        if provider == "pi" {
+            let editor = fixture.root.join(".team/runtime/pi/alpha/worker");
+            fs::create_dir_all(&editor).unwrap();
+            worker["pi_editor_generation"] = json!("policy-ready");
+            fs::write(editor.join("editor-submit-ready"), "policy-ready").unwrap();
+        }
         if let Some(dialect) = configured { worker["dialect"] = json!(dialect); }
         fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
         let database = fixture.root.join(".team/runtime/team.db");

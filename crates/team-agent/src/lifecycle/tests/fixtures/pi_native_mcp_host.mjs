@@ -44,6 +44,8 @@ if (typeof extension.default !== "function") throw new Error("generated wrapper 
 await extension.default(pi);
 const context = {
   cwd,
+  ui: { onTerminalInput: () => () => {}, getEditorText: () => "" },
+  isIdle: () => true,
   sessionManager: {
     getSessionFile: () => undefined,
     getLeafId: () => undefined,
@@ -70,3 +72,6 @@ if (typeof wirePrompt !== "string" || !communicationTools.every((name) => wirePr
   throw new Error(`native Team tool wire binding is incomplete: ${wirePrompt}`);
 }
 await writeFile(receiptPath, `${JSON.stringify({ registrations, unregistrations, activeTools: pi.getActiveTools(), expectedTools, wirePrompt }, null, 2)}\n`, "utf8");
+for (const handler of handlers.get("session_shutdown") ?? []) {
+  await handler({ type: "session_shutdown" }, context);
+}
