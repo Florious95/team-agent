@@ -136,6 +136,13 @@ impl Target {
     pub(crate) fn check(&self, workspace: &Path, team: &str, message: SubmittedMessage<'_>,
         deadline: Instant, journal: impl FnOnce() -> Result<(), String>,
     ) -> Result<Verdict, String> {
+        // Only repeatable observations share the short Pi sample. The action
+        // uses the original ticket deadline, still capped per native command.
+        let sample = if self.pi_worker() {
+            deadline.min(Instant::now() + Duration::from_secs(1))
+        } else {
+            deadline
+        };
         let endpoint = &self.endpoint;
         let mut expected = message.fingerprint;
         let mut reconstructed = None;
@@ -157,26 +164,55 @@ impl Target {
             });
         }
         let original = reconstructed.as_deref().or(message.rendered).filter(|text| fingerprint(text) == expected);
-        if let Some(original) = original {
-            let consumed = directory(workspace, Some(team)).ok().is_some_and(|dir| {
-                dir.recipient(&endpoint.agent).is_ok_and(|row| {
-                    // Pi submits trim() of the whole editor, never of individual lines.
-                    let text = if self.pi_worker() { original.trim() } else { original };
-                    (self.native.is_none() || row["session_id"].as_str().is_some_and(|id| !id.is_empty()))
-                        && crate::provider::session::capture::recorded_user_turn(row, &self.provider, text, self.submitted_at_ms)
+        let consumption = |deadline| {
+            if let Some(original) = original {
+                let consumed = directory(workspace, Some(team)).ok().is_some_and(|dir| {
+                    dir.recipient(&endpoint.agent).is_ok_and(|row| {
+                        // Pi submits trim() of the whole editor, never of individual lines.
+                        let text = if self.pi_worker() {
+                            original.trim()
+                        } else {
+                            original
+                        };
+                        (self.native.is_none()
+                            || row["session_id"].as_str().is_some_and(|id| !id.is_empty()))
+                            && crate::provider::session::capture::recorded_user_turn(
+                                row,
+                                &self.provider,
+                                text,
+                                self.submitted_at_ms,
+                            )
+                    })
+                });
+                if consumed {
+                    return Some(("not_needed(consumed)", "native_user_turn"));
+                }
+            }
+            if message
+                .task_id
+                .filter(|id| !id.is_empty())
+                .is_some_and(|task| {
+                    crate::inbox_store::recipient_result_after(
+                        workspace,
+                        team,
+                        &endpoint.agent,
+                        task,
+                        self.submitted_at_ms,
+                        deadline,
+                    )
                 })
-            });
-            if consumed { return Ok(("not_needed(consumed)", "native_user_turn")); }
-        }
-        if message.task_id.filter(|id| !id.is_empty()).is_some_and(|task| crate::inbox_store::recipient_result_after(
-            workspace, team, &endpoint.agent, task, self.submitted_at_ms, deadline)) {
-            return Ok(("not_needed(consumed)", "task_result"));
-        }
+            {
+                return Some(("not_needed(consumed)", "task_result"));
+            }
+            None
+        };
+        if let Some(verdict) = consumption(sample) { return Ok(verdict); }
         if Instant::now() >= deadline { return Ok(LATE); }
+        if Instant::now() >= sample { return Ok((UNREADABLE, "observation_timeout")); }
         // Use the socket observed at delivery, not the executor's default namespace.
         let socket = self.identity.split('|').nth(3).filter(|s| !s.is_empty()).unwrap_or(&endpoint.socket);
         let pane = &endpoint.pane_id;
-        let verify = || {
+        let verify = |deadline| {
             let live = pane_identity(socket, pane, deadline).map_err(|e| probe_error(&e))?;
             if live != self.identity || self.birth.is_none()
                 || (self.native.is_none() && crate::lifecycle::carrier::birth_identity(self.pid) != self.birth) { return Err((CHANGED, "identity_changed")); }
@@ -203,14 +239,41 @@ impl Target {
             verify_identity(socket, pane, &self.identity, Some(self.pid), deadline).map_err(|e| probe_error(&e))?;
             dir.verify_endpoint(&endpoint.agent, endpoint, deadline).map_err(|_| changed)
         };
-        // input_lock_in retries WouldBlock up to the remainder of this ticket's window.
-        let _guard = match input_lock_in(&self.lock_dir, &self.identity, pane, deadline) {
+        let _guard = match input_lock_in(&self.lock_dir, &self.identity, pane, sample) {
             Ok(guard) => guard,
             Err(e) if e.starts_with("input_contention_timeout") => return Ok(("unconfirmed(deadline)", "lock_busy")),
             Err(_) => return Ok((UNREADABLE, "input_lock_unavailable")),
         };
-        if let Err(verdict) = verify() { return Ok(verdict); }
-        let capture = || match native_output(tmux(socket).args(["capture-pane", "-p", "-t", pane]), deadline) {
+        if let Err(verdict) = verify(sample) {
+            return Ok(verdict);
+        }
+        let submit = || {
+            // An unreadable mode is still an observation, not a rejected cancellation.
+            let cancel = match pane_in_copy_mode(socket, pane, deadline) {
+                Ok(active) => active,
+                Err(_) if Instant::now() >= deadline => return Ok(LATE),
+                Err(e) if e == INVALID_MODE => return Ok((UNREADABLE, "invalid_mode")),
+                Err(e) if e.contains("timeout") => return Ok((UNREADABLE, "tmux_timeout")),
+                Err(_) => return Ok((UNREADABLE, "mode_observation_failed")),
+            };
+            if self.pi_worker() {
+                if let Some(verdict) = consumption(deadline) {
+                    return Ok(verdict);
+                }
+            }
+            let binding = verify(deadline);
+            if Instant::now() >= deadline {
+                return Ok(LATE);
+            }
+            if let Err(verdict) = binding {
+                return Ok(verdict);
+            }
+            press_enter(socket, pane, cancel, deadline, journal)
+        };
+        let capture = || match native_output(
+            tmux(socket).args(["capture-pane", "-p", "-t", pane]),
+            sample,
+        ) {
             Ok(frame) if frame.success => Ok(frame),
             Ok(_) => Err((UNREADABLE, "tmux_capture_failed")),
             Err(e) => Err(probe_error(&e)),
@@ -218,7 +281,7 @@ impl Target {
         if self.pi_worker() {
             let Some(original) = original else { return Ok((UNREADABLE, "original_unavailable")); };
             let root = crate::lifecycle::launch::pi_mcp::pi_runtime_root(workspace, team, &endpoint.agent);
-            let Some(editor) = pi_editor(&root, deadline) else { return Ok((UNREADABLE, "editor_unavailable")); };
+            let Some(editor) = pi_editor(&root, sample) else { return Ok((UNREADABLE, "editor_unavailable")); };
             if editor["generation"].as_str() != self.editor_generation.as_deref() {
                 return Ok((CHANGED, "editor_generation_changed"));
             }
@@ -231,7 +294,7 @@ impl Target {
             if editor["empty"] == true { return Ok(("not_needed", "empty_editor")); }
             if editor["digest"] != digest { return Ok(("not_needed", "different_input")); }
             if editor["idle"] != true { return Ok((UNREADABLE, "editor_busy")); }
-            if let Err(verdict) = verify() { return Ok(verdict); }
+            if let Err(verdict) = verify(sample) { return Ok(verdict); }
             let frame = match capture() { Ok(frame) => frame, Err(v) => return Ok(v) };
             // A compact selector also has two rulers, while getEditorText still
             // returns the hidden draft. Reject foreign rows (e.g. Enter to select)
@@ -247,7 +310,7 @@ impl Target {
             }
             if Instant::now() >= deadline { return Ok(LATE); }
             if message.pressed { return Ok(("unconfirmed(pending)", "original_still_in_editor")); }
-            return press_enter(socket, pane, deadline, journal);
+            return submit();
         }
         let frame = match capture() { Ok(frame) => frame, Err(v) => return Ok(v) };
         if self.native.is_some() && self.provider == "claude" && !matches!(claude::interaction::surface(&frame.stdout),
@@ -275,19 +338,57 @@ impl Target {
             }
         }
         // Only a positive, still-bound observation can authorize a key or an alert.
-        if let Err(verdict) = verify() { return Ok(verdict); }
-        if Instant::now() >= deadline { return Ok(LATE); }
-        if busy { return Ok(("failed(busy)", "matching_input_busy")); }
-        press_enter(socket, pane, deadline, journal)
+        if busy {
+            if let Err(verdict) = verify(deadline) {
+                return Ok(verdict);
+            }
+            if Instant::now() >= deadline {
+                return Ok(LATE);
+            }
+            return Ok(("failed(busy)", "matching_input_busy"));
+        }
+        submit()
     }
 }
 
-fn press_enter(socket: &str, pane: &str, deadline: Instant, journal: impl FnOnce() -> Result<(), String>) -> Result<Verdict, String> {
+fn press_enter(
+    socket: &str,
+    pane: &str,
+    cancel: bool,
+    deadline: Instant,
+    journal: impl FnOnce() -> Result<(), String>,
+) -> Result<Verdict, String> {
     journal()?;
-    if cancel_copy_mode(socket, pane, deadline).is_err() { return Ok(("failed(mode_cancel)", "mode_cancel_failed")); }
-    let press = native_output(tmux(socket).args(["send-keys", "-t", pane, "Enter"]), deadline);
-    if press.is_ok_and(|r| r.success) { Ok(("submitted", "enter_confirmed")) }
-    else { Ok(("failed(interrupted)", "enter_unconfirmed")) }
+    let interrupted = |error: &str, fallback| {
+        let detail = if Instant::now() >= deadline {
+            LATE.1
+        } else if error.contains("timeout") {
+            "tmux_timeout"
+        } else {
+            fallback
+        };
+        ("failed(interrupted)", detail)
+    };
+    if cancel {
+        match send_mode_cancel(socket, pane, deadline) {
+            Ok(result) if result.success => {}
+            Ok(result) if result.code.is_some() => {
+                return Ok(("failed(mode_cancel)", "mode_cancel_rejected"))
+            }
+            Ok(_) => return Ok(("failed(interrupted)", "mode_cancel_unconfirmed")),
+            Err(error) => return Ok(interrupted(&error, "mode_cancel_unconfirmed")),
+        }
+    }
+    Ok(
+        match native_output(
+            tmux(socket).args(["send-keys", "-t", pane, "Enter"]),
+            deadline,
+        ) {
+            Ok(result) if result.success => ("submitted", "enter_confirmed"),
+            Ok(_) => ("failed(interrupted)", "enter_unconfirmed"),
+            Err(error) => interrupted(&error, "enter_unconfirmed"),
+        },
+    )
 }
 
 fn current_input(provider: &str, frame: &str) -> Result<(bool, String), &'static str> {
