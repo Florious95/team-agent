@@ -16,9 +16,7 @@ use std::process::Output;
 use hermetic_guard::HermeticTestEnv;
 use serde_json::Value;
 use serial_test::serial;
-use team_agent::cli::{
-    cmd_quick_start, cmd_restart, CmdOutput, CmdResult, ExitCode, QuickStartArgs, RestartArgs,
-};
+use team_agent::cli::{cmd_restart, RestartArgs};
 
 const TEAM_MD: &str = "---\nname: contract-team\nobjective: Contract fixture.\nprovider: codex\nmodel: gpt-5.5\n---\n\nContract fixture.\n";
 const ROLE_MD: &str = "---\nname: worker\nrole: Contract Worker\nprovider: fake\nmodel: fake\nauth_mode: subscription\ndangerously_skip_permissions: false\ntools:\n  - mcp_team\n---\n\nDo contract work.\n";
@@ -40,36 +38,39 @@ fn invalid_fixture(env: &HermeticTestEnv, tag: &str) -> PathBuf {
     team
 }
 
-/// H1-3 (team-creation L2): a refusal raised while the new team is launched leaves
-/// nothing of it behind, so the canonical runtime spec exists only for an `ok` or
-/// `partial` creation. Either way the compiled spec never lands in the role folder.
-fn assert_runtime_spec_location(result: &CmdResult, workspace: &Path, team_key: &str, role_dir: &Path) -> Value {
-    let receipt = match &result.output {
-        CmdOutput::Json(value) => value.clone(),
-        CmdOutput::Human(text) => panic!("quick-start --json must return a JSON receipt, got {text:?}"),
-    };
-    let spec = workspace.join(".team/runtime").join(team_key).join("team.spec.yaml");
-    let refused = receipt.get("ok").and_then(Value::as_bool) == Some(false)
-        && receipt.get("status").and_then(Value::as_str) != Some("partial");
-    if refused {
-        assert_eq!(result.exit, ExitCode::Error, "refused quick-start must exit 1: receipt={receipt}");
-        assert!(
-            !spec.exists(),
-            "refused launch must leave no runtime spec at {}: receipt={receipt}",
-            spec.display()
-        );
-    } else {
-        assert!(
-            spec.is_file(),
-            "created team must keep its runtime spec at {}: receipt={receipt}",
-            spec.display()
-        );
-    }
-    assert!(
-        !role_dir.join("team.spec.yaml").exists(),
-        "quick-start must never write the spec into the role folder: receipt={receipt}"
-    );
-    receipt
+// The fake worker re-execs current_exe(), which must be the CLI, not libtest.
+fn start(env: &HermeticTestEnv, workspace: &Path, team: &Path, key: &str) -> Output {
+    env.run_cli(
+        workspace,
+        &[
+            "start",
+            "--from",
+            team.to_str().unwrap(),
+            "--workspace",
+            workspace.to_str().unwrap(),
+            "--team",
+            key,
+            "--json",
+        ],
+    )
+}
+
+fn assert_started(env: &HermeticTestEnv, team: &Path, key: &str) {
+    let workspace = env.workspace("runtime");
+    let out = start(env, &workspace, team, key);
+    assert!(out.status.success(), "{out:?}");
+    let spec = workspace.join(format!(".team/runtime/{key}/team.spec.yaml"));
+    assert!(spec.is_file(), "missing runtime spec: {}", spec.display());
+    assert!(!team.join("team.spec.yaml").exists());
+    let status = run(env, &workspace, &["status", "--team", key, "--json"]);
+    let stop = run(env, &workspace, &["stop", "--team", key, "--json"]);
+    assert!(stop.status.success(), "{stop:?}");
+    assert_eq!(json_stdout(&out)["ok"], true);
+    assert!(status.status.success(), "{status:?}");
+    let body = json_stdout(&status);
+    assert_eq!(body["team_key"], key, "{body}");
+    assert_eq!(body["nodes"][0]["name"], "worker", "{body}");
+    assert_eq!(body["nodes"][0]["runtime_status"], "running", "{body}");
 }
 
 fn run(env: &HermeticTestEnv, cwd: &Path, args: &[&str]) -> Output {
@@ -346,39 +347,23 @@ fn p3_invalid_role_remains_a_real_compile_diagnostic() {
 #[test]
 #[serial(env)]
 fn p4_quick_start_compiles_valid_team_and_rejects_invalid_role() {
-    let env = HermeticTestEnv::enter_with_leader("compile-p4");
-    let valid = fixture(&env, "valid");
-    let workspace = env.workspace("runtime");
-    let result = cmd_quick_start(&QuickStartArgs {
-        workspace: workspace.clone(),
-        agents_dir: valid.clone(),
-        name: None,
-        team_id: Some("contract-team".into()),
-        yes: false,
-        backend: None,
-        json: true,
-        detail: true,
-    })
-    .expect("quick-start returns a typed result");
-    let receipt = assert_runtime_spec_location(&result, &workspace, "contract-team", &valid);
-    assert!(
-        !receipt.to_string().contains("spec compile failed"),
-        "a valid team must compile; any refusal must come from the launch: receipt={receipt}"
-    );
+    let env = HermeticTestEnv::for_subprocess_with_leader("compile-p4");
+    assert_started(&env, &fixture(&env, "valid"), "contract-team");
 
     let invalid = invalid_fixture(&env, "invalid");
-    let result = cmd_quick_start(&QuickStartArgs {
-        workspace: env.workspace("invalid-runtime"),
-        agents_dir: invalid,
-        name: None,
-        team_id: None,
-        yes: false,
-        backend: None,
-        json: true,
-        detail: true,
-    })
-    .expect("invalid quick-start returns a typed result");
-    assert!(format!("{result:?}").contains("provider"));
+    let workspace = env.workspace("invalid-runtime");
+    let out = start(&env, &workspace, &invalid, "contract-team");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let body = json_stdout(&out);
+    assert_eq!(body["ok"], false, "{body}");
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("unknown provider 'imaginary'"));
+    assert!(!workspace
+        .join(".team/runtime/contract-team/team.spec.yaml")
+        .exists());
+    assert!(!invalid.join("team.spec.yaml").exists());
 }
 
 #[test]
@@ -457,21 +442,26 @@ fn p3_missing_team_md_is_reported_by_compiler_path() {
 #[test]
 #[serial(env)]
 fn p4_quick_start_keeps_canonical_runtime_spec_location() {
-    let env = HermeticTestEnv::enter_with_leader("compile-p4-location");
+    let env = HermeticTestEnv::for_subprocess_with_leader("compile-p4-location");
+    assert_started(&env, &fixture(&env, "team"), "location-team");
+}
+
+#[test]
+#[serial(env)]
+fn p4_refused_start_leaves_no_runtime_spec() {
+    let env = HermeticTestEnv::enter("compile-p4-refused");
     let team = fixture(&env, "team");
     let workspace = env.workspace("runtime");
-    let result = cmd_quick_start(&QuickStartArgs {
-        workspace: workspace.clone(),
-        agents_dir: team.clone(),
-        name: None,
-        team_id: Some("location-team".into()),
-        yes: false,
-        backend: None,
-        json: true,
-        detail: true,
-    })
-    .expect("quick-start returns a typed result");
-    assert_runtime_spec_location(&result, &workspace, "location-team", &team);
+    let out = start(&env, &workspace, &team, "location-team");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let body = json_stdout(&out);
+    assert_eq!(body["ok"], false, "{body}");
+    assert_eq!(body["steps"][0]["status"], "preflight_blocked", "{body}");
+    assert_eq!(body["current_state"], "unchanged", "{body}");
+    assert!(!workspace
+        .join(".team/runtime/location-team/team.spec.yaml")
+        .exists());
+    assert!(!team.join("team.spec.yaml").exists());
 }
 
 #[test]
