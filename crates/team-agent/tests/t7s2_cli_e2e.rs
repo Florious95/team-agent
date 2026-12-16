@@ -482,7 +482,7 @@ fn e1_lifecycle(sb: &Sandbox, bin: &Path) -> Vec<Step> {
     assert_ok(&restart);
     let stop = sb.run(bin, &["stop", "--json"]);
     assert_ok(&stop);
-    assert_eq!(stop.json()["steps"][0]["receipt"]["status"], Value::String("ok".into()), "{}", stop.context());
+    assert_eq!(stop.json()["steps"][0]["status"], Value::String("ok".into()), "{}", stop.context());
     let after = sb.run(bin, &["status", "--json"]);
     assert_eq!(node_status(&after, "worker").as_deref(), Some("stopped"), "{}", after.context());
     // `doctor` scans live state; after the team stop its scope link is host-independent.

@@ -169,7 +169,7 @@ pub(super) fn help(command: &str) -> String {
         "team" => (
             "Select a team lifecycle operation explicitly.",
             "<start|stop|restart|status> [OPTIONS]",
-            "start [TEAMDIR] or --from TEAMDIR creates once or starts stopped members. Team start does not send a task. Assign the first task separately with team-agent send AGENT MESSAGE.\nstop delegates to the original team shutdown; status keeps the original read-only output.\nrestart defaults to --session auto and preserves explicitly stopped seats.\nLegacy bare or explicit-path restart still defaults to preserve and keeps its old receipt.\n--workspace PATH and --team KEY select the team; no ambiguous directory is guessed.\n--dry-run on start/restart is read-only; native refusals never fall back to legacy.\nauto is not reset and cannot invent an unsupported fresh capability.",
+            "start [TEAMDIR] or --from TEAMDIR creates once or starts stopped members. Team start does not send a task. Assign the first task separately with team-agent send AGENT MESSAGE.\nstop delegates to the original team shutdown; status keeps the original read-only output.\nrestart defaults to --session auto and preserves explicitly stopped seats.\nLegacy bare or explicit-path restart still defaults to preserve.\n--workspace PATH and --team KEY select the team; no ambiguous directory is guessed.\n--dry-run on start/restart is read-only; native refusals never fall back to legacy.\nauto is not reset and cannot invent an unsupported fresh capability.",
             "  team-agent team start . --dry-run --json\n  team-agent team restart --workspace . --dry-run --json",
             "Use team-agent team status; only an explicit agent start clears that seat's stop intent.",
         ),
@@ -498,7 +498,7 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
     }
     if executed_start && result.exit == ExitCode::Ok {
         if let CmdOutput::Json(value) = &mut result.output {
-            value["task_note"] = json!("On start, --role and trailing text only configure the agent’s role. No task message was sent. Assign the first task with team-agent send AGENT MESSAGE.");
+            value["task_note"] = json!(START_TASK_NOTE);
         }
     }
     let team = match &result.output {
@@ -542,27 +542,64 @@ fn intent_human(value: &Value) -> String {
     if let Some(summary) = value.get("summary").and_then(Value::as_str) { lines.push(summary.into()); }
     let steps = value.get("steps").and_then(Value::as_array).into_iter().flatten().collect::<Vec<_>>();
     let completed = steps.iter().filter(|step| step.get("ok").and_then(Value::as_bool) == Some(true)).count();
-    if let Some(note) = value["task_note"].as_str() {
-        lines.push(format!("{completed}/{} actions completed. {note}", steps.len()));
-    } else if !steps.is_empty() {
-        lines.push(format!("{completed}/{} actions completed; task completion is not implied.", steps.len()));
+    if !steps.is_empty() {
+        lines.push(format!("{completed}/{} actions completed.", steps.len()));
     }
-    let binding = value.get("leader_bind_ok").and_then(Value::as_bool).or_else(|| steps.iter().find_map(|step| step.pointer("/receipt/leader_bind_ok").and_then(Value::as_bool)));
+    if let Some(note) = value["task_note"].as_str() {
+        lines.push(note.into());
+    }
+    let binding = value["leader_bind_ok"].as_bool().or_else(|| {
+        steps
+            .iter()
+            .find_map(|step| step["leader_bind_ok"].as_bool())
+    });
     if let Some(bound) = binding {
         lines.push(if bound { "Leader: bound." } else { "Leader: binding pending; live replies are not attached." }.into());
     }
-    if steps.iter().any(|step| step.pointer("/receipt/readiness/ready").and_then(Value::as_bool) == Some(false)) {
-        lines.push("Worker tools: not yet verified; send a task and inspect the actual reply.".into());
+    if steps
+        .iter()
+        .any(|step| step["status"] == "pending_tool_load" || step["readiness"]["ready"] == false)
+    {
+        lines.push("Worker tools: unverified.".into());
     }
-    if let Some(error) = value.get("error").or_else(|| value.get("reason")).and_then(Value::as_str).or_else(|| steps.iter().find_map(|step| step.get("error").or_else(|| step.pointer("/receipt/error")).and_then(Value::as_str))) {
-        let message: String = error.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(360).collect();
+    if let Some(error) = value
+        .get("error")
+        .or_else(|| value.get("reason"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            steps
+                .iter()
+                .filter(|step| step["ok"] == false)
+                .find_map(|step| step["error"].as_str().or_else(|| step["reason"].as_str()))
+        })
+    {
+        let message: String = error
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(360)
+            .collect();
         lines.insert(0, format!("error: {message}"));
     }
     for blocker in value.get("blockers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
         lines.push(format!("Blocked: {blocker}"));
     }
-    let binding_action = value.pointer("/warnings/0/action").and_then(Value::as_str).filter(|_| binding == Some(false));
-    if let Some(action) = binding_action.or_else(|| value.get("recovery").and_then(Value::as_str)).or_else(|| value.get("next_actions").and_then(Value::as_array).and_then(|actions| actions.first()).and_then(Value::as_str)) {
+    let binding_action = value
+        .pointer("/warnings/0/action")
+        .and_then(Value::as_str)
+        .filter(|_| binding == Some(false));
+    if let Some(action) = binding_action
+        .or_else(|| value["recovery"].as_str())
+        .or_else(|| value["next_actions"][0].as_str())
+        .or_else(|| {
+            steps.iter().find_map(|step| {
+                step["next_action"]
+                    .as_str()
+                    .or_else(|| step["readiness"]["next_action"].as_str())
+            })
+        })
+    {
         lines.push(format!("Next: {action}"));
     }
     lines.join("\n")
@@ -822,13 +859,14 @@ fn execute_plan(
             ),
         };
         partial_effect |= receipt.get("status").and_then(Value::as_str) == Some("partial");
-        known_no_effect &= matches!(
+        let no_effect = matches!(
             receipt.get("status").and_then(Value::as_str),
             Some("preflight_blocked" | "blocked")
         ) && receipt["effects"]["coordinator_start"] == "not_attempted"
             && receipt["effects"]["worker_panes_started"]
                 .as_array()
                 .is_some_and(Vec::is_empty);
+        known_no_effect &= no_effect;
         if let Some(effect) = receipt.get("effects") {
             let workers = effect
                 .get("worker_panes_started")
@@ -840,7 +878,11 @@ fn execute_plan(
             handler_effect_confirmed |= stopped || workers || coordinator == Some("running_confirmed");
             partial_effect |=
                 stopped || workers || matches!(coordinator, Some("running_confirmed" | "attempted_unknown"));
-            effects.push(json!({"action": step.name(), "agent": step.agent(), "effects": effect}));
+            let mut entry = json!({"action":step.name(), "effects":effect});
+            if let Some(agent) = step.agent() {
+                entry["agent"] = json!(agent);
+            }
+            effects.push(entry);
         }
         let stop_unconfirmed = plan.intent.verb == Verb::Restart
             && matches!(step, Step::StopAgent(_))
@@ -872,15 +914,11 @@ fn execute_plan(
         pending |= success
             && (receipt.get("ready").and_then(Value::as_bool) == Some(false)
                 || receipt.get("status").and_then(Value::as_str) == Some("pending_tool_load"));
-        // Owner CAS evidence is for the post-handler topology check, not the
-        // worker receipt (and may contain the leader's private pane nonce).
-        let mut public_receipt = receipt.clone();
-        if let Some(fields) = public_receipt.as_object_mut() { fields.remove("leader_claim_receipt"); }
         let mode = receipt.get("start_mode").or_else(|| receipt.get("mode")).and_then(Value::as_str)
             .unwrap_or_else(|| match step {
                 Step::CreateTeam(_) if !success && profile_refused && receipt["status"] != "partial" => "not_applicable",
                 Step::StopAgent(_) | Step::Shutdown(_) | Step::RestoreSpec { .. } => "not_applicable",
-                _ if receipt["status"] == "already_running" => "not_applicable",
+                _ if no_effect || receipt["status"] == "already_running" => "not_applicable",
                 Step::UnifiedStart { .. } | Step::StartAgent(_) if success => match receipt["op"].as_str() {
                     Some("created" | "adopted" | "provider_changed" | "fresh") => "fresh",
                     Some("resumed") => "resumed",
@@ -897,14 +935,48 @@ fn execute_plan(
                 }
                 _ => "unknown",
             });
-        results.push(json!({"action":step.name(),"agent":step.agent(),"ok":success,"phase":if stop_unconfirmed {"stop_not_confirmed"} else {"handler"},"mode":mode,"receipt":public_receipt}));
+        // Keep the original receipt (including private ownership evidence) for
+        // the topology check. Only merge the public fields into the step.
+        let phase = if stop_unconfirmed {
+            "stop_not_confirmed"
+        } else {
+            "handler"
+        };
+        let mut result = json!({"action":step.name(),"agent":step.agent(),"ok":success,"phase":phase,"mode":mode});
         if let Step::UnifiedStart { description, .. } = step {
-            if let Some(result) = results.last_mut() {
-                result["op"] = receipt.get("op").cloned().unwrap_or(json!(description.op));
-                result["declaration"] = receipt.get("declaration").cloned().unwrap_or_else(|| description.declaration.clone());
-                result["defaulted"] = receipt.get("defaulted").cloned().unwrap_or_else(|| description.defaulted.clone());
+            result["op"] = json!(description.op);
+            result["declaration"] = description.declaration.clone();
+            result["defaulted"] = description.defaulted.clone();
+        }
+        if let Some(fields) = receipt.as_object() {
+            for (key, field) in fields {
+                match key.as_str() {
+                    "leader_claim_receipt"
+                    | "sibling_warning"
+                    | "effects"
+                    | "ok"
+                    | "mode"
+                    | "agent" => continue,
+                    "phase" if !field.is_null() && field != phase => {
+                        result["handler_phase"] = field.clone()
+                    }
+                    "phase" => continue,
+                    "action" if field != step.name() && field != "start" => {
+                        result["handler_action"] = field.clone()
+                    }
+                    "action" => continue,
+                    "agent_id" if field == &result["agent"] => continue,
+                    "start_mode" if field == mode => continue,
+                    "dry_run" if field == false => continue,
+                    "worker_readiness" if field == &receipt["readiness"] => continue,
+                    "summary" | "reason" if success && receipt["status"] == "pending_tool_load" => {
+                        continue
+                    }
+                    _ => result[key] = field.clone(),
+                }
             }
         }
+        results.push(result);
         if success {
             let refreshed = started_files.into_iter().map(|index|
                 std::fs::read(&plan.files[index].0).map(|bytes| (index, bytes)))
@@ -957,17 +1029,21 @@ fn execute_plan(
         None
     };
     let mut value = json!({"ok":ok,"action":plan.intent.verb,"surface":plan.intent.surface,"scope":actual_scope,"session_policy":plan.intent.session,"status":if partial {"partial"} else if !ok {"failed"} else if pending {"pending"} else if results.is_empty() {if plan.intent.verb == Verb::Stop {"already_stopped"} else {"already_running"}} else {"actions_completed"},"steps":results,"skipped":plan.skipped,"effects":effects,"last_confirmed_effect":if stop_succeeded {Some("original_instance_stopped")} else if handler_effect_confirmed {Some("handler_effects_confirmed")} else {None},"current_state":if !ok {Some(if known_no_effect && !partial {"unchanged"} else {"unknown"})} else {None},"recovery":recovery});
-    if ok && plan.intent.verb == Verb::Start && matches!(plan.intent.subject, Subject::Agent(_))
-        && value.pointer("/steps/0/receipt/status").is_some_and(|status| status == "recovering")
+    if ok
+        && plan.intent.verb == Verb::Start
+        && matches!(plan.intent.subject, Subject::Agent(_))
+        && value
+            .pointer("/steps/0/status")
+            .is_some_and(|status| status == "recovering")
     {
         value["status"] = json!("recovering");
     }
-    if plan.intent.verb != Verb::Stop {
-        value["configuration_note"] = json!("Running processes were not edited; role body synchronization and business readiness are not claimed.");
-    }
-    if let Some(receipt) = value["steps"].as_array().into_iter().flatten()
+    if let Some(receipt) = value["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .find(|step| step["ok"] == false)
-        .and_then(|step| step.get("receipt")).cloned()
+        .cloned()
     {
         if !partial && receipt["status_class"] == "refused_resume_atomicity"
             && (receipt["runtime"] == "contract" || receipt["unresumable"].as_array().is_some_and(|rows|
@@ -984,12 +1060,42 @@ fn execute_plan(
         }
     }
     append_restart_binding_status(&mut value);
+    compact_execution(&mut value);
     Ok(CmdResult::from_json(value, plan.intent.json))
+}
+
+fn compact_execution(value: &mut Value) {
+    let mut steps = value["steps"].take();
+    for step in steps
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        step.retain(|key, field| match key.as_str() {
+            "agent" | "error" | "reason" | "last_confirmed_effect" => !field.is_null(),
+            "team" | "workspace" => field != &value["scope"][key],
+            "session_policy" | "current_state" | "recovery" => field != &value[key],
+            "skipped" | "blockers" | "next_actions" | "warnings" => {
+                !field.as_array().is_some_and(Vec::is_empty) && field != &value[key]
+            }
+            _ => true,
+        });
+    }
+    value["steps"] = steps;
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|key, field| match key.as_str() {
+            "skipped" | "effects" | "blockers" | "next_actions" | "warnings" => {
+                !field.as_array().is_some_and(Vec::is_empty)
+            }
+            "last_confirmed_effect" | "current_state" | "recovery" => !field.is_null(),
+            _ => true,
+        });
+    }
 }
 
 fn append_restart_binding_status(value: &mut Value) {
     let binding = value.get("steps").and_then(Value::as_array).into_iter().flatten()
-        .filter_map(|step| step.get("receipt"))
         .find(|receipt| receipt.get("leader_bind_ok").and_then(Value::as_bool) == Some(false))
         .cloned();
     let Some(binding) = binding else { return; };

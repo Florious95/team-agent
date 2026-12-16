@@ -240,6 +240,9 @@ fn render_models(
                     };
                     json!({"provider":args.provider,"model_id":model.id,"role_model":model.id,"aliases":[],"efforts":efforts})
                 }).collect();
+            if let Some(summary) = crate::cli::models::narrow_catalog(args, rows.len()) {
+                return Ok(summary);
+            }
             let value = json!({"schema_version":"models.v1","ok":true,"provider":args.provider,
                 "models":rows,"auth":"unknown","auth_basis":"native_catalog_visibility_is_not_authorization",
                 "source":{"schema":discovery.catalog.schema,"executable":discovery.engine,
@@ -267,7 +270,7 @@ fn render_models(
     };
     Ok(CmdResult {
         output: CmdOutput::Human(if args.json {
-            serde_json::to_string_pretty(&value)?
+            serde_json::to_string(&value)?
         } else {
             human
         }),

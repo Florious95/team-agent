@@ -4,31 +4,6 @@ use crate::framework::*;
 use serde_json::Value;
 use std::fs;
 
-fn collect_reminders(value: &Value, command: &str, reminders: &mut Vec<(String, String)>) {
-    match value {
-        Value::Object(fields) => {
-            for (key, child) in fields {
-                if key == "reminder" {
-                    reminders.push((
-                        command.to_string(),
-                        child
-                            .as_str()
-                            .unwrap_or("<non-string reminder>")
-                            .to_string(),
-                    ));
-                }
-                collect_reminders(child, command, reminders);
-            }
-        }
-        Value::Array(items) => {
-            for child in items {
-                collect_reminders(child, command, reminders);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn session_missing_events(ws: &TestWorkspace) -> Vec<Value> {
     fs::read_to_string(ws.events_jsonl_path())
         .unwrap_or_default()
@@ -73,26 +48,16 @@ fn every_command_reminder_is_free_of_collect() {
     assert!(restarted_status.is_success(), "status after restart: {}", restarted_status.stderr);
     let restarted_status_json = restarted_status.json();
 
-    let mut reminders = Vec::new();
     for (command, value) in [
         ("quick-start", quick_start_json),
         ("status", status_json),
         ("restart", restart_json),
         ("status after restart", restarted_status_json),
     ] {
-        collect_reminders(&value, command, &mut reminders);
+        let text = value.to_string();
+        assert!(!text.contains("\"reminder\":"), "{command}: {text}");
+        assert!(!text.contains("collect"), "{command}: {text}");
     }
-
-    for required_command in ["quick-start", "restart"] {
-        assert!(
-            reminders.iter().any(|(command, _)| command == required_command),
-            "{required_command} response must expose its reminder; observed={reminders:?}"
-        );
-    }
-    assert!(
-        !reminders.iter().any(|(_, reminder)| reminder.contains("collect")),
-        "no command reminder may contain the literal `collect`; observed={reminders:?}"
-    );
 }
 
 #[test]

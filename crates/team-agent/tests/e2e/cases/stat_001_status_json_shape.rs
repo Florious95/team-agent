@@ -2,7 +2,7 @@
 
 use crate::framework::*;
 
-fn assert_brief_shape(value: &serde_json::Value, names: &[&str]) {
+fn assert_brief_shape(value: &serde_json::Value, names: &[&str], detail: bool) {
     let mut root_keys = value
         .as_object()
         .expect("status object")
@@ -10,19 +10,12 @@ fn assert_brief_shape(value: &serde_json::Value, names: &[&str]) {
         .cloned()
         .collect::<Vec<_>>();
     root_keys.sort();
-    // 5f0bc003: the brief carries exactly one advisory beside the nodes. The top level also
-    // carries the contract-seat map and the shared-roster keys, never per-node diagnostics.
-    assert_eq!(
-        root_keys,
-        vec!["contract_seats", "nodes", "polling_advisory", "shares_roster_with", "sibling_warning", "team_key"],
-        "status brief must not carry diagnostics: {value}"
-    );
-    assert!(
-        value["polling_advisory"]
-            .as_str()
-            .is_some_and(|advisory| advisory.starts_with("Do not poll")),
-        "status brief polling advisory: {value}"
-    );
+    let mut expected = vec!["nodes", "shares_roster_with", "sibling_warning", "team_key"];
+    if detail {
+        expected.insert(0, "contract_seats");
+        assert_eq!(value["contract_seats"], serde_json::json!({}));
+    }
+    assert_eq!(root_keys, expected, "{value}");
     let nodes = value
         .get("nodes")
         .and_then(serde_json::Value::as_array)
@@ -87,12 +80,11 @@ fn stat_001_status_json_shape() {
     );
     assert!(out.is_success(), "status stderr={}", out.stderr);
     let j = out.json();
-    assert_brief_shape(&j, &["a", "b"]);
+    assert_brief_shape(&j, &["a", "b"], false);
     assert_eq!(j.pointer("/nodes/0/name").and_then(|v| v.as_str()), Some("a"));
     assert_eq!(j.pointer("/nodes/1/name").and_then(|v| v.as_str()), Some("b"));
 
-    // --detail is compatibility-only for the brief projection; it must not
-    // restore diagnostics or change the nine-field information.
+    // Detail adds only the top-level map and leaves the nodes unchanged.
     let detail = run_ta(
         &ws,
         &[
@@ -109,7 +101,7 @@ fn stat_001_status_json_shape() {
         detail.stderr
     );
     let d = detail.json();
-    assert_brief_shape(&d, &["a", "b"]);
+    assert_brief_shape(&d, &["a", "b"], true);
     assert_eq!(j.get("nodes"), d.get("nodes"), "detail must preserve brief projection");
 
     let _ = run_ta(

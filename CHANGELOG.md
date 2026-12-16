@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.8.0]
+
+- **Breaking — CLI receipts:** `send` summarizes each delivery. Use `--detail` at send time for the full receipt. Read executed lifecycle outcomes directly from `steps[]`, not `steps[].receipt`.
+- **Breaking — observation:** Use `status --detail --json` for `contract_seats`. Inbox messages omit storage metadata. Polling guidance moves to command help. Shared JSON output is compact.
+- **Breaking — models:** Above ten filtered matches, read `match_count` and narrow with `--search` instead of expecting catalog rows.
+
 ## [0.7.0]
 
 - **Breaking — agent roles:** Replace `--prompt` with `--role` on single-agent starts and their aliases. Start defines a standing role without sending a task. Run `team-agent start reviewer --role "You are a code reviewer."`, then `team-agent send reviewer "Review this change."`.

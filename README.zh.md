@@ -79,6 +79,7 @@ team-agent team restart --workspace . --team project-team --json
 | `stop [AGENT]` | 停单席或所选整队，保留会话关联；整队停止返回自有残留报告 |
 | `restart AGENT` | 先预检、确认停止后再启动该席位；不偷偷改角色或 reset |
 | `team restart` | 明确重启整队，保留显式停止的席位 |
+| `models --provider NAME` | 匹配不超过 10 项时列出全部；超过时只报数量和搜索提示，请用 `--search` 缩小范围 |
 | `team status` / `status` | 读取简要节点投影；深入诊断用 `doctor` |
 | `agent remove/reset/clone/fork` | 保留原确认/能力门禁；reset 要求 `--discard-session`，fork 要求 `--as NEW_ID` |
 
@@ -86,13 +87,17 @@ team-agent team restart --workspace . --team project-team --json
 
 no-op 不表示角色正文/参数修改已生效，也不表示业务就绪；修改运行席位前先 stop。消息已排队不是回包。最终 stop 后核验所选团队残留为空，不能清理兄弟团队或共享服务器。团队目录用 `--from DIR`/明确路径选择；`reviewer.v2` 仍是节点 ID，同名目录歧义用 `agent restart ID` 消除。原生 Provider 不支持的能力必须拒绝，fork 的 `--in-place` 尚未实现。
 
+启停执行结果直接写入 `steps[]`，不再嵌套 `receipt`，可选空列表省略。启动成功后的 `task_note` 会提醒另行派工。
+
 ### 版本迁移与兼容别名
+
+**0.8.0 破坏性变更：** `send --json` 正常单发只返回 `ok`、`status`（`sent` 已提交，`stored` 仅入箱）、`recipient` 与 `message_id`。批量查看 `results`。需要完整回执与重试键时请在发送时加 `--detail`，不要为了取证重发。
 
 **0.7.0 破坏性变更：** 原 `--prompt` 已退役，常驻职责改用 `--role`，具体任务请另用 `team-agent send` 发送。队长角色管理命令从 `leader-prompt` 改为 `leader-role`，`show --json` 的正文字段由 `prompt` 改为 `role`。已有设置继续生效，只影响新启动的队长。两种旧写法都以退出码 2 拒绝执行。
 
 `add-agent`、`agent add` 和 `start-agent` 是 `start AGENT` 的别名，使用相同的默认值、会话策略、安全检查和回执。启动不支持 `--force`。
 
-`shutdown` 已退役；自动化脚本请改用 `team-agent stop` 停止团队。`quick-start` 已在 0.6.0 移除；创建团队请使用 `team-agent start --from DIR`。旧裸/显式路径 `restart` 保持 preserve 默认和原回执；新 `team restart` 默认 auto。旧单席 start 拒绝运行节点，新 start 可以确证 no-op：不要机械改名脚本或假设 JSON 逐字节等价。详见[操作 Skill](skills/team-agent/SKILL.md)与[操作参考](skills/team-agent/references/team-agent-operator.md)。
+`shutdown` 已退役；自动化脚本请改用 `team-agent stop` 停止团队。`quick-start` 已在 0.6.0 移除；创建团队请使用 `team-agent start --from DIR`。旧裸/显式路径 `restart` 保持 preserve 默认；新 `team restart` 默认 auto。旧单席 start 拒绝运行节点，新 start 可以确证 no-op：不要机械改名脚本或假设 JSON 逐字节等价。详见[操作 Skill](skills/team-agent/SKILL.md)与[操作参考](skills/team-agent/references/team-agent-operator.md)。
 
 ## 你可以说什么
 
@@ -174,8 +179,8 @@ subagent 是一次性的、干完即焚、彼此不通信。Team Agent 的队友
 `name`、`provider`、`model`、`effort`、`runtime_status`、`activity`、`health`、`session_name`、`tmux_command`。
 `model`、`effort` 来自最近已接受的启动配置，未设置时为 `null`；不会把待启动的角色编辑或猜测的 provider 默认值当作已生效。
 `--json` 与人读输出使用同一信息投影。运行态证据缺失或冲突时显示 `unknown`；非空
-`tmux_command` 可复制到已观测的 socket、session、window 和 pane。`--summary` 与
-`--detail` 保留兼容性，但不会增加诊断或历史字段。已验收 nodeprobe 的配对方式、
+`tmux_command` 可复制到已观测的 socket、session、window 和 pane。`--summary` 与 `--detail` 不更改节点字段。
+仅 `--detail --json` 另附 `contract_seats`，展示本代工具证据。已验收 nodeprobe 的配对方式、
 operator-trusted 能力 receipt 与 fail-closed 边界见
 [`docs/status-nodeprobe.md`](docs/status-nodeprobe.md)。
 

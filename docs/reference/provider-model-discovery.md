@@ -20,7 +20,7 @@ Codex rows are validated as a whole. Only `visibility: list` rows are displayed;
 
 Search is case-insensitive substring matching over provider, vendor, exact ID, display name, and source-provided aliases. Query text is split by whitespace: every token must match at least one field, and results retain native catalog order. Search does not normalize punctuation or invent aliases. Exact IDs remain exact and copyable in output.
 
-A valid catalog with no search matches is a successful empty result; rerun without a query to list the catalog. An unavailable, timed-out, failed, oversized, empty, malformed, duplicate, or unsupported catalog is an error. No partial catalog is shown on failure. Catalog lookup does not weaken exact model validation at launch or alter provider defaults/reasoning effort.
+Up to 10 matches are listed. With more than 10, both formats show the count and a `--search` hint instead of model rows (`match_count` and `models: []` in JSON). No matches is a successful empty result; try another search term. An unavailable, timed-out, failed, oversized, empty, malformed, duplicate, or unsupported catalog is an error. No partial catalog is shown on failure. Catalog lookup does not weaken exact model validation at launch or alter provider defaults/reasoning effort.
 
 Examples:
 

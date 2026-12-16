@@ -86,7 +86,7 @@ impl GrammarCase {
         });
         assert!(
             value
-                .pointer("/steps/0/receipt/worker_readiness/all_workers_spawned")
+                .pointer("/steps/0/readiness/all_workers_spawned")
                 .and_then(Value::as_bool)
                 == Some(true),
             "fixture: quick-start must spawn workers; stdout={}",
@@ -124,7 +124,14 @@ impl GrammarCase {
         team: Option<&str>,
         probe: &str,
     ) -> (Option<Value>, String) {
-        let mut args = vec!["send", to, probe, "--workspace", self.workspace_str()];
+        let mut args = vec![
+            "send",
+            "--detail",
+            to,
+            probe,
+            "--workspace",
+            self.workspace_str(),
+        ];
         if let Some(team) = team {
             args.extend_from_slice(&["--team", team]);
         }
@@ -288,6 +295,7 @@ fn positional_to_matches_to_name_alias_fingerprint() {
     let (alias_parsed, alias_combined) = {
         let output = case.run_cli(&[
             "send",
+            "--detail",
             "--to-name",
             qualified.as_str(),
             "m2c parity alias probe",

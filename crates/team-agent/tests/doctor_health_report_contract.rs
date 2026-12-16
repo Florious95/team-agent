@@ -535,10 +535,7 @@ fn p12_human_output_is_bounded_utf8_control_free_triage() {
     let human = text(&output.stdout);
     let json_output = run("doctor", &["--json"], &fixture);
     let expected = report(&json_output);
-    // 262f6cdb replaced the `doctor:` prefix and the embedded `details:` JSON
-    // line with one triage line per link; A1 (ec3ef36e) bounds every human
-    // line, including the wrapped polling advisory, to 160 bytes while JSON
-    // keeps the full single-string advisory.
+    // Each human triage line is bounded; JSON keeps full diagnostic details.
     assert_eq!(output.status.code(), json_output.status.code(), "{human}");
     for link in links(&expected) {
         if link["status"] == "BLOCKED" {
@@ -547,8 +544,8 @@ fn p12_human_output_is_bounded_utf8_control_free_triage() {
         let head = format!("{} {} [{}]", link["id"].as_str().unwrap(), link["link"].as_str().unwrap(), link["status"].as_str().unwrap());
         assert!(human.lines().any(|line| line.contains(&head)), "P12 human output lost {head}: {human}");
     }
-    assert!(human.contains("[Advisory: do not poll]"), "{human}");
-    assert!(expected["polling_advisory"].as_str().is_some_and(|advisory| !advisory.contains('\n')), "{expected}");
+    assert!(!human.contains("[Advisory: do not poll]"), "{human}");
+    assert!(expected.get("polling_advisory").is_none(), "{expected}");
     for (line_no, line) in human.lines().enumerate() {
         assert!(
             line.len() <= 160,

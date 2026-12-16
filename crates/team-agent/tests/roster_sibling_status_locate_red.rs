@@ -146,9 +146,9 @@ fn r_locate_lists_each_shared_roster_folder() {
 }
 
 #[test]
-fn g_status_keeps_its_nodes_and_advisory() {
+fn g_status_keeps_nodes_without_polling_advisory() {
     let ws = Workspace::new("nodes");
     let status = ws.json(&["status", "--team", "research", "--json"]);
     assert_eq!(status["nodes"][0]["name"], json!("alpha"), "{status}");
-    assert!(status["polling_advisory"].is_string(), "{status}");
+    assert!(status.get("polling_advisory").is_none(), "{status}");
 }

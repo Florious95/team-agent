@@ -178,7 +178,7 @@ fn shutdown_keeps_session_killed_true_when_os_probe_timeout_has_no_residuals() {
     assert_eq!(body["status"], "partial", "{body}");
     assert_eq!(body["verification_degraded"], true);
     assert_eq!(body["probe_timeout_kind"], "ps_table");
-    assert_eq!(body["phase"], "os_probe");
+    assert_eq!(body["handler_phase"], "os_probe");
     assert_eq!(body["residuals"]["sessions"], json!([]));
     assert_eq!(body["residuals"]["processes"], json!([]));
 }
@@ -398,7 +398,7 @@ fn run_shutdown_with_timeout(workspace: &Path, stub_path: &str, timeout: Duratio
     // the contract checks read that step's receipt.
     if let Some(receipt) = serde_json::from_str::<Value>(&run.stdout)
         .ok()
-        .and_then(|envelope| envelope.pointer("/steps/0/receipt").cloned())
+        .and_then(|envelope| envelope.pointer("/steps/0").cloned())
     {
         run.stdout = receipt.to_string();
     }

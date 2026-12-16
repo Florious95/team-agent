@@ -9,7 +9,15 @@ fn send_003_send_json_shape_locks_public_keys() {
     assert!(run_ta(&ws, &["start", "--workspace", path, "--json"]).is_success());
     let result = run_ta(
         &ws,
-        &["send", "a", "shape-token", "--workspace", path, "--json"],
+        &[
+            "send",
+            "--detail",
+            "a",
+            "shape-token",
+            "--workspace",
+            path,
+            "--json",
+        ],
     );
     assert!(result.is_success(), "{} {}", result.stdout, result.stderr);
     let receipt = result.json();

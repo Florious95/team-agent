@@ -226,8 +226,8 @@ impl Cmd {
         json!({"args": self.args, "rc": self.rc, "wall_s": (self.took * 100.0).round() / 100.0, "ok": self.json["ok"],
             "status": self.json["status"], "reason": self.json["reason"], "error": self.json["error"],
             "step_errors": self.json["steps"].as_array().map(|steps| steps.iter().map(|s| json!({
-                "action": s["action"], "agent": s["agent"], "ok": s["ok"], "error": s["receipt"]["error"],
-                "native": s["receipt"]["native_receipts"].as_array().map(|n| n.iter().map(|r| json!({
+                "action": s["action"], "agent": s["agent"], "ok": s["ok"], "error": s["error"],
+                "native": s["native_receipts"].as_array().map(|n| n.iter().map(|r| json!({
                     "agent": r["agent_id"], "effect": r["effect"], "error": r["error"]})).collect::<Vec<_>>())})).collect::<Vec<_>>())})
     }
 }

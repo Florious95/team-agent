@@ -41,7 +41,7 @@ fn agent_004_add_agent_runtime() {
     let j = out.json();
     assert_json_field_eq_bool(&j, "/ok", true);
     // 34d41fc7: canonical start reports the seat in its step receipt.
-    assert_json_field_eq_str(&j, "/steps/0/receipt/agent_id", "b");
+    assert_json_field_eq_str(&j, "/steps/0/agent", "b");
     assert_file_exists(&role);
 
     let state = ws.read_state();

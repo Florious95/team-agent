@@ -66,7 +66,7 @@ fn observe_marks_codex_session_drift_without_vetoing_physical_send() {
     .unwrap();
     let before = std::fs::read(team_agent::state::persist::runtime_state_path(&fixture.workspace)).unwrap();
     let out = Command::new(bin())
-        .args(["send", "--workspace", fixture.workspace.to_str().unwrap(), "--to", "w1", "--json", "hello"])
+        .args(["send", "--detail", "--workspace", fixture.workspace.to_str().unwrap(), "--to", "w1", "--json", "hello"])
         .output()
         .expect("run send after drift");
     let stdout = String::from_utf8_lossy(&out.stdout);

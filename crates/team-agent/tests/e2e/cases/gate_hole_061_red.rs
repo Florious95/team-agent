@@ -145,6 +145,7 @@ fn tooth_1_existing_launch_smoke_runs_documented_quick_start_verbatim() {
         &ws,
         &[
             "send",
+            "--detail",
             "coder",
             &canary,
             "--workspace",
@@ -174,7 +175,18 @@ fn tooth_2_existing_send_smoke_proves_physical_receive_and_inbox_report() {
     assert!(quick_start_workers_available(&quick_start_fake(&ws, "gate061-send")));
     let canary = format!("gate061-worker-canary-{}", std::process::id());
     let path = ws.path().to_str().unwrap();
-    let send = run_ta(&ws, &["send", "a", &canary, "--workspace", path, "--json"]);
+    let send = run_ta(
+        &ws,
+        &[
+            "send",
+            "--detail",
+            "a",
+            &canary,
+            "--workspace",
+            path,
+            "--json",
+        ],
+    );
     assert!(send.is_success(), "{} {}", send.stdout, send.stderr);
     crate::framework::assert_physical_input(&ws, &send.json(), &canary);
     let state = ws.read_state();
@@ -666,10 +678,20 @@ fn missing_caller_refuses_documented_launch_before_runtime_or_workers() {
     // worker panes, no coordinator).
     assert_eq!(report["ok"], false, "{report}");
     assert_eq!(report["status"], "failed", "{report}");
-    assert_eq!(report["steps"][0]["receipt"]["status"], "preflight_blocked", "{report}");
-    assert!(report["blockers"].as_array().unwrap().iter()
-        .any(|blocker| blocker.as_str().is_some_and(|text| text.contains("caller_pane_missing"))));
-    let effects = report["effects"].as_array().expect("canonical effects list");
+    assert_eq!(
+        report["steps"][0]["status"], "preflight_blocked",
+        "{report}"
+    );
+    assert!(report["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|blocker| blocker
+            .as_str()
+            .is_some_and(|text| text.contains("caller_pane_missing"))));
+    let effects = report["effects"]
+        .as_array()
+        .expect("canonical effects list");
     assert!(!effects.is_empty(), "{report}");
     for effect in effects {
         assert_eq!(effect["effects"]["worker_panes_started"], serde_json::json!([]), "{report}");

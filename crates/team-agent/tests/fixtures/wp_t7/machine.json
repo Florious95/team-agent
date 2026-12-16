@@ -13,7 +13,7 @@
       "--json"
     ],
     "code": 2,
-    "stdout": "{\"ok\": false, \"error\": \"usage error: wait requires --task <id>\", \"action\": \"Use team-agent --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stdout": "{\"ok\":false,\"error\":\"usage error: wait requires --task <id>\",\"action\":\"Use team-agent --help to correct the command arguments.\",\"log\":\"\"}\n",
     "stderr": ""
   },
   {
@@ -39,7 +39,7 @@
       "--json"
     ],
     "code": 2,
-    "stdout": "{\"ok\": false, \"error\": \"usage error: missing --socket\", \"action\": \"Use team-agent --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stdout": "{\"ok\":false,\"error\":\"usage error: missing --socket\",\"action\":\"Use team-agent --help to correct the command arguments.\",\"log\":\"\"}\n",
     "stderr": ""
   },
   {
@@ -63,7 +63,7 @@
       "--json"
     ],
     "code": 0,
-    "stdout": "{\n  \"argv\": [\n    \"\",\n    \"--help\",\n    \"--json\"\n  ],\n  \"config_path\": \"{ROOT}/home/.team-agent/argv-routing.json\",\n  \"configured\": true,\n  \"effective_enabled\": false,\n  \"enabled_source\": \"config\",\n  \"ok\": true,\n  \"operation\": \"set\",\n  \"override_status\": \"unset\",\n  \"persisted_enabled\": false,\n  \"provider\": \"pi\"\n}\n",
+    "stdout": "{\"argv\":[\"\",\"--help\",\"--json\"],\"config_path\":\"{ROOT}/home/.team-agent/argv-routing.json\",\"configured\":true,\"effective_enabled\":false,\"enabled_source\":\"config\",\"ok\":true,\"operation\":\"set\",\"override_status\":\"unset\",\"persisted_enabled\":false,\"provider\":\"pi\"}\n",
     "stderr": "",
     "changes": {
       "home/.team-agent": "dir",
@@ -86,7 +86,7 @@
       "two words"
     ],
     "code": 0,
-    "stdout": "{\n  \"argv\": [\n    \"\",\n    \"--help\",\n    \"--json\",\n    \"--\",\n    \"two words\"\n  ],\n  \"config_path\": \"{ROOT}/home/.team-agent/argv-routing.json\",\n  \"configured\": true,\n  \"effective_enabled\": false,\n  \"enabled_source\": \"config\",\n  \"ok\": true,\n  \"operation\": \"add\",\n  \"override_status\": \"unset\",\n  \"persisted_enabled\": false,\n  \"provider\": \"pi\"\n}\n",
+    "stdout": "{\"argv\":[\"\",\"--help\",\"--json\",\"--\",\"two words\"],\"config_path\":\"{ROOT}/home/.team-agent/argv-routing.json\",\"configured\":true,\"effective_enabled\":false,\"enabled_source\":\"config\",\"ok\":true,\"operation\":\"add\",\"override_status\":\"unset\",\"persisted_enabled\":false,\"provider\":\"pi\"}\n",
     "stderr": "",
     "changes": {
       "home/.team-agent/argv-routing.json": {
@@ -102,7 +102,7 @@
       "--json"
     ],
     "code": 0,
-    "stdout": "{\n  \"argv\": [\n    \"\",\n    \"--help\",\n    \"--json\",\n    \"--\",\n    \"two words\"\n  ],\n  \"config_path\": \"{ROOT}/home/.team-agent/argv-routing.json\",\n  \"configured\": true,\n  \"effective_enabled\": false,\n  \"enabled_source\": \"config\",\n  \"ok\": true,\n  \"operation\": \"show\",\n  \"override_status\": \"unset\",\n  \"persisted_enabled\": false,\n  \"provider\": \"pi\"\n}\n",
+    "stdout": "{\"argv\":[\"\",\"--help\",\"--json\",\"--\",\"two words\"],\"config_path\":\"{ROOT}/home/.team-agent/argv-routing.json\",\"configured\":true,\"effective_enabled\":false,\"enabled_source\":\"config\",\"ok\":true,\"operation\":\"show\",\"override_status\":\"unset\",\"persisted_enabled\":false,\"provider\":\"pi\"}\n",
     "stderr": ""
   },
   {

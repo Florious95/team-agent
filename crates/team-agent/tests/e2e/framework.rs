@@ -1187,14 +1187,22 @@ pub fn assert_physical_input(ws: &TestWorkspace, receipt: &Value, content: &str)
     assert!(receipt["accepted"].is_null(), "physical receipt must not claim provider acceptance");
     // R-M1a (M1 store-first): the physical receipt names the durable inbox record written before submission.
     assert_receipt_names_inbox_record(ws, receipt);
+    assert!(receipt["pane_id"].is_string(), "{receipt}");
+    assert_recipient_input(ws, receipt, content);
+}
+
+pub fn assert_recipient_input(ws: &TestWorkspace, receipt: &Value, content: &str) {
     let located = run_ta(ws, &["locate", "--workspace", ws.path().to_str().unwrap(), "--json"]);
     assert!(located.is_success(), "locate failed: {}", located.stdout);
     let located = located.json();
     let endpoint = located["endpoints"].as_array().unwrap().iter()
-        .find(|endpoint| endpoint["agent"] == receipt["recipient"] && endpoint["pane_id"] == receipt["pane_id"])
+        .find(|endpoint| endpoint["agent"] == receipt["recipient"])
         .expect("physical receipt must identify a published live endpoint");
     let socket = endpoint["socket"].as_str().unwrap();
-    let pane = receipt["pane_id"].as_str().unwrap();
+    if let Some(pane) = receipt.get("pane_id") {
+        assert_eq!(pane, &endpoint["pane_id"]);
+    }
+    let pane = endpoint["pane_id"].as_str().unwrap();
     wait_for_or_panic("physical input is visible on the selected pane", || {
         let output = Command::new("tmux")
             .args([if socket.contains('/') { "-S" } else { "-L" }, socket,
@@ -2216,7 +2224,10 @@ pub fn worker_session_name(ws: &TestWorkspace, team_id: &str) -> String {
 /// step; this is that step's receipt (`status`, `session_killed`, residuals, ...).
 /// A refusal before the step (no receipt) is returned unchanged.
 pub fn stop_receipt(envelope: &Value) -> Value {
-    envelope.pointer("/steps/0/receipt").cloned().unwrap_or_else(|| envelope.clone())
+    envelope
+        .pointer("/steps/0")
+        .cloned()
+        .unwrap_or_else(|| envelope.clone())
 }
 
 /// Teardown before `seed_crashed_workers_for_restart`. The fixture's

@@ -25,6 +25,7 @@ fn dirty_006_message_stuck_in_accepted_is_not_false_delivered() {
         &ws,
         &[
             "send",
+            "--detail",
             "a",
             "queued for stopped worker",
             "--workspace",

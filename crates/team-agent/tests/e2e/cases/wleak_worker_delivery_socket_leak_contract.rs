@@ -302,7 +302,7 @@ fn direct_state(fixture: &direct_fixture::DirectFixture) -> Value {
 /// An unbound CLI caller: since a68f07e4 its messages read `from operator`.
 fn direct_cli(fixture: &direct_fixture::DirectFixture, args: &[&str]) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_team-agent"))
-        .arg("send").args(args).args(["--workspace", fixture.root.to_str().unwrap(), "--json"])
+        .args(["send", "--detail"]).args(args).args(["--workspace", fixture.root.to_str().unwrap(), "--json"])
         .env_remove("TMUX").env_remove("TMUX_PANE")
         .env_remove("TEAM_AGENT_ID").env_remove("TEAM_AGENT_AGENT_ID")
         .env_remove("TEAM_AGENT_WORKSPACE").env_remove("TEAM_AGENT_OWNER_TEAM_ID")

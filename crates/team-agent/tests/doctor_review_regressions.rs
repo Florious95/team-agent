@@ -64,12 +64,8 @@ fn report(output: &Output) -> Value {
 }
 
 fn bounded_triage_with_full_details<'a>(text: &'a str, expected: &Value) -> Vec<&'a str> {
-    // 5f0bc003 appends the polling advisory footer; A1 (ec3ef36e) wraps it to
-    // <=160-byte lines. It is not a triage line, so it is checked separately.
-    let (text, footer) = text.split_once("\n\n[Advisory: do not poll]\n").expect("polling advisory footer");
-    for line in footer.lines() {
-        assert!(line.len() <= 160 && !line.chars().any(char::is_control), "unbounded advisory: {line}");
-    }
+    assert!(!text.contains("[Advisory: do not poll]"));
+    assert!(expected.get("polling_advisory").is_none());
     let mut triage = Vec::new();
     let mut details = None;
     for line in text.lines() {

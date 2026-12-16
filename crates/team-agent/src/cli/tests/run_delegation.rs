@@ -90,7 +90,7 @@ fn run_dispatches_quick_start_compiles_spec() {
     let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(out.status.success(), "{receipt}");
     assert_eq!(receipt["scope"]["team"], "named");
-    let readiness = &receipt["steps"][0]["receipt"]["readiness"];
+    let readiness = &receipt["steps"][0]["readiness"];
     assert_eq!(readiness["session_capture_incomplete"], false, "{receipt}");
     assert!(crate::model::paths::runtime_spec_path(&ws, "named").is_file(), "{receipt}");
     assert!(!team.join("team.spec.yaml").exists());

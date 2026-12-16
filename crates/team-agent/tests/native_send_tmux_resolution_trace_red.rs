@@ -40,7 +40,7 @@ fn native_send_resolves_tmux_at_most_once_and_never_probes_past_first_match() {
             .arg(lab.root.join("send.strace")).arg(cli);
     }
     let output = cmd.current_dir(&lab.root).env("HOME", lab.root.join("home")).env("TMPDIR", "/tmp").env("PATH", path)
-        .args(["send", SEAT, "resolution trace probe", "--team", TEAM, "--workspace"])
+        .args(["send", "--detail", SEAT, "resolution trace probe", "--team", TEAM, "--workspace"])
         .arg(&lab.root).arg("--json").output().unwrap();
     let receipt: Value = serde_json::from_slice(&output.stdout).expect("real CLI JSON receipt");
     assert!(!witness.exists(), "executed tmux beyond the first valid PATH entry");

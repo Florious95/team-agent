@@ -65,6 +65,7 @@ fn schema(command: &str) -> Option<Schema> {
                 ("--to-leader", Token),
                 ("--mailbox", Switch),
                 ("--bare", Switch),
+                ("--detail", Switch),
                 (
                     "--presentation-sink",
                     Choice(&["leader", "casefile", "silent"]),

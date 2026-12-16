@@ -10,7 +10,7 @@ use super::*;
 use std::io::{ErrorKind, Write as _};
 
 ///
-/// `emit`(`helpers.py:12-23`):`--json`→`json.dumps(indent=2, ensure_ascii=False, sort_keys=True)`;
+/// `emit`(`helpers.py:12-23`):`--json`→`compact JSON with sorted keys`;
 /// 否则 dict 逐键 `key: value`(嵌套 dict/list 内联 compact json,`ensure_ascii=False`)、非 dict 直接 print。
 /// 返回应打印到 stdout 的字符串(bin main 负责实际 println)。
 pub fn emit(output: &CmdOutput, as_json: bool) -> Option<String> {
@@ -35,19 +35,11 @@ fn emit_with_json_order(
                     fields.push(format!("\"leaders\":[\n{rows}\n]"));
                     return Some(format!("{{{}}}", fields.join(",")));
                 }
-                if value.get("schema").and_then(Value::as_str) == Some("team-agent.doctor.v1") {
-                    return serde_json::to_string(&value).ok();
-                }
-                return if preserve_json_order {
-                    serde_json::to_string_pretty(&value).ok()
+                return if preserve_json_order || value["schema"] == "team-agent.doctor.v1" {
+                    serde_json::to_string(&value).ok()
                 } else {
-                    serde_json::to_string_pretty(&sort_json(&value)).ok()
+                    serde_json::to_string(&sort_json(&value)).ok()
                 };
-            }
-            if value["stored"] == true && value["live"] == false && value.get("delivery_error").is_some() {
-                let recipient = value["recipient"].as_str().unwrap_or("recipient");
-                return Some(format!("stored in inbox only — NOT delivered live: {}\nNext Action: check {recipient}'s status, then start it if stopped and explicitly resend if still needed.",
-                    human_value(&value["delivery_error"])));
             }
             if let Value::Object(obj) = value {
                 let lines: Vec<String> = obj
@@ -205,11 +197,9 @@ fn emit_cli_error_for_command(
             value["next_actions"] = serde_json::json!([format!(
                 "Complete the required arguments using the Examples in team-agent {command} --help"
             )]);
-            advise_json(command, &mut value);
-            println!("{}", python_compact_json(&value));
+            println!("{value}");
         } else {
             eprintln!("{explanation}\n\n{help}");
-            if polling_command(command) { eprintln!("{}", polling_footer()); }
         }
         ExitCode::Usage
     } else if command == "status" {
@@ -234,85 +224,33 @@ fn emit_status_cli_error(error: &CliError, as_json: bool) -> ExitCode {
         let mut value = serde_json::to_value(payload_error.to_payload(Path::new(""), "status"))
             .unwrap_or_else(|_| serde_json::json!({"ok": false}));
         value["error"] = Value::String(safe_error);
-        advise_json("status", &mut value);
-        println!("{}", python_compact_json(&crate::redaction::redact_external_value(&value)));
+        println!("{}", crate::redaction::redact_external_value(&value));
     } else {
         eprintln!("error: {safe_error}");
-        eprintln!("{}", polling_footer());
     }
     ExitCode::Error
 }
 
-/// Print a handler's CmdResult to stdout (emit formats json/human), then surface its exit code.
-/// (parser.py: `print(emit(result, as_json))` then the ok→exit mapping.)
-const POLLING_ADVISORY: &str = "Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.";
-
-fn polling_command(command: &str) -> bool {
-    matches!(command, "inbox" | "status" | "doctor")
-}
-
-fn polling_footer() -> String {
-    let mut footer = String::from("\n[Advisory: do not poll]\n");
-    let mut width = 0;
-    for word in POLLING_ADVISORY.split_whitespace() {
-        if width > 0 {
-            if width + 1 + word.len() > 160 {
-                footer.push('\n');
-                width = 0;
-            } else {
-                footer.push(' ');
-                width += 1;
-            }
-        }
-        footer.push_str(word);
-        width += word.len();
-    }
-    footer
-}
-
 #[cfg(test)]
 #[test]
-fn polling_footer_is_bounded_without_truncating_the_json_advisory() {
-    let footer = polling_footer();
-    assert!(footer.lines().all(|line| line.len() <= 160));
-    assert_eq!(footer.lines().skip(2).collect::<Vec<_>>().join(" "), POLLING_ADVISORY);
-    for command in ["inbox", "status", "doctor"] {
-        let mut output = serde_json::json!({"command": command});
-        advise_json(command, &mut output);
-        assert_eq!(output["polling_advisory"], POLLING_ADVISORY);
+fn observation_help_keeps_the_one_shot_reminder() {
+    for name in ["inbox", "status", "doctor"] {
+        let help = command_help(Some(name)).to_lowercase();
+        assert!(help.contains("not poll"), "{name}: {help}");
     }
-}
-
-fn advise_json(command: &str, value: &mut Value) {
-    if polling_command(command) {
-        if let Some(object) = value.as_object_mut() {
-            object.insert("polling_advisory".into(), Value::String(POLLING_ADVISORY.into()));
-        }
-    }
-}
-
-fn with_polling_advisory(mut result: CmdResult) -> CmdResult {
-    if result.as_json {
-        if let CmdOutput::Json(value) = &mut result.output { advise_json("status", value); }
-    } else if let Some(body) = emit_with_json_order(&result.output, false, result.preserve_json_order) {
-        result.output = CmdOutput::Human(format!("{body}\n{}", polling_footer()));
-    }
-    result
-}
-
-fn emit_diagnostic(result: CmdResult) -> ExitCode {
-    emit_result(with_polling_advisory(result))
 }
 
 pub(super) fn emit_result(r: CmdResult) -> ExitCode {
+    let text = emit_with_json_order(&r.output, r.as_json, r.preserve_json_order);
+    write_result(&r, text)
+}
+
+fn write_result(r: &CmdResult, text: Option<String>) -> ExitCode {
     let persisted_message_id = match &r.output {
-        CmdOutput::Json(value) => value
-            .get("message_id")
-            .and_then(Value::as_str)
-            .map(ToString::to_string),
+        CmdOutput::Json(value) => value["message_id"].as_str(),
         _ => None,
     };
-    if let Some(text) = emit_with_json_order(&r.output, r.as_json, r.preserve_json_order) {
+    if let Some(text) = text {
         if let Err(error) = write_stdout_line(&text) {
             if let Some(message_id) = persisted_message_id {
                 let stderr = std::io::stderr();
@@ -401,12 +339,29 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
                 }
                 let message = send_message(&parsed, cwd, 0)?;
                 crate::direct_delivery::direct_send(socket, pane, dialect, &message.join(" ")).map_err(CliError::Runtime)?;
-                Ok(emit_result(CmdResult::from_json(serde_json::json!({"ok": true, "status": "sent", "delivery": "physical", "pane_id": pane, "accepted": null}), parsed.json)))
+                let mut value = json!({"ok":true, "status":"sent", "pane_id":pane});
+                if parsed.detail {
+                    value["delivery"] = json!("physical");
+                    value["accepted"] = Value::Null;
+                }
+                Ok(emit_result(CmdResult::from_json(value, parsed.json)))
             } else {
-                let parsed = send_args(args, cwd)?;
-                if super::arguments::has_flag(command, args, "--bare") {
-                    cmd_send_bare(&parsed).map(emit_result)
-                } else { cmd_send(&parsed).map(emit_result) }
+                let request = send_args(args, cwd)?;
+                let mut result = if super::arguments::has_flag(command, args, "--bare") {
+                    cmd_send_bare(&request)?
+                } else {
+                    cmd_send(&request)?
+                };
+                if !parsed.detail {
+                    if let CmdOutput::Json(value) = &mut result.output {
+                        send::brief(value);
+                        if !result.as_json {
+                            let text = send::human_brief(&crate::redaction::redact_external_value(value));
+                            return Ok(write_result(&result, Some(text)));
+                        }
+                    }
+                }
+                Ok(emit_result(result))
             }
         },
         Locate => {
@@ -433,7 +388,7 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
         },
         Schedule => super::schedule::run(args, cwd).map(emit_result),
         Status => cmd_status_for_team(&status_args(args, cwd), parse_args(args).team.as_deref())
-            .map(emit_diagnostic),
+            .map(emit_result),
         Restart => cmd_restart(&restart_args(args, cwd)?).map(emit_result),
         StopAgent => cmd_stop_agent(&stop_agent_args(args, cwd)?).map(emit_result),
         ResetAgent => cmd_reset_agent(&reset_agent_args(args, cwd)?).map(emit_result),
@@ -442,8 +397,8 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
         RemoveAgent => cmd_remove_agent(&remove_agent_args(args, cwd)?).map(emit_result),
         ClaimLeader => cmd_claim_leader(&claim_leader_args(args, cwd)).map(emit_result),
         Approvals => cmd_approvals(&approvals_args(args, cwd)).map(emit_result),
-        Inbox => cmd_inbox(&inbox_args(args, cwd)?).map(emit_diagnostic),
-        Doctor => cmd_doctor(&doctor_args(args, cwd)).map(emit_diagnostic),
+        Inbox => cmd_inbox(&inbox_args(args, cwd)?).map(emit_result),
+        Doctor => cmd_doctor(&doctor_args(args, cwd)).map(emit_result),
 
         Leaders => cmd_leaders(&leaders_args(args, cwd)?).map(emit_result),
         Models => cmd_models(&models_args(args)?).map(emit_result),
@@ -559,7 +514,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         return super::leader_prompt::HELP.to_string();
     }
     let (details, examples, next) = match name {
-        "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane %N --dialect PROVIDER sends directly without a workspace snapshot. Automatic snapshot provider aliases select the native sequence: Claude/Cursor 100ms, Grok 150ms, Pi/Codex no floor, then one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. No automatic retry or third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
+        "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane %N --dialect PROVIDER sends directly without a workspace snapshot. Automatic snapshot provider aliases select the native sequence: Claude/Cursor 100ms, Grok 150ms, Pi/Codex no floor, then one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. No automatic retry or third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\nUse --detail when sending for the full receipt (including dedupe_key and delivery evidence). Do not resend to get details.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. In --detail, accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
             "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send worker 'Read this when next available' --mailbox",
             "Physical submission is not acceptance or completion. Wait for pushed replies; use inbox/status/doctor only for a deliberate one-shot inspection, never polling or repeated sends."),
         "locate" => ("Read the endpoint snapshot and list live tmux panes without starting or contacting the coordinator.",
@@ -571,9 +526,9 @@ pub(super) fn command_help(command: Option<&str>) -> String {
             "team-agent migrate --workspace . --team help-demo --json", "Use only the new release afterward. Verify status; stop/start the selected seats to refresh their native helpers."),
         "inbox" => ("<agent> is the recipient name; -n/--limit bounds the message count. Reading replies does not resend messages.",
             "team-agent inbox leader -n 3\nteam-agent inbox worker --limit 5\nteam-agent inbox leader --workspace . --team help-demo --json", "Stop issuing tool calls and wait for a pushed reply. Do not poll or inspect worker terminal content."),
-        "status" => ("Optional <agent> selects one agent. --summary/--detail retain compatibility and do not add fields.\nNine fields: name/provider/model/effort/runtime_status/activity/health/session_name/tmux_command.\nRuntime, activity and health are distinct. unknown means insufficient evidence; null means unset. No default model is guessed.",
-            "team-agent status\nteam-agent status worker\nteam-agent status --workspace . --team help-demo --json", "Wait for pushed replies. Use inbox or doctor only for a deliberate one-shot inspection, not polling."),
-        "models" => ("--provider selects the provider, default pi. QUERY or --search performs keyword search; they are mutually exclusive.\nUse cursor (or cursor-agent, agent, cursor_agent) for the contract-native Cursor catalog. Copilot has no model discovery entrypoint here. Results come from the native catalog, not guesses.",
+        "status" => ("Optional <agent> selects one agent. --summary and --detail keep the same node fields. Only --detail --json adds contract_seats tool evidence.\nNine fields: name/provider/model/effort/runtime_status/activity/health/session_name/tmux_command.\nRuntime, activity and health are distinct. unknown means insufficient evidence; null means unset. No default model is guessed.",
+            "team-agent status\nteam-agent status worker\nteam-agent status --workspace . --team help-demo --json", "Wait for pushed replies. Do not poll; use inbox or doctor for a one-shot inspection."),
+        "models" => ("--provider selects the provider, default pi. QUERY or --search performs keyword search; they are mutually exclusive.\nUse cursor (or cursor-agent, agent, cursor_agent) for the contract-native Cursor catalog. Copilot has no model discovery entrypoint here. Results come from the native catalog, not guesses. More than 10 matches? Only the count is shown; narrow with --search TEXT.",
             "team-agent models --provider pi\nteam-agent models --provider pi --search luna\nteam-agent models --provider cursor --json", "Use the exact returned model in a role file or team-agent start AGENT --model MODEL; stop a running seat before changing its settings."),
         "restart" => ("restart AGENT and team restart default to --session auto; bare/explicit-path restart keeps preserve.\n--session preserve requires continuation evidence; auto permits only the original legal fresh fallback, not guaranteed saved memory.\n--dry-run plans without lifecycle effects. --allow-fresh is the legacy authorized opt-in; --session-converge-deadline is in seconds.",
             "team-agent restart worker --dry-run --json\nteam-agent restart worker --session preserve --workspace . --dry-run --json", "Use team-agent team restart for deliberate team recovery; choose --session preserve when context must be retained. Team restart leaves explicitly stopped seats alone; team-agent start intentionally activates the roster. Inspect partial/unknown outcomes with status/doctor, never blind reset or retry."),
@@ -590,7 +545,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         "leaders" => ("Lists live leaders by default; --all includes stale registrations and --stale selects stale entries.\nQUERY/--search filters workspace/team/name. --prune removes verified retired registrations; preview with --dry-run.",
             "team-agent leaders\nteam-agent leaders --all --json\nteam-agent leaders --prune --dry-run", "Use a reported address to select the leader. Registry cleanup is not process shutdown."),
         "doctor" => ("Checks the selected team’s six runtime links: scope, host, seats, storage, dispatch, and return.\nDiagnosis does not execute repairs. The storage probe uses a self-cleaning scratch file.",
-            "team-agent doctor --workspace .\nteam-agent doctor --workspace . --team help-demo --json", "Follow the actual issue and selected-team scope. A suggested repair is not an executed repair. Do not poll; rerun only after a new event, relevant action or explicit request."),
+            "team-agent doctor --workspace .\nteam-agent doctor --workspace . --team help-demo --json", "Follow the actual issue and selected-team scope. A suggested repair is not an executed repair. Wait for pushed replies. Do not poll; rerun only after a new event, relevant action or explicit request."),
         "approvals" => ("Optional <agent> selects one agent. Observes permission prompts without granting approval.",
             "team-agent approvals\nteam-agent approvals worker --json", "Verify the requested permission, handle it in the actual provider prompt, then check status."),
         "profile" => ("init creates a profile; doctor checks it; show displays settings. NAME is the profile name.\n--auth-mode selects authentication; --proxy-mode direct bypasses proxies and inherit uses the environment proxy.\nProfiles belong to the selected workspace, not automatically to an isolated --team. Do not expose credentials.",
@@ -628,7 +583,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         spec.summary, spec.usage, details, scope, examples, next
     );
     if name == "restart" {
-        out.push_str("\nRestart forms: restart AGENT selects one registered agent (default session auto); use agent restart ID to disambiguate a same-named directory. Legacy bare or explicit-path restart retains preserve and original receipts. New team restart defaults to auto. auto never means reset; native capability refusals remain authoritative. To intentionally discard one agent’s session, see team-agent agent reset --help.");
+        out.push_str("\nRestart forms: restart AGENT selects one registered agent (default session auto); use agent restart ID to disambiguate a same-named directory. Legacy bare or explicit-path restart retains preserve. New team restart defaults to auto. auto never means reset; native capability refusals remain authoritative. To intentionally discard one agent’s session, see team-agent agent reset --help.");
     }
     if name == "copilot" {
         out.push_str(
@@ -833,13 +788,11 @@ fn emit_parser_usage(command: &str, args: &[String], error: &CliError) -> ExitCo
     if json_output {
         let mut payload = error.to_payload(Path::new(""), command);
         payload.action = format!("Use {help} to correct the command arguments.");
-        if let Ok(mut value) = serde_json::to_value(payload) {
-            advise_json(command, &mut value);
-            println!("{}", python_compact_json(&crate::redaction::redact_external_value(&value)));
+        if let Ok(value) = serde_json::to_value(payload) {
+            println!("{}", crate::redaction::redact_external_value(&value));
         }
     } else {
         eprintln!("error: {}\nUse {help}.", crate::redaction::redact_external_text(&error.to_string()));
-        if polling_command(command) { eprintln!("{}", polling_footer()); }
     }
     ExitCode::Usage
 }
@@ -908,9 +861,8 @@ fn emit_cli_error(command: &str, args: &[String], cwd: &Path, error: &CliError) 
             .collect()
     });
     if super::arguments::has_flag(command, args, "--json") {
-        if let Ok(mut value) = serde_json::to_value(payload) {
-            advise_json(command, &mut value);
-            println!("{}", python_compact_json(&value));
+        if let Ok(value) = serde_json::to_value(payload) {
+            println!("{value}");
         }
     } else {
         eprintln!("error: {}", payload.error);
@@ -920,7 +872,6 @@ fn emit_cli_error(command: &str, args: &[String], cwd: &Path, error: &CliError) 
         } else {
             eprintln!("log: {}", payload.log);
         }
-        if polling_command(command) { eprintln!("{}", polling_footer()); }
     }
     ExitCode::Error
 }
@@ -943,47 +894,6 @@ fn cli_error_log_path(workspace: &Path) -> PathBuf {
         .join(".team")
         .join("logs")
         .join(format!("cli-error-{stamp}.log"))
-}
-
-struct PythonCompactFormatter;
-
-impl serde_json::ser::Formatter for PythonCompactFormatter {
-    fn begin_array_value<W: ?Sized + std::io::Write>(
-        &mut self,
-        w: &mut W,
-        first: bool,
-    ) -> std::io::Result<()> {
-        if first {
-            Ok(())
-        } else {
-            w.write_all(b", ")
-        }
-    }
-
-    fn begin_object_key<W: ?Sized + std::io::Write>(
-        &mut self,
-        w: &mut W,
-        first: bool,
-    ) -> std::io::Result<()> {
-        if first {
-            Ok(())
-        } else {
-            w.write_all(b", ")
-        }
-    }
-
-    fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
-        w.write_all(b": ")
-    }
-}
-
-fn python_compact_json(value: &Value) -> String {
-    let mut bytes = Vec::new();
-    let mut ser = serde_json::Serializer::with_formatter(&mut bytes, PythonCompactFormatter);
-    if value.serialize(&mut ser).is_err() {
-        return "{}".to_string();
-    }
-    String::from_utf8(bytes).unwrap_or_else(|_| "{}".to_string())
 }
 
 #[derive(Debug, Default)]
@@ -1698,7 +1608,7 @@ pub(super) fn intent_alias(command: &str, args: &[String], cwd: &Path) -> Result
     match command {
         "status" => {
             let parsed = status_args(args, cwd);
-            cmd_status_for_team(&parsed, parsed.team.as_deref()).map(with_polling_advisory)
+            cmd_status_for_team(&parsed, parsed.team.as_deref())
         }
         "remove-agent" => cmd_remove_agent(&remove_agent_args(args, cwd)?),
         "reset-agent" => cmd_reset_agent(&reset_agent_args(args, cwd)?),
@@ -2594,7 +2504,7 @@ mod tests {
             HUMAN_NAVIGATION,
             crate::cli::route::HELP,
             crate::cli::COMMS_BOUNDARY_TEXT,
-            crate::cli::QUICK_START_REMINDER,
+            crate::cli::START_TASK_NOTE,
             crate::cli::STATUS_REMINDER,
         ] {
             assert_english(text);
@@ -2626,7 +2536,7 @@ mod tests {
             "Use --json for structured output",
             "unknown means insufficient evidence",
             "tmux_command",
-            "do not add fields",
+            "contract_seats",
         ] {
             assert!(
                 help.contains(marker),

@@ -154,8 +154,9 @@ fn c3(
     let frame =
         json!({"v":1,"kind":"message","requires":[tag],"seq":seq,"data":data,"checksum":sum});
     assert_eq!(std::str::from_utf8(line).unwrap(), format!("{frame}\n"));
-    for k in ["v", "kind", "requires", "seq", "checksum"] {
-        data[k] = frame[k].clone();
+    data["kind"] = frame["kind"].clone();
+    for k in ["submission_tracking", "request_id", "provenance"] {
+        data.as_object_mut().unwrap().remove(k);
     }
     assert_eq!(m, &data);
     assert_eq!(

@@ -33,7 +33,8 @@ fn team() -> Rig {
 
 fn command(rig: &Rig, args: &[&str]) -> Command {
     let mut cmd = rig.operator_command(CLI, None);
-    cmd.args(["send", "--team", TEAM, "--json"]).args(args);
+    cmd.args(["send", "--detail", "--team", TEAM, "--json"])
+        .args(args);
     cmd
 }
 

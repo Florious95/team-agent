@@ -209,7 +209,6 @@ impl Fixture {
 fn golden(key: &str, actual: Value) {
     let key = match key {
         "one_team" | "summary" | "detail" => "one",
-        "detail_json" => "json",
         "many_team" => "many",
         "rpc_alias" | "rpc_multi" => "rpc_single",
         "doctor_z" => "doctor_t",

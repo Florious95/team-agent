@@ -1,7 +1,7 @@
 //! A contract seat's real team-tool calls are counted. The shipped `team-agent contract-mcp`
 //! records each successful `send_message`, `report_result` and `get_team_status` call as a
-//! completed round trip on its connection, and never a refused one; `team-agent status --json`
-//! shows the result under the always-present top-level `contract_seats` map while the nodes stay
+//! completed round trip on its connection, and never a refused one; `team-agent status --detail --json`
+//! shows the result under the detail-only top-level `contract_seats` map while the nodes stay
 //! nine fields. The seat's native process here is this test process, so the tool server it starts
 //! passes the same native-ancestry fence a provider-launched server does; no tmux or provider runs.
 #![cfg(unix)]
@@ -269,7 +269,7 @@ impl Fixture {
     fn status(&self) -> Value {
         let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
         clean(&mut command, &self.root);
-        let output = command.args(["status", "--team", TEAM, "--json", "--workspace"]).arg(&self.root).current_dir(&self.root).output().unwrap();
+        let output = command.args(["status", "--detail", "--team", TEAM, "--json", "--workspace"]).arg(&self.root).current_dir(&self.root).output().unwrap();
         assert!(output.status.success(), "status: {}", String::from_utf8_lossy(&output.stderr));
         serde_json::from_slice(&output.stdout).unwrap()
     }
@@ -396,7 +396,7 @@ fn r_status_json_shows_the_round_trips_under_contract_seats() {
             "mcp_tools": {"send_message": "observed", "report_result": "observed", "get_team_status": "unknown"},
             "bootstrap_used": false
         })),
-        "status --json contract_seats.worker while the seat's tool server is live: {status}"
+        "status --detail --json contract_seats.worker while the seat's tool server is live: {status}"
     );
     // The nine node fields, plus the observation reason and next action a not fully observed
     // node already carries; the contract seat fields never enter a node.
@@ -444,7 +444,7 @@ fn g_this_fixture_projects_as_a_contract_seat() {
 }
 
 #[test]
-fn r_status_json_always_carries_contract_seats() {
+fn r_status_detail_always_carries_contract_seats() {
     let raw = std::env::temp_dir().join(format!("ta-c-ledger-legacy-{}", std::process::id()));
     std::fs::create_dir_all(raw.join(".team/runtime")).unwrap();
     let root = raw.canonicalize().unwrap();
@@ -453,7 +453,7 @@ fn r_status_json_always_carries_contract_seats() {
     std::fs::write(root.join(".team/runtime/state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
     clean(&mut command, &root);
-    let output = command.args(["status", "--team", "plain", "--json", "--workspace"]).arg(&root).output().unwrap();
+    let output = command.args(["status", "--detail", "--team", "plain", "--json", "--workspace"]).arg(&root).output().unwrap();
     let _ = std::fs::remove_dir_all(&root);
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(status.get("contract_seats"), Some(&json!({})), "a team without contract seats has an empty map: {status}");

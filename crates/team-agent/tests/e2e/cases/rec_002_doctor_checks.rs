@@ -134,7 +134,7 @@ else:
 
     let status = run_ta(&ws, &["status", "--team", "rec002pi"]);
     let doctor = run_ta(&ws, &["doctor", "--team", "rec002pi", "--json"]);
-    let send = run_ta(&ws, &["send", "worker", "doctor-ping", "--team", "rec002pi", "--json"]);
+    let send = run_ta(&ws, &["send", "--detail", "worker", "doctor-ping", "--team", "rec002pi", "--json"]);
     assert_eq!(send.json()["delivery"], "physical", "{send:?}");
     let mut capture = std::process::Command::new(hermetic_guard::fixture_tmux_binary());
     ws.caller.as_ref().unwrap().configure_command(&mut capture);
@@ -146,7 +146,7 @@ else:
     let inbox = run_ta(&ws, &["inbox", "leader", "-n", "1", "--team", "rec002pi", "--json"]);
     let stop = run_ta(&ws, &["stop", "--team", "rec002pi", "--json"]);
     assert!(stop.is_success(), "{stop:?}");
-    let receipt = &stop.json()["steps"][0]["receipt"];
+    let receipt = &stop.json()["steps"][0];
     assert_eq!(receipt["session_closed"], true);
     for key in ["owned_files", "processes", "sessions"] {
         assert!(receipt["residuals"][key].as_array().unwrap().is_empty());

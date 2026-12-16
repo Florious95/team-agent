@@ -55,6 +55,89 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing) ->
     Ok(CmdResult::from_json(value, args.json))
 }
 
+/// Project the CLI result only after the station has counted every delivery.
+pub(super) fn brief(value: &mut Value) {
+    if value["status"] == "refused" {
+        return;
+    }
+    if let Some(rows) = value.get_mut("results").and_then(Value::as_array_mut) {
+        for row in rows {
+            brief(row);
+        }
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("messages");
+        }
+    } else if let Some(fields) = value.as_object_mut() {
+        fields.retain(|key, field| match key.as_str() {
+            "ok" | "status" | "recipient" | "message_id" | "retry_allowed" => true,
+            "duplicate" => field == true,
+            "submission" => !matches!(
+                field.as_str(),
+                Some("physical" | "accepted" | "not_attempted")
+            ),
+            "error"
+            | "delivery_error"
+            | "submission_state_error"
+            | "session_observation_warning"
+            | "action" => field.as_str().is_some_and(|s| !s.is_empty()),
+            _ => false,
+        });
+    }
+}
+
+pub(super) fn human_brief(value: &Value) -> String {
+    if let Some(rows) = value["results"].as_array() {
+        let mut lines = vec![format!(
+            "{}: {} sent, {} stored",
+            value["status"].as_str().unwrap_or("batch"),
+            value["sent"],
+            value["stored"]
+        )];
+        lines.extend(rows.iter().map(human_brief));
+        return lines.join("\n");
+    }
+    let recipient = value["recipient"].as_str().unwrap_or("recipient");
+    let status = value["status"].as_str().unwrap_or("failed");
+    let preposition = if status == "sent" { "to" } else { "for" };
+    let mut line = format!("{status} {preposition} {recipient}");
+    if let Some(id) = value["message_id"].as_str() {
+        line.push_str(&format!(" message_id={id}"));
+    }
+    if value["duplicate"] == true {
+        line.push_str(" (duplicate)");
+    }
+    if value["ok"] == false {
+        line.push_str(" (failed)");
+    }
+    if let Some(error) = value["delivery_error"].as_str() {
+        if value["submission"].is_null() {
+            line.push_str(&format!(
+                "\nstored in inbox only — NOT delivered live: {error}"
+            ));
+            if value["retry_allowed"] != false {
+                line.push_str(&format!("\nNext Action: check {recipient}'s status, then start it if stopped and explicitly resend if still needed."));
+            }
+        } else {
+            line.push_str(&format!("\ndelivery_error: {error}"));
+        }
+    }
+    for key in [
+        "error",
+        "submission",
+        "submission_state_error",
+        "session_observation_warning",
+        "action",
+    ] {
+        if let Some(text) = value[key].as_str() {
+            line.push_str(&format!("\n{key}: {text}"));
+        }
+    }
+    if value["retry_allowed"] == false || !value["submission"].is_null() {
+        line.push_str("\nDo not resend.");
+    }
+    line
+}
+
 fn refused_outcome(
     args: &SendArgs,
     workspace: &std::path::Path,

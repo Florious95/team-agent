@@ -43,7 +43,7 @@ mod bare {
                 (deny file-read* file-write* (regex #"/ta-agenda-"))
                 (deny process-exec (regex #"/launchctl$"))"#])
             .arg(env!("CARGO_BIN_EXE_team-agent"))
-            .args(["send", SEAT, "/compact", "--bare", "--team", TEAM, "--json"])
+            .args(["send", "--detail", SEAT, "/compact", "--bare", "--team", TEAM, "--json"])
             .current_dir(&lab.root)
             .env_clear()
             .env("HOME", lab.root.join("home"))

@@ -1,13 +1,6 @@
 exit=0
 [stdout]
-{
-  "bound_pane_id": "%0",
-  "ok": true,
-  "reason": "vacant_acquired",
-  "requested_team": "a",
-  "resolved_team": "a",
-  "status": "claimed"
-}
+{"bound_pane_id":"%0","ok":true,"reason":"vacant_acquired","requested_team":"a","resolved_team":"a","status":"claimed"}
 [stderr]
 [state]
 {

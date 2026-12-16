@@ -152,7 +152,7 @@ team-agent stop --workspace . --team project-team --json
 
 ## User decisions and compatibility
 
-Honor explicit provider, model, effort and bypass choices. The unified resolver reports omitted decisions in `defaulted`; provider defaults to a supported leader provider or Pi, bypass to false, and native model/effort defaults are used only where the provider admits them. False preserves native permissions; it is not a read-only or sandbox guarantee. Use supported `models --provider NAME` discovery and retain exact model IDs.
+Honor explicit provider, model, effort and bypass choices. The unified resolver reports omitted decisions in `defaulted`; provider defaults to a supported leader provider or Pi, bypass to false, and native model/effort defaults are used only where the provider admits them. False preserves native permissions; it is not a read-only or sandbox guarantee. Use supported `models --provider NAME` discovery and retain exact model IDs. If more than 10 match, only the count and a `--search` hint are shown; narrow the query until the IDs appear.
 
 Traditional minimal Markdown remains accepted by the original compiler. Omitted values use the same safe declaration defaults: provider falls back to Pi, bypass to false, and unset model/effort are left to the provider where admitted. Codex and Grok workers run only through their contract leaves, which require an exact model ID from `team-agent models --provider codex|grok`; an unset model is refused, never guessed. Team Agent does not infer a role model from TEAM defaults. Contract leaves use only an explicit role effort; legacy explicit TEAM provider_effort remains supported for non-Pi legacy roles (Claude, Copilot, Gemini); do not invent an effort for unspecified roles.
 
@@ -172,7 +172,7 @@ team-agent start reviewer --provider pi --bypass false --role "You are a code re
 team-agent send reviewer "Review this change"
 ```
 
-Start does not send a task. The success receipt’s `task_note` confirms that no task message was sent. Use `team-agent send` in the same workspace and team, then wait for a reply. Use either `--role ROLE_DEFINITION` or trailing role text, not both. Either sets the agent’s standing instructions and overrides the body selected by `--role-file PATH`, not the `role` label in the front matter.
+Read executed steps directly in `steps[]` rather than `steps[].receipt`; optional empty lists are omitted. Start does not send a task. The success receipt’s `task_note` confirms that no task message was sent. Use `team-agent send` in the same workspace and team, then wait for a reply. Use either `--role ROLE_DEFINITION` or trailing role text, not both. Either sets the agent’s standing instructions and overrides the body selected by `--role-file PATH`, not the `role` label in the front matter.
 
 To import a declaration instead:
 
@@ -237,6 +237,8 @@ A role may explicitly reference `auth_mode: compatible_api` and `profile: my-api
 
 ## Send multi-line messages
 
+For ordinary single sends, `--json` gives `ok`, `status`, `recipient` and `message_id`. `sent` means submitted, not read. `stored` does not prove a new submission. Check errors, pending submission and duplicate indicators; for batches read `results`. Request `--detail` when sending to retain delivery evidence and `dedupe_key`. Never resend to get details.
+
 Choose exactly one source: positional `MESSAGE...`, `--file PATH` or `--stdin`. Files are read relative to the calling directory; stdin is read until EOF. Both require nonempty UTF-8 without NUL and preserve all whitespace, including trailing newlines. Framing, `--mailbox`, `--targets` and receipts work as for positional messages.
 
 For multi-line text, prefer a quoted heredoc so the shell does not expand variables or commands. Use the file form instead if the task is already saved:
@@ -269,15 +271,15 @@ Physical delivery requires an empty, idle native composer and verified target ow
 
 The existing inbox JSONL remains the audit source: original content, sender, target and submission evidence are retained with `framing: "bare"`. No `events.jsonl` is created. Explicit message ids retain duplicate protection; changing framing under the same id yields `request_id_conflict`. Anonymous sends remain separate invocations. After a post-paste uncertainty, do not resend or clear the composer automatically.
 
-`accepted: null` remains authoritative: physical submission is not proof of native-command completion. Bare does not update `first_send_at`, task attribution or session identity. A success receipt reports `session_binding: "not_reobserved"`; a session-changing command such as `/clear` may leave the previous observed session id stale. Use lifecycle-managed reset/start for state-tracked session changes; bare does not guarantee later resume continuity.
+In `--detail`, `accepted: null` remains authoritative: physical submission is not proof of native-command completion. Bare does not update `first_send_at`, task attribution or session identity. A detailed success receipt reports `session_binding: "not_reobserved"`; a session-changing command such as `/clear` may leave the previous observed session id stale. Use lifecycle-managed reset/start for state-tracked session changes; bare does not guarantee later resume continuity.
 
 ## Observe and finish
 
 **Do not poll.** Never run `inbox`, `status` or `doctor` repeatedly, in sleep/retry loops, or as repeated tool calls. Live messages are pushed directly to terminals. Finish the current work, stop issuing tool calls, and wait for a new incoming message. Run a deliberate inspection again only after a new event, relevant state-changing action, or explicit user request; an empty inbox or busy status is not a reason. Mailbox-only messages require deliberate history review.
 
-These three commands append one `[Advisory: do not poll]` block to human output, on the existing output stream (including stderr for human errors). With `--json`, the same guidance is the root string `polling_advisory`: one valid JSON document, never trailing non-JSON text. Existing fields, nested boolean `advisory` values and exit codes retain their meanings; strict schemas may need to allow the additional root key.
+Inbox JSON omits storage metadata from message rows but keeps the content, result envelope, sender origin and submission evidence. Look for this reminder in `--help` only. Results and errors have no extra footer or JSON guidance key.
 
-`status` / `team status` expose the concise node projection; `--detail` does not restore historical internal dumps. Use `doctor` for diagnosis. Check actual readiness and returned recovery actions; unknown evidence is not a stopped/live proof. Stop with `stop --workspace PATH --team KEY --json` and verify scoped residual sessions, processes and owned files. Protect parent/sibling/shared resources.
+`status` / `team status` expose the concise node projection; only `--detail --json` adds `contract_seats` tool evidence outside the nodes. Use `doctor` for diagnosis. Check actual readiness and returned recovery actions; unknown evidence is not a stopped/live proof. Stop with `stop --workspace PATH --team KEY --json` and verify scoped residual sessions, processes and owned files. Protect parent/sibling/shared resources.
 
 Workers have only `send_message`, `report_result` and optional `get_team_status`. Report completion through `report_result`; do not promote a worker to lifecycle operator. See [nested teams](https://github.com/Florious95/team-agent/blob/main/skills/team-agent/references/team-in-team.md) and [recovery](https://github.com/Florious95/team-agent/blob/main/skills/team-agent/references/recovery-runbook.md).
 

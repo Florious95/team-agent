@@ -27,6 +27,7 @@ fn send_002_send_to_stopped_worker_does_not_falsely_deliver() {
         &ws,
         &[
             "send",
+            "--detail",
             "a",
             "queued to stopped",
             "--workspace",

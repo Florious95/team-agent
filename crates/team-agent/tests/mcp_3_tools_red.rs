@@ -508,7 +508,7 @@ fn assert_report_delivery_state(harness: &sim::McpSimHarness, body: &Value, mark
 
 fn send_cli_input(harness: &sim::McpSimHarness, worker_id: &str, marker: &str) {
     let output = Command::new(env!("CARGO_BIN_EXE_team-agent"))
-        .args(["send", worker_id, marker, "--workspace"]).arg(harness.workspace_path())
+        .args(["send", "--detail", worker_id, marker, "--workspace"]).arg(harness.workspace_path())
         .args(["--team", "teamA", "--json"])
         .env_remove("TMUX").env_remove("TMUX_PANE")
         .output().expect("run physical CLI input");

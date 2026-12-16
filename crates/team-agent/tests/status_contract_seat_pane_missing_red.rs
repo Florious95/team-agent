@@ -56,7 +56,7 @@ fn status(lab: &Lab, json_out: bool) -> CmdOutput {
     let args = StatusArgs {
         agent: None,
         workspace: lab.cwd.path.clone(),
-        detail: false,
+        detail: json_out,
         summary: false,
         json: json_out,
         team: Some(TEAM.into()),

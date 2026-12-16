@@ -638,15 +638,13 @@ fn envelope_violations(label: &str, code: Option<i32>, value: &Value) -> Vec<Str
                 bad.push(format!("{label}: residuals must be empty for a completed stop: {}", Value::Object(residuals.clone())));
             }
         }
-        if obj.contains_key("receipt") || obj.contains_key("residuals") {
+        if obj.contains_key("action") || obj.contains_key("residuals") {
             if let Some(error) = obj.get("error").filter(|e| !e.is_null()) {
                 bad.push(format!("{label}: a completed stop carries no error: {error}"));
             }
         }
-        if let Some(Value::Object(receipt)) = obj.get("receipt") {
-            if let Some(error) = receipt.get("error").filter(|e| !e.is_null()) {
-                bad.push(format!("{label}: step receipt error on a completed stop: {error}"));
-            }
+        if obj.contains_key("receipt") {
+            bad.push(format!("{label}: nested stop receipt"));
         }
     }
     bad.sort();

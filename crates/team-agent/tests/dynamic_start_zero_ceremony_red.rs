@@ -227,7 +227,7 @@ fn role_then_send(role_args: &[&str]) {
         "{spec:?}"
     );
     let note = receipt["task_note"].as_str().unwrap();
-    assert!(note.contains("team-agent send"), "{note}");
+    assert_eq!(note, "No task sent. Use team-agent send AGENT MESSAGE.");
     let inbox = || team_agent::inbox_store::read(ws.path(), "worker-2", 10, Some(TEAM)).unwrap();
     assert_eq!(
         inbox()["messages"],

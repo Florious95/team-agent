@@ -20,7 +20,7 @@ fn compact_readiness_object(value: Option<&mut Value>) {
 
 pub(crate) fn compact_quick_start_value(value: &mut Value) {
     if let Some(object) = value.as_object_mut() {
-        // Default contract: outcome, error/next action, attach/send, and a
+        // Default contract: outcome, error/next action, attach commands, and a
         // short readiness verdict. Diagnostic aliases stay behind --detail.
         object.remove("agent_ids");
         object.remove("dry_run");
@@ -48,7 +48,7 @@ pub(super) fn render_quick_start(report: crate::lifecycle::QuickStartReport, cap
         crate::lifecycle::QuickStartReport::Ready {
             session_name,
             launch,
-            next_actions,
+            mut next_actions,
             attach_commands,
             worker_readiness,
             team,
@@ -184,6 +184,9 @@ pub(super) fn render_quick_start(report: crate::lifecycle::QuickStartReport, cap
             readiness_json["session_capture_complete"] = json!(complete);
             readiness_json["all_resumable_have_session"] = json!(complete);
             readiness_json["all_resumable_agents_have_sessions"] = json!(complete);
+            next_actions.retain(|action| {
+                !action.starts_with("team initialized;") && !attach_commands.contains(action)
+            });
             json!({
                 "ok": ok,
                 "start_mode": "fresh",
@@ -197,7 +200,6 @@ pub(super) fn render_quick_start(report: crate::lifecycle::QuickStartReport, cap
                 "dry_run": launch.dry_run,
                 "next_actions": next_actions,
                 "attach_commands": attach_commands,
-                "reminder": crate::cli::QUICK_START_REMINDER,
                 "readiness": readiness_json.clone(),
                 "worker_readiness": readiness_json,
                 "effects": {"worker_panes_started": agent_ids, "coordinator_start": "not_required"},
@@ -239,7 +241,6 @@ pub(super) fn render_quick_start(report: crate::lifecycle::QuickStartReport, cap
             "state_path": state_path.map(|p| p.to_string_lossy().to_string()),
             "next_actions": next_actions,
             "attach_commands": attach_commands,
-            "reminder": crate::cli::QUICK_START_REMINDER,
         }),
         crate::lifecycle::QuickStartReport::PreflightBlocked {
             summary,
@@ -255,7 +256,6 @@ pub(super) fn render_quick_start(report: crate::lifecycle::QuickStartReport, cap
             "blockers": blockers,
             "next_actions": next_actions,
             "attach_commands": attach_commands,
-            "reminder": crate::cli::QUICK_START_REMINDER,
         }),
     }
 }

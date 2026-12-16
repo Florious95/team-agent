@@ -40,7 +40,7 @@
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:lifecycle",
-      "plan": "Exercise unified creation/adoption and assert the selected team, declaration, and defaulted receipt."
+      "plan": "Exercise unified creation/adoption and assert the selected team and the declaration and defaulted fields directly in steps[]."
     },
     {
       "command": "team-agent start AGENT --provider PROVIDER --model MODEL --session fresh",
@@ -138,21 +138,21 @@
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:diagnostics",
-      "plan": "Execute the exact human doctor argv and bind assertions to its exit and key diagnostic checks. The final human Advisory must say Do not poll; JSON variants add only the root string polling_advisory, including handled errors, without changing nested advisory booleans or exit codes."
+      "plan": "Execute the exact human doctor argv and bind assertions to its exit and key diagnostic checks. Check that results and handled errors omit the polling reminder without changing nested advisory booleans or exit codes."
     },
     {
       "command": "team-agent inbox <agent_id> -n 3",
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:messaging",
-      "plan": "Execute the exact default inbox argv and bind assertions to its selected recipient and message or empty-state output. Human output ends with the Do not poll Advisory; --json contains root polling_advisory as a string, including empty/error results. No repeated tool calls or sleep/retry loops."
+      "plan": "Execute the exact default inbox argv and bind assertions to its selected recipient and message or empty-state output. Check that human and JSON output omit the polling reminder, including empty/error results. No repeated tool calls or sleep/retry loops."
     },
     {
       "command": "team-agent inbox coder -n 3",
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:messaging",
-      "plan": "Execute the exact coder inbox argv and bind assertions to recipient filtering and delivery fields."
+      "plan": "Verify recipient filtering and message content without storage metadata."
     },
     {
       "command": "team-agent profile doctor <name> --workspace . --json",
@@ -264,35 +264,35 @@
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:messaging",
-      "plan": "Execute the compact-skill reviewer send smoke and bind recipient and delivery fields."
+      "plan": "Verify the recipient, message ID and sent or stored status in the short send receipt."
     },
     {
       "command": "team-agent send reviewer \"Review this change\"",
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:messaging",
-      "plan": "Execute the exact argv against a fake reviewer and bind recipient, delivered, original result, and collect assertions."
+      "plan": "Verify the default one-line receipt against a reviewer and distinguish submission from a reply."
     },
     {
       "command": "team-agent status",
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:status",
-      "plan": "Execute the exact human status argv and bind assertions to selected team and agent output, byte-identical to the baseline before the final Do not poll Advisory block. Agents must stop tool calls and wait for pushed messages."
+      "plan": "Execute the exact human status argv and bind assertions to selected team and agent output, without a polling footer. Agents must stop tool calls and wait for pushed messages."
     },
     {
       "command": "team-agent status --detail --json",
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:status",
-      "plan": "Execute the compatibility detail flag and assert the same concise readonly node projection: original nine fields, plus observation_reason and scoped next_action for uncertainty; no coordinator/history dump or detail-only fields are implied."
+      "plan": "Verify contract_seats tool evidence separately from the unchanged nine node fields and any observation_reason and scoped next_action for uncertainty."
     },
     {
       "command": "team-agent status --json",
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:status",
-      "plan": "Execute the exact argv and bind assertions to the compact status schema, the added root string polling_advisory, and absence of detail-only fields. JSON must remain one document with no trailing human text; existing data and exit codes remain unchanged."
+      "plan": "Execute the exact argv and bind assertions to the compact status schema, including absence of the polling reminder and detail-only fields. JSON must remain one document with no trailing human text; existing data and exit codes remain unchanged."
     },
     {
       "command": "team-agent status coder",
@@ -362,7 +362,7 @@
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:public-cli",
-      "plan": "Bind this exact documented argv to an isolated HermeticTestEnv result and an assertion/negative-twin pair before promotion. For lifecycle use an authorized owned team and verify scope, identity, outcome and cleanup; help or readonly plans alone do not establish lifecycle coverage."
+      "plan": "Verify exact IDs through 10 matches; above 10, verify match_count, empty models and a --search hint after filtering."
     },
     {
       "command": "team-agent models --provider claude",

@@ -38,7 +38,6 @@ pub fn cmd_quick_start(args: &QuickStartArgs) -> Result<CmdResult, CliError> {
         return Ok(result);
     }
     lifecycle_port::heal_leader_after_lifecycle(&mut value, &args.workspace, args.team_id.as_deref());
-    append_send_guidance(&mut value, &args.workspace, args.team_id.as_deref());
     finish_quick_start(value, args)
 }
 
@@ -164,7 +163,6 @@ fn quick_start_config_guidance(value: &mut Value, args: &QuickStartArgs) -> Opti
 }
 
 /// E13:quick-start "team 起了" 人类输出 = summary + attach 块。所有成功出口共用(别每分支手拷)。
-/// attach_commands 缺/空 → 只 summary(向后兼容)。
 fn quickstart_human(value: &Value) -> String {
     let summary = value
         .get("summary")
@@ -172,11 +170,6 @@ fn quickstart_human(value: &Value) -> String {
         .unwrap_or("Team started.");
     let attach: Vec<&str> = value
         .get("attach_commands")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    let sends: Vec<&str> = value
-        .get("send_commands")
         .and_then(Value::as_array)
         .map(|items| items.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
@@ -188,26 +181,12 @@ fn quickstart_human(value: &Value) -> String {
             out.push_str(cmd);
         }
     }
-    if !sends.is_empty() {
-        out.push_str("\n\nSend a task (replace the example message):");
-        for cmd in sends {
-            out.push_str("\n  ");
-            out.push_str(cmd);
-        }
-    }
-    append_reminder(out, crate::cli::QUICK_START_REMINDER)
-}
-
-fn append_reminder(text: String, reminder: &str) -> String {
-    if text.is_empty() {
-        reminder.to_string()
-    } else {
-        format!("{text}\n{reminder}")
-    }
+    out.push('\n');
+    out.push_str(START_TASK_NOTE);
+    out
 }
 
 /// `cmd_status`(`commands.py:90`)。CLI status 统一为只读九字段 brief；
-/// `--json` 与人读路径共享 native tmux/process projection；`--summary`/`--detail` 保留参数兼容性但不暴露诊断。
 #[cfg(test)]
 pub(crate) fn cmd_status(args: &StatusArgs) -> Result<CmdResult, CliError> {
     cmd_status_for_team(args, args.team.as_deref())
@@ -260,12 +239,14 @@ pub fn cmd_status_for_team(args: &StatusArgs, team: Option<&str>) -> Result<CmdR
             crate::state::selector::SelectorMode::RuntimeOnly,
         )?
     } else { selected };
-    // Status brief is deliberately independent of the legacy RuntimeSnapshot:
-    // it performs one native tmux/process sample and exposes exactly nine
-    // fields. `--summary` and `--detail` remain parser-compatible but do not
-    // re-enable history, runtime diagnostics, or reminder text.
+    // Node sampling stays identical; only detailed JSON exposes tool evidence.
     if args.json {
         let mut brief = status_port::status_brief_scoped(&selected.run_workspace, &selected.state, args.agent.as_deref());
+        if !args.detail {
+            if let Some(fields) = brief.as_object_mut() {
+                fields.remove("contract_seats");
+            }
+        }
         let team = &selected.team_key;
         brief["team_key"] = serde_json::json!(team);
         brief["shares_roster_with"] = serde_json::json!(crate::state::roster_siblings::shares_roster_with(&selected.run_workspace, &selected.state, team));
@@ -308,9 +289,35 @@ pub fn cmd_approvals(args: &ApprovalsArgs) -> Result<CmdResult, CliError> {
 
 /// `cmd_inbox`(`commands.py:137`)。
 pub fn cmd_inbox(args: &InboxArgs) -> Result<CmdResult, CliError> {
-    let value = crate::inbox_store::read(&args.workspace, &args.agent, args.limit, args.team.as_deref())
-        .map_err(CliError::Usage)?;
+    let mut value = crate::inbox_store::read(
+        &args.workspace,
+        &args.agent,
+        args.limit,
+        args.team.as_deref(),
+    )
+    .map_err(CliError::Usage)?;
     if args.json {
+        for row in value["messages"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            row.retain(|key, _| {
+                !matches!(
+                    key.as_str(),
+                    "checksum"
+                        | "requires"
+                        | "v"
+                        | "seq"
+                        | "submission_tracking"
+                        | "record_ref"
+                        | "dedupe_key"
+                        | "request_id"
+                        | "provenance"
+                )
+            });
+        }
         Ok(CmdResult::from_json(value, true))
     } else {
         Ok(CmdResult::human(format_inbox_human(&args.agent, &value, &args.workspace)))
@@ -428,6 +435,15 @@ pub fn cmd_restart(args: &RestartArgs) -> Result<CmdResult, CliError> {
             value["next_action"] = json!(format!("restore the missing session; only with approval to discard context for the affected seat run: {}", actions.join("; ")));
         }
     }
+    if let Some(fields) = value.as_object_mut() {
+        if fields
+            .get("next_actions")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            fields.remove("next_actions");
+        }
+    }
     if !args.detail {
         lifecycle_port::compact_restart_value(&mut value);
     }
@@ -448,15 +464,9 @@ pub fn cmd_start_agent(args: &StartAgentArgs) -> Result<CmdResult, CliError> {
 
 pub(crate) fn cmd_start_request(request: &crate::lifecycle::seat_start::StartRequest, json_output: bool) -> Result<CmdResult, CliError> {
     let mut value = crate::lifecycle::seat_start::start(request,false).map_err(|error| CliError::Runtime(error.to_string()))?;
-    if value.get("agent_ids").is_none() {
-        if let Some(object) = value.as_object_mut() {
-            object.insert("agent_ids".to_string(), json!([request.agent.as_str()]));
-        }
-    }
     if value.get("status").and_then(Value::as_str) != Some("already_running") {
         lifecycle_port::heal_leader_after_lifecycle(&mut value, &request.workspace, request.team.as_deref());
     }
-    append_send_guidance(&mut value, &request.workspace, request.team.as_deref());
     Ok(CmdResult::from_json(value, json_output))
 }
 
@@ -778,8 +788,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::{
-        append_send_guidance, finish_quick_start, format_inbox_human, quickstart_human,
-        send_command, split_shell_argv,
+        finish_quick_start, format_inbox_human, quickstart_human, send_command, split_shell_argv,
     };
     use crate::cli::{CmdOutput, ExitCode, QuickStartArgs};
     use serde_json::{json, Value};
@@ -857,16 +866,15 @@ mod tests {
             "must list each attach cmd; got {out}"
         );
         assert!(
-            out.ends_with(crate::cli::QUICK_START_REMINDER),
-            "must append harness reminder; got {out}"
+            out.ends_with(crate::cli::START_TASK_NOTE),
+            "must end with task guidance; got {out}"
         );
     }
 
     #[test]
     fn reminders_only_recommend_supported_result_commands() {
-        let reminder = crate::cli::QUICK_START_REMINDER;
-        assert!(reminder.contains("team-agent status"));
-        assert!(reminder.contains("team-agent inbox"));
+        let reminder = crate::cli::START_TASK_NOTE;
+        assert_eq!(reminder, "No task sent. Use team-agent send AGENT MESSAGE.");
         for text in [
             reminder,
             crate::cli::STATUS_REMINDER,
@@ -886,13 +894,13 @@ mod tests {
         let value = json!({"summary": "quick-start complete"});
         assert_eq!(
             quickstart_human(&value),
-            format!("quick-start complete\n{}", crate::cli::QUICK_START_REMINDER)
+            format!("quick-start complete\n{}", crate::cli::START_TASK_NOTE)
         );
         // 空数组也只显示人类摘要与下一步，不凭空编造连接方式。
         let value2 = json!({"summary": "s", "attach_commands": []});
         assert_eq!(
             quickstart_human(&value2),
-            format!("s\n{}", crate::cli::QUICK_START_REMINDER)
+            format!("s\n{}", crate::cli::START_TASK_NOTE)
         );
     }
 
@@ -942,47 +950,39 @@ mod tests {
 
         let workspace = PathBuf::from(OsString::from_vec(b"/tmp/workspace-\xff".to_vec()));
         assert!(send_command("worker", &workspace, None).is_none());
-        let mut value = json!({"ok": true, "agent_ids": ["worker"]});
-        append_send_guidance(&mut value, &workspace, None);
-        assert!(value.get("send_commands").is_none());
     }
 
     #[test]
     fn quick_start_guidance_lists_every_known_agent_without_guessing() {
-        let mut value = json!({"ok": true, "agent_ids": ["sol", "luna"]});
-        append_send_guidance(&mut value, Path::new("/tmp/ws"), Some("team"));
-        let commands = value
-            .get("send_commands")
-            .and_then(|v| v.as_array())
-            .unwrap();
-        assert_eq!(commands.len(), 2);
-        assert!(commands[0].as_str().unwrap().contains("send sol"));
-        assert!(commands[1].as_str().unwrap().contains("send luna"));
+        let value = json!({"ok": true, "agent_ids": ["sol", "luna"]});
+        let mut args = quick_start_args(true);
+        args.detail = true;
+        let result = finish_quick_start(value.clone(), &args).unwrap();
+        assert_eq!(result.output, CmdOutput::Json(value));
     }
 
     #[test]
     fn error_results_do_not_get_send_guidance() {
-        let mut value = json!({"ok": false, "agent_ids": ["worker"]});
-        append_send_guidance(&mut value, Path::new("/tmp/ws"), None);
-        assert!(value.get("send_commands").is_none());
+        let value = json!({"ok": false, "agent_ids": ["worker"], "error": "refused"});
+        let result = finish_quick_start(value.clone(), &quick_start_args(true)).unwrap();
+        assert_eq!(result.exit, ExitCode::Error);
+        assert_eq!(result.output, CmdOutput::Json(value));
     }
 
     #[test]
     fn existing_runtime_gets_canonical_send_guidance() {
-        let mut value = json!({
+        let value = json!({
             "ok": false,
-            "summary": "existing runtime",
-            "agent_ids": ["worker"]
+            "status": "existing_runtime",
+            "team": "team-a",
+            "agent_ids": ["worker"],
+            "next_actions": ["team-agent status --team team-a"]
         });
-        append_send_guidance(&mut value, Path::new("/tmp/ws"), Some("team-a"));
-        let command = value
-            .pointer("/send_commands/0")
-            .and_then(Value::as_str)
-            .unwrap();
-        assert!(command.contains("send worker"));
-        assert!(command.contains("--team team-a"));
+        let result = finish_quick_start(value.clone(), &quick_start_args(true)).unwrap();
+        let command = send_command("worker", Path::new("/tmp/ws"), value["team"].as_str()).unwrap();
+        assert_eq!(result.output, CmdOutput::Json(value));
         assert_eq!(
-            split_shell_argv(command),
+            split_shell_argv(&command),
             [
                 "team-agent",
                 "send",

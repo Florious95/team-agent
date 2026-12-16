@@ -91,7 +91,7 @@ impl ConsistencyCase {
         ]);
         let value = json_stdout(&output, "quick-start");
         let all_spawned = value
-            .pointer("/steps/0/receipt/worker_readiness/all_workers_spawned")
+            .pointer("/steps/0/readiness/all_workers_spawned")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         assert!(
@@ -160,6 +160,7 @@ impl ConsistencyCase {
     fn send_accepts(&self, selector: &str, probe: &str) -> (bool, Value) {
         let output = self.run_cli(&[
             "send",
+            "--detail",
             WORKER,
             probe,
             "--workspace",
@@ -178,6 +179,7 @@ impl ConsistencyCase {
         let qualified = format!("{}::{}/{}", self.workspace_str(), selector, WORKER);
         let output = self.run_cli(&[
             "send",
+            "--detail",
             "--to-name",
             qualified.as_str(),
             probe,

@@ -173,18 +173,18 @@ fn leader_launcher_args_error_cases() {
 
 
 // =========================================================================
-// emit(helpers.py:12-23):--json sort_keys+indent=2 | dict 逐键 | 非 dict
+// emit(helpers.py:12-23):--json compact + sort_keys | dict 逐键 | 非 dict
 // =========================================================================
 
 #[test]
 fn emit_json_sorted_indented() {
-    // golden json.dumps(indent=2, sort_keys=True): keys sorted a,b,nested; nested list expanded.
+    // Keep the protected case name; the wire contract now forbids indentation.
     let out = emit(
         &CmdOutput::Json(json!({"b": 2, "a": 1, "nested": {"x": [1, 2]}})),
         true,
     )
     .expect("json emit returns Some");
-    let expected = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"nested\": {\n    \"x\": [\n      1,\n      2\n    ]\n  }\n}";
+    let expected = r#"{"a":1,"b":2,"nested":{"x":[1,2]}}"#;
     assert_eq!(out, expected);
 }
 

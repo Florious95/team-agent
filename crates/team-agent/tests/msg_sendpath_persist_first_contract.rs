@@ -18,7 +18,7 @@ use std::process::{Command, Output};
 /// a68f07e4 its messages are presented as `from operator`, never `from leader`.
 fn cli(fixture: &DirectFixture, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_team-agent"))
-        .arg("send")
+        .args(["send", "--detail"])
         .args(args)
         .args(["--workspace", fixture.root.to_str().unwrap(), "--json"])
         .env_remove("TEAM_AGENT_ID")

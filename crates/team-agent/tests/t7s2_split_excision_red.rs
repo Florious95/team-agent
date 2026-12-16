@@ -240,11 +240,10 @@ const PINNED_DECLARATIONS: &[(&str, &str, &str)] = &[
     ("src/cli/lifecycle_port/tests/kill_audit.rs", "audit_write_failure_skips_destructive_kill", "C12 stage1/stage2 SURVIVORS"),
 ];
 
-/// The five neutral CLI text helpers owned by `cli/guidance.rs` (§2.1, P4).
+/// The four neutral CLI text helpers owned by `cli/guidance.rs` (§2.1, P4).
 const GUIDANCE_HELPERS: &[&str] = &[
     "shell_quote",
     "split_shell_argv",
-    "append_send_guidance",
     "send_command",
     "leader_claim_action",
 ];
@@ -578,6 +577,13 @@ fn r4_ports_import_explicitly_and_never_reach_presentation() {
         }
     }
     let guidance = src(GUIDANCE);
+    for rel in [GUIDANCE, "src/cli/adapters.rs", CLI_MOD] {
+        if src(rel)
+            .is_some_and(|s| !declaration_offsets(&s.masked, "append_send_guidance").is_empty())
+        {
+            violations.push(format!("{rel} restores the retired send template helper"));
+        }
+    }
     for helper in GUIDANCE_HELPERS {
         if guidance.is_none_or(|g| declaration_offsets(&g.masked, helper).is_empty()) {
             violations.push(format!("{GUIDANCE} does not declare `{helper}`"));

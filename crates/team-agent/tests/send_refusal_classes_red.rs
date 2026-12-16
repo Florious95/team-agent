@@ -222,7 +222,9 @@ fn g_a_send_to_a_stopped_teammate_is_stored_not_refused() {
     let root = Root::team("stopped", &[("c1", "running"), ("c2", "stopped")]);
     let (output, value) = cli_send(&root.0, &root.0, &["c2", "hello", "--team", "alpha"]);
     assert_eq!(output.status.code(), Some(0), "{value}");
-    assert_eq!((value["ok"].clone(), value["live"].clone()), (json!(true), json!(false)), "{value}");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["status"], "stored");
+    assert!(value.get("live").is_none());
     assert!(
         value["delivery_error"].as_str().is_some_and(|error| error.starts_with("recipient_not_running")),
         "stored with the reason nothing was typed: {value}"

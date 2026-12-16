@@ -29,6 +29,23 @@ pub fn cmd_models(args: &ModelsArgs) -> Result<CmdResult, CliError> {
     render_catalog(args, records)
 }
 
+pub(crate) fn narrow_catalog(args: &ModelsArgs, count: usize) -> Option<CmdResult> {
+    if count <= 10 {
+        return None;
+    }
+    let action = format!(
+        "Narrow with team-agent models --provider {} --search <term>.",
+        args.provider
+    );
+    Some(CmdResult::human(if args.json {
+        json!({"schema_version":"models.v1", "ok":true, "provider":args.provider,
+            "match_count":count, "models":[], "action":action})
+        .to_string()
+    } else {
+        format!("{count} matches. {action}")
+    }))
+}
+
 fn render_catalog(args: &ModelsArgs, all: Vec<ModelRecord>) -> Result<CmdResult, CliError> {
     let visible = args.search.as_deref().map_or_else(
         || all.clone(),
@@ -39,6 +56,9 @@ fn render_catalog(args: &ModelsArgs, all: Vec<ModelRecord>) -> Result<CmdResult,
                 .collect()
         },
     );
+    if let Some(summary) = narrow_catalog(args, visible.len()) {
+        return Ok(summary);
+    }
     let current = if args.provider == "pi" {
         current_role_model(&all.iter().map(|model| model.id.clone()).collect::<Vec<_>>())
     } else {
@@ -61,7 +81,7 @@ fn render_catalog(args: &ModelsArgs, all: Vec<ModelRecord>) -> Result<CmdResult,
     });
     if args.json {
         Ok(CmdResult {
-            output: CmdOutput::Human(serde_json::to_string_pretty(&value)?),
+            output: CmdOutput::Human(serde_json::to_string(&value)?),
             exit: ExitCode::Ok,
             as_json: false,
             preserve_json_order: true,
@@ -93,7 +113,7 @@ fn render_catalog(args: &ModelsArgs, all: Vec<ModelRecord>) -> Result<CmdResult,
             visible.len()
         ));
         if visible.is_empty() {
-            lines.push("No models matched --search/query; rerun without a search to list the full catalog.".to_string());
+            lines.push("No models matched. Try another --search term.".to_string());
         }
         Ok(CmdResult::human(lines.join("\n")))
     }
@@ -135,7 +155,7 @@ fn failure(args: &ModelsArgs, message: &str) -> CmdResult {
 fn failure_with_action(args: &ModelsArgs, message: &str, action: &str) -> CmdResult {
     let value = json!({ "schema_version": "models.v1", "ok": false, "provider": args.provider, "auth": "not_ready", "auth_basis": "catalog_visibility", "models": Value::Array(Vec::new()), "current_role_model": Value::Null, "error": message, "action": action });
     if args.json {
-        let text = serde_json::to_string_pretty(&value)
+        let text = serde_json::to_string(&value)
             .unwrap_or_else(|_| "{\"schema_version\":\"models.v1\",\"ok\":false}".to_string());
         CmdResult {
             output: CmdOutput::Human(text),
@@ -240,7 +260,10 @@ mod tests {
             .split("__TEAM_AGENT_MODELS_CLI_OUTPUT_v1__\n")
             .nth(1)
             .ok_or("CLI output marker")?;
-        assert!(text.contains("No models matched --search") && text.contains("auth: ok"));
+        assert!(
+            text.contains("No models matched. Try another --search term.")
+                && text.contains("auth: ok")
+        );
         let null = run_child(&["models", "--provider", "pi", "--json"], "missing")?;
         let null_output = String::from_utf8(null.stdout)?;
         let null_cli = null_output
@@ -399,7 +422,7 @@ esac"#)?);
             std::fs::write(&legacy, "#!/bin/sh\nprintf 'called' > \"$0.called\"\nexit 9\n")?;
             std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o700))?;
             let output = run_public_models_cli(&cursor.program, cursor.response.as_deref(),
-                &["models", "--provider", name, "--json"])?;
+                &["models", "--provider", name, "--search", "gpt-5.6-luna-xhigh", "--json"])?;
             let text = public_cli_text(&output)?;
             assert!(output.status.success(), "{name}: {text}");
             assert_eq!(std::fs::read_to_string(cursor.program.with_extension("count"))?,
@@ -853,7 +876,10 @@ esac"#)?);
         let CmdOutput::Human(text) = human.output else {
             return Err("expected human projection".into())
         };
-        assert!(text.contains("No models matched --search") && text.contains("auth: ok"));
+        assert!(
+            text.contains("No models matched. Try another --search term.")
+                && text.contains("auth: ok")
+        );
         let refusal = crate::cli::emit::__test_dispatch(
             "models",
             &["--provider".into(), "cloud".into()],
