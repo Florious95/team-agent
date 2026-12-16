@@ -14,14 +14,14 @@ use crate::messaging::{self, TrustedSender};
 
 pub(crate) const COMMS_BOUNDARY_TEXT: &str =
     "This checks terminal connection consistency only; it does not send a message or prove that a worker replied.";
-pub(crate) const QUICK_START_REMINDER: &str = "Next: send a task, then wait for a pushed reply. Use team-agent status or team-agent inbox leader -n 3 only for a deliberate one-shot inspection; do not poll or inspect worker terminal content.";
+pub(crate) const START_TASK_NOTE: &str = "No task sent. Use team-agent send AGENT MESSAGE.";
 pub(crate) const STATUS_REMINDER: &str =
     "Next: wait for a pushed reply. Use team-agent inbox leader -n 3 only for deliberate history review, not polling. Status is not proof of task completion; do not inspect worker terminal content.";
 
 pub mod adapters;
 
 mod guidance;
-pub(crate) use guidance::{append_send_guidance, leader_claim_action, send_command, shell_quote};
+pub(crate) use guidance::{leader_claim_action, send_command, shell_quote};
 #[cfg(test)]
 pub(crate) use guidance::split_shell_argv;
 mod arguments;

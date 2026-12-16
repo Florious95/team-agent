@@ -63,6 +63,7 @@ mod cases {
     mod agent_004_add_agent_runtime;
     mod agent_005_remove_agent_runtime;
     mod agent_006_fork_agent;
+    mod compact_cli;
     mod dirty_001_stale_pane_id;
     mod dirty_002_missing_tmux_socket;
     mod dirty_003_orphan_coordinator;

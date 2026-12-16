@@ -240,7 +240,7 @@ fn parsed(out: &TaResult) -> Value {
 fn failed_agent(receipt: &Value, id: &str) -> Option<Value> {
     let steps = receipt["steps"].as_array().cloned().unwrap_or_default();
     std::iter::once(receipt.clone())
-        .chain(steps.into_iter().map(|step| step["receipt"].clone()))
+        .chain(steps)
         .filter_map(|r| r["failed_agents"].as_array().cloned())
         .flatten()
         .find(|entry| entry["agent_id"] == id)

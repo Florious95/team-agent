@@ -277,7 +277,7 @@ impl Rig {
 
     fn send(&self, seat: &str) -> (Value, Duration) {
         let started = Instant::now();
-        let output = self.cli(&["send", seat, MESSAGE]);
+        let output = self.cli(&["send", "--detail", seat, MESSAGE]);
         (parse_receipt(&output), started.elapsed())
     }
 
@@ -413,7 +413,7 @@ fn earlier_incarnation_readiness_does_not_count_then_one_paste_one_enter_and_res
     let leader = rig.spawn("leader", "raw");
     rig.write_state(&worker, Some(EDITOR_NOW), &leader);
     rig.editor_ready("worker", EDITOR_BEFORE);
-    let child = rig.command(&["send", "worker", MESSAGE]).stdout(std::process::Stdio::piped())
+    let child = rig.command(&["send", "--detail", "worker", MESSAGE]).stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped()).spawn().expect("run team-agent send");
     let sent = Instant::now();
     std::thread::sleep(Duration::from_secs(4));

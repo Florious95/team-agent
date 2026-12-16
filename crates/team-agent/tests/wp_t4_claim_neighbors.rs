@@ -175,7 +175,7 @@ fn scoped_stop_does_not_count_concurrent_read_only_cli_as_worker_residue() {
     let remaining = r.tmux(&["list-panes", "-a", "-F", "#{pane_id}"]);
     assert!(!remaining.lines().any(|id| id == pane));
     let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let step = &receipt["steps"][0]["receipt"];
+    let step = &receipt["steps"][0];
     assert_eq!(
         step["residuals"]["processes"],
         serde_json::json!([]),

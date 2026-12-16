@@ -1,6 +1,6 @@
 use super::super::quick_start_receipt::{compact_quick_start_value, quick_start_value};
 use crate::cli::guidance::split_shell_argv;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use serde_json::{Value, json};
 
 #[test]
@@ -30,7 +30,6 @@ fn quick_start_default_receipt_is_compact_but_detail_preserves_readiness() {
         "session_name": "team-fresh",
         "next_actions": ["TEAM_AGENT_LEADER_PROVIDER names no known provider; unset it or set a known provider, then retry; do not run claim-leader"],
         "attach_commands": ["tmux attach"],
-        "send_commands": ["team-agent send worker hi"],
         "agent_ids": ["worker"],
         "readiness": readiness.clone(),
         "worker_readiness": readiness,
@@ -45,10 +44,7 @@ fn quick_start_default_receipt_is_compact_but_detail_preserves_readiness() {
         json!(["TEAM_AGENT_LEADER_PROVIDER names no known provider; unset it or set a known provider, then retry; do not run claim-leader"])
     );
     assert_eq!(default["attach_commands"], json!(["tmux attach"]));
-    assert_eq!(
-        default["send_commands"],
-        json!(["team-agent send worker hi"])
-    );
+    assert!(default.get("send_commands").is_none());
     assert!(default.get("agent_ids").is_none());
     assert!(default.get("dry_run").is_none());
     assert_eq!(default["readiness"]["all_workers_spawned"], json!(true));
@@ -279,25 +275,10 @@ fn existing_runtime_producer_scopes_send_team() {
     };
     assert_eq!(canonical.as_deref(), Some("from-name"));
     assert!(agent_ids.iter().any(|id| id == "implementer"));
-    let mut value = quick_start_value(report);
-    crate::cli::guidance::append_send_guidance(&mut value, &team_dir, None);
-    let command = value
-        .pointer("/send_commands/0")
-        .and_then(Value::as_str)
-        .expect("producer send_commands");
-    assert_eq!(
-        crate::cli::guidance::split_shell_argv(command),
-        vec![
-            "team-agent".to_string(),
-            "send".to_string(),
-            "implementer".to_string(),
-            "Complete the task and reply to the leader.".to_string(),
-            "--workspace".to_string(),
-            team_dir.to_string_lossy().into_owned(),
-            "--team".to_string(),
-            "from-name".to_string(),
-        ]
-    );
+    let value = quick_start_value(report);
+    assert_eq!(value["team"], "from-name");
+    assert_eq!(value["agent_ids"], json!(["implementer"]));
+    assert!(value.get("send_commands").is_none());
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -338,42 +319,24 @@ fn existing_runtime_json_includes_attach_commands() {
         Some("tmux -S /tmp/tmux-501/ta-test attach -t team-teamA:worker"),
         "B-2: ExistingRuntime JSON must preserve attach_commands instead of only next_actions; value={value}"
     );
-    assert_eq!(
-        value.get("reminder").and_then(Value::as_str),
-        Some(crate::cli::QUICK_START_REMINDER)
-    );
+    assert!(value.get("reminder").is_none());
+    assert!(value.get("send_commands").is_none());
 }
 
 #[test]
 fn existing_runtime_send_guidance_does_not_pair_alice_with_bob() {
-    let mut value =
-        quick_start_value(crate::lifecycle::QuickStartReport::ExistingRuntime {
-            team: Some("bob".to_string()),
-            session_name: Some(crate::transport::SessionName::new("team-bob")),
-            state_path: Some(PathBuf::from("/tmp/state.json")),
-            next_actions: vec!["restart".to_string()],
-            attach_commands: Vec::new(),
-            agent_ids: vec!["bob".to_string()],
-        });
-    crate::cli::guidance::append_send_guidance(
-        &mut value,
-        Path::new("/tmp/ws"),
-        Some("bob"),
-    );
-    let command = value
-        .pointer("/send_commands/0")
-        .and_then(Value::as_str)
-        .expect("bob send command");
-    let argv = crate::cli::guidance::split_shell_argv(command);
-    assert_eq!(argv.get(2).map(String::as_str), Some("bob"));
-    assert_eq!(
-        argv.iter()
-            .position(|item| item == "--team")
-            .and_then(|i| argv.get(i + 1))
-            .map(String::as_str),
-        Some("bob")
-    );
-    assert!(!argv.iter().any(|item| item == "alice"));
+    let value = quick_start_value(crate::lifecycle::QuickStartReport::ExistingRuntime {
+        team: Some("bob".to_string()),
+        session_name: Some(crate::transport::SessionName::new("team-bob")),
+        state_path: Some(PathBuf::from("/tmp/state.json")),
+        next_actions: vec!["restart".to_string()],
+        attach_commands: Vec::new(),
+        agent_ids: vec!["bob".to_string()],
+    });
+    assert_eq!(value["team"], "bob");
+    assert_eq!(value["agent_ids"], json!(["bob"]));
+    assert!(value.get("send_commands").is_none());
+    assert!(!value.to_string().contains("alice"));
 }
 
 #[test]

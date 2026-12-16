@@ -18,12 +18,12 @@ fn binding_pending_keeps_confirmed_effects_and_never_masks_worker_failure() {
             "effects": [{"kind": "legacy_handler_completed"}],
             "last_confirmed_effect": "handler_effects_confirmed",
             "current_state": "unknown",
-            "steps": [{"receipt": {
+            "steps": [{
                 "status": "restarted_binding_pending", "leader_bind_ok": false,
                 "leader_bind_reason": "leader_pane_validation_failed",
                 "warnings": [{"code": "leader_pane_validation_failed"}],
                 "next_actions": ["team-agent claim-leader --workspace '/w' --team 't'"]
-            }}]
+            }]
         });
         append_restart_binding_status(&mut value);
         assert_eq!(value["ok"], ok);
@@ -75,9 +75,9 @@ impl Drop for Sandbox {
 
 #[test]
 fn start_human_output_is_compact_and_does_not_dump_duplicate_receipts() {
-    let receipt = json!({"leader_bind_ok":true,"readiness":{"ready":false},"diagnostic":"x".repeat(5000),"next_actions":["coordinator started"]});
+    let receipt = json!({"ok":true,"leader_bind_ok":true,"readiness":{"ready":false},"diagnostic":"x".repeat(5000),"next_actions":["coordinator started"]});
     let value = json!({"action":"start","status":"actions_completed","scope":{"team":"research"},
-        "steps":[{"ok":true,"receipt":receipt},{"ok":true,"receipt":receipt}]});
+        "steps":[receipt,receipt]});
     let text = intent_human(&value);
     assert!(text.len() < 400, "{text}");
     assert!(text.lines().count() <= 5);
@@ -266,7 +266,7 @@ fn restart_executes_exact_pinned_stop_start_and_preserves_original_receipts() {
     let CmdOutput::Json(value) = result.output else {
         panic!()
     };
-    assert_eq!(value["steps"][1]["receipt"]["original"], 17);
+    assert_eq!(value["steps"][1]["original"], 17);
     assert_eq!(value["steps"][1]["mode"], "resumed");
 }
 #[test]
@@ -295,10 +295,7 @@ fn stop_failure_never_starts_and_spawn_failure_preserves_partial_uncertainty() {
             value["status"],
             if fail_at == 0 { "failed" } else { "partial" }
         );
-        assert_eq!(
-            value["steps"][fail_at]["receipt"]["error"],
-            "original refusal"
-        );
+        assert_eq!(value["steps"][fail_at]["error"], "original refusal");
     }
 }
 #[test]
@@ -372,7 +369,7 @@ fn issue337_failed_handler_preserves_confirmed_and_uncertain_effects() {
             panic!()
         };
         assert_eq!(value["status"], "partial");
-        assert_eq!(value["steps"][0]["receipt"]["error"], "original failure");
+        assert_eq!(value["steps"][0]["error"], "original failure");
         assert_eq!(
             value["effects"][0]["effects"]["coordinator_start"],
             coordinator
@@ -739,7 +736,7 @@ fn no_eligible_is_scoped_nonzero_with_skipped_and_zero_handlers_even_in_dry_run(
 fn human_lifecycle_failure_starts_with_the_actual_error() {
     for value in [
         json!({"action":"start","ok":false,"error":"run team-agent stop reviewer before starting fresh"}),
-        json!({"action":"start","ok":false,"steps":[{"error":"owned startup failed"}]}),
+        json!({"action":"start","ok":false,"steps":[{"ok":false,"error":"owned startup failed"}]}),
     ] {
         let text = intent_human(&value);
         assert!(text.lines().next().unwrap().starts_with("error: "), "{text}");
@@ -801,5 +798,5 @@ fn accepted_pending_creation_keeps_original_receipt_and_actual_canonical_team() 
     };
     assert_eq!(value["status"], "pending");
     assert_eq!(value["scope"]["team"], "actual-key");
-    assert_eq!(value["steps"][0]["receipt"]["ready"], false);
+    assert_eq!(value["steps"][0]["ready"], false);
 }

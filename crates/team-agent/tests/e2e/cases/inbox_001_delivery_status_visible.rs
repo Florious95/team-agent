@@ -12,7 +12,13 @@ fn inbox_001_mailbox_is_append_only_and_non_consuming() {
         &["send", "a", "not-delivered", "--workspace", path, "--json"],
     );
     // R-M1b (M1 store-first): the offline seat is not typed into; the message is stored with an explained error.
-    let undelivered = assert_stored_not_delivered(&ws, &physical);
+    let undelivered = physical.json();
+    assert!(physical.is_success());
+    assert_eq!(undelivered["status"], "stored");
+    assert!(undelivered["delivery_error"]
+        .as_str()
+        .is_some_and(|error| !error.is_empty()));
+    assert_receipt_names_inbox_record(&ws, &undelivered);
     let stored = run_ta(
         &ws,
         &[
@@ -33,6 +39,7 @@ fn inbox_001_mailbox_is_append_only_and_non_consuming() {
         let inbox = run_ta(&ws, &["inbox", "a", "--workspace", path, "--json"]);
         assert!(inbox.is_success(), "{}", inbox.stdout);
         let value = inbox.json();
+        assert!(value.get("polling_advisory").is_none());
         let records = value["messages"].as_array().unwrap();
         // R-M1a: both sends stored first, in order; records carry no queued delivery state.
         assert_eq!(records.len(), 2, "{value}");
@@ -42,6 +49,20 @@ fn inbox_001_mailbox_is_append_only_and_non_consuming() {
         for record in records {
             assert_eq!(record["recipient"], "a");
             assert!(record["message_id"].is_string());
+            assert!(record["sender"].is_string() && record.get("created_at").is_some());
+            for key in [
+                "checksum",
+                "requires",
+                "v",
+                "seq",
+                "submission_tracking",
+                "record_ref",
+                "dedupe_key",
+                "request_id",
+                "provenance",
+            ] {
+                assert!(record.get(key).is_none(), "storage key {key}: {record}");
+            }
             assert!(record.get("status").is_none(), "an inbox record is not a delivery state: {record}");
         }
     }

@@ -34,6 +34,7 @@ fn red_1_bare_to_name_explicit_team_scope_matrix() {
     let naming_token = token("RED1_NAMING");
     let naming = case.cli(&[
         "send",
+        "--detail",
         "--to-name",
         "beta",
         &naming_token,
@@ -52,6 +53,7 @@ fn red_1_bare_to_name_explicit_team_scope_matrix() {
     let sibling_token = token("RED1_SIBLING");
     let sibling = case.cli(&[
         "send",
+        "--detail",
         "--to-name",
         "beta",
         &sibling_token,
@@ -457,6 +459,7 @@ fn red_5_positional_team_qualified_target_physically_delivers_without_queue() {
     let content = token("RED5_POSITIONAL_LONG");
     let output = case.cli(&[
         "send",
+        "--detail",
         "qa-naming/beta",
         &content,
         "--workspace",
@@ -503,6 +506,7 @@ fn red_5_cross_workspace_qualified_address_ignores_local_team_flag() {
     let content = token("RED5_CROSS_WORKSPACE");
     let output = case.cli(&[
         "send",
+        "--detail",
         "--to-name",
         &address,
         &content,
@@ -528,6 +532,7 @@ fn red_5_team_qualified_address_ignores_conflicting_team_flag() {
     let content = token("RED5_TEAM_QUALIFIED");
     let output = case.cli(&[
         "send",
+        "--detail",
         "--to-name",
         "qa-naming/beta",
         &content,
@@ -576,6 +581,7 @@ fn red_5_exact_valid_named_short_has_no_suggestion_fields() {
     let content = token("RED5_EXACT");
     let output = case.cli(&[
         "send",
+        "--detail",
         "--to-name",
         "qa-naming/beta",
         &content,

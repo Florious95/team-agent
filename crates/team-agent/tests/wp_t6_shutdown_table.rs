@@ -237,7 +237,7 @@ impl Case {
             .unwrap_or_else(|_| panic!("missing stop receipt: {stdout} {stderr}"));
         // `team-agent stop` without an agent runs the team shutdown as its single step.
         let v = envelope
-            .pointer("/steps/0/receipt")
+            .pointer("/steps/0")
             .cloned()
             .unwrap_or_else(|| panic!("stop did not run the team shutdown step: {envelope} {stderr}"));
         let events: Vec<Value> = read(self.ws.join(".team/logs/events.jsonl"))
@@ -278,7 +278,8 @@ impl Case {
             Some(&Value::Null),
             "{v}; events: {events:?}"
         );
-        assert_eq!(v["team"], "alpha", "CLI did not reach scoped shutdown: {v}");
+        assert_eq!(envelope["scope"]["team"], "alpha", "{envelope}");
+        assert!(v.get("team").is_none(), "{v}");
         let samples = read(self.ws.join("samples"))
             .chars()
             .map(|c| c.to_digit(10).expect("numeric sample marker") as usize)
@@ -296,7 +297,8 @@ impl Case {
             "ordered post-verify residuals"
         );
         assert_eq!(v["status"], "failed", "{v}");
-        assert_eq!(v.get("phase"), Some(&Value::Null));
+        assert_eq!(v["phase"], "handler");
+        assert!(v["handler_phase"].is_null());
         assert_eq!(v["probe_degraded"], false);
         assert_eq!(v["verification_degraded"], false);
         assert!(!events
@@ -392,7 +394,7 @@ fn nonzero_ps_degrades_all_three_phases() {
     }
     let (v, events) = t.run(QUIET, None);
     assert_eq!(v["status"], "partial");
-    assert_eq!(v["phase"], "os_probe");
+    assert_eq!(v["handler_phase"], "os_probe");
     assert_eq!(v["residuals"]["processes"], json!([]));
     assert_eq!(v["probe_degraded"], true);
     assert_eq!(v["verification_degraded"], true);
@@ -411,7 +413,9 @@ fn nonzero_ps_degrades_all_three_phases() {
         .filter(|e| e["event"] == "lifecycle.shutdown")
         .collect::<Vec<_>>();
     assert_eq!(end.len(), 1);
-    for k in ["status", "phase", "verification_degraded"] {
+    assert_eq!(v["phase"], "handler");
+    assert_eq!(end[0]["phase"], v["handler_phase"]);
+    for k in ["status", "verification_degraded"] {
         assert_eq!(end[0][k], v[k]);
     }
 }

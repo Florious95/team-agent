@@ -806,6 +806,7 @@ fn b1_send_reports_the_physical_endpoint_failure_without_rebinding() {
     let output = case.run(
         &[
             "send",
+            "--detail",
             "leader",
             "pane authority send canary",
             "--workspace",

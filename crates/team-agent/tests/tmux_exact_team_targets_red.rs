@@ -115,7 +115,7 @@ fn panes_of(socket: &Path, session: &str) -> Vec<String> {
 }
 
 fn shutdown_receipt(body: &Value) -> &Value {
-    &body["steps"][0]["receipt"]
+    &body["steps"][0]
 }
 
 fn path_string(path: &Path) -> String {

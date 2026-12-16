@@ -14,7 +14,15 @@ fn send_001_delivers_to_fake_worker() {
     let token = "SEND001_DIRECT_INPUT";
     let send = run_ta(
         &ws,
-        &["send", "a", token, "--workspace", workspace, "--json"],
+        &[
+            "send",
+            "--detail",
+            "a",
+            token,
+            "--workspace",
+            workspace,
+            "--json",
+        ],
     );
     assert!(send.is_success(), "{} {}", send.stdout, send.stderr);
     assert_physical_input(&ws, &send.json(), token);

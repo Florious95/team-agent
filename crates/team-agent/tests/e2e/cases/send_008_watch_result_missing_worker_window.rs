@@ -18,6 +18,7 @@ fn send_008_watch_result_missing_worker_window_blocks_before_watch() {
         &ws,
         &[
             "send",
+            "--detail",
             "a",
             "wake missing window",
             "--workspace",

@@ -16,9 +16,20 @@ use std::process::{Command, Output};
 fn send(sender: &DirectFixture, target: &DirectFixture, content: &str, mailbox: bool) -> Output {
     let address = format!("{}::current/leader", target.root.display());
     let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
-    command.args(["send", "--to-name", &address, content, "--workspace"])
-        .arg(&sender.root).args(["--json"]);
-    if mailbox { command.arg("--mailbox"); }
+    command
+        .args([
+            "send",
+            "--detail",
+            "--to-name",
+            &address,
+            content,
+            "--workspace",
+        ])
+        .arg(&sender.root)
+        .args(["--json"]);
+    if mailbox {
+        command.arg("--mailbox");
+    }
     command.output().expect("run candidate CLI")
 }
 
@@ -73,12 +84,29 @@ fn explicit_cross_workspace_mailbox_is_lossless_and_does_not_replay_on_attach() 
     assert!(sender.inbox_bytes().is_empty(), "no sender-workspace leak");
     // R-M1c: inbox files are compared as a whole; the segment layout is the implementation's choice.
     let inbox_bytes = target.inbox_bytes();
+    let mut visible = records.clone();
+    for record in &mut visible {
+        let row = record.as_object_mut().unwrap();
+        for key in [
+            "checksum",
+            "requires",
+            "v",
+            "seq",
+            "submission_tracking",
+            "record_ref",
+            "dedupe_key",
+            "request_id",
+            "provenance",
+        ] {
+            row.remove(key);
+        }
+    }
     for _ in 0..2 {
         let read = Command::new(env!("CARGO_BIN_EXE_team-agent"))
             .args(["inbox", "leader", "--workspace"]).arg(&target.root)
             .args(["--team", "current", "--json"]).output().unwrap();
         assert!(read.status.success(), "{}", body(&read));
-        assert_eq!(body(&read)["messages"], json!(records));
+        assert_eq!(body(&read)["messages"], json!(visible));
     }
     assert_eq!(target.inbox_bytes(), inbox_bytes, "inbox reads do not consume");
     assert_eq!(fs::read(&state_path).unwrap(), before_state, "send/read do not mutate runtime state");

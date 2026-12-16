@@ -90,6 +90,7 @@ team-agent team restart --workspace . --team project-team --json
 | `stop [AGENT]` | Stop one agent or the selected team, retaining saved associations; team stop reports owned residuals |
 | `restart AGENT` | Preflight, confirmed stop, then start that agent; no implicit role patches or reset |
 | `team restart` | Deliberate team restart; preserve explicitly stopped seats |
+| `models --provider NAME` | Lists up to 10 matches. For more, only the count and a `--search` hint are returned; refine your query for exact IDs |
 | `team status` / `status` | Read the concise node projection; diagnose with `doctor` |
 | `agent remove/reset/clone/fork` | Explicit operations with their original confirmation/capability gates; reset requires `--discard-session`, fork requires `--as NEW_ID` |
 
@@ -97,7 +98,11 @@ New agent/team restart defaults to `--session auto`: resume when proven, otherwi
 
 A running seat with identical effective configuration is a no-op; changed configuration or `--session fresh` refuses until that seat is stopped. A stopped seat can change provider/model with `team-agent start AGENT --provider PROVIDER --model MODEL --session fresh`, retaining its logical identity and session history. `preserve` refuses provider changes; `auto` is only legal fallback, not consent to migration. No-op does not prove business readiness. Stop before applying worker changes. A queued send is not the reply. Verify actual results and, after final `stop`, empty scoped residual resources; never clean up sibling teams or shared servers. Team sources use `--from DIR`/explicit paths; `reviewer.v2` is an agent ID, and `agent restart ID` disambiguates a same-named directory. Native unsupported capabilities remain refusals; `--in-place` fork is not implemented.
 
+Executed lifecycle commands report results directly in `steps[]`, not `steps[].receipt`. Empty optional lists are omitted. A successful start includes `task_note`; send work separately.
+
 ### Compatibility bridges
+
+**Breaking in 0.8.0:** A successful single `send --json` normally returns only `ok`, `status` (`sent` or `stored`), `recipient` and `message_id`. Check `results` for batches. Request `--detail` when sending for the full receipt and retry key; never resend just to get details.
 
 **Breaking in 0.7.0:** Replace the retired `--prompt` option with `--role` for standing instructions, or use `team-agent send` for tasks. Replace `leader-prompt` with `leader-role` and read `role` instead of `prompt` in `show --json`. Saved instructions still apply to new Leader launches only. Both retired spellings exit 2.
 
@@ -188,8 +193,8 @@ Subagents are one-shot, fire-and-forget, and can't talk to each other. Team Agen
 pending role-file edits and provider defaults are not inferred.
 `--json` exposes the same projection as structured JSON. Missing or conflicting runtime evidence is
 reported as `unknown`; a non-null `tmux_command` is safe to copy for the observed socket,
-session, window, and pane. `--summary` and `--detail` remain accepted for compatibility and
-do not add diagnostic or history fields. The accepted nodeprobe pairing and
+session, window, and pane. `--summary` and `--detail` keep node fields unchanged.
+Only `--detail --json` adds `contract_seats` with current tool evidence. The accepted nodeprobe pairing and
 operator-trusted capability receipt are documented in
 [`docs/status-nodeprobe.md`](docs/status-nodeprobe.md).
 

@@ -256,7 +256,7 @@ fn rt7_start_refusal_surfaces_blocker_and_remediation_without_unknown_effects() 
     let human_text = format!("{}{}", String::from_utf8_lossy(&human.stdout), String::from_utf8_lossy(&human.stderr));
     let json_text = String::from_utf8_lossy(&machine.stdout).into_owned();
     let json: Value = serde_json::from_str(&json_text).unwrap_or(Value::Null);
-    let receipt = &json["steps"][0]["receipt"];
+    let receipt = &json["steps"][0];
     let state = fx.workspace.join(".team/runtime/state.json");
     let agents_after = std::fs::read(&state).ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -285,7 +285,7 @@ fn rt7_start_refusal_surfaces_blocker_and_remediation_without_unknown_effects() 
     }
     log.push_str(&format!(
         "\nGUARD exit(human)={:?} exit(json)={:?} receipt.status={} receipt.blockers={} effects={} agents_after={} workspace_socket={workspace_socket} live={workspace_socket_live}\nRESULT failures:\n{}\n",
-        human.status.code(), machine.status.code(), receipt["status"], receipt["blockers"], json["effects"], agents_after,
+        human.status.code(), machine.status.code(), receipt["status"], json["blockers"], json["effects"], agents_after,
         failures.join("\n")
     ));
     transcript("RT-7", &log);
@@ -296,7 +296,7 @@ fn rt7_start_refusal_surfaces_blocker_and_remediation_without_unknown_effects() 
         receipt["ok"] == Value::Bool(false) && receipt["status"].as_str().is_some_and(|s| s.contains("blocked")),
         "RT-7 GUARD: receipt must stay a blocked refusal (status blocked|preflight_blocked)"
     );
-    assert!(receipt["blockers"].to_string().contains("invalid_caller_tuple"), "RT-7 GUARD: JSON blockers keep invalid_caller_tuple");
+    assert!(json["blockers"].to_string().contains("invalid_caller_tuple"), "RT-7 GUARD: JSON blockers keep invalid_caller_tuple");
     let started_workers = json["effects"].as_array().map_or(0, |entries| {
         entries.iter().filter(|e| e["effects"]["worker_panes_started"].as_array().is_some_and(|w| !w.is_empty())).count()
     });

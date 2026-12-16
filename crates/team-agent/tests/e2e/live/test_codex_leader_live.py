@@ -214,7 +214,7 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False):
             if require_borderless:
                 require(plain, "not a borderless run")
         code = secrets.token_hex(5).upper()
-        sent = receipt(f"team-agent send echo 'Reply to leader via send_message with only {code}.'", "send.json")
+        sent = receipt(f"team-agent send --detail echo 'Reply to leader via send_message with only {code}.'", "send.json")
         require(sent["stored"] and sent.get("live") and sent.get("delivery") == "physical",
                 f"stored only: {sent.get('delivery_error')}")
         wait(lambda: re.search(r"› Team Agent message from echo:\s+" + code
@@ -223,7 +223,7 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False):
         require([(m["sender"], m["recipient"], m["content"]) for m in replies] == [("echo", "leader", code)],
                 "expected one exact reply")
         print("received in TUI and inbox:", replies[0]["message_id"], code, flush=True)
-        status = observe("status")
+        status = observe("status", "--detail")
         node, = status["nodes"]
         require(node["name"] == "echo" and node["runtime_status"] == "running" and node["health"] == "normal",
                 "worker not healthy")
@@ -235,7 +235,7 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False):
         require(health["ok"] and [(link["id"], link["status"]) for link in health["links"]]
                 == [(f"L{i}", "PASS") for i in range(1, 7)], "doctor failed")
         print("status running/normal; doctor six PASS", flush=True)
-        stopped = receipt("team-agent stop", "stop.json")["steps"][0]["receipt"]
+        stopped = receipt("team-agent stop", "stop.json")["steps"][0]
         require(stopped["session_closed"] and not any(stopped["residuals"].values()), "unclean stop")
         remaining = call(*worker, "list-panes", "-a", "-F", "#{pane_id}", check=False).splitlines()
         require(pane not in remaining and capture(leader), "wrong teardown scope")

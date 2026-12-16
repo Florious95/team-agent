@@ -353,6 +353,7 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
     let live = sender.run_cli_with_env(
         vec![
             "send".into(),
+            "--detail".into(),
             "--workspace".into(),
             sender.workspace_arg(),
             "--to-leader".into(),
@@ -459,6 +460,7 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
     let stale_out = sender.run_cli_with_env(
         vec![
             "send".into(),
+            "--detail".into(),
             "--workspace".into(),
             sender.workspace_arg(),
             "--to-leader".into(),
@@ -510,9 +512,15 @@ fn e7_send_to_leader_appends_explicit_offline_inbox_without_queue() {
     let token = unique_token("E7_TO_LEADER_MAILBOX");
     let output = sender.run_cli_with_env(
         vec![
-            "send".into(), "--workspace".into(), sender.workspace_arg(),
-            "--to-leader".into(), "mailbox".into(), token.clone(),
-            "--mailbox".into(), "--json".into(),
+            "send".into(),
+            "--detail".into(),
+            "--workspace".into(),
+            sender.workspace_arg(),
+            "--to-leader".into(),
+            "mailbox".into(),
+            token.clone(),
+            "--mailbox".into(),
+            "--json".into(),
         ],
         &[("TEAM_AGENT_ID", "e7-test".to_string())],
     );

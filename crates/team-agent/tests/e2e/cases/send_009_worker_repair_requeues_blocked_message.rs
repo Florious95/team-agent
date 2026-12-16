@@ -13,6 +13,7 @@ fn send_009_worker_repair_requires_an_explicit_retry() {
         &ws,
         &[
             "send",
+            "--detail",
             "a",
             "repair-retry-token",
             "--workspace",
@@ -46,6 +47,7 @@ fn send_009_worker_repair_requires_an_explicit_retry() {
         &ws,
         &[
             "send",
+            "--detail",
             "a",
             "repair-retry-token",
             "--workspace",

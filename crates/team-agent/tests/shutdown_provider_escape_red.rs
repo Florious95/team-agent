@@ -320,7 +320,7 @@ fn run_shutdown(workspace: &Path) -> Output {
 
 /// `team-agent stop` without an agent runs the team shutdown as its single step.
 fn stop_receipt(envelope: Value) -> Value {
-    envelope.pointer("/steps/0/receipt").cloned().unwrap_or(envelope)
+    envelope.pointer("/steps/0").cloned().unwrap_or(envelope)
 }
 
 fn stdout_json(out: &Output) -> Value {

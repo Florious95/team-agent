@@ -398,7 +398,7 @@ impl Rig {
     fn send_text_script(&self, n: usize, text: &str) -> String {
         let msg = self.cmds.join(format!("{n}.msg"));
         std::fs::write(&msg, text).unwrap();
-        format!("team-agent send {WORKER} --file '{}' --json > '{}'", msg.display(), self.cmds.join(format!("{n}.send.json")).display())
+        format!("team-agent send --detail {WORKER} --file '{}' --json > '{}'", msg.display(), self.cmds.join(format!("{n}.send.json")).display())
     }
 
     fn start_script(&self, n: usize) -> String {

@@ -28,7 +28,7 @@
       "--json"
     ],
     "code": 1,
-    "stdout": "{\n  \"action\": \"Use provider: kiro in a worker role, then run `team-agent start --from .`. Worker support does not grant leader capability.\",\n  \"capability\": \"leader_launch\",\n  \"error\": \"Kiro leader launching is not admitted by this candidate; no native process was started.\",\n  \"ok\": false,\n  \"provider\": \"kiro\",\n  \"reason\": \"kiro_leader_not_admitted\",\n  \"schema_version\": \"leader_launch.v1\"\n}\n",
+    "stdout": "{\"action\":\"Use provider: kiro in a worker role, then run `team-agent start --from .`. Worker support does not grant leader capability.\",\"capability\":\"leader_launch\",\"error\":\"Kiro leader launching is not admitted by this candidate; no native process was started.\",\"ok\":false,\"provider\":\"kiro\",\"reason\":\"kiro_leader_not_admitted\",\"schema_version\":\"leader_launch.v1\"}\n",
     "stderr": ""
   },
   {
@@ -78,7 +78,7 @@
       "--json"
     ],
     "code": 0,
-    "stdout": "{\n  \"config_path\": \"{ROOT}/home/.team-agent/argv-routing.json\",\n  \"effective_enabled\": false,\n  \"enabled_source\": \"default\",\n  \"ok\": true,\n  \"operation\": \"status\",\n  \"override_status\": \"unset\",\n  \"persisted_enabled\": false\n}\n",
+    "stdout": "{\"config_path\":\"{ROOT}/home/.team-agent/argv-routing.json\",\"effective_enabled\":false,\"enabled_source\":\"default\",\"ok\":true,\"operation\":\"status\",\"override_status\":\"unset\",\"persisted_enabled\":false}\n",
     "stderr": ""
   },
   {
@@ -89,7 +89,7 @@
       "--json"
     ],
     "code": 2,
-    "stdout": "{\n  \"action\": \"Follow the Examples in team-agent route --help, such as team-agent route set pi -- --mode text\",\n  \"config_path\": null,\n  \"error\": \"Invalid or incomplete arguments; set/add require a provider name, -- and at least one provider argument\",\n  \"next_actions\": [\n    \"team-agent route --help\"\n  ],\n  \"ok\": false,\n  \"reason\": \"argv_route_usage\"\n}\n",
+    "stdout": "{\"action\":\"Follow the Examples in team-agent route --help, such as team-agent route set pi -- --mode text\",\"config_path\":null,\"error\":\"Invalid or incomplete arguments; set/add require a provider name, -- and at least one provider argument\",\"next_actions\":[\"team-agent route --help\"],\"ok\":false,\"reason\":\"argv_route_usage\"}\n",
     "stderr": ""
   },
   {
@@ -108,7 +108,7 @@
       "--json"
     ],
     "code": 2,
-    "stdout": "{\"ok\": false, \"error\": \"usage error: unknown option for claim-leader: --not-an-option\", \"action\": \"Use team-agent claim-leader --help to correct the command arguments.\", \"log\": \"\"}\n",
+    "stdout": "{\"ok\":false,\"error\":\"usage error: unknown option for claim-leader: --not-an-option\",\"action\":\"Use team-agent claim-leader --help to correct the command arguments.\",\"log\":\"\"}\n",
     "stderr": ""
   },
   {
@@ -138,7 +138,7 @@
     ],
     "code": 2,
     "stdout": "",
-    "stderr": "error: usage error: unknown option for status: --bogus\nUse team-agent status --help.\n\n[Advisory: do not poll]\nDo not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live\nmessages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific\ninspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,\nthen stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\n"
+    "stderr": "error: usage error: unknown option for status: --bogus\nUse team-agent status --help.\n"
   },
   {
     "argv": [
@@ -148,7 +148,7 @@
     ],
     "code": 1,
     "stdout": "",
-    "stderr": "error: usage error: unknown option for status: --bogus\n\n[Advisory: do not poll]\nDo not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live\nmessages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific\ninspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work,\nthen stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\n"
+    "stderr": "error: usage error: unknown option for status: --bogus\n"
   },
   {
     "argv": [
@@ -157,7 +157,7 @@
       "--json"
     ],
     "code": 2,
-    "stdout": "{\"ok\": false, \"error\": \"usage error: unknown option for status: --bogus\", \"action\": \"Use team-agent status --help to correct the command arguments.\", \"log\": \"\", \"polling_advisory\": \"Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\"}\n",
+    "stdout": "{\"ok\":false,\"error\":\"usage error: unknown option for status: --bogus\",\"action\":\"Use team-agent status --help to correct the command arguments.\",\"log\":\"\"}\n",
     "stderr": ""
   },
   {
@@ -168,7 +168,7 @@
       "--json"
     ],
     "code": 1,
-    "stdout": "{\"ok\": false, \"error\": \"usage error: unknown option for status: --bogus\", \"action\": \"Run team-agent doctor --workspace . for the selected team, or inspect the error log shown here.\", \"log\": \"\", \"polling_advisory\": \"Do not poll: do not run inbox, status, or doctor repeatedly or in a loop (including sleep/retry loops or repeated tool calls). Team Agent is event-driven: live messages are pushed directly into the recipient terminal; mailbox-only messages require deliberate history review. Run these commands once for a specific inspection or diagnosis, and run them again only after a new event, relevant state-changing action, or explicit user request. Agents: finish the current work, then stop issuing tool calls and wait for the next incoming message. An empty inbox or busy status is not a reason to check again.\"}\n",
+    "stdout": "{\"ok\":false,\"error\":\"usage error: unknown option for status: --bogus\",\"action\":\"Run team-agent doctor --workspace . for the selected team, or inspect the error log shown here.\",\"log\":\"\"}\n",
     "stderr": ""
   }
 ]

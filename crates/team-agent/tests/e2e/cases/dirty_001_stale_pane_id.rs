@@ -18,6 +18,7 @@ fn dirty_001_stale_pane_id_is_not_reported_delivered() {
         &ws,
         &[
             "send",
+            "--detail",
             "a",
             "stale pane",
             "--workspace",

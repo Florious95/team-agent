@@ -51,7 +51,7 @@ fn cli(lab: &Lab, args: &[&str]) -> Value {
 }
 
 fn send(lab: &Lab, mailbox: bool) -> Value {
-    let mut args = vec!["send", contract_tui::SEAT, TASK];
+    let mut args = vec!["send", "--detail", contract_tui::SEAT, TASK];
     if mailbox {
         args.push("--mailbox");
     }

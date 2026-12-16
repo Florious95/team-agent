@@ -199,6 +199,112 @@ exit 77
         }
     }
 
+    fn catalog_boundary(provider: &str, machine: bool) {
+        let fixture = Fixture::new();
+        let mut ids = (0..10)
+            .map(|i| format!("visible-group-{i}"))
+            .collect::<Vec<_>>();
+        ids.push("visible-other".into());
+        let canonical = if provider == "pi" {
+            let rows = ids
+                .iter()
+                .map(|id| format!("vendor {id}\n"))
+                .collect::<String>();
+            fixture.set_pi(&format!("provider model\n{rows}"));
+            provider
+        } else {
+            let mut catalog: Value = serde_json::from_str(&codex_leaf_catalog_text()).unwrap();
+            let rows = catalog["models"].as_array_mut().unwrap();
+            let template = rows.remove(0);
+            for id in &ids {
+                let mut row = template.clone();
+                row["slug"] = json!(id);
+                rows.push(row);
+            }
+            fixture.set_codex(&catalog.to_string());
+            "codex_tui"
+        };
+        for (query, count) in [
+            (&["--search", "GROUP"][..], 10),
+            (&["visible-other"][..], 1),
+            (&[][..], 11),
+            (&["--search", "VISIBLE"][..], 11),
+            (&["visible"][..], 11),
+            (&["--search", "absent"][..], 0),
+        ] {
+            let mut args = vec!["models", "--provider", provider];
+            args.extend_from_slice(query);
+            if machine {
+                args.push("--json");
+            }
+            let out = fixture.run(&args);
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(!text.contains("hidden-canary-model"), "{text}");
+            if count > 10 {
+                let search = format!("team-agent models --provider {canonical} --search <term>");
+                assert!(
+                    !text.contains("visible-"),
+                    "{args:?}: catalog leaked instead of a search hint"
+                );
+                assert_eq!(text.lines().count(), 1, "{args:?}: expected a search hint");
+                if machine {
+                    let doc: Value = serde_json::from_str(&text).unwrap();
+                    assert!(doc["action"].as_str().unwrap().contains(&search), "{doc}");
+                    assert_eq!(
+                        doc,
+                        json!({"schema_version":"models.v1","ok":true,
+                        "provider":canonical,"models":[],"match_count":11,"action":doc["action"]})
+                    );
+                } else {
+                    assert_eq!(
+                        text.trim_end(),
+                        format!("11 matches. Narrow with {search}.")
+                    );
+                }
+            } else {
+                if machine {
+                    let doc: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(doc["models"].as_array().unwrap().len(), count, "{doc}");
+                    assert_eq!(doc["ok"], true);
+                    assert!(doc.get("match_count").is_none());
+                }
+                for id in &ids {
+                    let expected = (count == 10 && id.contains("group"))
+                        || (count == 1 && id.ends_with("other"));
+                    assert_eq!(text.contains(id), expected, "{args:?}: {text}");
+                }
+                if !machine && provider == "pi" && count == 0 {
+                    assert!(
+                        text.contains("No models matched. Try another --search term."),
+                        "{text}"
+                    );
+                }
+            }
+        }
+        assert!(!fixture.workspace.join(".team").exists());
+    }
+
+    #[test]
+    fn compact_cli_pi_models_human() {
+        catalog_boundary("pi", false);
+    }
+
+    #[test]
+    fn compact_cli_pi_models_json() {
+        catalog_boundary("pi", true);
+    }
+
+    #[test]
+    fn compact_cli_native_models_human() {
+        catalog_boundary("codex-cli", false);
+    }
+
+    #[test]
+    fn compact_cli_native_models_json() {
+        catalog_boundary("codex", true);
+    }
+
     /// Native `codex debug models` rows: only `visibility: list` rows are launch IDs.
     fn codex_leaf_catalog_text() -> String {
         serde_json::to_string(&json!({ "models": [

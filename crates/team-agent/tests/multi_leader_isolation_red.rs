@@ -805,7 +805,7 @@ fn g1_single_cli_pi_leader_keeps_current_and_bare_start_send_status_work() {
     let started = ok(&rig.start_fake(&l1, "worker", None), "G1 bare start");
     assert_eq!(started["scope"]["team"], json!("current"), "{started}");
     let pane = rig.wait_worker_ready(&l1.socket, "current", "worker");
-    let receipt = ok(&rig.as_leader(&l1, &["send", "worker", "G1-TOKEN", "--json"]), "G1 bare send");
+    let receipt = ok(&rig.as_leader(&l1, &["send", "--detail", "worker", "G1-TOKEN", "--json"]), "G1 bare send");
     assert_live_receipt(&receipt, &pane.id, "G1 bare send");
     assert_eq!(status_names(&rig.as_leader(&l1, &["status", "--json"])), BTreeSet::from(["worker".to_string()]));
 }
@@ -817,7 +817,7 @@ fn g2_stored_only_json_receipt_contract_is_unchanged() {
     ok(&rig.start_fake(&l1, "worker", None), "G2 start");
     rig.wait_worker_ready(&l1.socket, "current", "worker");
     ok(&rig.as_leader(&l1, &["stop", "worker", "--json"]), "G2 stop");
-    let out = rig.as_leader(&l1, &["send", "worker", "G2-STORED", "--json"]);
+    let out = rig.as_leader(&l1, &["send", "--detail", "worker", "G2-STORED", "--json"]);
     let receipt = ok(&out, "K1: a persisted-but-undelivered send keeps exit 0 / ok:true");
     assert_eq!(receipt["status"], json!("stored"), "{receipt}");
     assert_eq!(receipt["stored"], json!(true), "{receipt}");
@@ -972,8 +972,8 @@ fn r05_bare_cli_send_from_each_leader_reaches_only_its_own_same_name_worker() {
     let p1 = rig.wait_worker_ready(&l1.socket, "current", "worker");
     let p2 = rig.wait_worker_ready(&l2.socket, &t2, "worker");
     assert_ne!(p1.id, p2.id, "precondition: two isolated worker seats");
-    let r1 = ok(&rig.as_leader(&l1, &["send", "worker", "R05-L1-TOKEN", "--json"]), "L1 send");
-    let r2 = ok(&rig.as_leader(&l2, &["send", "worker", "R05-L2-TOKEN", "--json"]), "L2 send");
+    let r1 = ok(&rig.as_leader(&l1, &["send", "--detail", "worker", "R05-L1-TOKEN", "--json"]), "L1 send");
+    let r2 = ok(&rig.as_leader(&l2, &["send", "--detail", "worker", "R05-L2-TOKEN", "--json"]), "L2 send");
     assert_live_receipt(&r1, &p1.id, "L1 → its worker");
     assert_live_receipt(&r2, &p2.id, "L2 → its worker");
     assert!(wait_until("tokens rendered", SETTLE, || rig.pane_text(&l1.socket, &p1.id).contains("R05-L1-TOKEN")
@@ -994,7 +994,7 @@ fn managed_leader_bare_mcp_send_matches_scoped_cli_with_a_same_named_current_wor
     assert_ne!(own.id, peer.id);
     assert_eq!(rig.state()["active_team_key"], "current", "fixture: launch team is not active");
 
-    let control = ok(&rig.plain(&["send", "worker", "CLI-599", "--team", &team, "--json"]), "scoped send");
+    let control = ok(&rig.plain(&["send", "--detail", "worker", "CLI-599", "--team", &team, "--json"]), "scoped send");
     assert_live_receipt(&control, &own.id, "scoped CLI");
     let (_, definition) = pi_extension_definition(&named);
     let mut mcp = Mcp::spawn(&definition, &named.env, &rig.ws);
@@ -1171,7 +1171,7 @@ fn r13_reactivating_a_stopped_seat_survives_a_peer_team_becoming_top_level() {
     if let Some(seat) = rig.seat_endpoint("current", "worker") {
         assert_eq!(seat, pane.id, "station seat and state.json must agree");
     }
-    let receipt = ok(&rig.as_leader(&l1, &["send", "worker", "R13-AFTER-REACTIVATE", "--team", "current", "--json"]), "send");
+    let receipt = ok(&rig.as_leader(&l1, &["send", "--detail", "worker", "R13-AFTER-REACTIVATE", "--team", "current", "--json"]), "send");
     assert_live_receipt(&receipt, &pane.id, "send after reactivation (GraphEngineering: recipient_not_running)");
 }
 
@@ -1237,7 +1237,7 @@ fn r16_split_brain_projection_is_repaired_by_start_without_replaying_stored_hist
         let row = rig.row("current", "worker");
         row["status"] == "running" && row["pane_id"].as_str() == Some(pane.id.as_str())
     }), "D6: state.json must re-sync to the live pane {}: {}", pane.id, rig.row("current", "worker"));
-    let new = ok(&rig.as_leader(&l1, &["send", "worker", "R16-NEW", "--team", "current", "--json"]), "send after repair");
+    let new = ok(&rig.as_leader(&l1, &["send", "--detail", "worker", "R16-NEW", "--team", "current", "--json"]), "send after repair");
     assert_live_receipt(&new, &pane.id, "D6: subsequent sends deliver live");
     if old["live"] != json!(true) {
         std::thread::sleep(Duration::from_secs(2));

@@ -206,7 +206,7 @@ impl Ws {
     }
 
     fn send(&self, to: &str, content: &str, extra: &[&str]) -> (Output, Value) {
-        let mut args = vec!["send", to, content, "--json"];
+        let mut args = vec!["send", "--detail", to, content, "--json"];
         args.extend_from_slice(extra);
         let output = self.cli(&args);
         let value = parse(&output);
@@ -224,6 +224,17 @@ impl Ws {
             .as_array()
             .cloned()
             .unwrap_or_default()
+    }
+
+    fn stored_seq(&self, recipient: &str) -> Vec<u64> {
+        let inbox =
+            team_agent::inbox_store::read(&self.root, recipient, 100_000, Some(TEAM)).unwrap();
+        inbox["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["seq"].as_u64().unwrap())
+            .collect()
     }
 
     /// Every file under `.team` except CLI error logs (an allowed refusal receipt).
@@ -663,7 +674,8 @@ fn prop_retries_with_one_message_id_store_exactly_one_record() {
             std::slice::from_ref(&content),
             "exactly one byte-exact record"
         );
-        assert_eq!(inbox[0]["seq"], 1);
+        assert_eq!(ws.stored_seq(to), [1]);
+        assert!(inbox[0].get("seq").is_none());
         ws.assert_no_legacy_artifacts();
     });
 }
@@ -791,12 +803,12 @@ fn prop_inbox_keeps_per_recipient_order_exact_content_contiguous_seq_and_scope()
                 expected[recipient],
                 "{recipient} inbox order/content"
             );
-            for (index, record) in inbox.iter().enumerate() {
-                assert_eq!(
-                    record["seq"],
-                    json!(index + 1),
-                    "{recipient} seq must be contiguous"
-                );
+            assert_eq!(
+                ws.stored_seq(recipient),
+                (1..=inbox.len() as u64).collect::<Vec<_>>()
+            );
+            for record in &inbox {
+                assert!(record.get("seq").is_none());
                 assert_eq!(record["recipient"], recipient);
                 assert_eq!(record["team"], TEAM);
                 // a68f07e4: the unbound CLI caller is labelled `operator`.
@@ -923,7 +935,7 @@ fn concurrent_sends_serialize_per_recipient_and_collapse_one_message_id() {
     );
     let w2 = ws.inbox("w2");
     assert_eq!(w2.len(), 12);
-    let seqs: Vec<u64> = w2.iter().map(|m| m["seq"].as_u64().unwrap()).collect();
+    let seqs = ws.stored_seq("w2");
     assert_eq!(
         seqs,
         (1..=12).collect::<Vec<_>>(),

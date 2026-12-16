@@ -423,7 +423,9 @@ elif action == 'send-keys':
     .unwrap();
     let content = "do not paste this task into the trust menu";
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_team-agent"))
-        .args(["send", "clauder", content, "--team", "alpha", "--json"])
+        .args([
+            "send", "--detail", "clauder", content, "--team", "alpha", "--json",
+        ])
         .current_dir(root)
         .env("PATH", path)
         .env_remove("TEAM_AGENT_ID")

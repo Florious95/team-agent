@@ -1,6 +1,5 @@
 #![deny(dead_code, unused_imports, unused_variables)]
 
-use serde_json::Value;
 use std::path::Path;
 
 pub(crate) fn leader_claim_action(workspace: &std::path::Path, team: Option<&str>) -> String {
@@ -8,35 +7,6 @@ pub(crate) fn leader_claim_action(workspace: &std::path::Path, team: Option<&str
     format!("team-agent claim-leader --workspace {}{}",
         shell_quote(&workspace.to_string_lossy()),
         team.map(|team| format!(" --team {}", shell_quote(team))).unwrap_or_default())
-}
-
-pub(crate) fn append_send_guidance(value: &mut Value, workspace: &Path, team: Option<&str>) {
-    let existing = value.get("summary").and_then(Value::as_str) == Some("existing runtime");
-    if value.get("ok").and_then(Value::as_bool) != Some(true) && !existing {
-        return;
-    }
-    let team = value
-        .get("team")
-        .and_then(Value::as_str)
-        .filter(|team| !team.is_empty())
-        .map(str::to_string)
-        .or_else(|| team.map(str::to_string));
-    let team = team.as_deref();
-    let agents = value
-        .get("agent_ids")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let commands: Vec<Value> = agents
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|agent| send_command(agent, workspace, team).map(Value::String))
-        .collect();
-    if !commands.is_empty() {
-        if let Some(object) = value.as_object_mut() {
-            object.insert("send_commands".to_string(), Value::Array(commands));
-        }
-    }
 }
 
 #[cfg(test)]

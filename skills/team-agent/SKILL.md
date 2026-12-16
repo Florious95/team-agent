@@ -11,7 +11,7 @@ Use the authorized **Leader's** native tool context for lifecycle operations. Wo
 
 Do not run `inbox`, `status` or `doctor` repeatedly: no loops, sleep/retry loops or repeated tool calls. Team Agent pushes live messages directly to terminals. Finish the current work, stop issuing tool calls, and wait for the next incoming message. Check again only after a new event, relevant state-changing action or explicit user request; an empty inbox or busy status is not a reason. Mailbox-only messages require deliberate history review.
 
-All three commands carry the guidance in a human `[Advisory: do not poll]` footer or a root JSON string `polling_advisory`, including handled errors. JSON remains one valid document; strict consumers must allow this additive key.
+The reminder appears in `--help`, not in results or errors.
 
 ## Check the actual CLI
 
@@ -21,7 +21,7 @@ Check `team-agent --version`, `team-agent start --help` and `team-agent team --h
 
 **Honor the user's provider and permission-bypass choices.** Reuse an explicit user policy when it covers the worker. Omitted bypass retains the role or native default; it does not require another permission decision. Pi has no built-in tool approval gate, so `--bypass true` is accepted without inventing a native flag.
 
-Use existing resources rather than establishing accounts. `team-agent doctor --workspace . --json` reports discovered tools; installed is not authenticated, and an unknown probe is not proof of unavailability. Use `team-agent models --provider NAME` where supported for exact model IDs. Do not inspect credentials, automatically log in, or silently substitute providers.
+Use existing resources rather than establishing accounts. `team-agent doctor --workspace . --json` reports discovered tools; installed is not authenticated, and an unknown probe is not proof of unavailability. Use `team-agent models --provider NAME` where supported for exact model IDs. For more than 10 matches, follow the `--search` hint to narrow the results. Do not inspect credentials, automatically log in, or silently substitute providers.
 
 | Choice | Explain |
 |---|---|
@@ -45,6 +45,8 @@ For an ad-hoc worker, no source files are required. Use `team-agent start review
 team-agent start reviewer --provider pi --bypass false --role "You are a code reviewer."
 team-agent send reviewer "Review this change"
 ```
+
+`send --json` normally returns `ok`, `status`, `recipient` and `message_id`. `sent` means submitted, not read; `stored` alone does not prove live delivery. Use `--detail` when sending for the full receipt; never resend just to inspect it.
 
 Wait for a pushed reply only after sending. The start receipt’s `task_note` confirms that no task message was sent. The separate `leader-role` setting only supplements future Leader launches; it never assigns work.
 
@@ -102,7 +104,7 @@ Claude, Codex and Pi are supported. `--bare` preserves admitted content without 
 
 The same rules apply to `--bare` with `--file` or `--stdin`: a trailing newline is rejected, not trimmed. Pipe `printf %s /compact` instead of using a heredoc for bare input. There is no `--raw` alias. Unmanaged raw addressing is separate from native-input framing.
 
-Audit stays in the inbox JSONL with `framing: "bare"`; no `events.jsonl` is created. `--message-id` conflicts across framing use `request_id_conflict`; anonymous invocations remain separate sends. After any post-paste uncertainty, do not replay or clear input automatically. `accepted: null` and `session_binding: "not_reobserved"` mean submission is not native completion or session reconciliation. Bare never marks `first_send_at` or task attribution; session-changing commands may leave the previous observed session id stale. See the [operator reference](references/team-agent-operator.md) for byte, grammar and lifecycle boundaries.
+Audit stays in the inbox JSONL with `framing: "bare"`; no `events.jsonl` is created. `--message-id` conflicts across framing use `request_id_conflict`; anonymous invocations remain separate sends. After any post-paste uncertainty, do not replay or clear input automatically. In `--detail`, `accepted: null` and `session_binding: "not_reobserved"` mean submission is not native completion or session reconciliation. Bare never marks `first_send_at` or task attribution; session-changing commands may leave the previous observed session id stale. See the [operator reference](references/team-agent-operator.md) for byte, grammar and lifecycle boundaries.
 
 ## Stop, wake and restart
 
@@ -165,7 +167,7 @@ Mappings affect the next actual native spawn, not running/attached processes, dr
 
 ## Observe, communicate and clean up
 
-Use `team-agent status --json` (or `team status`) for the concise node projection and `doctor` for diagnosis; `--detail` does not restore old internal status dumps. Use `<workspace>::<team>/<agent>` for an explicitly qualified logical recipient, or the in-team short name. Workers have exactly `send_message`, `report_result` and optional `get_team_status`; lifecycle stays on the authorized CLI. Read [nested teams](references/team-in-team.md) only when explicitly requested and [recovery](references/recovery-runbook.md) for incidents.
+Use `team-agent status --json` (or `team status`) for the concise node projection and `doctor` for diagnosis; add `--detail` to JSON output for current `contract_seats` tool evidence. Use `<workspace>::<team>/<agent>` for an explicitly qualified logical recipient, or the in-team short name. Workers have exactly `send_message`, `report_result` and optional `get_team_status`; lifecycle stays on the authorized CLI. Read [nested teams](references/team-in-team.md) only when explicitly requested and [recovery](references/recovery-runbook.md) for incidents.
 
 Finish with `team-agent stop --workspace . --team project-team --json` when authorized. Check the actual scoped residual report; exit0 alone is not proof of zero resources. Do not kill shared servers or touch sibling workspaces.
 

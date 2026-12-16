@@ -117,7 +117,7 @@ fn send_never_waits_for_peer_startup_or_mcp_handshake_evidence() {
     state["teams"]["alpha"]["agents"]["worker"]["spawned_at"] = json!(chrono::Utc::now().to_rfc3339());
     fixture.set_state(&state);
     let started = Instant::now();
-    let output = fixture.cli(&["send", "worker", "no startup gate", "--team", "alpha"]);
+    let output = fixture.cli(&["send", "--detail", "worker", "no startup gate", "--team", "alpha"]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(receipt["delivery"], "physical", "{receipt}");
@@ -270,7 +270,7 @@ fn logical_send_uses_live_pane_despite_stale_metadata_dead_status_and_missing_mc
     assert!(Command::new("tmux").args(["-S", &fixture.socket, "kill-pane", "-t", &fixture.pane])
         .status().unwrap().success());
     // R-M1b: a missing pane stores the message with an explanatory delivery_error and types nothing.
-    let gone = fixture.cli(&["send", "worker", "no live target", "--team", "alpha"]);
+    let gone = fixture.cli(&["send", "--detail", "worker", "no live target", "--team", "alpha"]);
     assert!(gone.status.success(), "{}", String::from_utf8_lossy(&gone.stdout));
     let receipt: Value = serde_json::from_slice(&gone.stdout).unwrap();
     assert_eq!((receipt["status"].clone(), receipt["live"].clone()), (json!("stored"), json!(false)), "{receipt}");
@@ -290,7 +290,7 @@ fn raw_send_needs_no_snapshot_and_preserves_bracketed_multiline_payload() {
     fs::remove_file(fixture.root.join(".team/runtime/state.json")).unwrap();
     let text = "first line\nsecond 日本語 $HOME ; literal";
     let output = fixture.cli(&[
-        "send",
+        "send", "--detail",
         "--socket",
         &fixture.socket,
         "--pane",
@@ -557,7 +557,7 @@ sys.exit(status)
             assert!(!error.contains("No such file or directory"), "{provider}: {error}");
             if explicit_double {
                 fs::write(&trace, b"").unwrap();
-                let refused = fixture.command(&["send", "worker", "unbound native", "--team", "alpha"])
+                let refused = fixture.command(&["send", "--detail", "worker", "unbound native", "--team", "alpha"])
                     .env("PATH", &path).env("TMUX_TEST_REAL", &real_tmux)
                     .env("TMUX_TEST_TRACE", &trace).output().unwrap();
                 let receipt: Value = serde_json::from_slice(&refused.stdout).unwrap();
@@ -581,7 +581,7 @@ sys.exit(status)
             fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
         }
         // B9 / cfd9eb90: stamp the real first submission before measuring unchanged bytes.
-        let primed = fixture.cli(&["send", "worker", "policy first-send precondition", "--team", "alpha"]);
+        let primed = fixture.cli(&["send", "--detail", "worker", "policy first-send precondition", "--team", "alpha"]);
         assert!(primed.status.success(), "{provider}: {}", String::from_utf8_lossy(&primed.stdout));
         let primed: Value = serde_json::from_slice(&primed.stdout).unwrap();
         // A named send to a contract seat goes through the contract executor with the provider's
@@ -615,7 +615,7 @@ sys.exit(status)
         }
         for (args, expected_enters) in sends {
             fs::write(&trace, b"").unwrap();
-            let output = fixture.command(&args).env("PATH", &path)
+            let output = fixture.command(&args).arg("--detail").env("PATH", &path)
                 .env("TMUX_TEST_REAL", &real_tmux).env("TMUX_TEST_TRACE", &trace).output().unwrap();
             assert!(output.status.success(), "{provider}: {}", String::from_utf8_lossy(&output.stdout));
             let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -643,7 +643,7 @@ sys.exit(status)
     let fixture = Fixture::new();
     fs::write(&trace, b"").unwrap();
     let failed = fixture
-        .command(&["send", "worker", "must not submit"])
+        .command(&["send", "--detail", "worker", "must not submit"])
         .env("PATH", path)
         .env("TMUX_TEST_REAL", real_tmux)
         .env("TMUX_TEST_TRACE", &trace)
@@ -670,7 +670,7 @@ fn cursor_opt_in_confirmation_is_two_enters_and_never_a_third() {
     // native Cursor has a one-Enter budget; double Enter is the explicit raw opt-in.
     let before = fs::read(&path).unwrap();
     let started = Instant::now();
-    let output = fixture.cli(&["send", "--socket", &fixture.socket, "--pane", &fixture.pane,
+    let output = fixture.cli(&["send", "--detail", "--socket", &fixture.socket, "--pane", &fixture.pane,
         "--dialect", "cursor-double-enter", "cursor confirmation"]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(started.elapsed() >= Duration::from_millis(100));

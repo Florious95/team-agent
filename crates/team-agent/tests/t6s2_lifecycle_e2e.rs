@@ -164,7 +164,7 @@ fn signal_audits(ws: &Path, caller: &str) -> Vec<BTreeSet<u32>> {
 /// `team-agent stop --json` without an agent runs the team shutdown as its single
 /// step; its receipt carries the shutdown fields (`status`, `phase`, residuals).
 fn stop_receipt(envelope: Value) -> Value {
-    envelope.pointer("/steps/0/receipt").cloned().unwrap_or(envelope)
+    envelope.pointer("/steps/0").cloned().unwrap_or(envelope)
 }
 
 fn text(output: &Output) -> String {
@@ -740,7 +740,7 @@ fn e7a_failed_shutdown_table_degrades_without_signalling() {
     let (_code, out) = team.json(&["stop", "--json"]);
     let out = stop_receipt(out);
     assert_eq!(out["status"], "partial", "a failed process-table probe is partial, never a clean empty table: {out}");
-    assert_eq!(out["phase"], "os_probe", "{out}");
+    assert_eq!(out["handler_phase"], "os_probe", "{out}");
     assert_eq!(out["ok"], false, "{out}");
     assert!(signal_audits(&team.root, "shutdown.process_tree").is_empty(), "no PID signal may derive from a failed table");
     let failed_probe = events(&team.root).into_iter().any(|e| e["event"] == "shutdown.process_probe_failed" && e["probe"] == "ps_table");

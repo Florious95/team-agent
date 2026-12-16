@@ -185,7 +185,7 @@ impl LiveStart {
             steps.iter().any(|step| {
                 step["action"] == "quick_start"
                     && step["ok"] == true
-                    && step["receipt"]["worker_readiness"]["all_workers_spawned"] == true
+                    && step["readiness"]["all_workers_spawned"] == true
             })
         });
         assert!(

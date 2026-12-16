@@ -149,6 +149,7 @@ fn restart_default_receipt_is_compact_but_detail_preserves_coordinator() {
 
 #[test]
 fn restart_json_includes_harness_reminder() {
+    // Check the same refusal, now without a generic reminder.
     let value = restart_value(
         crate::lifecycle::RestartReport::RefusedResumeAtomicity {
             unresumable: Vec::new(),
@@ -158,8 +159,10 @@ fn restart_json_includes_harness_reminder() {
         None,
     );
 
-    assert_eq!(
-        value.get("reminder").and_then(Value::as_str),
-        Some(crate::cli::QUICK_START_REMINDER)
-    );
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["status_class"], "refused_resume_atomicity");
+    assert!(value["error"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("resume refused ")));
+    assert!(value.get("reminder").is_none());
 }

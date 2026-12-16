@@ -109,7 +109,8 @@ fn qualified_sender_excludes_only_its_actual_seat_from_broadcast() {
             team,
             &["send", "*", "identity probe", "--mailbox"],
         );
-        let mut recipients: Vec<_> = result["messages"]
+        assert!(result.get("messages").is_none());
+        let mut recipients: Vec<_> = result["results"]
             .as_array()
             .unwrap()
             .iter()
@@ -487,7 +488,7 @@ fn missing_native_authority_has_typed_receipts_and_recovery_actions() {
         &source,
         &source,
         "alpha",
-        &["send", "peer-c", "native authority probe"],
+        &["send", "--detail", "peer-c", "native authority probe"],
     );
     assert_eq!(sent["stored"], true);
     assert_eq!(sent["live"], false);
@@ -614,7 +615,8 @@ fn execution_failure_does_not_abort_an_admitted_sibling() {
         &["send", "peer-c,peer-d", "runtime probe", "--mailbox"],
     );
     assert_eq!(result["status"], "partial");
-    assert_eq!(result["messages"][0]["ok"], false);
-    assert_eq!(result["messages"][1]["recipient"], "peer-d");
-    assert_eq!(result["messages"][1]["stored"], true);
+    assert!(result.get("messages").is_none());
+    assert_eq!(result["results"][0]["ok"], false);
+    assert_eq!(result["results"][1]["recipient"], "peer-d");
+    assert_eq!(result["results"][1]["status"], "stored");
 }

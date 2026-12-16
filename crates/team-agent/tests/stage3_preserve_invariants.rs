@@ -861,10 +861,18 @@ fn stopped_seat_reactivates_through_unified_start_and_legacy_restart_still_rebui
 #[test]
 fn direct_agent_start_creates_team_and_seat_through_the_unified_kernel() {
     let team = Team::new("direct");
-    let (code, value) = team.json(&["start", "w9", "--provider", "fake", "--team", "s3direct", "--json"]);
+    let (code, value) = team.json(&[
+        "start",
+        "w9",
+        "--provider",
+        "fake",
+        "--team",
+        "s3direct",
+        "--json",
+    ]);
     let step = first_step(&value);
     assert!(
-        code == Some(0) && value["ok"] == true && step["op"] == "created" && step["receipt"]["agent_id"] == "w9",
+        code == Some(0) && value["ok"] == true && step["op"] == "created" && step["agent"] == "w9",
         "direct start must create the seat: {value}"
     );
     assert!(team.root.join(".team/station-v1/s3direct/seats/w9.json").is_file());

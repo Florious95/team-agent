@@ -160,7 +160,13 @@ fn missing_named_profile_before_launch_reports_no_session_mode() {
     assert_eq!(out.status.code(), Some(1), "{body}");
     let step = &body["steps"][0];
     assert_eq!(step["action"], "quick_start", "{body}");
-    assert!(step["receipt"]["error"].as_str().unwrap().contains("profile absent-profile not found"), "{body}");
+    assert!(
+        step["error"]
+            .as_str()
+            .unwrap()
+            .contains("profile absent-profile not found"),
+        "{body}"
+    );
     assert!(!ws.join(".team/runtime/state.json").exists());
     assert_eq!(step["mode"], "not_applicable", "{step}");
 }
@@ -208,17 +214,23 @@ fn inc1d_canonical_start_creation_step_mode_is_fresh_never_unknown() {
             String::from_utf8_lossy(&output.stderr)
         )
     });
-    let steps = value["steps"].as_array().cloned().unwrap_or_default();
-    let creation = steps
+    let creation = value["steps"]
+        .as_array()
+        .unwrap()
         .iter()
-        .find(|step| {
-            step["receipt"]["effects"]["worker_panes_started"]
-                .as_array()
-                .is_some_and(|started| !started.is_empty())
-        })
-        .unwrap_or_else(|| {
-            panic!("setup: the canonical start must contain a creation step that spawned teammates; receipt={value}")
-        });
+        .find(|step| step["action"] == "quick_start")
+        .unwrap_or_else(|| panic!("missing creation step: {value}"));
+    assert!(
+        value["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|effect| effect["action"] == creation["action"]
+                && effect["effects"]["worker_panes_started"]
+                    .as_array()
+                    .is_some_and(|started| !started.is_empty())),
+        "{value}"
+    );
     assert_eq!(
         creation["ok"], true,
         "setup: the creation step must succeed; step={creation}"

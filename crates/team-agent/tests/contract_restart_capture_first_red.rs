@@ -231,9 +231,11 @@ fn r_executed_start_distinguishes_role_from_task_in_cli_receipts() {
         } else {
             text.clone()
         };
-        assert!(!note.contains("--prompt") && note.contains("role") && note.contains("team-agent send")
-            && (note.contains("no task") || note.contains("not sent") || note.contains("does not send") || note.contains("no message")),
-            "the start receipt must distinguish the role from a task and name the separate send: {text}");
+        assert!(
+            note.contains("no task sent. use team-agent send agent message."),
+            "{text}"
+        );
+        assert!(!note.contains("--prompt"), "{text}");
     }
 }
 

@@ -409,6 +409,7 @@ fn h8_plain_fq_and_legacy_address_forms_remain_functional_machine_json() {
             &ws,
             &[
                 "send",
+                "--detail",
                 target,
                 "ADDRESS_COMPAT_286",
                 "--workspace",

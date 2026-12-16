@@ -99,7 +99,7 @@ impl TargetCase {
         });
         assert!(
             value
-                .pointer("/steps/0/receipt/worker_readiness/all_workers_spawned")
+                .pointer("/steps/0/readiness/all_workers_spawned")
                 .and_then(Value::as_bool)
                 == Some(true),
             "fixture: quick-start must spawn workers; stdout={}",
@@ -132,7 +132,7 @@ impl TargetCase {
 
     /// Raw send invocation: returns (parsed-JSON-if-any, combined text, exit ok).
     fn send_raw(&self, args: &[&str]) -> (Option<Value>, String, bool) {
-        let mut full = vec!["send"];
+        let mut full = vec!["send", "--detail"];
         full.extend_from_slice(args);
         full.extend_from_slice(&["--workspace", self.workspace_str(), "--json"]);
         let output = self.run_cli(&full);

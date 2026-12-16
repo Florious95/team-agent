@@ -59,7 +59,6 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
                 "coordinator": crate::lifecycle::coordinator_start_summary_value(&coordinator),
                 "next_actions": next_actions,
                 "attach_commands": attach_commands,
-                "reminder": crate::cli::QUICK_START_REMINDER,
             });
             if let Some(debt) = attach_window_failures {
                 value["attach_window_failures"] = debt;
@@ -110,7 +109,6 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
                 "coordinator": crate::lifecycle::coordinator_start_summary_value(&coordinator),
                 "next_actions": next_actions,
                 "attach_commands": attach_commands,
-                "reminder": crate::cli::QUICK_START_REMINDER,
             });
             if let Some(debt) = attach_window_failures {
                 value["attach_window_failures"] = debt;
@@ -154,7 +152,6 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
             })).collect::<Vec<_>>(),
             "next_actions": next_actions,
             "attach_commands": attach_commands,
-            "reminder": crate::cli::QUICK_START_REMINDER,
         }),
         crate::lifecycle::RestartReport::RefusedResumeAtomicity {
             unresumable,
@@ -419,7 +416,6 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
                 "next_action": "restore the provider session backing files; with approval for legal fresh fallback, run `team-agent restart --session auto`",
                 "unresumable": unresumable_detail,
                 "unresumable_ids": unresumable_ids,
-                "reminder": crate::cli::QUICK_START_REMINDER,
             })
         }
         crate::lifecycle::RestartReport::RefusedResumeNotReady {
@@ -445,7 +441,6 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
                 "pending_agent_ids": missing.iter().map(|w| w.as_str()).collect::<Vec<_>>(),
             },
             "next_action": "run `team-agent restart --session preserve` after session capture completes; use `team-agent restart --session auto` only with approval for legal fresh fallback",
-            "reminder": crate::cli::QUICK_START_REMINDER,
         }),
         crate::lifecycle::RestartReport::RefusedInvalidFirstSendAt {
             invalid,
@@ -458,7 +453,6 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
             "error": error,
             "next_action": "inspect the invalid session marker; use `team-agent restart --session auto` only with approval for legal fresh fallback",
             "invalid": invalid.iter().map(|w| w.worker_id.as_str()).collect::<Vec<_>>(),
-            "reminder": crate::cli::QUICK_START_REMINDER,
         }),
         crate::lifecycle::RestartReport::RefusedNoRestartableSeat { stopped_agents } => json!({
             "ok": false,
@@ -491,7 +485,6 @@ pub fn restart_value(report: crate::lifecycle::RestartReport, team: Option<&str>
                     &issue_ids,
                     repair_team,
                 ),
-                "reminder": crate::cli::QUICK_START_REMINDER,
             })
         }
     }

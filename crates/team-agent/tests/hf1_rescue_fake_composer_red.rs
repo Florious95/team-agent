@@ -490,7 +490,7 @@ impl Rig {
 
     fn send_with(&self, seat: &str, content: &str, flags: &[&str], path_prefix: Option<&Path>,
         extra_env: &[(&str, String)]) -> (Value, Duration) {
-        let mut args = vec!["send", seat, content];
+        let mut args = vec!["send", "--detail", seat, content];
         args.extend_from_slice(flags);
         let (output, elapsed) = self.cli(&args, path_prefix, extra_env);
         let receipt: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| json!({

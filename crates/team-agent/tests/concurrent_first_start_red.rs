@@ -257,7 +257,7 @@ fn seats() -> Vec<String> {
 
 fn receipt_error(out: &TaResult) -> String {
     let body: Value = serde_json::from_str(&out.stdout).unwrap_or(Value::Null);
-    let nested = body["steps"].as_array().into_iter().flatten().filter_map(|step| step["receipt"]["error"].as_str());
+    let nested = body["steps"].as_array().into_iter().flatten().filter_map(|step| step["error"].as_str());
     let error = body["error"].as_str().into_iter().chain(nested).collect::<Vec<_>>().join(" | ");
     if error.is_empty() && !out.is_success() {
         let raw = format!("{} {}", out.stdout, out.stderr).split_whitespace().collect::<Vec<_>>().join(" ");

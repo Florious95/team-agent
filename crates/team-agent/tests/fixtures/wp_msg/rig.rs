@@ -161,7 +161,7 @@ impl Rig {
         refused: bool,
     ) -> Value {
         if adapter == Adapter::Cli {
-            let mut args = vec!["send", "--targets", to, body];
+            let mut args = vec!["send", "--detail", "--targets", to, body];
             if mailbox {
                 args.push("--mailbox");
             }
