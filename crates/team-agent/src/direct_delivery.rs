@@ -823,17 +823,35 @@ fn checked_pane_identity(identity: String) -> Result<String, String> {
     Ok(identity)
 }
 
-fn cancel_copy_mode(socket: &str, pane: &str, deadline: Instant) -> Result<(), String> {
+const INVALID_MODE: &str = "pane_mode_observation_failed: invalid mode";
+
+fn pane_in_copy_mode(socket: &str, pane: &str, deadline: Instant) -> Result<bool, String> {
     let mode = native_output(tmux(socket).args(["display-message", "-p", "-t", pane, "#{pane_in_mode}"]), deadline)?;
     if !mode.success { return Err("pane_mode_observation_failed: input withheld".into()); }
     match mode.stdout.trim() {
-        "0" => return Ok(()),
-        "1" => (),
-        _ => return Err("pane_mode_observation_failed: invalid mode".into()),
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(INVALID_MODE.into()),
     }
-    // This is a tmux mode command, never Escape/C-c to the provider. Cancel
-    // before paste to retain bracketed framing, and again before Enter.
-    let cancelled = native_output(tmux(socket).args(["send-keys", "-t", pane, "-X", "cancel"]), deadline)?;
+}
+
+fn send_mode_cancel(
+    socket: &str,
+    pane: &str,
+    deadline: Instant,
+) -> Result<crate::tmux_backend::CommandOutput, String> {
+    // This is a tmux mode command, never Escape/C-c to the provider.
+    native_output(
+        tmux(socket).args(["send-keys", "-t", pane, "-X", "cancel"]),
+        deadline,
+    )
+}
+
+fn cancel_copy_mode(socket: &str, pane: &str, deadline: Instant) -> Result<(), String> {
+    if !pane_in_copy_mode(socket, pane, deadline)? {
+        return Ok(());
+    }
+    let cancelled = send_mode_cancel(socket, pane, deadline)?;
     if !cancelled.success { return Err(format!("copy_mode_cancel_failed: {}", cancelled.stderr.trim())); }
     Ok(())
 }

@@ -62,11 +62,13 @@ impl Store {
         let pi = ticket.target.pi_worker();
         if side["rescue"].is_null() || side["rescue"] == "scheduled" {
             let pressed = pi && side["pressed"] == true;
-            let remaining = (job.due()? + Duration::seconds(30) - Utc::now()).to_std();
+            let end = job.due()? + Duration::seconds(30);
+            let now = std::time::Instant::now();
+            let remaining = (end - Utc::now()).to_std();
             let (verdict, detail) = if side["will_submit"] == true { ("failed(interrupted)", "journaled_intent") }
                 else if stopped { ("failed(stopped)", "recipient_stopped") }
                 else if let Ok(remaining) = remaining {
-                    let deadline = std::time::Instant::now() + remaining.min(StdDuration::from_secs(30));
+                    let deadline = now + remaining.min(StdDuration::from_secs(30));
                     let record = crate::inbox_store::referenced(&root, &ticket.reference).ok();
                     let original = record.as_ref().and_then(|r| {
                         let origin = r["origin_workspace"].as_str().map(Path::new).zip(r["origin_team"].as_str());
@@ -75,8 +77,7 @@ impl Store {
                     });
                     let message = SubmittedMessage { fingerprint: &ticket.fingerprint, rendered: original.as_deref(),
                         task_id: record.as_ref().and_then(|r| r["task_id"].as_str()), pressed };
-                    let sample = if pi { deadline.min(std::time::Instant::now() + StdDuration::from_secs(1)) } else { deadline };
-                    let outcome = ticket.target.check(&self.workspace, &self.team, message, sample, || {
+                    let outcome = ticket.target.check(&self.workspace, &self.team, message, deadline, || {
                         side["will_submit"] = json!(true);
                         seat_store::write_json(&path, &side, 4096)
                     })?;
@@ -91,7 +92,7 @@ impl Store {
                             return Ok(json!({"recheck_ms":250}));
                         }
                         if matches!(outcome.0, "unconfirmed(surface_unreadable)" | "unconfirmed(deadline)" | "unconfirmed(pending)")
-                            && left > StdDuration::from_millis(500) {
+                            && side["will_submit"] != true && left > StdDuration::from_millis(500) {
                             let delay = (left.as_millis() - 400).min(2000);
                             return Ok(json!({"recheck_ms":delay}));
                         }

@@ -220,6 +220,32 @@ REAL = open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "real-tm
 args = sys.argv[1:]
 def aimed(pane=PANE):
     return any(a == "-t" and i + 1 < len(args) and pane and args[i + 1].endswith(pane) for i, a in enumerate(args))
+# The initial paste and Enter must use unmodified tmux. Arm only after delivery.
+fault_path = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "fault")
+if os.path.isfile(fault_path):
+    fault, pane = open(fault_path).read().split()
+    def record(event):
+        with open(fault_path + ".events", "a") as out:
+            out.write(event + "\n")
+    if aimed(pane) and "display-message" in args and '#{pane_in_mode}' in args:
+        first = not os.path.exists(fault_path + ".events")
+        record("probe")
+        if fault == "invalid" or (fault == "transient" and first):
+            print("private-invalid-mode")
+            sys.exit(0)
+        if fault == "unavailable":
+            sys.stderr.write("private-probe-diagnostic\n")
+            sys.exit(1)
+        if fault == "timeout":
+            os.execv(REAL, [REAL, *args[:2], "wait-for", "probe-never-released"])
+    if aimed(pane) and "send-keys" in args:
+        record("cancel" if "-X" in args else "key")
+        if fault == "slow-key" and "Enter" in args:
+            # Hold the actual key command past a sample, well inside the native timeout.
+            try:
+                subprocess.run([REAL, *args[:2], "wait-for", "held-key"], timeout=1.25, check=True)
+            except subprocess.TimeoutExpired:
+                record("released")
 if REFUSE and "send-keys" in args and "-X" in args and aimed(REFUSE):
     with open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "refused.log"), "a") as out:
         out.write(json.dumps({"t": time.time(), "args": args}) + "\n")
@@ -1458,4 +1484,104 @@ fn rescue_fixture_composers_read_as_the_runtime_readers_report_and_the_member_st
     // The inbox read the stopped case polls still answers after the stop.
     let id = message_id(&receipt);
     assert!(done.inbox("worker").iter().any(|m| contains_string(m, &id)), "fixture: inbox read after stop");
+}
+
+mod deadline {
+    //! Inject faults only on the follow-up. Observe commands as well as their effects:
+    //! a failed Enter attempt must never be authorized a second time.
+    use super::*;
+
+    fn exercise(fault: &str, provider: &str, expected: &str) {
+        let mut rig = Rig::new(fault);
+        let worker = rig.spawn("worker", provider, 1, None);
+        let leader = rig.spawn("leader", "raw", 0, None);
+        rig.write_state(
+            &[(&worker, provider)],
+            Rig::leader_record(&leader, None, None),
+        );
+        let wrapper = rig.tmux_wrapper();
+        let (receipt, elapsed) = rig.send_with("worker", STUCK, &[], Some(&wrapper), &[]);
+        let sent_at = Instant::now();
+        assert_scheduled(&receipt, provider);
+        assert_send_did_not_wait(elapsed);
+        rig.delivered("worker", "swallowed");
+        std::fs::write(wrapper.join("fault"), format!("{fault} {}", worker.pane)).unwrap();
+
+        let id = message_id(&receipt);
+        let verdict = rig.conclusion("worker", &id, sent_at, CONCLUSION_BUDGET);
+        let events = std::fs::read_to_string(wrapper.join("fault.events")).unwrap();
+        let count = |event: &str| events.lines().filter(|line| *line == event).count();
+        assert!(
+            count("probe") > 0,
+            "fixture did not exercise the mode probe"
+        );
+        assert_eq!(count("cancel"), 0, "pane was not in copy mode");
+        assert_eq!(verdict.as_deref(), Some(expected), "{fault}: {events}");
+        assert_eq!(rig.count("worker", "paste"), 1);
+        assert_notices(&rig, "worker", &id, expected, false);
+        assert_detail(
+            &rig,
+            "worker",
+            &id,
+            expected,
+            &[STUCK, "private-invalid-mode", "private-probe-diagnostic"],
+        );
+        let enters = rig.enters("worker");
+        if expected == "submitted" {
+            if fault == "transient" {
+                assert!(count("probe") >= 2, "no fresh mode observation");
+            } else {
+                assert_eq!(count("released"), 1, "key lost at the sample deadline");
+            }
+            assert_eq!(count("key"), 1, "only one press intent is allowed");
+            assert_eq!(enters.len(), 2);
+            assert_eq!(enters[1]["action"], "submitted");
+            assert_eq!(enters[1]["input"], enters[0]["input"]);
+            let after = enters[1]["t"].as_f64().unwrap() - enters[0]["t"].as_f64().unwrap();
+            assert!((89.0..=120.0).contains(&after), "later Enter at {after}s");
+        } else {
+            assert_eq!(count("key"), 0);
+            assert_eq!(enters.len(), 1);
+            let record = rig
+                .inbox("worker")
+                .into_iter()
+                .find(|m| contains_string(m, &id))
+                .unwrap();
+            let detail = find_field(&record, "rescue_detail").unwrap();
+            assert!(!detail.contains("cancel"), "{detail}");
+            match fault {
+                "timeout" => assert!(detail.contains("timeout"), "{detail}"),
+                "invalid" => assert!(detail.contains("invalid"), "{detail}"),
+                _ => assert!(
+                    detail.contains("mode") && !detail.contains("invalid"),
+                    "{detail}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn pi_authorized_enter_outlives_observation_slice() {
+        exercise("slow-key", "pi", "submitted");
+    }
+
+    #[test]
+    fn pi_transient_mode_observation_is_rechecked_before_intent() {
+        exercise("transient", "pi", "submitted");
+    }
+
+    #[test]
+    fn invalid_mode_is_not_a_refused_cancel() {
+        exercise("invalid", "claude", "unconfirmed(surface_unreadable)");
+    }
+
+    #[test]
+    fn failed_mode_read_is_not_a_refused_cancel() {
+        exercise("unavailable", "claude", "unconfirmed(surface_unreadable)");
+    }
+
+    #[test]
+    fn timed_out_mode_read_is_not_a_refused_cancel() {
+        exercise("timeout", "claude", "unconfirmed(surface_unreadable)");
+    }
 }
