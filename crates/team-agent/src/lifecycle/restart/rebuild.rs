@@ -836,9 +836,7 @@ fn restart_with_selected_team_and_transport(
             layout_placement.as_ref(),
             None,
             tmux_endpoint_source,
-            // Issue 2 (Round 3b gate review §6): thread the resolved
-            // selected.team_key so the worker MCP env carries the right
-            // owner_team_id even when top-level active_team_key is stale.
+            // Use the selected team even when the root projection is stale.
             Some(selected.team_key.as_str()),
         ) {
             Ok(spawn) => spawn,
@@ -1101,6 +1099,15 @@ fn restart_with_selected_team_and_transport(
                     &selected.team_key,
                     generation,
                 )
+                .map_err(|error| LifecycleError::Transport(error.to_string()))?;
+        }
+    }
+    for worker in &successful_agents {
+        if let Some(generation) =
+            state["agents"][worker.agent_id.as_str()]["pi_editor_generation"].as_str()
+        {
+            transport
+                .publish_worker(generation)
                 .map_err(|error| LifecycleError::Transport(error.to_string()))?;
         }
     }

@@ -443,10 +443,7 @@ pub(crate) fn start_agent_at_paths_with_session(
         .as_ref()
         .map(|placement| placement.layout_window.as_str().to_string())
         .unwrap_or_else(|| window.clone());
-    // Issue 2 (Round 3b gate review §6): pass the explicit team_key so the
-    // worker MCP env carries it through restart-agent path too. The
-    // `restart_projection_team_key` helper consolidates the same resolution
-    // used for save_restart_projected_state below.
+    // Resolve the same team for launch and publication.
     let resolved_team_key = restart_projection_team_key(&state, team);
     let spawn = spawn_agent_window(
         workspace,
@@ -569,6 +566,11 @@ pub(crate) fn start_agent_at_paths_with_session(
         || !seat.is_some_and(|s| s.phase == "ready" && row["station_instance_id"] == s.instance_id
             && s.endpoint.as_ref().is_some_and(|e| e["pane_id"] == row["pane_id"])) {
         return Err(LifecycleError::StatePersist(format!("seat publication conflict for {team_key}/{agent_id}: spawned pane was not committed")));
+    }
+    if let Some(generation) = spawn.plan.pi_editor_generation.as_deref() {
+        transport
+            .publish_worker(generation)
+            .map_err(|error| LifecycleError::Transport(error.to_string()))?;
     }
     write_start_agent_start_event(
         workspace,

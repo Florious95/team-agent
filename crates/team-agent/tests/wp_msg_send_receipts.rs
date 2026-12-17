@@ -6,7 +6,7 @@ use rig::{
     Adapter::{self, Cli, Mcp},
     Rig,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
@@ -172,7 +172,7 @@ fn c3(
 #[test]
 fn normal_send_table_on_cli_and_stdio_mcp() {
     for a in [Cli, Mcp] {
-        let mut rig = Rig::new();
+        let mut rig = Rig::receipts(a);
         rig.live();
         for (to, body, mailbox, targets) in [
             ("r1", "physical single", false, vec!["r1"]),
@@ -239,7 +239,7 @@ fn refusal(v: &Value, why: &str, invalid: &str) {
 #[test]
 fn invalid_fanout_does_not_retire_or_write_a_valid_prefix() {
     for a in [Cli, Mcp] {
-        let rig = Rig::new();
+        let rig = Rig::receipts(a);
         let [pid, meta] = legacy(&rig.w);
         let v = rig.send(a, "r1,absent,r2", "must not commit", true, None, true);
         refusal(&v, "name_not_resolvable", "absent");
@@ -255,7 +255,7 @@ fn invalid_fanout_does_not_retire_or_write_a_valid_prefix() {
 }
 #[test]
 fn explicit_id_and_ss1_replay_the_physical_submission_without_repasting() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::receipts(Cli);
     rig.live();
     let body = "submit only once";
     let stable = "fixed-message";
@@ -280,7 +280,7 @@ fn explicit_id_and_ss1_replay_the_physical_submission_without_repasting() {
 #[test]
 fn admitted_stopped_mailbox_cleans_stale_coordinator_markers() {
     for a in [Cli, Mcp] {
-        let rig = Rig::new();
+        let rig = Rig::receipts(a);
         let files = legacy(&rig.w);
         let body = "keep this offline";
         let r = rig.send(a, "off", body, true, None, false);
@@ -295,7 +295,7 @@ fn admitted_stopped_mailbox_cleans_stale_coordinator_markers() {
 }
 #[test]
 fn refusal_codes_and_exit_status_preserve_operator_and_worker_scope() {
-    let rig = Rig::new();
+    let rig = Rig::receipts(Mcp);
     let w2 = rig.workspace("w2");
     let foreign = format!("{}::alpha/r2", w2.display());
     let path = rig.w.join(".team/runtime/state.json");
@@ -328,6 +328,14 @@ fn refusal_codes_and_exit_status_preserve_operator_and_worker_scope() {
         &json!({"tool":"send_message","arguments":{"to":"src","content":"no authority"}}),
     );
     refusal(&rig::payload(raw, 2), "self_target", "src");
+    // A matching roster in another workspace does not own this caller pane.
+    let wrong_workspace = rig.mcp(
+        &w2,
+        &json!({"tool":"send_message","arguments":{"to":"r2","content":"no authority","mailbox":true}}),
+    );
+    let denied = rig::payload(wrong_workspace, 2);
+    assert_eq!(denied["reason"], "mcp.scope_refused", "{denied}");
+    assert_eq!(denied["expected_agent_id"], "<missing>");
     for w in [&rig.w, &w2] {
         assert!(!w.join(".team/inbox").exists());
     }

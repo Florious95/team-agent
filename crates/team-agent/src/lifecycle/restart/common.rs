@@ -576,13 +576,14 @@ pub(super) fn spawn_agent_window(
     // on plain spawn_split — split panes are display overlays, not the
     // primary worker process.
     let provider_label = crate::provider::wire::command_name(provider);
+    let argv = transport.stage_worker(&plan.argv, plan.pi_editor_generation.as_deref());
     let result = if let Some(placement) = layout_placement {
         if placement.starts_window {
             if into_existing_session {
                 transport.spawn_into_with_worker_shell_wrapper(
                     session_name,
                     &window,
-                    &plan.argv,
+                    &argv,
                     spawn_cwd,
                     &env,
                     &env_unset,
@@ -592,7 +593,7 @@ pub(super) fn spawn_agent_window(
                 transport.spawn_first_with_worker_shell_wrapper(
                     session_name,
                     &window,
-                    &plan.argv,
+                    &argv,
                     spawn_cwd,
                     &env,
                     &env_unset,
@@ -617,7 +618,7 @@ pub(super) fn spawn_agent_window(
             transport.spawn_into_with_worker_shell_wrapper(
                 session_name,
                 &WindowName::new(agent_id.as_str()),
-                &plan.argv,
+                &argv,
                 spawn_cwd,
                 &env,
                 &env_unset,
@@ -630,7 +631,7 @@ pub(super) fn spawn_agent_window(
             transport.spawn_split_with_env_unset(
                 session_name,
                 &window,
-                &plan.argv,
+                &argv,
                 spawn_cwd,
                 &env,
                 &env_unset,
@@ -640,7 +641,7 @@ pub(super) fn spawn_agent_window(
         transport.spawn_into_with_worker_shell_wrapper(
             session_name,
             &window,
-            &plan.argv,
+            &argv,
             spawn_cwd,
             &env,
             &env_unset,
@@ -650,7 +651,7 @@ pub(super) fn spawn_agent_window(
         transport.spawn_first_with_worker_shell_wrapper(
             session_name,
             &window,
-            &plan.argv,
+            &argv,
             spawn_cwd,
             &env,
             &env_unset,

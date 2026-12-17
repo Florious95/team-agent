@@ -28,7 +28,7 @@
         "artifacts": {"type":"array","description":"Artifact references.","items":{"type":"object","additionalProperties":true}},
         "next_actions": {"type":"array","description":"Suggested next actions.","items":{"type":"object","additionalProperties":true}},
         "task_id": {"type":"string","description":"Optional task id override."},
-        "agent_id": {"type":"string","description":"Optional reporting agent id; must match framework-injected TEAM_AGENT_ID."},
+        "agent_id": {"type":"string","description":"Optional reporting agent id; must match the verified server identity."},
         "presentation": {
           "type":"object","description":"Optional durable presentation routing.",
           "properties": {

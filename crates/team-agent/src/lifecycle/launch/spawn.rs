@@ -381,12 +381,13 @@ pub(super) fn spawn_agents(
         // One independent tmux window per worker; no GUI/display layout.
         let window = WindowName::new(agent_id_raw);
         let opens_session = started.is_empty() && contract_started.is_empty();
+        let argv = transport.stage_worker(&plan.argv, plan.pi_editor_generation.as_deref());
         let transport_start = Instant::now();
         let spawn = if opens_session {
             transport.spawn_first_with_env_unset(
                 session_name,
                 &window,
-                &plan.argv,
+                &argv,
                 workspace,
                 &env,
                 &env_unset,
@@ -395,7 +396,7 @@ pub(super) fn spawn_agents(
             transport.spawn_into_with_env_unset(
                 session_name,
                 &window,
-                &plan.argv,
+                &argv,
                 workspace,
                 &env,
                 &env_unset,

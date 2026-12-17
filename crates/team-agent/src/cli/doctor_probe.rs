@@ -976,7 +976,7 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
     let return_link = match directory.probe("leader", Instant::now() + BUDGET) {
         _ if caller_resolution.as_ref().is_err()
             || caller_resolution.as_ref().is_ok_and(|caller| {
-                caller.displaced && caller.leaders.is_empty() && caller.retained.is_none()
+                caller.displaced && caller.leaders.is_empty() && caller.retained.is_empty()
             }) => {
             if fix.is_none() {
                 fix = Some(Action::manual("Retry from the actual leader terminal".into()));

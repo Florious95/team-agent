@@ -201,6 +201,14 @@ pub fn launch_with_transport_in_workspace(
                 )
                 .map_err(|error| LifecycleError::Transport(error.to_string()))?;
         }
+        for generation in started
+            .iter()
+            .filter_map(|agent| agent.pi_editor_generation.as_deref())
+        {
+            transport
+                .publish_worker(generation)
+                .map_err(|error| LifecycleError::Transport(error.to_string()))?;
+        }
         (started, contract_started)
     };
     // 0.3.28 Step 1: topology invariant guard (warn-only during migration).

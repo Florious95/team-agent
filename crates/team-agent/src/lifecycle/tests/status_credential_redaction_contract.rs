@@ -146,8 +146,15 @@ fn red3_full_and_compact_status_never_expose_restart_credentials() {
 fn red4_jsonrpc_and_legacy_mcp_status_never_expose_raw_team_credentials() {
     let marker = synthetic_marker();
     let team_key = "redaction-contract";
-    let (env, workspace) = redaction_case("red4", &marker, team_key);
-    let frames = run_mcp_status_frames(&env, &workspace, team_key);
+    let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader("red4");
+    let workspace = env.workspace("red4");
+    seed_redaction_state(&workspace, &marker, team_key);
+    let mut state = crate::state::persist::load_runtime_state(&workspace).unwrap();
+    let mut reader = json!({"status":"running","owner_team_id":team_key});
+    env.bind_worker(&mut reader);
+    state["teams"][team_key]["agents"]["reader"] = reader;
+    save_runtime_state(&workspace, &state).unwrap();
+    let frames = run_mcp_status_frames(&env, &workspace);
     assert_eq!(
         frames.len(),
         2,
@@ -538,17 +545,11 @@ fn restart_diagnostic(marker: &str) -> String {
 fn run_mcp_status_frames(
     env: &hermetic_guard::HermeticTestEnv,
     workspace: &Path,
-    team_key: &str,
 ) -> Vec<Value> {
-    let mut child = Command::new(crate::lifecycle::tests::test_binary_path())
+    let mut child = env
+        .worker_command(crate::lifecycle::tests::test_binary_path(), workspace)
         .args(["mcp-server", "--workspace"])
         .arg(workspace)
-        .current_dir(workspace)
-        .env("HOME", env.home())
-        .env("TEAM_AGENT_ID", "worker")
-        .env("TEAM_AGENT_OWNER_TEAM_ID", team_key)
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

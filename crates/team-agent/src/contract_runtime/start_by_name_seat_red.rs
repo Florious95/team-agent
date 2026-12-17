@@ -530,7 +530,7 @@ struct EscapedProcess(u32);
 impl EscapedProcess {
     fn naming(workspace: &Path, team: &str) -> Self {
         let argv = format!(
-            "claude --mcp-config {{\"mcpServers\":{{\"team_orchestrator\":{{\"command\":\"team-agent\",\"args\":[\"mcp-server\",\"--workspace\",\"{ws}\"],\"env\":{{\"TEAM_AGENT_WORKSPACE\":\"{ws}\",\"TEAM_AGENT_TEAM_ID\":\"{team}\"}}}}}}}} --model claude-haiku-5-5",
+            "claude --mcp-config {{\"mcpServers\":{{\"team_orchestrator\":{{\"command\":\"team-agent\",\"args\":[\"mcp-server\",\"--workspace\",\"{ws}\",\"--team\",\"{team}\"]}}}}}} --model claude-haiku-5-5",
             ws = workspace.display()
         );
         let out = std::process::Command::new("/bin/bash")

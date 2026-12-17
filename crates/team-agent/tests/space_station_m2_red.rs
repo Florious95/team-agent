@@ -19,7 +19,7 @@
 //! - Workers are the built-in `provider: fake` worker. Nothing needs provider credentials.
 //! - Every tmux server is derived from a per-test workspace and is torn down by exact socket. The
 //!   only fault injector is a `tmux` shim on the CLI's PATH that delays spawn or kill commands
-//!   while a flag file exists in the test workspace; it always ends by exec-ing the real tmux.
+//!   while a flag file exists in the test workspace. Only G1 cancels the command before exec.
 //! - Contract-runtime-only properties (per-seat team-stop receipts for contract seats, the
 //!   `NeedsRecovery` teardown wedge, legacy `provider: claude` row reset) need real providers and
 //!   are covered by the L3 cards, not here. Geometry-is-not-identity is already locked by
@@ -91,15 +91,31 @@ impl Bay {
             format!(
                 r#"#!/bin/sh
 W='{ws}'
+stall() {{
+    [ -f "$1" ] || return 0
+    delay=$(cat "$1")
+    if [ -f "$W/.m2-crash" ]; then
+        # The CLI is this shim's parent in the caller pane, not the test's relay child.
+        case "$(/bin/ps -ww -o command= -p "$PPID")" in
+            '{cli} start-agent '*" --workspace $W --json"|'{cli} stop-agent '*" --workspace $W --json")
+                kill -KILL "$PPID" || exit 1 ;;
+            *) exit 1 ;;
+        esac
+    fi
+    echo $$ > "$W/.m2-entered"
+    [ "$delay" -gt 0 ] || exit 1
+    sleep "$delay"
+}}
 case " $* " in
   *" new-window "*|*" split-window "*|*" respawn-pane "*|*" respawn-window "*|*" new-session "*)
-    if [ -f "$W/.m2-slow-spawn" ]; then echo $$ > "$W/.m2-entered"; sleep "$(cat "$W/.m2-slow-spawn")"; fi;;
+    stall "$W/.m2-slow-spawn";;
   *" kill-pane "*|*" kill-window "*)
-    if [ -f "$W/.m2-slow-kill" ]; then echo $$ > "$W/.m2-entered"; sleep "$(cat "$W/.m2-slow-kill")"; fi;;
+    stall "$W/.m2-slow-kill";;
 esac
 exec '{tmux}' "$@"
 "#,
                 ws = ws.display(),
+                cli = env!("CARGO_BIN_EXE_team-agent"),
                 tmux = fixture_tmux_binary().display()
             ),
         )
@@ -265,13 +281,25 @@ exec '{tmux}' "$@"
         let _ = fs::remove_file(self.ws.join(name));
     }
 
-    /// PID of the shim process that is currently stalling, once it has entered the stall.
-    fn wait_stalled(&self) -> u32 {
+    fn wait_stalled(&self, limit: Duration) {
         let path = self.ws.join(".m2-entered");
-        self.wait_until("the tmux shim to stall a lifecycle command", Duration::from_secs(15), || {
-            fs::read_to_string(&path).map(|text| !text.trim().is_empty()).unwrap_or(false)
+        self.wait_until("the tmux shim to stall a lifecycle command", limit, || {
+            fs::read_to_string(&path).is_ok_and(|text| !text.trim().is_empty())
         });
-        fs::read_to_string(&path).unwrap().trim().parse().unwrap()
+    }
+
+    /// Kill only the in-pane CLI. A zero delay cancels the issued command before its effect.
+    fn crash(&self, args: &[&str], flag: &str, delay: u64, limit: Duration) {
+        self.flag(flag, delay);
+        fs::write(self.ws.join(".m2-crash"), "1").unwrap();
+        let mut full = args.to_vec();
+        full.extend(["--workspace", self.ws.to_str().unwrap(), "--json"]);
+        let mut relay = self.spawn(&full, true);
+        self.wait_stalled(limit);
+        // The pane driver returns the CLI's negative signal number via sys.exit.
+        assert_eq!(relay.wait().unwrap().code(), Some(256 - nix::libc::SIGKILL));
+        self.unflag(".m2-crash");
+        self.unflag(flag);
     }
 
     fn coordinator_pid(&self) -> Option<u32> {
@@ -367,7 +395,7 @@ fn red_m2_r1_a_stalled_spawn_on_one_seat_does_not_block_another_seats_stop() {
     let ws = bay.ws.to_string_lossy().to_string();
     let started = Instant::now();
     let stalled = bay.spawn(&["start-agent", "wa", "--team", "m2r1", "--workspace", &ws, "--json"], true);
-    bay.wait_stalled();
+    bay.wait_stalled(Duration::from_secs(15));
 
     let other = bay.ta(&["stop-agent", "wb", "--team", "m2r1"]);
     bay.unflag(".m2-slow-spawn");
@@ -394,7 +422,7 @@ fn red_m2_r2_a_stalled_spawn_in_one_team_does_not_block_another_team() {
     let ws = bay.ws.to_string_lossy().to_string();
     let started = Instant::now();
     let stalled = bay.spawn(&["start-agent", "wa", "--team", "m2r2a", "--workspace", &ws, "--json"], true);
-    bay.wait_stalled();
+    bay.wait_stalled(Duration::from_secs(15));
 
     let other = bay.ta(&["stop-agent", "v1", "--team", "m2r2b"]);
     bay.unflag(".m2-slow-spawn");
@@ -465,13 +493,12 @@ fn red_m2_r4_rerunning_start_after_a_crash_mid_spawn_converges_to_one_live_pane(
     assert!(bay.ta(&["stop-agent", "wa", "--team", "m2r4"]).ok());
     assert_eq!(bay.live_panes().len(), 1);
 
-    bay.flag(".m2-slow-spawn", 3);
-    let ws = bay.ws.to_string_lossy().to_string();
-    let mut crashed = bay.spawn(&["start-agent", "wa", "--team", "m2r4", "--workspace", &ws, "--json"], true);
-    bay.wait_stalled();
-    crashed.kill().unwrap(); // SIGKILL the CLI only; its already-issued tmux command completes.
-    let _ = crashed.wait();
-    bay.unflag(".m2-slow-spawn");
+    bay.crash(
+        &["start-agent", "wa", "--team", "m2r4"],
+        ".m2-slow-spawn",
+        3,
+        Duration::from_secs(15),
+    );
     bay.wait_until("the orphaned spawn to land", Duration::from_secs(10), || bay.live_panes().len() == 2);
 
     let rerun = bay.ta(&["start-agent", "wa", "--team", "m2r4"]);
@@ -625,14 +652,12 @@ fn guard_m2_g1_crash_before_the_spawn_effect_rerun_starts_exactly_once() {
     bay.team("m2g1", &["wa", "wb"]);
     assert!(bay.ta(&["stop-agent", "wa", "--team", "m2g1"]).ok());
 
-    bay.flag(".m2-slow-spawn", 5);
-    let ws = bay.ws.to_string_lossy().to_string();
-    let mut crashed = bay.spawn(&["start-agent", "wa", "--team", "m2g1", "--workspace", &ws, "--json"], true);
-    let shim = bay.wait_stalled();
-    crashed.kill().unwrap();
-    let _ = crashed.wait();
-    let _ = Command::new("kill").args(["-KILL", &shim.to_string()]).status(); // the spawn never happens
-    bay.unflag(".m2-slow-spawn");
+    bay.crash(
+        &["start-agent", "wa", "--team", "m2g1"],
+        ".m2-slow-spawn",
+        0,
+        Duration::from_secs(15),
+    );
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(bay.live_panes().len(), 1, "FIXTURE: no spawn may have landed");
 
@@ -649,29 +674,15 @@ fn guard_m2_g2_crash_after_the_stop_effect_rerun_stop_and_start_converge() {
     let mut bay = Bay::new("g2");
     bay.team("m2g2", &["wa", "wb"]);
 
-    bay.flag(".m2-slow-kill", 2);
-    let ws = bay.ws.to_string_lossy().to_string();
-    let started = Instant::now();
-    let mut crashed = bay.spawn(&["stop-agent", "wb", "--team", "m2g2", "--workspace", &ws, "--json"], true);
-    let entered = {
-        let path = bay.ws.join(".m2-entered");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if fs::read_to_string(&path).map(|t| !t.trim().is_empty()).unwrap_or(false) {
-                break true;
-            }
-            if crashed.try_wait().unwrap().is_some() || Instant::now() > deadline {
-                break false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    if entered {
-        crashed.kill().unwrap(); // the issued kill still lands after the stall
-    }
-    let _ = Bay::finish(crashed, started, CLI_CEILING);
-    bay.unflag(".m2-slow-kill");
-    std::thread::sleep(Duration::from_secs(3));
+    bay.crash(
+        &["stop-agent", "wb", "--team", "m2g2"],
+        ".m2-slow-kill",
+        2,
+        Duration::from_secs(10),
+    );
+    bay.wait_until("the issued stop to land", Duration::from_secs(3), || {
+        bay.live_panes().len() == 1
+    });
 
     let stop = bay.ta(&["stop-agent", "wb", "--team", "m2g2"]);
     assert!(stop.ok(), "{}", stop.describe());

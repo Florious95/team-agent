@@ -200,14 +200,18 @@ case "$socket" in '{}'/*) exec "$real" -u $flags -f /dev/null -S "$socket" "$@";
             .args(args);
         self.run(c)
     }
-    pub fn cli(&self, args: &[&str]) -> ResultText {
+    fn cli_command(&self) -> Command {
         let mut c = self.command(Path::new("python3"));
         c.args(["-I", "-c", terminal::HermeticTestEnv::PANE_CLIENT])
             .arg(self.root.join("cli"))
             .arg(BIN);
         c.env("TMUX", format!("{},0,0", self.caller.display()))
-            .env("TMUX_PANE", "%0")
-            .env("CLAUDECODE", "stale")
+            .env("TMUX_PANE", "%0");
+        c
+    }
+    pub fn cli(&self, args: &[&str]) -> ResultText {
+        let mut c = self.cli_command();
+        c.env("CLAUDECODE", "stale")
             .env("PI_SESSION_ID", "stale")
             .env("KIRO_CHAT_UI", "stale")
             .args(args);
@@ -224,10 +228,8 @@ case "$socket" in '{}'/*) exec "$real" -u $flags -f /dev/null -S "$socket" "$@";
         }
         let log = self.root.join("native.log");
         let file = File::create(&log).unwrap();
-        let mut c = self.command(Path::new(BIN));
-        c.env("TMUX", format!("{},0,0", self.caller.display()))
-            .env("TMUX_PANE", "%0")
-            .env("KIRO_CHAT_UI", "stale")
+        let mut c = self.cli_command();
+        c.env("KIRO_CHAT_UI", "stale")
             .env("XAI_API_KEY", "stale")
             .env("GROK_API_KEY", "stale")
             .args(["start", "--from", ".", "--workspace", ".", "--json"])

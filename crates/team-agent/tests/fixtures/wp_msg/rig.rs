@@ -1,6 +1,9 @@
 //! Subprocess-only send fixture. Child environments never inherit seat or tmux identity.
 #![allow(dead_code)] // G and R share the rig, not every adapter.
-use serde_json::{Value, json};
+#[path = "../../support/hermetic.rs"]
+mod hermetic;
+use hermetic::HermeticTestEnv;
+use serde_json::{json, Value};
 use std::{
     env, fs,
     io::Write,
@@ -20,6 +23,8 @@ pub struct Rig {
     pub root: PathBuf,
     pub w: PathBuf,
     pub pane: String,
+    operator: Option<String>,
+    src: Option<String>,
 }
 impl Rig {
     pub fn new() -> Self {
@@ -38,6 +43,8 @@ impl Rig {
             w: root.join("w0"),
             root,
             pane: String::new(),
+            operator: None,
+            src: None,
         };
         rig.workspace("w0");
         rig.shim("tmux", "#!/bin/sh\ncase \" $* \" in *' paste-buffer '*|*' send-keys '*) printf '%s\\n' \"$*\" >> \"$WP_ROOT/actuator\";; esac\nexit 1\n");
@@ -50,12 +57,7 @@ impl Rig {
         for id in ["off", "r1", "r2", "src"] {
             agents.insert(id.into(), json!({"status":"stopped"}));
         }
-        if !self.pane.is_empty() {
-            agents.insert(
-                "r1".into(),
-                json!({"status":"running","pane_id":self.pane,"dialect":"enter"}),
-            );
-        }
+
         let state = json!({"active_team_key":"alpha","teams":{"alpha":{"team_id":"alpha","status":"stopped","tmux_socket":self.root.join("s"),"agents":agents}}});
         fs::write(
             w.join(".team/runtime/state.json"),
@@ -69,14 +71,12 @@ impl Rig {
         fs::write(&p, source).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    fn command(&self, exe: &Path, w: &Path) -> Command {
+    fn configure(&self, c: &mut Command, w: &Path) {
         let paths = env::var_os("PATH").unwrap();
         let path =
             env::join_paths(std::iter::once(self.root.join("bin")).chain(env::split_paths(&paths)))
                 .unwrap();
-        let mut c = Command::new(exe);
-        c.env_clear()
-            .env("PATH", path)
+        c.env("PATH", path)
             .env("HOME", self.root.join("home"))
             .env("TMUX_TMPDIR", self.root.join("sock"))
             .env("TEAM_AGENT_TEST_TMP", self.root.join("tmp"))
@@ -85,19 +85,70 @@ impl Rig {
             .env("WP_ROOT", &self.root)
             .env("WP_SOCKET", self.root.join("s"))
             .current_dir(w);
+    }
+    fn tmux(&self) -> Command {
+        let mut c = Command::new("tmux");
+        c.env_clear().arg("-S").arg(self.root.join("s"));
+        self.configure(&mut c, &self.w);
         c
     }
-    pub fn live(&mut self) {
-        let real = env::split_paths(&env::var_os("PATH").unwrap())
-            .map(|p| p.join("tmux"))
-            .find(|p| p.is_file())
+    fn start_caller(&self, name: &str) -> String {
+        HermeticTestEnv::start_driver(
+            self.tmux()
+                .args(["-f", "/dev/null", "new-session", "-d", "-s", name]),
+            &self.root.join(name),
+            env!("CARGO_BIN_EXE_team-agent"),
+        )
+    }
+    fn publish(&self, seat: &str, pane: &str, mut row: Value) {
+        let info = self
+            .tmux()
+            .args(["display-message", "-p", "-t", pane, "#{pane_pid}"])
+            .output()
             .unwrap();
-        std::os::unix::fs::symlink(real, self.root.join("real-tmux")).unwrap();
-        self.shim("tmux", "#!/bin/sh\n[ \"$1\" = -S ] && [ \"$2\" = \"$WP_SOCKET\" ] || exit 90\ncase \"$3\" in paste-buffer|send-keys) printf '%s\\n' \"$3\" >> \"$WP_ROOT/actuator\";; esac\nexec \"$WP_ROOT/real-tmux\" \"$@\"\n");
+        assert!(info.status.success(), "{info:?}");
+        let pid: u32 = String::from_utf8(info.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let birth = team_agent_contract::host::process::process_birth_identity(pid)
+            .expect("live pane carrier");
+        let path = self.w.join(".team/runtime/state.json");
+        let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        row["status"] = json!("running");
+        row["owner_team_id"] = json!("alpha");
+        row["pane_id"] = json!(pane);
+        row["pane_pid"] = json!(pid);
+        row["pane_birth_identity"] = json!(birth);
+        state["teams"]["alpha"]["agents"][seat] = row;
+        fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+    // The operator stays unbound. Only the separate MCP pane owns alpha/src.
+    pub fn receipts(adapter: Adapter) -> Self {
+        let mut rig = Self::new();
+        std::os::unix::fs::symlink(hermetic::fixture_tmux_binary(), rig.root.join("real-tmux"))
+            .unwrap();
+        rig.shim(
+            "tmux",
+            r#"#!/bin/sh
+case " $* " in *' paste-buffer '*|*' send-keys '*) printf '%s\n' "$3" >> "$WP_ROOT/actuator";; esac
+[ "$1" = -S ] && [ "$2" = "$WP_SOCKET" ] || exit 90
+exec "$WP_ROOT/real-tmux" "$@"
+"#,
+        );
+        rig.operator = Some(rig.start_caller("operator"));
+        if adapter == Adapter::Mcp {
+            let src = rig.start_caller("src");
+            assert_ne!(rig.operator.as_ref(), Some(&src));
+            rig.publish("src", &src, json!({"provider":"fake"}));
+            rig.src = Some(src);
+        }
+        rig
+    }
+    pub fn live(&mut self) {
         let o = self
-            .command(Path::new("tmux"), &self.w)
-            .arg("-S")
-            .arg(self.root.join("s"))
+            .tmux()
             .args([
                 "-f",
                 "/dev/null",
@@ -119,7 +170,7 @@ impl Rig {
         );
         self.pane = String::from_utf8(o.stdout).unwrap().trim().to_string();
         assert!(self.pane.starts_with('%'));
-        self.workspace("w0");
+        self.publish("r1", &self.pane, json!({"dialect":"enter"}));
     }
     pub fn trace(&self) -> Vec<u8> {
         match fs::read(self.root.join("actuator")) {
@@ -128,21 +179,28 @@ impl Rig {
             Err(e) => panic!("{e}"),
         }
     }
+    fn caller(&self, name: &str, pane: &str, w: &Path, args: &[&str]) -> Command {
+        let mut c = HermeticTestEnv::driver_client(&self.root.join(name), args, w);
+        self.configure(&mut c, w);
+        c.env("TMUX", format!("{},0,0", self.root.join("s").display()))
+            .env("TMUX_PANE", pane);
+        c
+    }
     pub fn cli(&self, w: &Path, args: &[&str]) -> Output {
-        self.command(Path::new(env!("CARGO_BIN_EXE_team-agent")), w)
-            .args(args)
-            .args(["--team", "alpha", "--json", "--workspace"])
-            .arg(w)
-            .output()
-            .unwrap()
+        let mut args = args.to_vec();
+        args.extend(["--team", "alpha", "--json"]);
+        if let Some(pane) = &self.operator {
+            return self.caller("operator", pane, w, &args).output().unwrap();
+        }
+        // The coordinator retirement probe runs without a terminal.
+        let mut c = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        c.env_clear();
+        self.configure(&mut c, w);
+        c.args(args).arg("--workspace").arg(w).output().unwrap()
     }
     pub fn mcp(&self, w: &Path, request: &Value) -> Output {
         let mut p = self
-            .command(Path::new(env!("CARGO_BIN_EXE_team-agent")), w)
-            .args(["mcp-tool-once", "--workspace"])
-            .arg(w)
-            .env("TEAM_AGENT_ID", "src")
-            .env("TEAM_AGENT_OWNER_TEAM_ID", "alpha")
+            .caller("src", self.src.as_ref().unwrap(), w, &["mcp-tool-once"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -198,12 +256,7 @@ impl Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         if self.root.join("s").exists() {
-            let _ = self
-                .command(Path::new("tmux"), &self.root)
-                .arg("-S")
-                .arg(self.root.join("s"))
-                .arg("kill-server")
-                .output();
+            let _ = self.tmux().arg("kill-server").output();
         }
         let _ = fs::remove_dir_all(&self.root);
     }

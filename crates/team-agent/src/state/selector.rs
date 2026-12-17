@@ -50,10 +50,10 @@ pub(crate) fn lifecycle_caller_team(workspace: &Path) -> Result<Option<String>, 
     if let Some(leader) = caller.leaders.first() {
         return Ok(Some(leader.team.clone()));
     }
-    if caller.displaced && caller.retained.is_none() {
+    if caller.retained.len() > 1 || (caller.displaced && caller.retained.is_empty()) {
         return Err(StateError::TeamSelect(super::caller::LOST.into()));
     }
-    Ok(caller.retained)
+    Ok(caller.retained.into_iter().next())
 }
 
 /// A seat command may be scoped by the source recorded by an enclosing team.

@@ -890,7 +890,7 @@ enums_serialize_to_exact_python_strings	0	0	X	src/model/enums.rs
 env_append_preserves_absence_empty_values_and_last_write	1	1	P	
 env_seed_attributes_in_tmux_node_form_copilot_from_caller_pane	1	1	P	
 env_seed_unknown_caller_pane_does_not_default_codex	1	1	P	
-environ_text_linux_only_returns_something_for_own_pid	1	1	P	
+g3_guard_member_cannot_borrow_another_seats_pane	1	1	P	tests/team_nesting_depth_unbounded_red.rs
 eof_and_success_preserve_input_and_raw_output	1	1	P	
 eperm_and_ebusy_are_retryable	1	1	P	
 equal_epoch_ordinary_writer_preserves_latest_receiver_observation	1	1	P	

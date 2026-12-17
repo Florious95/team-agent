@@ -29,7 +29,7 @@ pub(crate) struct Caller {
     pub member: Option<Binding>,
     pub leaders: Vec<Binding>,
     pub managed_team: Option<String>,
-    pub retained: Option<String>,
+    pub retained: Vec<String>,
     pub displaced: bool,
     pub other_worker_workspace: Option<std::path::PathBuf>,
     pub provider: Option<Provider>,
@@ -269,6 +269,7 @@ impl Caller {
                     row["spawn_epoch"],
                     row["spawned_at"],
                     row["generation"],
+                    row["pi_editor_generation"],
                     row["contract_instance"]
                 ]),
             });
@@ -302,9 +303,9 @@ impl Caller {
             self.record_provider(record)?;
         }
         if retained {
-            if self.retained.replace(key.to_string()).is_some() {
-                return Err(LOST);
-            }
+            // Only implicit selection needs a unique team. An explicit restart
+            // still passes through the selected team's physical owner gate.
+            self.retained.push(key.to_owned());
         } else {
             let binding = Binding {
                 team: key.to_string(),

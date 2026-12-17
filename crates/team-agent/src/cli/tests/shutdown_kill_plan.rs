@@ -2255,7 +2255,7 @@ fn d6r8_escaped_team_process_outside_every_pane_tree_is_a_residual_and_never_sig
     // tree, whose argv names this workspace and team `current` (the shape of a
     // Claude worker's --mcp-config). It has no recorded spawn identity.
     let argv = format!(
-        "claude --mcp-config {{\"mcpServers\":{{\"team_orchestrator\":{{\"command\":\"team-agent\",\"args\":[\"mcp-server\",\"--workspace\",\"{ws}\"],\"env\":{{\"TEAM_AGENT_WORKSPACE\":\"{ws}\",\"TEAM_AGENT_TEAM_ID\":\"current\"}}}}}}}} --model claude-haiku-5-5",
+        "claude --mcp-config {{\"mcpServers\":{{\"team_orchestrator\":{{\"command\":\"team-agent\",\"args\":[\"mcp-server\",\"--workspace\",\"{ws}\",\"--team\",\"current\"]}}}}}} --model claude-haiku-5-5",
         ws = ws.display()
     );
     *D6R8_ESCAPED_TABLE.lock().unwrap() =

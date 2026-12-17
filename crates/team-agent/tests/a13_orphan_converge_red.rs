@@ -22,8 +22,8 @@
 //! - t7 (guard): rerunning start on a live, verified seat stays `already_running` and touches
 //!   nothing.
 //!
-//! Lifetimes: every CLI runs in an owned process group with a <=120 s stdin lifeline
-//! (`FixtureGroup`). tmux servers live under the hermetic private `TMUX_TMPDIR` root, which
+//! Lifetimes: every CLI relay runs in an owned process group with a <=120 s stdin lifeline
+//! (`FixtureGroup`). The CLI itself runs beneath the hermetic caller pane. Its private tmux root
 //! has its own reaper. No host-wide kill and no pkill. Only test-owned resources are touched.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
@@ -98,11 +98,20 @@ impl Bay {
 W='{ws}'
 case " $* " in
   *" new-window "*|*" split-window "*|*" respawn-pane "*|*" respawn-window "*|*" new-session "*)
-    if [ -f "$W/.a13-slow-spawn" ]; then echo $$ > "$W/.a13-entered"; sleep {stall}; fi;;
+    if [ -f "$W/.a13-slow-spawn" ]; then
+        # The CLI is this shim's parent in the caller pane, not the test's relay child.
+        case "$(/bin/ps -ww -o command= -p "$PPID")" in
+            '{cli} start '*" --workspace $W --json") kill -KILL "$PPID" || exit 1 ;;
+            *) exit 1 ;;
+        esac
+        echo $$ > "$W/.a13-entered"
+        sleep {stall}
+    fi;;
 esac
 exec '{tmux}' "$@"
 "#,
                 ws = ws.display(),
+                cli = env!("CARGO_BIN_EXE_team-agent"),
                 stall = STALL_SECS,
                 tmux = fixture_tmux_binary().display()
             ),
@@ -310,20 +319,26 @@ exec '{tmux}' "$@"
         let flag = self.ws.join(".a13-slow-spawn");
         let _ = fs::remove_file(&entered);
         fs::write(&flag, "1").unwrap();
-        let (mut crashed, _, _) = self.spawn(&["start", seat, "--team", team], true);
+        let (mut relay, _, _) = self.spawn(&["start", seat, "--team", team], true);
         self.wait_until("the tmux shim to stall the spawn", Duration::from_secs(30), || {
             fs::read_to_string(&entered).map(|text| !text.trim().is_empty()).unwrap_or(false)
         });
-        crashed.kill().unwrap(); // SIGKILL the CLI only; the stalled tmux command still lands.
-        let _ = crashed.wait();
+        // The pane driver returns the CLI's negative signal number via sys.exit.
+        assert_eq!(relay.wait().unwrap().code(), Some(256 - nix::libc::SIGKILL));
         fs::remove_file(&flag).unwrap();
         let mut orphan = None;
         self.wait_until("the orphaned spawn to land", Duration::from_secs(30), || {
             orphan = self.panes().into_iter().find(|pane| pane.window == seat && !before.contains(pane));
             orphan.is_some()
         });
-        drop(crashed);
+        drop(relay);
         let orphan = orphan.unwrap();
+        let row = self.row(team, seat);
+        assert_eq!(
+            row["status"], "stopped",
+            "FIXTURE: crash before publication"
+        );
+        assert_ne!(row["pane_pid"].as_u64(), Some(u64::from(orphan.pid)));
         assert!(alive(orphan.pid), "FIXTURE: orphan carrier must be live: {orphan:?}");
         assert_eq!(self.seat_panes(seat).len(), 1, "FIXTURE: exactly the orphan lives in {seat}: {:?}", self.panes());
         orphan

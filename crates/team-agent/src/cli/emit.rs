@@ -1395,7 +1395,7 @@ fn trusted_cli_sender(
             (source == &destination).then(|| leader.team.clone()),
         ));
     }
-    if caller.displaced || caller.retained.is_some() {
+    if caller.displaced || !caller.retained.is_empty() {
         return Err(CliError::Usage(crate::state::caller::LOST.into()));
     }
     Ok((TrustedSender::operator(), None))
@@ -1442,7 +1442,7 @@ fn validate_send_flags(args: &[String]) -> Result<(), CliError> {
 /// Single-team workspaces (the 0.4.x baseline) are unaffected — the
 /// `CommandScope::resolve` helper returns `Resolved` and this function
 /// is a no-op.
-fn refuse_if_multi_alive_team_missing_scope(
+pub(super) fn refuse_if_multi_alive_team_missing_scope(
     command: &str,
     workspace: &Path,
     requested_team: Option<&str>,
@@ -1553,7 +1553,6 @@ fn restart_args(args: &[String], cwd: &Path) -> Result<RestartArgs, CliError> {
         }
         resolve_cli_path(cwd, Path::new(path))
     } else { workspace(&parsed, cwd) };
-    refuse_if_multi_alive_team_missing_scope("restart", &workspace, parsed.team.as_deref())?;
     Ok(RestartArgs {
         workspace,
         team: parsed.team,

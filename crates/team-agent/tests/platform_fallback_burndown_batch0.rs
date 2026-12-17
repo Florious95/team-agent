@@ -48,9 +48,13 @@ fn c2_wire_rs_fallback_removed_after_batch_3() {
     // Batch 3 landed: `parent_pid()` now routes through
     // `platform::process::current_parent_pid` on both Unix and Windows.
     let body = src("mcp_server/wire.rs");
-    // Fallback SHOULD BE GONE — no cfg-gated non-Unix `parent_pid` fn.
+    // Other functions have non-Unix branches. Check the definition itself.
+    let code = strip_comments(&body);
+    let signature = "fn parent_pid()";
+    assert_eq!(code.matches(signature).count(), 1);
+    let (before, after) = code.split_once(signature).unwrap();
     assert!(
-        !(body.contains("#[cfg(not(unix))]") && body.contains("fn parent_pid()")),
+        !before.trim_end().ends_with("#[cfg(not(unix))]"),
         "CR C-2: wire.rs `parent_pid()` non-Unix cfg-gated fallback must \
          be REMOVED after Batch 3. Reintroduction returns Windows to \
          `0` (fake parent pid → MCP metadata + orphan detection break)."
@@ -62,13 +66,15 @@ fn c2_wire_rs_fallback_removed_after_batch_3() {
     );
     // Positive anchor: platform migration marker present.
     assert!(
-        body.contains("crate::platform::process::current_parent_pid"),
+        after
+            .split_once('}')
+            .unwrap()
+            .0
+            .contains("crate::platform::process::current_parent_pid"),
         "Batch 3 migration marker missing: `parent_pid` must call \
          `crate::platform::process::current_parent_pid`."
     );
-    // Legacy libc call gone from CODE (not from doc comments that
-    // reference the API for context).
-    let code = strip_comments(&body);
+    // Legacy libc call gone from CODE (not from doc comments).
     assert!(
         !code.contains("libc::getppid"),
         "CR C-2: wire.rs must NOT call `libc::getppid` directly after \

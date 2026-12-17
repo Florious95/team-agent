@@ -1,9 +1,32 @@
 //! A live fake seat receives direct input; its explicit MCP report is readable without collect.
 use crate::framework::*;
 use serde_json::json;
+use team_agent_contract::host::process::process_birth_identity;
 #[path = "../../support/mcp_sim_harness.rs"]
 #[allow(dead_code)]
 mod mcp_sim_harness;
+pub(super) use mcp_sim_harness::mcp_stdio_command;
+
+/// After observing input on the real fake worker, run the supplemental
+/// stdio server under a live carrier in that same test-owned pane.
+pub(super) fn bind_worker_mcp(ws: &TestWorkspace, agent: &str) -> String {
+    let state = ws.read_state();
+    let owner = state["active_team_key"].as_str().unwrap();
+    let socket = std::path::Path::new(state["tmux_socket"].as_str().unwrap());
+    ws.register_owned_tmux_socket(socket);
+    let pane = state["teams"][owner]["agents"][agent]["pane_id"]
+        .as_str()
+        .unwrap();
+    mcp_sim_harness::bind_fixture_pane(ws.path(), owner, agent, socket, pane, None);
+    // respawn-pane preserves the pane ID, not the process birth identity.
+    ws.mutate_agent_everywhere(agent, |row| {
+        let pid = u32::try_from(row["pane_pid"].as_u64().unwrap()).unwrap();
+        row["pane_birth_identity"] = process_birth_identity(pid)
+            .expect("live MCP carrier")
+            .into();
+    });
+    owner.to_owned()
+}
 
 #[test]
 fn send_001_delivers_to_fake_worker() {
@@ -27,9 +50,8 @@ fn send_001_delivers_to_fake_worker() {
     assert!(send.is_success(), "{} {}", send.stdout, send.stderr);
     assert_physical_input(&ws, &send.json(), token);
 
-    let state = ws.read_state();
-    let owner = state["active_team_key"].as_str().unwrap();
-    let mut worker = mcp_sim_harness::spawn_mcp_client(ws.path(), "a", owner);
+    let owner = bind_worker_mcp(&ws, "a");
+    let mut worker = mcp_sim_harness::spawn_mcp_client(ws.path(), "a", &owner);
     let report = worker.call_tool(
         "report_result",
         json!({"summary": token, "status": "success",

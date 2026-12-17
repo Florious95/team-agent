@@ -114,7 +114,7 @@ fn tool_properties(tool: McpTool) -> serde_json::Map<String, Value> {
                 &mut properties,
                 "agent_id",
                 string_property(
-                    "Optional reporting agent id; must match framework-injected TEAM_AGENT_ID.",
+                    "Optional reporting agent id; must match the verified server identity.",
                 ),
             );
             insert_property(

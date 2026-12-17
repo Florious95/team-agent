@@ -25,34 +25,31 @@ fn rest_014_restart_team_selector_targets_named_team() {
     assert!(quick_start_workers_available(&qs_b), "qs b: {}", qs_b.stdout);
 
     // Tear down both, then make only the selected team eligible for recovery.
-    park_team_panes_and_shutdown(
-        &ws,
-        team_a,
-        &[
-            "stop",
-            "--workspace",
-            ws_path,
-            "--team",
-            team_a,
-            "--json",
-        ],
-    );
-    park_team_panes_and_shutdown(
-        &ws,
-        team_b,
-        &[
-            "stop",
-            "--workspace",
-            ws_path,
-            "--team",
-            team_b,
-            "--json",
-        ],
-    );
+    for team in [team_a, team_b] {
+        park_team_panes_and_shutdown(
+            &ws,
+            team,
+            &["stop", "--workspace", ws_path, "--team", team, "--json"],
+        );
+    }
 
     let other_team_before = ws.read_state()["teams"][team_b].clone();
     ws.seed_crashed_workers_for_restart(team_a, &["a"]);
     assert_eq!(ws.read_state()["teams"][team_b], other_team_before);
+
+    // The same terminal owns both stopped teams. Only an explicit selector
+    // resolves that ambiguity; an unscoped restart must leave both alone.
+    let before = ws.read_state();
+    let ambiguous = run_ta(&ws, &["restart", ws_path, "--allow-fresh", "--json"]);
+    assert!(!ambiguous.is_success(), "{ambiguous:?}");
+    assert_eq!(ambiguous.json()["ok"], false, "{ambiguous:?}");
+    assert!(
+        ["no team selected", "ambiguous", "multiple teams"]
+            .iter()
+            .any(|reason| ambiguous.stdout.contains(reason)),
+        "unscoped restart must refuse to select a team: {ambiguous:?}"
+    );
+    assert_eq!(ws.read_state(), before);
 
     let out = run_ta(
         &ws,
@@ -79,6 +76,8 @@ fn rest_014_restart_team_selector_targets_named_team() {
         session_name, expected,
         "restart --team {team_a} should target session {expected}; got {session_name:?} (json={j})"
     );
+
+    assert_eq!(ws.read_state()["teams"][team_b], other_team_before);
 
     // Cleanup
     let _ = run_ta(

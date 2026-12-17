@@ -40,6 +40,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use super::send_001_fake_worker::{bind_worker_mcp, mcp_stdio_command};
 use crate::framework::*;
 use crate::support::source_walker::source_tree;
 use serde_json::Value;
@@ -189,9 +190,8 @@ fn tooth_2_existing_send_smoke_proves_physical_receive_and_inbox_report() {
     );
     assert!(send.is_success(), "{} {}", send.stdout, send.stderr);
     crate::framework::assert_physical_input(&ws, &send.json(), &canary);
-    let state = ws.read_state();
-    let owner = state["active_team_key"].as_str().unwrap();
-    run_worker_mcp_report_result(ws.path(), "a", owner, &canary);
+    bind_worker_mcp(&ws, "a");
+    run_worker_mcp_report_result(ws.path(), "a", &canary);
     let inbox = run_ta(&ws, &["inbox", "leader", "--workspace", path, "--json"]);
     assert!(inbox.is_success());
     let value = inbox.json();
@@ -712,19 +712,18 @@ fn documented_fake_team(tag: &str, agent_id: &str) -> TestWorkspace {
     ws
 }
 
-fn run_worker_mcp_report_result(
-    workspace: &Path,
-    agent_id: &str,
-    owner_team_id: &str,
-    summary: &str,
-) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_team-agent"))
-        .arg("mcp-server")
-        .arg("--workspace")
-        .arg(workspace)
-        .env("TEAM_AGENT_WORKSPACE", workspace)
-        .env("TEAM_AGENT_ID", agent_id)
-        .env("TEAM_AGENT_OWNER_TEAM_ID", owner_team_id)
+fn run_worker_mcp_report_result(workspace: &Path, agent_id: &str, summary: &str) {
+    let mut command = mcp_stdio_command(
+        workspace,
+        agent_id,
+        env!("CARGO_BIN_EXE_team-agent"),
+        &[
+            "mcp-server".into(),
+            "--workspace".into(),
+            workspace.to_str().unwrap().into(),
+        ],
+    );
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

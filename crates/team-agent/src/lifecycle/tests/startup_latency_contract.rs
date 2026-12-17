@@ -356,6 +356,7 @@ fn restart_and_launch_emit_structured_latency_events_without_fake_ready() {
     );
     assert_worker_spawn_timing_events(&restart_events, &worker_ids(2), "restart");
     assert_no_fake_ready_events(&restart_events);
+    drop(restart_case); // Restore the real test terminal before the launch phase.
 
     let launch_case = LaunchLatencyCase::new("events-launch", 2);
     let launch_transport = StartupLatencyTransport::new();

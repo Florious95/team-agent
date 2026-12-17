@@ -50,8 +50,10 @@ pub(crate) fn captured_siblings_with_starter(workspace: &Path, state: &Value, te
             if agents.is_empty() { return None }
             let sibling = read_owner_value(state, &key);
             let same = match starter {
-                Some(caller) => caller.leaders.iter().any(|leader| leader.team == key)
-                    || caller.retained.as_ref() == Some(&key),
+                Some(caller) => {
+                    caller.leaders.iter().any(|leader| leader.team == key)
+                        || caller.retained.contains(&key)
+                }
                 None => owner.zip(sibling).is_some_and(|(a,b)| same_field(a, b, "pane_id") || same_field(a, b, "leader_session_uuid")),
             };
             let ownership = if same { "same_leader" } else if sibling.is_some_and(|sibling| registry.get_or_insert_with(||

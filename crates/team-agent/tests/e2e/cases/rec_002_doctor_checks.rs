@@ -98,8 +98,8 @@ elif sys.argv[1] == "--list-models":
 else:
     with open(sys.argv[sys.argv.index("-e") + 1]) as extension:
         server = json.loads(extension.readline().split("=", 1)[1].strip().rstrip(";"))
-    with subprocess.Popen([server["command"], *server["args"]],
-                          env={**os.environ, **server["env"]}, text=True,
+    # Start on first load, without waiting for a runtime state file.
+    with subprocess.Popen([server["command"], *server["args"]], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as mcp:
         def rpc(i, method, **params):
             print(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)),
@@ -127,10 +127,20 @@ else:
     let state = ws.read_state();
     ws.register_owned_tmux_socket(std::path::Path::new(state["tmux_socket"].as_str().unwrap()));
     let handshakes = ws.path().join(".team/runtime/mcp-handshakes");
-    wait_for_or_panic("Pi worker's MCP handshake", || {
-        fs::read_dir(&handshakes).into_iter().flatten().flatten()
-            .any(|file| file.path().extension().is_some_and(|ext| ext == "json"))
-    }, Duration::from_secs(30));
+    wait_for_or_panic(
+        "immediate Pi MCP handshake bound to rec002pi/worker",
+        || {
+            fs::read_dir(&handshakes)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|file| file.path().extension().is_some_and(|ext| ext == "json"))
+                .filter_map(|file| fs::read(file.path()).ok())
+                .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .any(|receipt| receipt["owner"] == "rec002pi" && receipt["agent"] == "worker")
+        },
+        Duration::from_secs(30),
+    );
 
     let status = run_ta(&ws, &["status", "--team", "rec002pi"]);
     let doctor = run_ta(&ws, &["doctor", "--team", "rec002pi", "--json"]);

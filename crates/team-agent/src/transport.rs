@@ -455,6 +455,20 @@ pub trait Transport: Send + Sync {
         None
     }
 
+    /// Stage eager workers until their pane and process lifetime are published.
+    /// Transports without a native rendezvous retain their ordinary invocation.
+    fn stage_worker<'a>(
+        &self,
+        argv: &'a [String],
+        _generation: Option<&str>,
+    ) -> std::borrow::Cow<'a, [String]> {
+        std::borrow::Cow::Borrowed(argv)
+    }
+
+    fn publish_worker(&self, _generation: &str) -> Result<(), TransportError> {
+        Ok(())
+    }
+
     // —— SPAWN(ST):所有后端天然满足;cwd/env 是 spawn 参数,无独立动词(§gap-setenv)——
 
     /// tmux=`new-session -d` / wezterm=`spawn --new-window` / conpty=`openpty`+spawn。

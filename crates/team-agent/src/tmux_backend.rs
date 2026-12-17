@@ -1835,6 +1835,35 @@ impl Transport for TmuxBackend {
         self.read_session_owner_marker(session)
     }
 
+    fn stage_worker<'a>(
+        &self,
+        argv: &'a [String],
+        generation: Option<&str>,
+    ) -> std::borrow::Cow<'a, [String]> {
+        let Some(generation) = generation else {
+            return std::borrow::Cow::Borrowed(argv);
+        };
+        // A one-shot wait-for signal survives a slow login shell. The channel
+        // only orders exec; MCP still verifies the real pane, PID and birth.
+        let mut staged = vec![
+            "sh".into(),
+            "-c".into(),
+            r#"tmux -S "${TMUX%%,*}" wait-for "$0" && exec "$@""#.into(),
+            format!("team-agent-publish-{generation}"),
+        ];
+        staged.extend_from_slice(argv);
+        std::borrow::Cow::Owned(staged)
+    }
+
+    fn publish_worker(&self, generation: &str) -> Result<(), TransportError> {
+        self.run_ok(&[
+            "tmux".into(),
+            "wait-for".into(),
+            "-S".into(),
+            format!("team-agent-publish-{generation}"),
+        ])
+    }
+
     fn spawn_first(
         &self,
         session: &SessionName,

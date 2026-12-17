@@ -417,7 +417,16 @@ pub fn cmd_shutdown(args: &ShutdownArgs) -> Result<CmdResult, CliError> {
 
 /// `cmd_restart`(`commands.py:344`)。
 pub fn cmd_restart(args: &RestartArgs) -> Result<CmdResult, CliError> {
-    let (workspace, team) = crate::state::selector::seat_input_scope(&args.workspace, args.team.as_deref())?;
+    let (workspace, mut team) =
+        crate::state::selector::seat_input_scope(&args.workspace, args.team.as_deref())?;
+    // The bare/path bridge bypasses intent planning. Resolve the caller before
+    // retiring a coordinator or checking any projected team's restartability.
+    if team.is_none() {
+        team = crate::state::selector::lifecycle_caller_team(&workspace)?;
+        if team.is_none() {
+            super::emit::refuse_if_multi_alive_team_missing_scope("restart", &workspace, None)?;
+        }
+    }
     let mut value = with_legacy_retired(&workspace, || lifecycle_port::restart(
         &workspace,
         args.allow_fresh,

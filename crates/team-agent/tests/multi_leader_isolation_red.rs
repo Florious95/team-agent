@@ -1254,11 +1254,28 @@ fn r10_inside_a_leader_bare_commands_stay_on_its_own_team_when_a_peer_team_is_al
 fn g6_dead_provider_shell_is_not_listed_as_a_live_leader() {
     let rig = Rig::new("r11");
     let l1 = rig.launch("pi", &[]);
+    // An attached launcher owns teardown on provider exit. Detach first so
+    // the real keepalive shell, not an asynchronous window close, is observed.
+    assert!(wait_until("managed client attached", SETTLE, || {
+        Command::new(&rig.tmux)
+            .args(["-S", &l1.socket, "list-clients"])
+            .output()
+            .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+    }));
+    assert!(Command::new(&rig.tmux)
+        .args(["-S", &l1.socket, "detach-client"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(wait_until("launcher detached", SETTLE, || {
+        rig.clients.lock().unwrap()[0].try_wait().unwrap().is_some()
+    }));
     let (_, before) = rig.leaders();
     assert!(before.iter().any(|e| e["status"] == "LIVE"), "precondition: live leader listed: {before:?}");
     rig.kill_provider(&l1);
     assert!(rig.pane_alive(&l1.socket, &l1.pane), "fixture: the provider-exited keepalive shell keeps the pane (GraphEngineering %100)");
     let (out, entries) = rig.leaders();
+    assert!(rig.pane_alive(&l1.socket, &l1.pane));
     assert!(entries.iter().all(|e| e["status"] != "LIVE"),
         "K4: a pane whose provider exited is not a live leader: {}", out.stdout);
 }
