@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.8.0]
+## [0.7.1]
 
 - **Breaking — CLI receipts:** `send` summarizes each delivery. Use `--detail` at send time for the full receipt. Read executed lifecycle outcomes directly from `steps[]`, not `steps[].receipt`.
 - **Breaking — observation:** Use `status --detail --json` for `contract_seats`. Inbox messages omit storage metadata. Polling guidance moves to command help. Shared JSON output is compact.

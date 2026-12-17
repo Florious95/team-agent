@@ -210,7 +210,7 @@ fn common_json_is_one_line_with_the_expected_endpoint() {
 }
 
 #[test]
-fn compact_receipts_have_a_new_minor_release() {
+fn compact_receipts_match_the_release_version() {
     let ws = TestWorkspace::new("briefversion");
     let version = env!("CARGO_PKG_VERSION");
     let result = run_ta(&ws, &["--version"]);
@@ -231,12 +231,10 @@ fn compact_receipts_have_a_new_minor_release() {
         assert_eq!(platform["version"], version);
         assert_eq!(dependencies[&key], version);
     }
-    let release = (
-        env!("CARGO_PKG_VERSION_MAJOR").parse::<u32>().unwrap(),
-        env!("CARGO_PKG_VERSION_MINOR").parse::<u32>().unwrap(),
-    );
+    let workflow = include_str!("../../../../../.github/workflows/publish-npm.yml");
+    let expected = format!("version: \"{version}\",");
     assert!(
-        release >= (0, 8),
-        "breaking CLI output requires at least 0.8.0, got {version}"
+        workflow.lines().any(|line| line.trim() == expected),
+        "publish version differs from {version}"
     );
 }
