@@ -2771,11 +2771,20 @@ mod tests {
         let ws = tmp_workspace();
         seed_two_alive_teams_in(&ws);
         let argv = cli_argv(&[&ws.to_string_lossy()]);
-        let err = restart_args(&argv, &ws).err().ok_or("must refuse")?;
-        assert!(
-            err.to_string().contains("multiple alive teams"),
-            "restart args builder must surface the refusal; got: {err}"
-        );
+        // Finish legacy key migration before checking for restart side effects.
+        crate::state::persist::load_runtime_state(&ws)?;
+        let state = ws.join(".team/runtime/state.json");
+        let before = std::fs::read(&state)?;
+        // Only the command can disambiguate a verified leader's teams.
+        let err = cmd_restart(&restart_args(&argv, &ws)?)
+            .err()
+            .ok_or("must refuse")?
+            .to_string();
+        for expected in ["multiple alive teams", "alpha", "beta", "--team"] {
+            assert!(err.contains(expected), "missing {expected}: {err}");
+        }
+        assert_eq!(std::fs::read(state)?, before);
+        std::fs::remove_dir_all(ws)?;
         Ok(())
     }
 

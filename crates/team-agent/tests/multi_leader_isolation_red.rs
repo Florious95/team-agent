@@ -390,7 +390,15 @@ impl Rig {
                 .args([
                     "-I",
                     "-c",
-                    "import pty,sys; pty.spawn(sys.argv[1:])",
+                    // Python 3.9 keeps waiting on stdin after a macOS PTY EOF.
+                    // Report EOF as EIO, as on Linux, so spawn reaps the launcher.
+                    r#"import errno, os, pty, sys
+def read_master(fd):
+    data = os.read(fd, 1024)
+    if not data:
+        raise OSError(errno.EIO, "pty closed")
+    return data
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:], master_read=read_master)))"#,
                     "team-agent",
                     provider,
                 ])
@@ -1268,7 +1276,10 @@ fn g6_dead_provider_shell_is_not_listed_as_a_live_leader() {
         .unwrap()
         .success());
     assert!(wait_until("launcher detached", SETTLE, || {
-        rig.clients.lock().unwrap()[0].try_wait().unwrap().is_some()
+        rig.clients.lock().unwrap()[0]
+            .try_wait()
+            .unwrap()
+            .is_some_and(|status| status.success())
     }));
     let (_, before) = rig.leaders();
     assert!(before.iter().any(|e| e["status"] == "LIVE"), "precondition: live leader listed: {before:?}");
