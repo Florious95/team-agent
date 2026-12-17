@@ -91,7 +91,7 @@ no-op 不表示角色正文/参数修改已生效，也不表示业务就绪；�
 
 ### 版本迁移与兼容别名
 
-**0.8.0 破坏性变更：** `send --json` 正常单发只返回 `ok`、`status`（`sent` 已提交，`stored` 仅入箱）、`recipient` 与 `message_id`。批量查看 `results`。需要完整回执与重试键时请在发送时加 `--detail`，不要为了取证重发。
+**0.7.1 破坏性变更：** `send --json` 正常单发只返回 `ok`、`status`（`sent` 已提交，`stored` 仅入箱）、`recipient` 与 `message_id`。批量查看 `results`。需要完整回执与重试键时请在发送时加 `--detail`，不要为了取证重发。
 
 **0.7.0 破坏性变更：** 原 `--prompt` 已退役，常驻职责改用 `--role`，具体任务请另用 `team-agent send` 发送。队长角色管理命令从 `leader-prompt` 改为 `leader-role`，`show --json` 的正文字段由 `prompt` 改为 `role`。已有设置继续生效，只影响新启动的队长。两种旧写法都以退出码 2 拒绝执行。
 

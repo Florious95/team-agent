@@ -102,7 +102,7 @@ Executed lifecycle commands report results directly in `steps[]`, not `steps[].r
 
 ### Compatibility bridges
 
-**Breaking in 0.8.0:** A successful single `send --json` normally returns only `ok`, `status` (`sent` or `stored`), `recipient` and `message_id`. Check `results` for batches. Request `--detail` when sending for the full receipt and retry key; never resend just to get details.
+**Breaking in 0.7.1:** A successful single `send --json` normally returns only `ok`, `status` (`sent` or `stored`), `recipient` and `message_id`. Check `results` for batches. Request `--detail` when sending for the full receipt and retry key; never resend just to get details.
 
 **Breaking in 0.7.0:** Replace the retired `--prompt` option with `--role` for standing instructions, or use `team-agent send` for tasks. Replace `leader-prompt` with `leader-role` and read `role` instead of `prompt` in `show --json`. Saved instructions still apply to new Leader launches only. Both retired spellings exit 2.
 
