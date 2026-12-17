@@ -808,13 +808,7 @@ fn retired_worker(provider: Provider) -> String {
     )
 }
 
-fn auth_mode_wire(auth_mode: AuthMode) -> &'static str {
-    match auth_mode {
-        AuthMode::Subscription => "subscription",
-        AuthMode::OfficialApi => "official_api",
-        AuthMode::CompatibleApi => "compatible_api",
-    }
-}
+
 
 
 
@@ -855,17 +849,12 @@ use super::adapters::fake::fake_worker_command;
 /// connection closed: initialize response`). Pin to the absolute path of the CURRENT
 /// running binary via `std::env::current_exe()` so the spawned MCP server is the same
 /// build that produced this config.
-fn mcp_server_config(auth_mode: AuthMode) -> serde_json::Value {
+fn mcp_server_config(_auth_mode: AuthMode) -> serde_json::Value {
     serde_json::json!({
         "type": "stdio",
         "command": current_team_agent_command(),
         "args": ["mcp-server", "--workspace", "{workspace}"],
-        "env": {
-            "TEAM_AGENT_WORKSPACE": "{workspace}",
-            "TEAM_AGENT_ID": "{agent_id}",
-            "TEAM_AGENT_OWNER_TEAM_ID": "{team_id}",
-            "TEAM_AGENT_AUTH_MODE": auth_mode_wire(auth_mode),
-        }
+
     })
 }
 

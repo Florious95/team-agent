@@ -92,8 +92,8 @@ struct DiskSlot {
     extras: Vec<(String, String)>,
 }
 
-/// Shared identity keys belong on pane env. The only TEAM_AGENT_* key
-/// allowed in the directory-scoped grok toml is WORKSPACE (same cwd).
+/// Diagnose legacy seat keys in shared configuration. WORKSPACE is a directory
+/// locator, not evidence of a caller's identity.
 fn is_per_seat_env_key(key: &str) -> bool {
     let key = key.trim();
     key.starts_with("TEAM_AGENT_") && key != "TEAM_AGENT_WORKSPACE"
@@ -221,8 +221,7 @@ fn classify(
     }
 
     if mismatches.is_empty() {
-        let reason =
-            "toml carries no per-seat identity keys; identity inherits from pane env".to_string();
+        let reason = "toml carries no legacy per-seat keys".to_string();
         return GrokSlotReport {
             readable: true,
             consistent: true,

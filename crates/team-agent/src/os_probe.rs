@@ -19,7 +19,7 @@
 
 use std::cell::RefCell;
 use std::fs::OpenOptions;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -95,27 +95,27 @@ fn bounded_command_output_with_timeout(
         .read(true)
         .write(true)
         .open(&stdout_path)?;
+    // Keep the handle, not the pathname. A failed spawn, timed-out wait or
+    // early process exit must not leave a probe in the caller's directory.
+    std::fs::remove_file(&stdout_path)?;
     let child = command
         .stdout(Stdio::from(stdout_file.try_clone()?))
         .stderr(Stdio::null())
         .spawn()?;
-    wait_for_bounded_child(child, stdout_file, stdout_path, timeout, probe, pid)
+    wait_for_bounded_child(child, stdout_file, timeout, probe, pid)
 }
 
 fn wait_for_bounded_child(
     mut child: std::process::Child,
-    stdout_file: std::fs::File,
-    stdout_path: std::path::PathBuf,
+    mut stdout_file: std::fs::File,
     timeout: Duration,
     probe: &'static str,
     pid: Option<u32>,
 ) -> io::Result<BoundedCommandOutput> {
     let start = Instant::now();
-    loop {
+    let status = loop {
         if let Some(status) = child.try_wait()? {
-            drop(stdout_file);
-            let stdout = read_and_remove(&stdout_path);
-            return Ok(BoundedCommandOutput { status, stdout });
+            break status;
         }
         if start.elapsed() >= timeout {
             PROBE_TIMEOUT.with(|current| {
@@ -129,13 +129,14 @@ fn wait_for_bounded_child(
                 }
             });
             let _ = child.kill();
-            let status = child.wait()?;
-            drop(stdout_file);
-            let stdout = read_and_remove(&stdout_path);
-            return Ok(BoundedCommandOutput { status, stdout });
+            break child.wait()?;
         }
         std::thread::sleep(Duration::from_millis(10));
-    }
+    };
+    stdout_file.rewind()?;
+    let mut stdout = Vec::new();
+    stdout_file.read_to_end(&mut stdout)?;
+    Ok(BoundedCommandOutput { status, stdout })
 }
 
 fn temp_output_path(kind: &str) -> std::path::PathBuf {
@@ -154,14 +155,6 @@ fn temp_output_path_with_nanos(kind: &str, nanos: u128) -> std::path::PathBuf {
     ))
 }
 
-fn read_and_remove(path: &std::path::Path) -> Vec<u8> {
-    let mut stdout = Vec::new();
-    if let Ok(mut file) = std::fs::File::open(path) {
-        let _ = file.read_to_end(&mut stdout);
-    }
-    let _ = std::fs::remove_file(path);
-    stdout
-}
 
 #[cfg(test)]
 mod fg_pgrp_tests {

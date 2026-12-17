@@ -180,7 +180,10 @@ fn creates_an_absent_seat_and_reports_every_default() {
     let plan = dry_run(root.path(), true, &["newbie"], Observation::StoppedVerified).unwrap();
     assert_eq!(snapshot(root.path()), before, "planning must not write");
     assert_eq!(op(&plan, "newbie"), "created");
-    assert!(provider_is(&declared(&plan, "newbie", "provider"), "claude"), "leader provider: {plan}");
+    assert!(
+        provider_is(&declared(&plan, "newbie", "provider"), "pi"),
+        "an unbound shell cannot set the default provider through inherited identity: {plan}"
+    );
     assert_eq!(declared(&plan, "newbie", "bypass"), json!(false));
     assert!(declared(&plan, "newbie", "model").is_null(), "native default model stays unset: {plan}");
     let defaulted = defaulted(&plan, "newbie");

@@ -1,6 +1,8 @@
 //! Real, private tmux and disk fixtures shared by the two t4 integration binaries.
 #![allow(dead_code)] // Each binary uses a different subset of these fixture operations.
 
+#[path = "../../support/hermetic.rs"]
+mod terminal;
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -82,11 +84,7 @@ impl Rig {
         let script = rig.root.join("bin/tmux");
         fs::write(&script, SHIM).unwrap();
         fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
-        // A short-lived provider-shaped executable; no model or extra descendants.
-        // Linux exposes the provider env via /proc. macOS exposes argv but not env:
-        // a provider-shaped argv[0] still reports the same real sleep command to tmux.
-        #[cfg(not(target_os = "linux"))]
-        std::os::unix::fs::symlink(executable("sleep"), rig.root.join("bin/fake")).unwrap();
+
         rig.open_pane(true, "one");
         rig
     }
@@ -104,13 +102,7 @@ impl Rig {
             .env("TERM", "xterm")
             .env("SHELL", "/bin/sh")
             .env("LC_ALL", "C")
-            .env("USER", "oracle")
-            .env("TEAM_AGENT_LEADER_PROVIDER", "fake")
-            .env("TEAM_AGENT_MACHINE_FINGERPRINT", "t4-machine")
-            .env(
-                "TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE",
-                "12345678123442348234123456789abc",
-            );
+            .env("USER", "oracle");
         c
     }
     pub fn tmux(&self, args: &[&str]) -> String {
@@ -146,30 +138,19 @@ impl Rig {
                     "#{pane_id}",
                     "-c",
                     self.ws.to_str().unwrap(),
-                    if cfg!(target_os = "linux") {
-                        "sleep"
-                    } else {
-                        "fake"
-                    },
-                    "27",
+                    "python3",
+                    "-I",
+                    "-c",
+                    terminal::HermeticTestEnv::PANE_DRIVER,
+                    self.root.join("{pane}.sock").to_str().unwrap(),
                 ],
             ]
             .concat(),
         );
-        // Only continue when the server reports the controlled foreground process. No timing assumption.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !matches!(
-            self.tmux(&[
-                "display-message",
-                "-p",
-                "-t",
-                &id,
-                "#{pane_current_command}"
-            ])
-            .as_str(),
-            "sleep"
-        ) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !self.root.join(format!("{id}.sock")).exists() {
             assert!(Instant::now() < deadline, "provider fixture not ready");
+            std::thread::sleep(Duration::from_millis(20));
         }
         id
     }
@@ -202,12 +183,28 @@ impl Rig {
         serde_json::from_slice(&fs::read(self.state_path()).unwrap()).unwrap()
     }
     pub fn team_cmd(&self, pane: &str, verb: &str) -> Command {
-        let mut c = self.command(Path::new(env!("CARGO_BIN_EXE_team-agent")));
-        c.env("TMUX_PANE", pane)
-            .env("TMUX", format!("{},1,0", self.socket.display()))
-            .args([verb, "--workspace"])
-            .arg(&self.ws)
-            .args(["--team", "a", "--json"]);
+        let mut c = self.command(Path::new("python3"));
+        // The relay is not a worker or the CLI: keep CLI arguments and its
+        // working directory on the pane side of the boundary.
+        c.current_dir(&self.root);
+        c.args(["-I", "-c", terminal::HermeticTestEnv::PANE_CLIENT])
+            .arg(self.root.join(format!("{pane}.sock")))
+            .env("PANE_TEST_CWD", &self.ws)
+            .env(
+                "PANE_TEST_ARGV",
+                json!([
+                    env!("CARGO_BIN_EXE_team-agent"),
+                    verb,
+                    "--workspace",
+                    self.ws,
+                    "--team",
+                    "a",
+                    "--json"
+                ])
+                .to_string(),
+            )
+            .env("TMUX_PANE", pane)
+            .env("TMUX", format!("{},1,0", self.socket.display()));
         c
     }
     pub fn claim_cmd(&self, pane: &str, confirm: bool) -> Command {
@@ -304,6 +301,34 @@ impl Rig {
                 .replace(&format!("\"{nonce}\""), "\"<NONCE>\"")
         };
         s = s.replace(&prior(needle), &prior(tokenized));
+        let uuid = receiver["leader_session_uuid"].as_str().unwrap();
+        assert!(regex::Regex::new("^[a-f0-9]{32}$").unwrap().is_match(uuid));
+        assert_eq!(
+            saved["teams"]["a"]["team_owner"]["leader_session_uuid"],
+            uuid
+        );
+        let driver = self.tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            "%0",
+            "#{pane_current_command}",
+        ]);
+        assert_eq!(receiver["pane_current_command"], driver);
+        assert!(driver.to_ascii_lowercase().starts_with("python"));
+        s = s
+            .replace(
+                &format!("\"leader_session_uuid\": \"{uuid}\""),
+                "\"leader_session_uuid\": \"<UUID>\"",
+            )
+            .replace(
+                &format!("\"uuid_prefix\": \"{}\"", &uuid[..8]),
+                "\"uuid_prefix\": \"<UUID8>\"",
+            )
+            .replace(
+                &format!("\"pane_current_command\": \"{driver}\""),
+                "\"pane_current_command\": \"<DRIVER>\"",
+            );
         let ts =
             regex::Regex::new(r#"("(?:claimed_at|attached_at|ts)"\s*:\s*)"([^"\n]+)""#).unwrap();
         ts.replace_all(&s, |c: &regex::Captures<'_>| {

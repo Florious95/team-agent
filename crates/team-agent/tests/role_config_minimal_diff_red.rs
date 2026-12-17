@@ -32,7 +32,7 @@ impl ProviderShims {
         fs::write(&pi_tty, include_str!("support/pi_tty_shim.py"))
             .expect("install controlled Pi TTY fixture");
         let pi_script = format!(
-            "#!/bin/sh\nset -eu\ncase \"${{1:-}}\" in\n  --version) echo 'pi-test-target 1.0.0'; exit 0 ;;\n  --list-models) printf 'provider model\\nopenai-codex gpt-6-luna\\n'; exit 0 ;;\n  list) exit 64 ;;\nesac\nif [ -z \"${{TEAM_AGENT_AGENT_ID:-}}\" ] || [ -z \"${{TEAM_AGENT_WORKSPACE:-}}\" ]; then exit 0; fi\nprintf '%s\\0' 'pi' \"$@\" > \"${{TEAM_AGENT_WORKSPACE}}/.role-config-launch/${{TEAM_AGENT_AGENT_ID}}.argv\"\nexec python3 {} {} \"${{TEAM_AGENT_WORKSPACE}}\" \"${{TEAM_AGENT_AGENT_ID}}\"\n",
+            "#!/bin/sh\nset -eu\ncase \"${{1:-}}\" in\n  --version) echo 'pi-test-target 1.0.0'; exit 0 ;;\n  --list-models) printf 'provider model\\nopenai-codex gpt-6-luna\\n'; exit 0 ;;\n  list) exit 64 ;;\nesac\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nprintf '%s\\0' 'pi' \"$@\" > \"$PWD/.role-config-launch/$seat.argv\"\nexec python3 {} {} \"$PWD\" \"$seat\"\n",
             shell_quote(&pi_tty.to_string_lossy()),
             binary,
         );
@@ -40,7 +40,7 @@ impl ProviderShims {
         symlink(&pi_target, dir.join("pi")).expect("install Pi symlink entry");
 
         let codex_script = format!(
-            "#!/bin/sh\nset -eu\nif [ -z \"${{TEAM_AGENT_AGENT_ID:-}}\" ] || [ -z \"${{TEAM_AGENT_WORKSPACE:-}}\" ]; then exit 0; fi\nprintf '%s\\0' 'codex' \"$@\" > \"${{TEAM_AGENT_WORKSPACE}}/.role-config-launch/${{TEAM_AGENT_AGENT_ID}}.argv\"\nexec {} fake-worker --workspace \"${{TEAM_AGENT_WORKSPACE}}\" --agent-id \"${{TEAM_AGENT_AGENT_ID}}\"\n",
+            "#!/bin/sh\nset -eu\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nprintf '%s\\0' 'codex' \"$@\" > \"$PWD/.role-config-launch/$seat.argv\"\nexec {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n",
             binary,
         );
         write_executable(&dir.join("codex"), &codex_script);

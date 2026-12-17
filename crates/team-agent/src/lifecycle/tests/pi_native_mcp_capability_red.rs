@@ -119,20 +119,13 @@ esac
         "--workspace".to_string(),
         workspace.to_string_lossy().into_owned(),
     ];
-    let env = json!({
-        "TEAM_AGENT_WORKSPACE": workspace,
-        "TEAM_AGENT_ID": "worker_a",
-        "TEAM_AGENT_AGENT_ID": "worker_a",
-        "TEAM_AGENT_OWNER_TEAM_ID": "teamA",
-        "TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE": "leader-session-team-a"
-    });
+
     let config = McpConfig {
         raw: json!({
             "team_orchestrator": {
                 "command": candidate,
                 "args": args,
-                "cwd": workspace,
-                "env": env
+                "cwd": workspace
             }
         }),
     };
@@ -256,18 +249,7 @@ esac
         "only the three Team operations are directly exposed"
     );
     assert!(exposure.values().all(|value| value == "direct"));
-    for (key, expected) in [
-        ("TEAM_AGENT_WORKSPACE", workspace.to_string_lossy().as_ref()),
-        ("TEAM_AGENT_ID", "worker_a"),
-        ("TEAM_AGENT_AGENT_ID", "worker_a"),
-        ("TEAM_AGENT_OWNER_TEAM_ID", "teamA"),
-    ] {
-        assert_eq!(
-            native_config["env"][key].as_str(),
-            Some(expected),
-            "native server must retain captured seat identity for {key}"
-        );
-    }
+    assert!(!native_config["env"].to_string().contains("TEAM_AGENT_"));
 
     // M4: the SQL task-input seed is gone with the store; report_result names task_mcp explicitly.
     let mut client = RawMcpClient::spawn(native_config, &system_path, hermetic.home());
@@ -370,6 +352,7 @@ fn executable_on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
 
 struct RawMcpClient {
     child: Child,
+    pid_file: PathBuf,
     stdin: Option<ChildStdin>,
     responses: Receiver<String>,
     next_id: u64,
@@ -392,10 +375,8 @@ impl RawMcpClient {
             .map(|arg| arg.as_str().expect("string MCP arg").to_string())
             .collect::<Vec<_>>();
         let cwd = config["cwd"].as_str().expect("registered MCP cwd");
-        let env = config["env"].as_object().expect("registered MCP env");
-        let mut command = Command::new(program);
+        let mut command = sim::mcp_stdio_command(Path::new(cwd), "worker_a", program, &args);
         command
-            .args(&args)
             .env_clear()
             .env("PATH", path)
             .env("HOME", home)
@@ -404,9 +385,7 @@ impl RawMcpClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        for (key, value) in env {
-            command.env(key, value.as_str().expect("string MCP env value"));
-        }
+
         let mut child = command
             .spawn()
             .expect("spawn registered native stdio MCP command");
@@ -423,6 +402,7 @@ impl RawMcpClient {
         });
         Self {
             child,
+            pid_file: Path::new(cwd).join(".rpc-worker_a/pid"),
             stdin: Some(stdin),
             responses,
             next_id: 1,
@@ -432,7 +412,11 @@ impl RawMcpClient {
     }
 
     fn pid(&self) -> u32 {
-        self.child.id()
+        std::fs::read_to_string(&self.pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
     }
 
     fn rpc(&mut self, method: &str, params: Value) -> Value {

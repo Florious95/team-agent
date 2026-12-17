@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.7.2]
+
+- Start a team directly from a verified tmux pane, including an external CLI or shell.
+- Bind leader, teammate and MCP calls to the live process and current team records instead of inherited identity and permission variables.
+
 ## [0.7.1]
 
 - **Breaking — CLI receipts:** `send` summarizes each delivery. Use `--detail` at send time for the full receipt. Read executed lifecycle outcomes directly from `steps[]`, not `steps[].receipt`.

@@ -1,43 +1,31 @@
-//! A claim that writes a new binding records the claimer's own leader identity in `team_owner` and
-//! `leader_receiver`: `TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE`, else the caller's
-//! `TEAM_AGENT_LEADER_SESSION_UUID`, else derived, the precedence the owner gate reads. A claim
-//! from another pane never keeps the predecessor's uuid, so a same-roster start by the displaced
-//! leader names the team's new owner `another_live_leader`. The bound pane re-claiming keeps the
-//! owner's own uuid and epoch.
-//!
-//! Real tmux on a private socket; every pane runs `sleep` and the server is killed on drop.
+//! A new claim records the actual caller's UUID on both binding records.
+//! A displaced leader must see a captured sibling owned by another live leader.
+//! The same pane refreshing an existing lease keeps its own UUID and epoch.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "e2e/framework.rs"]
+pub mod framework;
+
+use framework::hermetic_guard::{fixture_tmux_binary, HermeticTestEnv};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Command;
+use std::time::Duration;
 
 const SID: &str = "11111111-2222-4333-8444-555555555555";
-const UA: &str = "aaaaaaaa00004000800000000000000a";
-const UB: &str = "bbbbbbbb00004000800000000000000b";
-const UX: &str = "cccccccc00004000800000000000000c";
-const UO: &str = "dddddddd00004000800000000000000d";
-
 struct Rig {
-    root: PathBuf,
+    caller: HermeticTestEnv,
     ws: PathBuf,
-    socket: PathBuf,
 }
 
 impl Rig {
-    /// Workspace `w` holds team `a` (roster `.team/current`, seat alpha with a captured session)
-    /// and no binding yet; panes A and B are two live windows of one private tmux server.
-    fn new(tag: &str) -> (Self, String, String) {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let raw = std::env::temp_dir().join(format!("cu-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&raw).unwrap();
-        let root = raw.canonicalize().unwrap();
-        for dir in ["w/.team/runtime", "w/.team/current/agents", "home", "tm", "tmp"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
+    fn new(tag: &str) -> Self {
+        let caller = HermeticTestEnv::for_subprocess_with_leader(tag);
+        let ws = caller.workspace("claim");
+        for dir in [".team/runtime", ".team/current/agents"] {
+            std::fs::create_dir_all(ws.join(dir)).unwrap();
         }
-        let ws = root.join("w");
         std::fs::write(ws.join(".team/current/TEAM.md"), "---\nname: current\n---\nTeam.\n").unwrap();
         std::fs::write(
             ws.join(".team/current/agents/alpha.md"),
@@ -50,78 +38,102 @@ impl Rig {
         let mut state = team.clone();
         state["teams"] = json!({"a": team});
         std::fs::write(ws.join(".team/runtime/state.json"), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
-        let socket = root.join("s");
-        assert!(socket.as_os_str().len() < 103, "runner TMPDIR too long for a tmux socket");
-        let rig = Self { root, ws, socket };
-        let a = rig.open_pane(true, "a");
-        let b = rig.open_pane(false, "b");
-        (rig, a, b)
+        Self { caller, ws }
     }
 
     fn tmux(&self, args: &[&str]) -> String {
-        let output = Command::new("tmux")
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("HOME", self.root.join("home"))
-            .env("TMUX_TMPDIR", self.root.join("tm"))
-            .current_dir(&self.ws)
-            .args(["-f", "/dev/null", "-S"])
-            .arg(&self.socket)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "tmux {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-        String::from_utf8(output.stdout).unwrap().trim_end().to_owned()
+        let mut command = Command::new(fixture_tmux_binary());
+        self.caller.configure_command(&mut command);
+        let output = command.args(args).output().unwrap();
+        assert!(output.status.success(), "tmux {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
-    fn open_pane(&self, first: bool, name: &str) -> String {
-        let target: &[&str] = if first { &["new-session", "-s", "lead"] } else { &["new-window", "-t", "lead:"] };
-        let ws = self.ws.to_str().unwrap();
-        let tail = ["-d", "-n", name, "-P", "-F", "#{pane_id}", "-c", ws, "sleep", "60"];
-        self.tmux(&[target, &tail[..]].concat())
+    fn pane(&self) -> String {
+        self.tmux(&["display-message", "-p", "#{pane_id}"])
     }
 
-    /// The shipped binary run from leader `pane`'s shell, with that leader's uuid variables.
-    fn as_leader(&self, pane: &str, uuid: &[(&str, &str)], args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
-        command.env_clear();
-        for key in ["PATH", "LANG"] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
-        }
-        command
-            .env("HOME", self.root.join("home"))
-            .env("TMPDIR", self.root.join("tmp"))
-            .env("TEAM_AGENT_TEST_TMP", self.root.join("tmp"))
-            .env("TMUX_TMPDIR", self.root.join("tm"))
-            .env("USER", "fixture")
-            .env("TMUX", format!("{},1,0", self.socket.display()))
-            .env("TMUX_PANE", pane)
-            .env("TEAM_AGENT_WORKSPACE", &self.ws)
-            .envs(uuid.iter().copied())
-            .current_dir(&self.ws)
-            .args(args)
-            .arg("--workspace")
-            .arg(&self.ws)
-            .output()
+    fn derived_uuid(&self) -> String {
+        team_agent::leader::leader_identity_context(&self.ws, Some("a"), None)
             .unwrap()
+            .leader_session_uuid
+            .to_string()
     }
 
-    fn claim(&self, pane: &str, uuid: &[(&str, &str)], confirm: bool) -> Value {
-        let mut args = vec!["claim-leader", "--team", "a", "--json"];
-        if confirm {
-            args.push("--confirm");
-        }
-        let output = self.as_leader(pane, uuid, &args);
-        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    fn assert_binding(&self, pane: &str, receipt: &Value) {
+        let uuid = receipt["team_owner"]["leader_session_uuid"]
+            .as_str()
+            .unwrap();
         assert!(
-            output.status.success() && receipt["ok"] == json!(true),
-            "claim from {pane} succeeds: exit {:?} {receipt} {}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr)
+            uuid.len() == 32 && uuid.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{receipt}"
         );
+        for key in ["team_owner", "leader_receiver"] {
+            assert_eq!(receipt[key]["pane_id"], pane, "{receipt}");
+            assert_eq!(receipt[key]["leader_session_uuid"], uuid, "{receipt}");
+        }
+        let expected = json!({"pane_id": pane, "leader_session_uuid": uuid});
+        assert_eq!(
+            self.binding(),
+            (expected.clone(), expected),
+            "both persisted records must match the live claimer's receipt"
+        );
+    }
+
+    fn claim(&self) -> Value {
+        let output = self.caller.run_cli(
+            &self.ws,
+            &[
+                "claim-leader",
+                "--workspace",
+                ".",
+                "--team",
+                "a",
+                "--detail",
+                "--json",
+            ],
+        );
+        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            output.status.success() && receipt["ok"] == true,
+            "claim failed: {output:?}"
+        );
+        self.assert_binding(&self.pane(), &receipt);
         receipt
+    }
+
+    // A second, genuinely independent process on the same server must still be
+    // alive when the first leader inspects the roster after its displacement.
+    fn takeover(&self) -> (String, Value) {
+        let pane = self.tmux(&[
+            "new-window",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-c",
+            self.ws.to_str().unwrap(),
+            "/bin/sh",
+            "-c",
+            r#""$1" claim-leader --workspace . --team a --confirm --detail --json > out 2> err
+               echo $? > status.tmp; mv status.tmp status; exec sleep 60"#,
+            "claim",
+            env!("CARGO_BIN_EXE_team-agent"),
+        ]);
+        let status = self.ws.join("status");
+        framework::wait_for_or_panic("takeover", || status.exists(), Duration::from_secs(30));
+        let out = std::fs::read_to_string(self.ws.join("out")).unwrap();
+        let err = std::fs::read_to_string(self.ws.join("err")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(status).unwrap().trim(),
+            "0",
+            "{out} {err}"
+        );
+        let receipt: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        assert_eq!(receipt["reason"], "confirmed_takeover", "{receipt}");
+        self.assert_binding(&pane, &receipt);
+        (pane, receipt)
     }
 
     fn binding(&self) -> (Value, Value) {
@@ -139,35 +151,33 @@ impl Rig {
     }
 }
 
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = Command::new("tmux").env_clear().env("PATH", std::env::var_os("PATH").unwrap())
-            .args(["-f", "/dev/null", "-S"]).arg(&self.socket).arg("kill-server").output();
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 #[test]
 fn r_a_claim_from_another_live_pane_records_the_claimers_own_uuid_and_the_predecessor_reads_another_live_leader() {
-    let (rig, a, b) = Rig::new("takeover");
-    // Leader A holds team a under its own uuid UA.
-    rig.claim(&a, &[("TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE", UA), ("TEAM_AGENT_LEADER_SESSION_UUID", UA)], false);
-    assert_eq!(rig.binding().0, json!({"pane_id": a, "leader_session_uuid": UA}), "A owns team a");
-    // Leader B, alive in its own pane with its own uuid UB, takes the team over.
-    rig.claim(&b, &[("TEAM_AGENT_LEADER_SESSION_UUID", UB)], true);
-    let expected = json!({"pane_id": b, "leader_session_uuid": UB});
-    assert_eq!(
-        rig.binding(),
-        (expected.clone(), expected),
-        "team_owner and leader_receiver record the claimer B by its pane and its own uuid, never A's"
-    );
+    let rig = Rig::new("takeover");
+    let a = rig.pane();
+    let first = rig.claim();
+    let (b, takeover) = rig.takeover();
+    assert_ne!(a, b);
     // A, now displaced, creates a team from the same roster: team a belongs to live leader B.
-    let output = rig.as_leader(
-        &a,
-        &[("TEAM_AGENT_LEADER_SESSION_UUID", UA)],
-        &["start", "--from", ".team/current", "--team", "beta", "--dry-run", "--json"],
+    let output = rig.caller.run_cli(
+        &rig.ws,
+        &[
+            "start",
+            "--workspace",
+            ".",
+            "--from",
+            ".team/current",
+            "--team",
+            "beta",
+            "--dry-run",
+            "--json",
+        ],
     );
     let receipt: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    assert_ne!(
+        first["team_owner"]["leader_session_uuid"], takeover["team_owner"]["leader_session_uuid"],
+        "the new leader must never inherit its predecessor's UUID; displaced caller saw {receipt}"
+    );
     assert_eq!(
         (receipt["reason"].clone(), receipt["siblings"][0]["team"].clone(), receipt["siblings"][0]["owner"].clone()),
         (json!("roster_shared_with_captured_sibling"), json!("a"), json!("another_live_leader")),
@@ -183,19 +193,17 @@ fn r_a_claim_from_another_live_pane_records_the_claimers_own_uuid_and_the_predec
 
 #[test]
 fn r_a_vacant_claim_records_the_callers_own_uuid() {
-    let (rig, _a, b) = Rig::new("vacant");
-    let receipt = rig.claim(&b, &[("TEAM_AGENT_LEADER_SESSION_UUID", UB)], false);
+    let rig = Rig::new("vacant");
+    let receipt = rig.claim();
     assert_eq!(receipt["reason"], json!("vacant_acquired"), "{receipt}");
-    let expected = json!({"pane_id": b, "leader_session_uuid": UB});
-    assert_eq!(rig.binding(), (expected.clone(), expected), "the new binding carries the caller's own uuid");
 }
 
 #[test]
 fn g_the_bound_pane_reclaiming_keeps_the_owners_uuid_and_epoch() {
-    let (rig, a, _b) = Rig::new("renew");
-    rig.claim(&a, &[("TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE", UA)], false);
+    let rig = Rig::new("renew");
+    rig.claim();
     let before = (rig.binding(), rig.owner_epoch());
-    let receipt = rig.claim(&a, &[("TEAM_AGENT_LEADER_SESSION_UUID", UX)], false);
+    let receipt = rig.claim();
     assert_eq!(
         (receipt["status"].clone(), receipt["reason"].clone()),
         (json!("claimed"), Value::Null),
@@ -205,9 +213,31 @@ fn g_the_bound_pane_reclaiming_keeps_the_owners_uuid_and_epoch() {
 }
 
 #[test]
-fn g_an_override_uuid_still_wins_over_the_callers_uuid() {
-    let (rig, a, _b) = Rig::new("override");
-    rig.claim(&a, &[("TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE", UO), ("TEAM_AGENT_LEADER_SESSION_UUID", UB)], false);
-    let expected = json!({"pane_id": a, "leader_session_uuid": UO});
-    assert_eq!(rig.binding(), (expected.clone(), expected), "the override comes first, as in the owner gate");
+fn g_the_bound_owners_recorded_uuid_takes_precedence_over_a_new_derivation() {
+    let rig = Rig::new("recorded");
+    let first = rig.claim();
+    // A previous launch assigned an identity different from a fresh derivation.
+    let assigned = "dddddddd00004000800000000000000d";
+    let fallback = rig.derived_uuid();
+    assert_ne!(assigned, fallback);
+    assert_ne!(first["team_owner"]["leader_session_uuid"], assigned);
+    let path = rig.ws.join(".team/runtime/state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for key in ["team_owner", "leader_receiver"] {
+        state[key]["leader_session_uuid"] = json!(assigned);
+        state["teams"]["a"][key]["leader_session_uuid"] = json!(assigned);
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+    let expected = json!({"pane_id": rig.pane(), "leader_session_uuid": assigned});
+    assert_eq!(rig.binding(), (expected.clone(), expected.clone()));
+    rig.claim();
+    assert_eq!(
+        rig.binding(),
+        (expected.clone(), expected),
+        "refresh must retain the recorded owner identity"
+    );
+    assert_ne!(
+        first["team_owner"]["leader_session_uuid"], fallback,
+        "A's observed pane lifetime must differ from the unbound identity"
+    );
 }

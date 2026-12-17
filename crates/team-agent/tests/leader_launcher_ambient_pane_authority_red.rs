@@ -83,13 +83,13 @@ fn a1_no_ambient_tuple_uses_workspace_derived_managed_path() {
 #[test]
 #[serial(env)]
 fn a2_complete_matching_tuple_allows_direct_provider_path() {
-    let case = Case::new("a2-matching");
+    let case = Case::with_live_terminals("a2-matching");
     case.declare_external_topology();
     case.set_mode("matching");
-
-    let output = case.run_with_controlling_tty(
+    let caller = LivePane::observe(&case.env);
+    let output = case.run(
         &["codex", "--json", "--", "--contract-canary"],
-        AMBIENT_PANE,
+        Some(GOOD_PANE),
     );
     let value = json_stdout("A2 matching ambient launch", &output);
 
@@ -105,11 +105,19 @@ fn a2_complete_matching_tuple_allows_direct_provider_path() {
         1,
         "positive control: the matching direct-provider path must actually reach the shim"
     );
-    let state = fs::read_to_string(case.state_path()).expect("matching branch writes state");
-    assert!(
-        state.contains(AMBIENT_PANE),
+    let state: Value =
+        serde_json::from_slice(&fs::read(case.state_path()).expect("matching branch writes state"))
+            .unwrap();
+    let team = state["active_team_key"]
+        .as_str()
+        .expect("active leader team");
+    let receiver = &state["teams"][team]["leader_receiver"];
+    assert_eq!(
+        receiver["pane_id"],
+        json!(caller.pane),
         "matching branch must bind the verified ambient pane; state={state}"
     );
+    assert_eq!(receiver["tmux_socket"], json!(caller.socket));
 }
 
 #[test]
@@ -321,10 +329,10 @@ fn a2_verified_ambient_authority_is_observed_once_and_then_reused() {
 #[test]
 #[serial(env)]
 fn a3_foreign_live_tuple_fails_with_typed_reason_and_copyable_action() {
-    let case = Case::new("a3-typed");
+    let case = Case::with_live_terminals("a3-typed");
     case.set_mode("foreign-workspace");
 
-    let output = case.run_with_controlling_tty(
+    let output = case.run(
         &[
             "codex",
             "--external-leader",
@@ -332,7 +340,7 @@ fn a3_foreign_live_tuple_fails_with_typed_reason_and_copyable_action() {
             "--",
             "--contract-canary",
         ],
-        AMBIENT_PANE,
+        Some(AMBIENT_PANE),
     );
     let value = json_stdout_even_on_error("A3 foreign ambient refusal", &output);
 
@@ -475,10 +483,7 @@ fn issue326_plain_pi_stale_pane_automatically_isolates_without_changing_parent()
     let case = Case::new("issue326-stale-pi");
     case.set_mode("pane-not-found");
     let pi_pane = "%%managed\\t%s\\t0\\tpi\\t0\\t%s\\tpi\\t";
-    let pi_tmux = TMUX_SHIM.replace(
-        "%%managed\\t%s\\t0\\tcodex\\t0\\t%s\\tcodex\\t",
-        pi_pane,
-    );
+    let pi_tmux = TMUX_SHIM.replace("%%managed\\t%s\\t0\\tcodex\\t0\\t%s\\tcodex\\t", pi_pane);
     assert!(
         pi_tmux.contains(pi_pane),
         "Pi pane metadata fixture must match the spawned window"
@@ -499,13 +504,12 @@ fn issue326_plain_pi_stale_pane_automatically_isolates_without_changing_parent()
     .expect("test-owned public command entry");
     let parent_env_after = case.env.root().join("outer-tmux-after");
     let script = "team-agent pi --json; result=$?; printf '%s\\n%s\\n' \"$TMUX\" \"$TMUX_PANE\" > \"$TEAM_AGENT_TEST_OUTER_ENV_AFTER\"; exit \"$result\"";
-    let mut command = case.command_for_program(
-        Path::new("/bin/sh"),
-        &["-c", script],
-        Some(AMBIENT_PANE),
-    );
+    let mut command =
+        case.command_for_program(Path::new("/bin/sh"), &["-c", script], Some(AMBIENT_PANE));
     command.env("TEAM_AGENT_TEST_OUTER_ENV_AFTER", &parent_env_after);
-    let output = command.output().expect("ordinary Pi entry with inherited stale tuple");
+    let output = command
+        .output()
+        .expect("ordinary Pi entry with inherited stale tuple");
     assert_owned_managed_isolation(&case, &output, "automatic stale Pi isolation");
     assert!(case.tmux_log().contains("attach-env-cleared"));
     assert_eq!(
@@ -558,53 +562,103 @@ fn issue326_live_foreign_workspace_is_not_adopted_even_with_matching_tty() {
 fn issue326_stale_managed_reentry_is_not_ambient_authority() {
     let case = Case::new("issue326-auto-stale-reentry");
     case.set_mode("pane-not-found");
-    save_runtime_state(&case.workspace, &json!({
-        "active_team_key": TEAM,
-        "teams": {TEAM: {
-            "team_key": TEAM,
-            "leader_receiver": {
-                "status": "attached",
-                "pane_id": AMBIENT_PANE,
-                "tmux_socket": case.endpoint,
-                "session_name": "team-agent-leader-codex-stale"
-            }
-        }}
-    })).expect("seed stale managed receiver");
-    let output = case.run(&["codex", "--json", "--", "--contract-canary"], Some(AMBIENT_PANE));
+    save_runtime_state(
+        &case.workspace,
+        &json!({
+            "active_team_key": TEAM,
+            "teams": {TEAM: {
+                "team_key": TEAM,
+                "leader_receiver": {
+                    "status": "attached",
+                    "pane_id": AMBIENT_PANE,
+                    "tmux_socket": case.endpoint,
+                    "session_name": "team-agent-leader-codex-stale"
+                }
+            }}
+        }),
+    )
+    .expect("seed stale managed receiver");
+    let output = case.run(
+        &["codex", "--json", "--", "--contract-canary"],
+        Some(AMBIENT_PANE),
+    );
     let receiver = assert_owned_managed_route(&case, &output, "stale managed reentry");
     // e0652b62 retired parallel bound_panes; d2d7ebc6 preserves a prior
     // binding only while its bound pane instance is live. This recorded pane
     // is not found, so it is not ambient authority: the fresh isolated launch
     // binds exactly the new owned pane and the stale tuple is not retained.
     assert_eq!(receiver["pane_id"], json!("%managed"), "{receiver}");
-    assert_ne!(receiver["tmux_socket"], json!(case.endpoint.to_str().unwrap()), "{receiver}");
+    assert_ne!(
+        receiver["tmux_socket"],
+        json!(case.endpoint.to_str().unwrap()),
+        "{receiver}"
+    );
 }
 
 fn assert_owned_managed_isolation(case: &Case, output: &Output, label: &str) {
     let receiver = assert_owned_managed_route(case, output, label);
-    assert_eq!(receiver["pane_id"], json!("%managed"), "{label}: {receiver}");
+    assert_eq!(
+        receiver["pane_id"],
+        json!("%managed"),
+        "{label}: {receiver}"
+    );
 }
 
 fn assert_owned_managed_route(case: &Case, output: &Output, label: &str) -> Value {
     let value = json_stdout(label, output);
-    assert_eq!(value["mode"], json!("managed_tmux_client"), "{label}: {value}");
+    assert_eq!(
+        value["mode"],
+        json!("managed_tmux_client"),
+        "{label}: {value}"
+    );
     let log = case.tmux_log();
-    assert!(contains_tmux_operation(&log, "new-session"), "{label}: no owned pane");
-    assert!(contains_tmux_operation(&log, "attach-session"), "{label}: no managed attach");
-    assert!(!contains_tmux_operation(&log, "switch-client"), "{label}: must not switch old client");
-    assert_eq!(case.provider_launches(), 0, "{label}: must not execute in old pane");
-    for operation in log.lines().filter(|line| line.contains(case.endpoint.to_str().unwrap())) {
-        assert!(contains_tmux_operation(operation, "list-panes"), "{label}: old endpoint mutation {operation}");
+    assert!(
+        contains_tmux_operation(&log, "new-session"),
+        "{label}: no owned pane"
+    );
+    assert!(
+        contains_tmux_operation(&log, "attach-session"),
+        "{label}: no managed attach"
+    );
+    assert!(
+        !contains_tmux_operation(&log, "switch-client"),
+        "{label}: must not switch old client"
+    );
+    assert_eq!(
+        case.provider_launches(),
+        0,
+        "{label}: must not execute in old pane"
+    );
+    for operation in log
+        .lines()
+        .filter(|line| line.contains(case.endpoint.to_str().unwrap()))
+    {
+        assert!(
+            contains_tmux_operation(operation, "list-panes"),
+            "{label}: old endpoint mutation {operation}"
+        );
     }
     let state: Value = serde_json::from_slice(&fs::read(case.state_path()).unwrap()).unwrap();
-    let team_key = state["active_team_key"].as_str().expect("launched canonical team");
+    let team_key = state["active_team_key"]
+        .as_str()
+        .expect("launched canonical team");
     let receiver = &state["teams"][team_key]["leader_receiver"];
-    assert_ne!(receiver["tmux_socket"], json!(case.endpoint.to_str().unwrap()), "{label}: {receiver}");
+    assert_ne!(
+        receiver["tmux_socket"],
+        json!(case.endpoint.to_str().unwrap()),
+        "{label}: {receiver}"
+    );
     // e0652b62: the leader receiver is one scalar binding (no bound_panes
     // list) on the owned socket; callers assert which pane it names.
-    assert!(receiver["pane_id"].as_str().is_some_and(|pane| !pane.is_empty())
-        && receiver["tmux_socket"].as_str().is_some_and(|socket| !socket.is_empty()),
-        "{label}: owned receiver binding: {receiver}");
+    assert!(
+        receiver["pane_id"]
+            .as_str()
+            .is_some_and(|pane| !pane.is_empty())
+            && receiver["tmux_socket"]
+                .as_str()
+                .is_some_and(|socket| !socket.is_empty()),
+        "{label}: owned receiver binding: {receiver}"
+    );
     receiver.clone()
 }
 
@@ -612,7 +666,11 @@ fn assert_owned_managed_route(case: &Case, output: &Output, label: &str) -> Valu
 #[serial(env)]
 fn issue326_explicit_nested_and_persisted_external_intent_stay_strict() {
     for external_state in [false, true] {
-        let case = Case::new(if external_state { "issue326-state-external" } else { "issue326-nested" });
+        let case = Case::new(if external_state {
+            "issue326-state-external"
+        } else {
+            "issue326-nested"
+        });
         case.set_mode("pane-not-found");
         if external_state {
             case.declare_external_topology();
@@ -626,9 +684,13 @@ fn issue326_explicit_nested_and_persisted_external_intent_stay_strict() {
         let output = case.run(args, Some(AMBIENT_PANE));
         let value = json_stdout_even_on_error("strict ambient intent", &output);
         assert_typed_prelaunch_refusal(
-            &output, &value,
+            &output,
+            &value,
             refusal_catalog::PaneAuthorityRefusalReason::AmbientPaneWorkspaceUnavailable,
-            Some((refusal_catalog::PaneAuthorityRefusalField::ObservedPaneWorkspace, "pane_not_found")),
+            Some((
+                refusal_catalog::PaneAuthorityRefusalField::ObservedPaneWorkspace,
+                "pane_not_found",
+            )),
             "strict ambient intent",
         );
         assert_no_provider_or_managed_spawn(&case, "strict ambient intent");
@@ -821,10 +883,25 @@ fn b1_send_reports_the_physical_endpoint_failure_without_rebinding() {
     // R-M1b (M1 store-first): a leader message to a missing selected PTY is stored, never reported
     // as sent; the receipt carries the physical endpoint failure, and the binding is not rewritten.
     assert!(output.status.success(), "{value}");
-    assert_eq!((value["status"].clone(), value["live"].clone()), (json!("stored"), json!(false)), "{value}");
-    assert!(value.get("delivery").is_none(), "a missing selected PTY cannot be reported as delivered: {value}");
-    assert!(value["delivery_error"].as_str().is_some_and(|error| error.contains("pane")), "{value}");
-    assert!(!has_typed_reason(&value, "PaneWorkspaceMismatch"), "send must not substitute a retired owner gate for physical endpoint evidence");
+    assert_eq!(
+        (value["status"].clone(), value["live"].clone()),
+        (json!("stored"), json!(false)),
+        "{value}"
+    );
+    assert!(
+        value.get("delivery").is_none(),
+        "a missing selected PTY cannot be reported as delivered: {value}"
+    );
+    assert!(
+        value["delivery_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("pane")),
+        "{value}"
+    );
+    assert!(
+        !has_typed_reason(&value, "PaneWorkspaceMismatch"),
+        "send must not substitute a retired owner gate for physical endpoint evidence"
+    );
 }
 
 #[test]
@@ -840,23 +917,38 @@ fn b2_doctor_independently_checks_live_workspace_even_when_state_says_attached()
     assert_eq!(value["ok"], false, "{value}");
     let ret = doctor_link(&value, "L6");
     assert_ne!(ret["status"], "PASS", "B2 phase 1: {value}");
-    assert!(ret["message"].as_str().is_some_and(|message| message.contains(AMBIENT_PANE)), "B2 phase 1: {value}");
+    assert!(
+        ret["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(AMBIENT_PANE)),
+        "B2 phase 1: {value}"
+    );
     assert_doctor_claim_next_action(&value, &case, "B2 phase 1");
-    assert_eq!(value["next_action"]["context"], "from the current leader terminal", "B2 phase 1: {value}");
+    assert_eq!(
+        value["next_action"]["context"], "from the current leader terminal",
+        "B2 phase 1: {value}"
+    );
 
     // Phase 2: the same attached state, but the recorded pane is gone.
     case.set_mode("recovery");
     let value = run_doctor_v1(&case, None, "B2 doctor phase 2 (recorded pane missing)");
     let ret = doctor_link(&value, "L6");
     assert_eq!(ret["status"], "FAIL", "B2 phase 2: {value}");
-    assert!(ret["message"].as_str().is_some_and(|message| message.contains("unreachable")), "B2 phase 2: {value}");
+    assert!(
+        ret["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("unreachable")),
+        "B2 phase 2: {value}"
+    );
     assert_doctor_claim_next_action(&value, &case, "B2 phase 2");
     assert_eq!(value["ok"], false, "{value}");
 }
 
 /// R-DOC1 shared readonly check: state.json and the host leader registry are
 /// byte-identical before and after doctor.
-fn doctor_readonly_snapshot(case: &Case) -> (Vec<u8>, std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+fn doctor_readonly_snapshot(
+    case: &Case,
+) -> (Vec<u8>, std::collections::BTreeMap<PathBuf, Vec<u8>>) {
     let state = fs::read(case.state_path()).unwrap_or_default();
     let mut registry = std::collections::BTreeMap::new();
     if let Ok(entries) = fs::read_dir(case.env.home().join(".team-agent/leaders")) {
@@ -870,30 +962,64 @@ fn doctor_readonly_snapshot(case: &Case) -> (Vec<u8>, std::collections::BTreeMap
 fn run_doctor_v1(case: &Case, pane: Option<&str>, label: &str) -> Value {
     let before = doctor_readonly_snapshot(case);
     let output = case.run(
-        &["doctor", "--workspace", case.workspace_str(), "--team", TEAM, "--json"],
+        &[
+            "doctor",
+            "--workspace",
+            case.workspace_str(),
+            "--team",
+            TEAM,
+            "--json",
+        ],
         pane,
     );
     let value = json_stdout_even_on_error(label, &output);
     assert_eq!(value["schema"], "team-agent.doctor.v1", "{label}: {value}");
-    let ids = value["links"].as_array().into_iter().flatten()
-        .map(|link| link["id"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
-    assert_eq!(ids, ["L1", "L2", "L3", "L4", "L5", "L6"], "{label}: {value}");
-    assert_eq!(doctor_readonly_snapshot(case), before,
-        "{label}: doctor must leave state.json and the host leader registry byte-identical");
+    let ids = value["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|link| link["id"].as_str().unwrap_or("").to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        ["L1", "L2", "L3", "L4", "L5", "L6"],
+        "{label}: {value}"
+    );
+    assert_eq!(
+        doctor_readonly_snapshot(case),
+        before,
+        "{label}: doctor must leave state.json and the host leader registry byte-identical"
+    );
     value
 }
 
 fn doctor_link<'a>(value: &'a Value, id: &str) -> &'a Value {
-    value["links"].as_array().and_then(|links| links.iter().find(|link| link["id"] == id))
+    value["links"]
+        .as_array()
+        .and_then(|links| links.iter().find(|link| link["id"] == id))
         .unwrap_or_else(|| panic!("doctor link {id} missing: {value}"))
 }
 
 fn assert_doctor_claim_next_action(value: &Value, case: &Case, label: &str) {
-    let argv = value["next_action"]["argv"].as_array().cloned().unwrap_or_default();
-    let argv = argv.iter().map(|arg| arg.as_str().unwrap_or("")).collect::<Vec<_>>();
-    assert_eq!(argv.get(1).copied(), Some("claim-leader"), "{label}: {value}");
-    assert!(argv.windows(2).any(|pair| pair == ["--workspace", case.workspace_str()])
-        && argv.windows(2).any(|pair| pair == ["--team", TEAM]), "{label}: {value}");
+    let argv = value["next_action"]["argv"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let argv = argv
+        .iter()
+        .map(|arg| arg.as_str().unwrap_or(""))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        argv.get(1).copied(),
+        Some("claim-leader"),
+        "{label}: {value}"
+    );
+    assert!(
+        argv.windows(2)
+            .any(|pair| pair == ["--workspace", case.workspace_str()])
+            && argv.windows(2).any(|pair| pair == ["--team", TEAM]),
+        "{label}: {value}"
+    );
 }
 
 #[test]
@@ -915,35 +1041,59 @@ fn b2_doctor_single_snapshot_survives_later_read_failure() {
 // separately, so the single-read count no longer applies; these pin the v1
 // verdict under the reread race and the later read failure instead.
 fn assert_single_snapshot_rejects_reread_race(surface: RecoverySurface, tag: &str) {
-    assert!(matches!(surface, RecoverySurface::Doctor), "doctor-only surface");
-    let case = Case::new(tag);
+    assert!(
+        matches!(surface, RecoverySurface::Doctor),
+        "doctor-only surface"
+    );
+    let case = Case::with_live_terminals(tag);
     case.seed_foreign_attached_state();
     case.set_mode("snapshot-reread-changes");
-    let value = run_doctor_v1(&case, Some(AMBIENT_PANE), "doctor single-snapshot reread race");
-    let address = format!("{AMBIENT_PANE}@{}", case.endpoint.display());
+    let value = run_doctor_v1(
+        &case,
+        Some(AMBIENT_PANE),
+        "doctor single-snapshot reread race",
+    );
+    let address = format!("{}@{}", case.foreign_pane().pane, case.endpoint.display());
     let ret = doctor_link(&value, "L6");
     let message = ret["message"].as_str().unwrap_or_default();
     // Doctor v1 renders the registered receiver as `leader <addr> reachable`
     // or `registered <addr>` (unreachable); both name the registered address.
     assert!(
-        (message.contains(&format!("leader {address} ")) || message.contains(&format!("registered {address};")))
+        (message.contains(&format!("leader {address} "))
+            || message.contains(&format!("registered {address};")))
             && message.contains(&format!("caller {address}")),
         "reread race: L6 must name registered and caller {address}; output={value}"
     );
-    assert_ne!(ret["status"], "PASS", "reread race must never pass L6: {value}");
+    assert_ne!(
+        ret["status"], "PASS",
+        "reread race must never pass L6: {value}"
+    );
     assert_eq!(value["ok"], false, "reread race must never be ok: {value}");
     assert_doctor_claim_next_action(&value, &case, "reread race");
 }
 
 fn assert_single_snapshot_survives_later_read_failure(surface: RecoverySurface, tag: &str) {
-    assert!(matches!(surface, RecoverySurface::Doctor), "doctor-only surface");
-    let case = Case::new(tag);
+    assert!(
+        matches!(surface, RecoverySurface::Doctor),
+        "doctor-only surface"
+    );
+    let case = Case::with_live_terminals(tag);
     case.seed_foreign_attached_state();
     case.set_mode("snapshot-reread-fails");
-    let value = run_doctor_v1(&case, Some(AMBIENT_PANE), "doctor single-snapshot later-read failure");
+    let value = run_doctor_v1(
+        &case,
+        Some(AMBIENT_PANE),
+        "doctor single-snapshot later-read failure",
+    );
     assert!(
-        value["links"].as_array().into_iter().flatten().any(|link| link["status"] == "FAIL"
-            && link["message"].as_str().is_some_and(|message| message.contains("later list_targets read failed"))),
+        value["links"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|link| link["status"] == "FAIL"
+                && link["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("later list_targets read failed"))),
         "a later read failure must stay visible in a FAIL link; output={value}"
     );
     assert_ne!(doctor_link(&value, "L3")["status"], "PASS", "{value}");
@@ -955,14 +1105,14 @@ fn assert_single_snapshot_survives_later_read_failure(surface: RecoverySurface, 
 #[test]
 #[serial(env)]
 fn b2_single_snapshot_fixture_distinguishes_reread_race_and_later_failure() {
-    let race = Case::new("b2-snapshot-race-canary");
+    let race = Case::with_live_terminals("b2-snapshot-race-canary");
     race.set_mode("snapshot-reread-changes");
-    let race_first = race.run_tmux_shim(&["list-panes"]);
+    let race_first = race.run_tmux_shim(&["list-panes", "-a", "-F", "#{pane_current_path}"]);
     let race_second = race.run_tmux_shim(&[
         "display-message",
         "-p",
         "-t",
-        AMBIENT_PANE,
+        &race.foreign_pane().pane,
         "#{pane_current_path}",
     ]);
     assert!(
@@ -986,14 +1136,14 @@ fn b2_single_snapshot_fixture_distinguishes_reread_race_and_later_failure() {
         "snapshot fixture canary: mode1 measurement must distinguish both observations"
     );
 
-    let failure = Case::new("b2-snapshot-failure-canary");
+    let failure = Case::with_live_terminals("b2-snapshot-failure-canary");
     failure.set_mode("snapshot-reread-fails");
-    let failure_first = failure.run_tmux_shim(&["list-panes"]);
+    let failure_first = failure.run_tmux_shim(&["list-panes", "-a", "-F", "#{pane_current_path}"]);
     let failure_second = failure.run_tmux_shim(&[
         "display-message",
         "-p",
         "-t",
-        AMBIENT_PANE,
+        &failure.foreign_pane().pane,
         "#{pane_current_path}",
     ]);
     let failure_fallback = failure.run_tmux_shim(&["list-panes"]);
@@ -1054,7 +1204,7 @@ fn b2_matching_workspace_is_not_misdiagnosed_by_doctor() {
 #[test]
 #[serial(env)]
 fn b3_launcher_recovery_action_removes_the_same_typed_error() {
-    let case = Case::new("b3-action");
+    let case = Case::with_live_terminals("b3-action");
     case.seed_foreign_attached_state();
     case.set_mode("foreign");
     let before_output = RecoverySurface::Launcher.invoke(&case, AMBIENT_PANE);
@@ -1181,8 +1331,13 @@ fn assert_doctor_v1_recovery_action_closes(case: &Case) {
     assert_eq!(before["next_action"]["argv"][1], "claim-leader", "{before}");
 
     case.set_mode("recovery");
-    let argv = before["next_action"]["argv"].as_array().unwrap().iter()
-        .skip(1).map(|arg| arg.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let argv = before["next_action"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|arg| arg.as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
     let args = argv.iter().map(String::as_str).collect::<Vec<_>>();
     let close = case.run(&args, Some(GOOD_PANE));
     assert!(close.status.success(), "doctor's own next_action must close from the corrected pane; argv={argv:?} stdout={} stderr={}",
@@ -1191,16 +1346,33 @@ fn assert_doctor_v1_recovery_action_closes(case: &Case) {
     let after = run_doctor_v1(case, Some(GOOD_PANE), "doctor after recovery");
     let ret = doctor_link(&after, "L6");
     assert_eq!(ret["status"], "PASS", "{after}");
-    assert!(!ret["message"].as_str().unwrap_or("").contains(AMBIENT_PANE), "{after}");
+    let corrected = LivePane::observe(&case.env);
+    let message = ret["message"].as_str().unwrap_or("");
+    assert!(
+        !message.contains(&case.endpoint.to_string_lossy().into_owned()),
+        "{after}"
+    );
+    assert!(
+        message.contains(&format!(
+            "{}@{}",
+            corrected.pane,
+            corrected.socket.display()
+        )),
+        "{after}"
+    );
     let state: Value = serde_json::from_slice(&fs::read(case.state_path()).unwrap()).unwrap();
-    assert_eq!(state["teams"][TEAM]["leader_receiver"]["pane_id"], json!(GOOD_PANE), "{state}");
+    let receiver = &state["teams"][TEAM]["leader_receiver"];
+    assert_eq!(receiver["pane_id"], json!(corrected.pane), "{state}");
+    assert_eq!(receiver["tmux_socket"], json!(corrected.socket), "{state}");
 }
 
 fn assert_independent_surface_recovery_action_closes(surface: RecoverySurface) {
     if matches!(surface, RecoverySurface::Doctor) {
-        return assert_doctor_v1_recovery_action_closes(&Case::new(surface.independent_tag()));
+        return assert_doctor_v1_recovery_action_closes(&Case::with_live_terminals(
+            surface.independent_tag(),
+        ));
     }
-    let case = Case::new(surface.independent_tag());
+    let case = Case::with_live_terminals(surface.independent_tag());
     case.seed_foreign_attached_state();
     case.set_mode("foreign-workspace");
 
@@ -1236,15 +1408,12 @@ fn assert_independent_surface_recovery_action_closes(surface: RecoverySurface) {
 // check. Its prerequisite is an integration tip with the A launcher product
 // present; it is not used to attribute an A-only or B2-only slice failure.
 fn b3_each_public_surface_recovery_action_closes_its_original_refusal() {
-    for surface in [
-        RecoverySurface::Launcher,
-        RecoverySurface::Doctor,
-    ] {
+    for surface in [RecoverySurface::Launcher, RecoverySurface::Doctor] {
         if matches!(surface, RecoverySurface::Doctor) {
-            assert_doctor_v1_recovery_action_closes(&Case::new(surface.tag()));
+            assert_doctor_v1_recovery_action_closes(&Case::with_live_terminals(surface.tag()));
             continue;
         }
-        let case = Case::new(surface.tag());
+        let case = Case::with_live_terminals(surface.tag());
         case.seed_foreign_attached_state();
         case.set_mode("foreign-workspace");
 
@@ -1273,7 +1442,6 @@ fn b3_each_public_surface_recovery_action_closes_its_original_refusal() {
         );
     }
 }
-
 
 #[derive(Clone, Copy)]
 enum RecoverySurface {
@@ -1314,7 +1482,7 @@ impl RecoverySurface {
 
     fn invoke(self, case: &Case, pane: &str) -> Output {
         match self {
-            Self::Launcher => case.run_with_controlling_tty(
+            Self::Launcher => case.run(
                 &[
                     "codex",
                     "--external-leader",
@@ -1322,7 +1490,7 @@ impl RecoverySurface {
                     "--",
                     "--contract-canary",
                 ],
-                pane,
+                Some(pane),
             ),
             Self::Doctor => case.run(
                 &[
@@ -1392,8 +1560,49 @@ fn strip_workspace_mismatch_recovery_action(value: &mut Value) -> usize {
     }
 }
 
+#[derive(Debug)]
+struct LivePane {
+    socket: PathBuf,
+    pane: String,
+    pid: u32,
+    tty: String,
+    session: String,
+}
+
+impl LivePane {
+    fn observe(env: &hermetic_guard::HermeticTestEnv) -> Self {
+        let mut tmux = Command::new(hermetic_guard::fixture_tmux_binary());
+        env.configure_command(&mut tmux);
+        let output = tmux
+            .args([
+                "display-message",
+                "-p",
+                "#{socket_path}\t#{pane_id}\t#{pane_pid}\t#{pane_tty}\t#{session_name}",
+            ])
+            .output()
+            .expect("inspect terminal");
+        assert!(output.status.success(), "{output:?}");
+        let line = String::from_utf8(output.stdout).unwrap();
+        let [socket, pane, pid, tty, session]: [&str; 5] = line
+            .trim_end()
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert!(Path::new(tty).exists(), "fixture must have a live tty");
+        Self {
+            socket: socket.into(),
+            pane: pane.into(),
+            pid: pid.parse().unwrap(),
+            tty: tty.into(),
+            session: session.into(),
+        }
+    }
+}
+
 struct Case {
-    _endpoint_fixture: UnixSocketFixture,
+    _endpoint_fixture: Option<UnixSocketFixture>,
+    foreign_terminal: Option<hermetic_guard::HermeticTestEnv>,
     env: hermetic_guard::HermeticTestEnv,
     workspace: PathBuf,
     foreign_workspace: PathBuf,
@@ -1408,13 +1617,46 @@ struct Case {
 
 impl Case {
     fn new(tag: &str) -> Self {
-        let env = hermetic_guard::HermeticTestEnv::enter(tag);
-        let workspace = env.workspace("requested");
-        let foreign_workspace = env.workspace("historical-foreign");
+        Self::build(tag, false)
+    }
+
+    fn with_live_terminals(tag: &str) -> Self {
+        Self::build(tag, true)
+    }
+
+    fn build(tag: &str, live: bool) -> Self {
+        let (env, workspace, foreign_workspace, endpoint, endpoint_fixture, foreign_terminal) =
+            if live {
+                let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader(tag);
+                let foreign =
+                    hermetic_guard::HermeticTestEnv::for_subprocess_with_leader("foreign");
+                let workspace = env.root().to_owned();
+                let endpoint = LivePane::observe(&foreign).socket;
+                (
+                    env,
+                    workspace,
+                    foreign.root().to_owned(),
+                    endpoint,
+                    None,
+                    Some(foreign),
+                )
+            } else {
+                let env = hermetic_guard::HermeticTestEnv::enter(tag);
+                let workspace = env.workspace("requested");
+                let foreign_workspace = env.workspace("historical-foreign");
+                let endpoint = hermetic_guard::short_tmux_socket(tag);
+                let fixture = UnixSocketFixture::bind(&endpoint);
+                (
+                    env,
+                    workspace,
+                    foreign_workspace,
+                    endpoint,
+                    Some(fixture),
+                    None,
+                )
+            };
         let fake_bin = env.root().join("fake-bin");
         fs::create_dir_all(&fake_bin).expect("create fake bin");
-        let endpoint = hermetic_guard::short_tmux_socket(tag);
-        let endpoint_fixture = UnixSocketFixture::bind(&endpoint);
         let mode_path = env.root().join("pane-mode");
         let tmux_log_path = env.root().join("tmux.log");
         let provider_launch_log_path = env.root().join("provider-launch.log");
@@ -1425,6 +1667,7 @@ impl Case {
         write_executable(&fake_bin.join("codex"), PROVIDER_SHIM);
         Self {
             _endpoint_fixture: endpoint_fixture,
+            foreign_terminal,
             env,
             workspace,
             foreign_workspace,
@@ -1458,7 +1701,20 @@ impl Case {
         self.workspace.join(".team/runtime/team.db")
     }
 
+    fn foreign_pane(&self) -> LivePane {
+        LivePane::observe(self.foreign_terminal.as_ref().expect("live foreign caller"))
+    }
+
     fn set_mode(&self, mode: &str) {
+        if mode == "recovery" && self.foreign_terminal.is_some() {
+            let out = Command::new(hermetic_guard::fixture_tmux_binary())
+                .arg("-S")
+                .arg(&self.endpoint)
+                .arg("kill-server")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "retire the old terminal: {out:?}");
+        }
         fs::write(&self.mode_path, mode).expect("set pane fixture mode");
     }
 
@@ -1471,11 +1727,29 @@ impl Case {
 
     fn run(&self, args: &[&str], ambient_pane: Option<&str>) -> Output {
         let mut command = self.command(args, ambient_pane);
+        if let Some(foreign) = &self.foreign_terminal {
+            let caller = match ambient_pane {
+                Some(AMBIENT_PANE) => foreign,
+                Some(GOOD_PANE) => &self.env,
+                _ => panic!("live terminal required"),
+            };
+            caller.configure_command(&mut command);
+            command.env("HOME", self.env.home()).env(
+                "TEAM_AGENT_TEST_REAL_TMUX",
+                hermetic_guard::fixture_tmux_binary(),
+            );
+        }
         command.output().expect("run team-agent CLI")
     }
 
     fn run_tmux_shim(&self, args: &[&str]) -> Output {
         let mut command = self.command_for_program(&self.fake_bin.join("tmux"), args, None);
+        let foreign = self.foreign_terminal.as_ref().expect("live foreign caller");
+        foreign.configure_command(&mut command);
+        command.env(
+            "TEAM_AGENT_TEST_REAL_TMUX",
+            hermetic_guard::fixture_tmux_binary(),
+        );
         command.output().expect("run tmux observation fixture")
     }
 
@@ -1747,7 +2021,7 @@ impl Case {
     }
 
     fn seed_foreign_attached_state(&self) {
-        let receiver = json!({
+        let mut receiver = json!({
             "mode": "direct_tmux",
             "status": "attached",
             "provider": "codex",
@@ -1758,12 +2032,26 @@ impl Case {
             "pane_tty": "/dev/ttys-historical",
             "owner_epoch": 7
         });
-        let owner = json!({
+        let mut owner = json!({
             "pane_id": AMBIENT_PANE,
             "provider": "codex",
             "owner_epoch": 7,
             "claimed_via": "attach-leader"
         });
+        if self.foreign_terminal.is_some() {
+            let live = self.foreign_pane();
+            let birth =
+                team_agent_contract::host::process::process_birth_identity(live.pid).unwrap();
+            for binding in [&mut receiver, &mut owner] {
+                binding["pane_id"] = json!(live.pane);
+                binding["pane_pid"] = json!(live.pid);
+                binding["pane_birth_identity"] = json!(birth);
+                binding["tmux_socket"] = json!(live.socket);
+            }
+            receiver["pane"] = json!(live.pane);
+            receiver["pane_tty"] = json!(live.tty);
+            receiver["session_name"] = json!(live.session);
+        }
         let team = json!({
             "team_key": TEAM,
             "workspace": self.workspace,
@@ -1822,10 +2110,6 @@ impl Case {
     fn seed_preexisting_state_registry_and_store(&self) {
         self.seed_preexisting_state_and_registry();
     }
-
-
-
-
 }
 
 #[derive(Clone, Copy)]
@@ -2669,28 +2953,26 @@ fn refusal_signature(
     exit_code: Option<i32>,
     value: &Value,
 ) -> Option<RefusalSignature> {
-    every_reason()
-        .iter()
-        .find_map(|reason| {
-            find_reason_object(value, *reason).map(|object| {
-                let mut field_identities = expected_fact_fields(*reason)
-                    .iter()
-                    .filter_map(|field| {
-                        object
-                            .contains_key(field.as_str())
-                            .then_some(field.as_str())
-                    })
-                    .map(str::to_string)
-                    .collect::<Vec<_>>();
-                field_identities.sort();
-                RefusalSignature {
-                    assertion_node: assertion_node.to_string(),
-                    exit_code,
-                    reason: reason.as_str().to_string(),
-                    field_identities,
-                }
-            })
+    every_reason().iter().find_map(|reason| {
+        find_reason_object(value, *reason).map(|object| {
+            let mut field_identities = expected_fact_fields(*reason)
+                .iter()
+                .filter_map(|field| {
+                    object
+                        .contains_key(field.as_str())
+                        .then_some(field.as_str())
+                })
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            field_identities.sort();
+            RefusalSignature {
+                assertion_node: assertion_node.to_string(),
+                exit_code,
+                reason: reason.as_str().to_string(),
+                field_identities,
+            }
         })
+    })
 }
 
 fn assert_no_provider_or_managed_spawn(case: &Case, label: &str) {
@@ -2782,8 +3064,6 @@ fn json_contains_string(value: &Value, expected: &str) -> bool {
     }
 }
 
-
-
 // Discovery only: a managed tmux recorder must never execute a real provider.
 const PI_DISCOVERY_SHIM: &str = r#"#!/bin/sh
 case "${1-}" in
@@ -2820,6 +3100,23 @@ for arg in "$@"; do
   last="$arg"
 done
 
+# In live recovery scenarios the shim only injects the scripted reread.
+if [ -n "${TEAM_AGENT_TEST_REAL_TMUX-}" ]; then
+  case " $* " in
+    *" list-panes "*) ;;
+    *" display-message "*)
+      if [ "$last" = '#{pane_current_path}' ] && [ "$mode" = "snapshot-reread-changes" ]; then
+        printf '%s\n' "$TEAM_AGENT_TEST_REQUESTED_WORKSPACE"
+        exit 0
+      elif [ "$last" = '#{pane_current_path}' ] && [ "$mode" = "snapshot-reread-fails" ]; then
+        printf 'fixture later PaneCurrentPath read failed\n' >&2
+        exit 1
+      fi
+      exec "$TEAM_AGENT_TEST_REAL_TMUX" "$@" ;;
+    *) exec "$TEAM_AGENT_TEST_REAL_TMUX" "$@" ;;
+  esac
+fi
+
 if [ "${1-}" = "-V" ]; then
   printf 'tmux 3.4\n'
   exit 0
@@ -2850,6 +3147,9 @@ case " $* " in
     if [ "$mode" = "snapshot-reread-fails" ] && [ "$count" -gt 1 ]; then
       printf 'fixture later list_targets read failed\n' >&2
       exit 1
+    fi
+    if [ -n "${TEAM_AGENT_TEST_REAL_TMUX-}" ]; then
+      exec "$TEAM_AGENT_TEST_REAL_TMUX" "$@"
     fi
     if [ "$mode" = "matching-slow" ]; then
       sleep 1
@@ -2959,14 +3259,16 @@ exit 0
 #[test]
 #[serial(env)]
 fn le14_bare_pi_in_a_verified_non_receiver_pane_allocates_its_own_leader_team_and_uuid() {
-    let case = Case::new("le14-bare-pi");
+    let case = Case::with_live_terminals("le14-bare-pi");
     case.set_mode("matching");
     write_executable(&case.fake_bin.join("pi"), LE14_PI_SHIM);
-    let endpoint = case.endpoint.to_str().unwrap().to_string();
+    let primary = case.foreign_pane();
+    let launching = LivePane::observe(&case.env);
     let owner = json!({
-        "pane_id": GOOD_PANE, "tmux_socket": endpoint, "provider": "codex",
+        "pane_id": primary.pane, "tmux_socket": primary.socket, "provider": "codex",
         "leader_session_uuid": LE14_GOOD_UUID, "owner_epoch": 1, "claimed_via": "claim-leader",
-        "session_name": "requested-leader", "pane_pid": 4103
+        "session_name": primary.session, "pane_pid": primary.pid,
+        "pane_birth_identity": team_agent_contract::host::process::process_birth_identity(primary.pid).unwrap()
     });
     save_runtime_state(&case.workspace, &json!({
         "active_team_key": "current",
@@ -2976,22 +3278,25 @@ fn le14_bare_pi_in_a_verified_non_receiver_pane_allocates_its_own_leader_team_an
             "agents": {},
             "team_owner": owner,
             "leader_receiver": {
-                "status": "attached", "mode": "direct_tmux", "pane_id": GOOD_PANE,
-                "tmux_socket": endpoint, "provider": "codex", "leader_session_uuid": LE14_GOOD_UUID,
-                "owner_epoch": 1, "session_name": "requested-leader", "pane_pid": 4103
+                "status": "attached", "mode": "direct_tmux", "pane_id": primary.pane,
+                "tmux_socket": primary.socket, "provider": "codex", "leader_session_uuid": LE14_GOOD_UUID,
+                "owner_epoch": 1, "session_name": primary.session, "pane_pid": primary.pid
             }
         }}
     })).expect("seed a primary team owned by a live leader pane");
 
-    let output = case.run_with_controlling_tty(&["pi", "--json"], AMBIENT_PANE);
+    let output = case.run(&["pi", "--json"], Some(GOOD_PANE));
+    assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let state: Value = serde_json::from_slice(&fs::read(case.state_path()).unwrap()).unwrap();
-    let events = fs::read_to_string(case.workspace.join(".team/logs/events.jsonl")).unwrap_or_default();
+    let events =
+        fs::read_to_string(case.workspace.join(".team/logs/events.jsonl")).unwrap_or_default();
     let diag = format!(
         "stdout={stdout}\nstderr={stderr}\nteams={}\nevents={events}\nprovider_env={}",
         state["teams"],
-        fs::read_to_string(format!("{}.env", case.provider_launch_log_path.display())).unwrap_or_default()
+        fs::read_to_string(format!("{}.env", case.provider_launch_log_path.display()))
+            .unwrap_or_default()
     );
 
     let allocated: Vec<String> = state["teams"]
@@ -3026,7 +3331,10 @@ fn le14_bare_pi_in_a_verified_non_receiver_pane_allocates_its_own_leader_team_an
         "LE14: the primary team's live owner is untouched; {diag}"
     );
     assert!(
-        !events.lines().any(|line| line.contains("leader_receiver.claim_refused") && line.contains(AMBIENT_PANE)),
+        !events
+            .lines()
+            .any(|line| line.contains("leader_receiver.claim_refused")
+                && line.contains(&launching.pane)),
         "LE14: no leader_receiver.claim_refused names the launching pane; {diag}"
     );
     let pi_runtime = case.workspace.join(".team/runtime/pi");
@@ -3035,6 +3343,11 @@ fn le14_bare_pi_in_a_verified_non_receiver_pane_allocates_its_own_leader_team_an
             && !pi_runtime.join("current").join("leader").exists(),
         "LE14: the Pi MCP binding is written for the allocated team only, never for `current`; \
          pi runtime entries={:?}; {diag}",
-        fs::read_dir(&pi_runtime).map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name()).collect::<Vec<_>>()).unwrap_or_default()
+        fs::read_dir(&pi_runtime)
+            .map(|d| d
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name())
+                .collect::<Vec<_>>())
+            .unwrap_or_default()
     );
 }

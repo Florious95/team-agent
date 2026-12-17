@@ -67,7 +67,8 @@ if [ "$1" = -lc ]; then shift; exec /bin/sh -c "$@"; fi
 exec /bin/sh "$@"
 ''')
     executable(bin_dir/'claude', '''#!/bin/sh
-printf '%s\\n' "$@" > "$T2/args/$TEAM_AGENT_ID"
+seat=$(tmux display-message -p -t "$TMUX_PANE" '#{window_name}') || exit 1
+printf '%s\\n' "$@" > "$T2/args/$seat"
 printf '%s\\n' 'Claude Code (fixture)' '❯'
 exec sleep 24
 ''')

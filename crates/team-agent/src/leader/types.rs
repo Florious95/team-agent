@@ -212,15 +212,6 @@ pub enum ProviderAttribution {
     GenericExternalCli,
 }
 
-impl ProviderAttribution {
-    pub(crate) fn from_observation(observed: Option<Provider>) -> (Provider, Self) {
-        match observed {
-            Some(provider) => (provider, Self::Attributed),
-            None => (super::provider_attribution::GENERIC_LEADER_PROVIDER, Self::GenericExternalCli),
-        }
-    }
-}
-
 /// `state.json["leader_receiver"]`(card §20)。投递目标 + 身份。
 /// **bug-085**:所有可选字段 `Option<T>`(半状态合法,缺字段不崩)。
 /// 字段集对齐 `__init__.py` 写入的 receiver dict(:282-296 / :861-877)。

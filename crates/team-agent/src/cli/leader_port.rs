@@ -258,9 +258,7 @@ fn positive_caller_pane_env_present() -> bool {
     std::env::var("TMUX_PANE")
         .ok()
         .is_some_and(|pane| !pane.is_empty())
-        || std::env::var("TEAM_AGENT_LEADER_PANE_ID")
-            .ok()
-            .is_some_and(|pane| !pane.is_empty())
+
 }
 
 

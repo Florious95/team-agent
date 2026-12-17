@@ -21,28 +21,41 @@ impl Shims {
         fs::create_dir_all(&dir).unwrap();
         fs::create_dir_all(&capture_dir).unwrap();
         let binary = quote(&framework::ta_binary().to_string_lossy());
+        // The generic terminal can default a role with no provider to Claude.
+        executable(
+            &dir.join("claude"),
+            &format!(
+                r#"#!/bin/sh
+case "$1" in --version|-v) echo '2.1.309 (Claude Code)'; exit 0;; esac
+seat=$(tmux display-message -p -t "$TMUX_PANE" '#{{window_name}}') || exit 1
+exec {} fake-worker --workspace "$PWD" --agent-id "$seat"
+"#,
+                binary
+            ),
+        );
         // Legacy Copilot worker shim: the spawn-time `copilot mcp list` probe is
         // answered empty. A launch records argv plus the launch inputs Copilot
         // reads outside argv (instructions file, BYOK profile env).
         executable(&dir.join("copilot"), &format!(r#"#!/bin/sh
 set -eu
 [ "${{1:-}}" != mcp ] || exit 0
-[ -n "${{TEAM_AGENT_AGENT_ID:-}}" ] && [ -n "${{TEAM_AGENT_WORKSPACE:-}}" ] || exit 0
-capture="$TEAM_AGENT_WORKSPACE/.role-lifecycle-launch/$TEAM_AGENT_AGENT_ID.argv"
+[ -n "${{TMUX_PANE:-}}" ] || exit 0
+seat=$(tmux display-message -p -t "$TMUX_PANE" '#{{window_name}}')
+capture="$PWD/.role-lifecycle-launch/$seat.argv"
 {{
   printf '%s\0' copilot "$@"
   printf 'instructions=%s\0' "$(cat "${{COPILOT_CUSTOM_INSTRUCTIONS_DIRS:-/nonexistent}}/AGENTS.md" 2>/dev/null || true)"
   printf '%s\0' "COPILOT_PROVIDER_TYPE=${{COPILOT_PROVIDER_TYPE:-}}" "COPILOT_PROVIDER_BASE_URL=${{COPILOT_PROVIDER_BASE_URL:-}}"
 }} > "$capture.tmp"
 mv "$capture.tmp" "$capture"
-[ ! -f "$TEAM_AGENT_WORKSPACE/.role-lifecycle-fail-launch" ] || exit 73
-exec {} fake-worker --workspace "$TEAM_AGENT_WORKSPACE" --agent-id "$TEAM_AGENT_AGENT_ID"
+[ ! -f "$PWD/.role-lifecycle-fail-launch" ] || exit 73
+exec {} fake-worker --workspace "$PWD" --agent-id "$seat"
 "#, binary));
         // Legacy Pi worker shim behind a symlink: version/catalog probes answer
         // locally; a launch records argv like the Copilot shim.
         let pi_target = dir.join("pi-test-target");
         executable(&pi_target, &format!(
-            "#!/bin/sh\nset -eu\ncase \"${{1:-}}\" in\n--version) exit 0;;\n--list-models) printf 'provider model\\nopenai-codex gpt-6-luna\\nopenai-codex gpt-5.6-luna\\n'; exit 0;;\nlist) exit 64;;\nesac\n[ -n \"${{TEAM_AGENT_AGENT_ID:-}}\" ] && [ -n \"${{TEAM_AGENT_WORKSPACE:-}}\" ] || exit 0\nprintf '%s\\0' pi \"$@\" > \"${{TEAM_AGENT_WORKSPACE}}/.role-lifecycle-launch/${{TEAM_AGENT_AGENT_ID}}.argv\"\n[ ! -f \"${{TEAM_AGENT_WORKSPACE}}/.role-lifecycle-fail-launch\" ] || exit 73\nexec {} fake-worker --workspace \"${{TEAM_AGENT_WORKSPACE}}\" --agent-id \"${{TEAM_AGENT_AGENT_ID}}\"\n", binary));
+            "#!/bin/sh\nset -eu\ncase \"${{1:-}}\" in\n--version) exit 0;;\n--list-models) printf 'provider model\\nopenai-codex gpt-6-luna\\nopenai-codex gpt-5.6-luna\\n'; exit 0;;\nlist) exit 64;;\nesac\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nprintf '%s\\0' pi \"$@\" > \"$PWD/.role-lifecycle-launch/$seat.argv\"\n[ ! -f \"$PWD/.role-lifecycle-fail-launch\" ] || exit 73\nexec {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n", binary));
         symlink(&pi_target, dir.join("pi")).unwrap();
         let inherited = std::env::var("PATH").unwrap_or_default();
         let real_tmux = std::env::split_paths(&inherited).map(|p| p.join("tmux")).find(|p| p.is_file()).expect("tmux available for isolated E2E tests");
@@ -174,7 +187,7 @@ fn s6_minimal_two_seat_team_resumes_in_one_start_call() {
     for id in ["one", "two"] { fs::write(role_path(&ws, id), "---\nprovider: claude\n---\nMinimal role.\n").unwrap(); }
     let shims = Shims::install(&ws);
     executable(&ws.path().join(".role-lifecycle-shims/claude"), &format!(
-        "#!/bin/sh\nset -eu\n[ -n \"${{TEAM_AGENT_AGENT_ID:-}}\" ] && [ -n \"${{TEAM_AGENT_WORKSPACE:-}}\" ] || exit 0\nprintf '%s\\0' claude \"$@\" > \"$TEAM_AGENT_WORKSPACE/.role-lifecycle-launch/$TEAM_AGENT_AGENT_ID.argv\"\nexec {} fake-worker --workspace \"$TEAM_AGENT_WORKSPACE\" --agent-id \"$TEAM_AGENT_AGENT_ID\"\n",
+        "#!/bin/sh\nset -eu\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nprintf '%s\\0' claude \"$@\" > \"$PWD/.role-lifecycle-launch/$seat.argv\"\nexec {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n",
         quote(&framework::ta_binary().to_string_lossy())));
     let path = root(&ws);
     let created = run_ta_env(&ws, &["start", "--from", &path, "--workspace", &path, "--team", "rolelife", "--no-display", "--json"], &shims.env());

@@ -322,6 +322,9 @@ fn eight_worker_restart_with_100ms_spawn_delay_beats_serial_baseline() {
 #[test]
 #[serial(env)]
 fn restart_and_launch_emit_structured_latency_events_without_fake_ready() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let restart_case = RestartLatencyCase::new("events-restart", 2);
     let restart_transport = StartupLatencyTransport::new();
     let restart = restart_with_transport_with_readiness_deadline(

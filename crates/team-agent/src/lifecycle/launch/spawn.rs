@@ -138,8 +138,7 @@ pub(super) fn spawn_agents(
             )?;
         let system_prompt =
             crate::lifecycle::worker_command_context::compile_worker_system_prompt(&command_agent)?;
-        // 0.5.66 bypass 单源:per-agent safety 只服务 env 注入与审计,不参与 argv 决策。
-        let safety = effective_runtime_config_for_worker_spawn(agent, provider)?;
+        effective_runtime_config_for_worker_spawn(agent, provider)?;
         let mcp_team_id = runtime_team_key_for_spec(spec_path, spec, session_name);
         let mcp_config = adapter
             .mcp_config(auth_mode)
@@ -273,14 +272,15 @@ pub(super) fn spawn_agents(
             )?;
         }
         fill_spawn_placeholders_full(&mut plan.argv, workspace, agent_id_raw, Some(&mcp_team_id));
-        let mut env = inherited_env_with_team_overrides(
+        let mut env = crate::layout::worker_env::worker_spawn_env(
+            std::env::vars(),
             workspace,
             agent_id_raw,
             Some(&mcp_team_id),
             Some(auth_mode_env_value(auth_mode)),
         );
         apply_profile_launch_env(&mut env, &profile_launch);
-        apply_mcp_auto_approval_env(&mut env, &safety);
+
         // Python providers.py:145 + launch/core.py:253 — fresh launch runs the worker
         // with cwd=workspace, same as the RS fork/add and restart paths.
         let env_unset = crate::layout::worker_env::isolate_worker_spawn_env(
@@ -292,10 +292,7 @@ pub(super) fn spawn_agents(
                 agent_effort.is_some(),
             ),
         );
-        // The provider is the final typed value after profile overlays. Keep it
-        // separate from inherited LEADER_* identity and let the tmux invocation
-        // boundary add the actual pane/socket only for the provider process.
-        crate::layout::worker_env::inject_current_caller_provider(&mut env, provider);
+
         // BUG / C-1-2 / C-6-1 cr verdict — Copilot system_prompt 走 spawn env overlay +
         // per-worker AGENTS.md(B2 灵魂件降级):写
         //   <workspace>/.team/runtime/copilot-instructions/<agent_id>/AGENTS.md

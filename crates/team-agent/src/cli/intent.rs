@@ -398,6 +398,11 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
     } else {
         (None, false)
     };
+    if !has_explicit_team && intent.verb == Verb::Start && caller_team.is_some()
+        && crate::state::caller::resolve(&intent.workspace).is_ok_and(|caller| caller.member.is_some())
+    {
+        return Err(refusal("Ask the owning leader to manage this team, or start your authorized sub-team with a new --team name."));
+    }
     if intent.team.is_none() {
         intent.team.clone_from(&caller_team);
     }
@@ -415,7 +420,7 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
                 .map_err(|error| refusal(error.to_string()))?,
         _ => None,
     };
-    if !intent.dry_run && std::env::var_os("TEAM_AGENT_ID").is_none() {
+    if !intent.dry_run {
         if let Ok(selected) = crate::state::selector::resolve_active_team_readonly(
             &intent.workspace, intent.team.as_deref(), crate::state::selector::SelectorMode::RuntimeOnly,
         ) {
@@ -429,6 +434,8 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
             if let Err(crate::lifecycle::LifecycleError::OwnerRefused(reason)) = owner_gate(&selected.state, target) {
                 if serde_json::from_str::<Value>(&reason).ok()
                     .is_some_and(|refusal| refusal["reason"] == "team_owner_mismatch")
+                    && crate::state::caller::from_state(&selected.state)
+                        .is_ok_and(|caller| caller.member.is_none())
                 {
                     if unverified_caller || caller_team.as_deref().is_some_and(|own| own != selected.team_key) {
                         // An explicit foreign selector grants no takeover authority.

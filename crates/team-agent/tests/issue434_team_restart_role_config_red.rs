@@ -57,7 +57,7 @@ impl Fixture {
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(root.join(".role-config-launch")).unwrap();
         let script = format!(
-            "#!/usr/bin/env bash\nset -eu\ncase \"${{1:-}}\" in\n --version) echo 'copilot-test-target 1.0.0'; exit 0 ;;\n --list-models) printf '{OLD_MODEL}\\n{NEW_MODEL}\\n'; exit 0 ;;\nesac\nif [ -z \"${{TEAM_AGENT_AGENT_ID:-}}\" ] || [ -z \"${{TEAM_AGENT_WORKSPACE:-}}\" ]; then exit 0; fi\nprintf '%s\\0' 'copilot' \"$@\" > \"${{TEAM_AGENT_WORKSPACE}}/.role-config-launch/${{TEAM_AGENT_AGENT_ID}}.argv\"\nexec -a copilot {} fake-worker --workspace \"${{TEAM_AGENT_WORKSPACE}}\" --agent-id \"${{TEAM_AGENT_AGENT_ID}}\"\n",
+            "#!/usr/bin/env bash\nset -eu\ncase \"${{1:-}}\" in\n --version) echo 'copilot-test-target 1.0.0'; exit 0 ;;\n --list-models) printf '{OLD_MODEL}\\n{NEW_MODEL}\\n'; exit 0 ;;\nesac\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nprintf '%s\\0' 'copilot' \"$@\" > \"$PWD/.role-config-launch/$seat.argv\"\nexec -a copilot {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n",
             quote(&ta_binary())
         );
         let executable = bin.join("copilot");

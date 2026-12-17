@@ -9,6 +9,9 @@
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
+#[path = "support/mcp_sim_harness.rs"]
+#[allow(dead_code)]
+mod sim;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,7 +21,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use hermetic_guard::{HermeticTestEnv, CALLER_IDENTITY_ENVS};
+use hermetic_guard::HermeticTestEnv;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
@@ -184,7 +187,8 @@ fn red_2_positional_typo_suggests_only_selected_team_without_db_write() {
 fn red_2_worker_mcp_typo_preserves_scope_without_delivery_or_db_write() {
     let case = AddressCase::new("red2-mcp");
     let content = token("RED2_MCP");
-    let (is_error, body) = case.mcp_send("alpha", "qa-naming", "btea", &content);
+    case.bind_mcp_sender();
+    let (is_error, body) = case.mcp_send("alpha", "btea", &content);
 
     assert!(is_error, "RED-2: typo remains an MCP refusal: {body}");
     // M5 (homomorphic send, admission ruling 1b): an in-scope typo carries the same
@@ -484,16 +488,17 @@ fn red_5_worker_mcp_qualified_targets_stay_in_scope() {
     // name the sender's own workspace and team resolve to its own peer; a qualified form that leaves
     // the workspace is still refused before any effect.
     let case = AddressCase::new("red5-mcp-long");
+    case.bind_mcp_sender();
     for target in [
         "qa-naming/beta".to_string(),
         format!("{}::qa-naming/beta", case.local.display()),
     ] {
-        let (is_error, body) = case.mcp_send("alpha", "qa-naming", &target, "RED5_MCP_LONG");
+        let (is_error, body) = case.mcp_send("alpha", &target, "RED5_MCP_LONG");
         assert!(!is_error, "RED-5: in-scope qualified MCP target refused: {body}");
         assert_eq!(body["recipient"], json!("beta"), "{body}");
     }
     let escape = format!("{}::qa-naming/beta", case.other.display());
-    let (is_error, body) = case.mcp_send("alpha", "qa-naming", &escape, "RED5_MCP_ESCAPE");
+    let (is_error, body) = case.mcp_send("alpha", &escape, "RED5_MCP_ESCAPE");
     assert!(is_error, "RED-5: cross-workspace MCP target unexpectedly accepted: {body}");
     assert_eq!(body["reason"], json!("peer_not_in_scope"));
 }
@@ -784,10 +789,20 @@ impl AddressCase {
             .unwrap_or_else(|| panic!("missing pane {name}"))
     }
 
+    fn bind_mcp_sender(&self) {
+        sim::bind_fixture_pane(
+            &self.local,
+            "qa-naming",
+            "alpha",
+            &self.local_socket,
+            self.pane("local-naming-alpha"),
+            None,
+        );
+    }
+
     fn mcp_send(
         &self,
         sender: &str,
-        owner_team: &str,
         target: &str,
         content: &str,
     ) -> (bool, Value) {
@@ -803,28 +818,18 @@ impl AddressCase {
                 }
             }
         });
-        let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
-        command
-            .args(["mcp-server", "--workspace", path(&self.local)])
-            .current_dir(&self.local)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for key in CALLER_IDENTITY_ENVS
-            .iter()
-            .copied()
-            .chain(["TEAM_AGENT_AGENT_ID", "TEAM_AGENT_AUTH_MODE"])
-        {
-            command.env_remove(key);
-        }
-        command
-            .env("HOME", self.env.home())
-            .env("TEAM_AGENT_ID", sender)
-            .env("TEAM_AGENT_AGENT_ID", sender)
-            .env("TEAM_AGENT_TEAM_ID", owner_team)
-            .env("TEAM_AGENT_OWNER_TEAM_ID", owner_team)
-            .env("TEAM_AGENT_WORKSPACE", &self.local);
-        let mut child = command.spawn().expect("spawn MCP server");
+        let args = vec![
+            "mcp-server".into(),
+            "--workspace".into(),
+            path(&self.local).into(),
+        ];
+        let mut child =
+            sim::mcp_stdio_command(&self.local, sender, env!("CARGO_BIN_EXE_team-agent"), &args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn MCP server");
         {
             let stdin = child.stdin.as_mut().expect("MCP stdin");
             writeln!(

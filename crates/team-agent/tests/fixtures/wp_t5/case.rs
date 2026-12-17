@@ -1,3 +1,5 @@
+#[path = "../../support/hermetic.rs"]
+mod terminal;
 use serde_json::{json, Value};
 use std::env;
 use std::ffi::OsStr;
@@ -65,6 +67,11 @@ impl Case {
             .unwrap_or_else(|| panic!("real candidate pane and server identity: {info:?}"));
         case.pane = pane.to_owned();
         case.tmux_env = format!("{},{}", sock.display(), context);
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !case.root.join("caller.sock").exists() {
+            assert!(Instant::now() < deadline, "caller did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         case
     }
 
@@ -152,7 +159,11 @@ impl Case {
                 "-P",
                 "-F",
                 "#{pane_id}|#{pid},#{session_id}",
-                "exec sleep 60",
+                "python3",
+                "-I",
+                "-c",
+                terminal::HermeticTestEnv::PANE_DRIVER,
+                self.root.join(format!("{session}.sock")).to_str().unwrap(),
             ],
         )
         .replace(",$", ",")
@@ -184,14 +195,20 @@ impl Case {
 
     pub fn cli(&self, args: &[&str], fault: Option<&Path>, empty_path: bool) -> Output {
         fs::write(self.root.join("trace"), "").unwrap();
-        let mut cmd = self.command(OsStr::new(env!("CARGO_BIN_EXE_team-agent")));
-        cmd.args(args)
+        let python = env::split_paths(&env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("python3"))
+            .find(|path| path.is_file())
+            .unwrap();
+        let mut cmd = self.command(python.as_os_str());
+        cmd.args(["-I", "-c", terminal::HermeticTestEnv::PANE_CLIENT])
+            .arg(self.root.join("caller.sock"))
+            .arg(env!("CARGO_BIN_EXE_team-agent"))
+            .args(args)
             .arg("--workspace")
             .arg(&self.ws)
             .args(["--team", TEAM])
             .env("TMUX", &self.tmux_env)
             .env("TMUX_PANE", &self.pane)
-            .env("TEAM_AGENT_LEADER_PROVIDER", "codex")
             .env("REAL_TMUX", &self.real)
             .env("TRACE", self.root.join("trace"))
             .env("FAULT", fault.unwrap_or(Path::new("")));

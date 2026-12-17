@@ -272,43 +272,17 @@ pub(super) struct QuickStartDepth {
     pub(super) team_depth: u64,
 }
 
-/// ---
-/// purpose: 定出本次 quick-start 的父团队键与团队层级
-/// params:
-///   _requested_team: 团队名不参与父子关系判定
-///   _agents_dir: 未参与判定
-///   _strict_real_runtime: 未参与判定
-/// returns: 仅同 workspace 的 owner 上下文提供父键；无父上下文时层级为 1
-/// ---
-pub(super) fn quick_start_depth_guard(
-    workspace: &Path,
-    _agents_dir: &Path,
-    _requested_team: Option<&str>,
-    _strict_real_runtime: bool,
-) -> Result<QuickStartDepth, LifecycleError> {
-    // OWNER_TEAM_ID is injected into every worker process. It is parent
-    // context only when the target quick-start workspace is the same workspace
-    // that produced the environment; otherwise a worker launching a fresh
-    // external workspace would inherit a false nesting parent.
-    let env_parent = owner_context_matches_workspace(workspace).then(|| {
-        std::env::var("TEAM_AGENT_OWNER_TEAM_ID")
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    }).flatten();
-    // A name or the currently active team is not caller provenance.
-    let Some(parent) = env_parent else {
+pub(super) fn quick_start_depth_guard(workspace: &Path) -> Result<QuickStartDepth, LifecycleError> {
+    let state = crate::direct_delivery::snapshot(workspace).unwrap_or_default();
+    let caller = crate::state::caller::from_state(&state)
+        .map_err(|e| LifecycleError::RequirementUnmet(e.into()))?;
+    let Some(member) = caller.member else {
         return Ok(QuickStartDepth {
             parent_team_key: None,
             team_depth: 1,
         });
     };
-    let state = crate::state::persist::load_runtime_state_without_migrations(workspace)
-        .unwrap_or_else(|_| serde_json::json!({}));
-    let parent_key = crate::state::projection::resolve_owner_team_id(&state, &parent)
-        .canonical_key()
-        .map(str::to_string)
-        .unwrap_or(parent);
+    let parent_key = member.team;
     let parent_depth = crate::state::typed_view::RuntimeStateView { root: &state }
         .team_depth(&parent_key)
         .unwrap_or(1);
@@ -317,22 +291,6 @@ pub(super) fn quick_start_depth_guard(
         parent_team_key: Some(parent_key),
         team_depth,
     })
-}
-
-/// ---
-/// purpose: 核对 owner 环境的 workspace 是否与目标相同
-/// returns: 路径相同或 canonicalize 后相同则为 true
-/// ---
-fn owner_context_matches_workspace(workspace: &Path) -> bool {
-    let Some(env_workspace) = std::env::var_os("TEAM_AGENT_WORKSPACE") else {
-        return false;
-    };
-    let env_workspace = PathBuf::from(env_workspace);
-    env_workspace == workspace
-        || std::fs::canonicalize(&env_workspace)
-            .ok()
-            .zip(std::fs::canonicalize(workspace).ok())
-            .is_some_and(|(env_path, target_path)| env_path == target_path)
 }
 
 /// ---

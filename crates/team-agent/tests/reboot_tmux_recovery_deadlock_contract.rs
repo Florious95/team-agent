@@ -33,7 +33,6 @@ use team_agent::topology::{endpoint_convergence_decision, EndpointConvergenceDec
 const TEAM: &str = "current";
 const RETAINED_TEAM: &str = "research";
 const WORKER: &str = "worker";
-const CALLER_PANE: &str = "%0";
 const OLD_WORKER_PANE: &str = "%8";
 const OLD_SOCKET: &str = "/private/tmp/tmux-501/ta-0529-old";
 const DEAD_ENV_SOCKET: &str = "/private/tmp/tmux-501/ta-0529-env-dead";
@@ -113,17 +112,31 @@ fn endpoint_convergence_refuses_old_endpoint_with_live_team_tuple() {
 #[serial(env)]
 fn claim_live_absolute_endpoint_converges_running_worker_bindings() {
     // 0afe88c5: an explicitly observed absolute caller endpoint is the admission precondition.
-    let mut case = RecoveryCase::new("claim-live-absolute").with_old_server_live(false);
-    case.tmux_env_socket = case.workspace.join("live-caller.sock").to_string_lossy().into_owned();
+    let case = RecoveryCase::new("claim-live-absolute").with_old_server_live(false);
     case.seed_split_state(TEAM, TEAM_SESSION, OLD_SOCKET, OLD_SOCKET, true);
     case.write_minimal_team_spec(TEAM, TEAM_SESSION);
-    let output = case.run_ta(&["claim-leader", "--workspace", case.workspace_str(),
-        "--team", TEAM, "--confirm", "--json", "--detail"]);
+    let output = case.run_ta(&[
+        "claim-leader",
+        "--workspace",
+        case.workspace_str(),
+        "--team",
+        TEAM,
+        "--confirm",
+        "--json",
+        "--detail",
+    ]);
     let result = json_output(&output, "live absolute claim");
-    assert!(output.status.success() && result["ok"] == true,
-        "claim must converge a dead-endpoint running worker without SaveConflict: {result}; {}", case.tmux_log());
-    assert_eq!(result.pointer("/topology_convergence/new_tmux_endpoint").and_then(Value::as_str),
-        Some(case.tmux_env_socket.as_str()));
+    assert!(
+        output.status.success() && result["ok"] == true,
+        "claim must converge a dead-endpoint running worker without SaveConflict: {result}; {}",
+        case.tmux_log()
+    );
+    assert_eq!(
+        result
+            .pointer("/topology_convergence/new_tmux_endpoint")
+            .and_then(Value::as_str),
+        Some(case.tmux_env_socket.as_str())
+    );
     let state = case.read_state();
     assert_eq!(state["tmux_endpoint"], case.tmux_env_socket);
     assert!(state["agents"][WORKER].get("pane_id").is_none());
@@ -133,22 +146,41 @@ fn claim_live_absolute_endpoint_converges_running_worker_bindings() {
 #[test]
 #[serial(env)]
 fn claim_uses_observed_target_endpoint_not_state_or_tmux_env() {
-    let mut case = RecoveryCase::new("claim-observed-endpoint")
-        .with_old_server_live(false)
-        .with_tmux_env_socket(DEAD_ENV_SOCKET);
+    let case = RecoveryCase::new("claim-observed-endpoint").with_old_server_live(false);
     case.seed_split_state(TEAM, TEAM_SESSION, OLD_SOCKET, OLD_SOCKET, true);
     case.write_minimal_team_spec(TEAM, TEAM_SESSION);
 
     // 0afe88c5: a dead caller endpoint is not an alternate source of authority.
     let before = fs::read(case.workspace.join(".team/runtime/state.json")).unwrap();
-    let refused = case.run_ta(&["claim-leader", "--workspace", case.workspace_str(),
-        "--team", TEAM, "--confirm", "--json", "--detail"]);
+    let refused = case.run_with_dead_endpoint(&[
+        "claim-leader",
+        "--workspace",
+        case.workspace_str(),
+        "--team",
+        TEAM,
+        "--confirm",
+        "--json",
+        "--detail",
+    ]);
     let refusal = json_output(&refused, "dead caller refusal");
-    assert!(!refused.status.success() && refusal["reason"] == "caller_pane_not_live", "{refusal}");
-    assert_eq!(fs::read(case.workspace.join(".team/runtime/state.json")).unwrap(), before);
-    case.tmux_env_socket = case.workspace.join("live-caller.sock").to_string_lossy().into_owned();
-    let claim = case.run_ta(&["claim-leader", "--workspace", case.workspace_str(),
-        "--team", TEAM, "--confirm", "--json", "--detail"]);
+    assert!(
+        !refused.status.success() && refusal["reason"] == "caller_pane_not_live",
+        "{refusal}"
+    );
+    assert_eq!(
+        fs::read(case.workspace.join(".team/runtime/state.json")).unwrap(),
+        before
+    );
+    let claim = case.run_ta(&[
+        "claim-leader",
+        "--workspace",
+        case.workspace_str(),
+        "--team",
+        TEAM,
+        "--confirm",
+        "--json",
+        "--detail",
+    ]);
     let claim_json = json_output(&claim, "RED4 claim-leader");
     let observed = case.observed_caller_endpoint();
     let state = case.read_state();
@@ -193,8 +225,7 @@ fn claim_uses_observed_target_endpoint_not_state_or_tmux_env() {
 #[test]
 #[serial(env)]
 fn scoped_claim_persists_convergence_to_restart_selected_state() {
-    let case = RecoveryCase::new("scoped-claim-persist")
-        .with_old_server_live(false);
+    let case = RecoveryCase::new("scoped-claim-persist").with_old_server_live(false);
     case.seed_multi_team_state();
     case.write_minimal_team_spec(RETAINED_TEAM, RETAINED_SESSION);
 
@@ -243,8 +274,7 @@ fn scoped_claim_persists_convergence_to_restart_selected_state() {
 #[test]
 #[serial(env)]
 fn claim_leader_explicit_team_resolves_shutdown_or_all_dead_team() {
-    let case = RecoveryCase::new("all-dead-retained-alias")
-        .with_old_server_live(false);
+    let case = RecoveryCase::new("all-dead-retained-alias").with_old_server_live(false);
     case.seed_all_dead_retained_alias_state();
     case.write_minimal_team_spec(RETAINED_TEAM, RETAINED_SESSION);
 
@@ -276,7 +306,7 @@ fn claim_leader_explicit_team_resolves_shutdown_or_all_dead_team() {
 #[serial(env)]
 fn status_session_missing_downgrades_running_agents() {
     let case = RecoveryCase::new("status-stale-running")
-        .with_status_has_session(false)
+        .with_old_team_session(false)
         .with_old_server_live(true);
     case.seed_status_state();
 
@@ -293,10 +323,14 @@ fn status_session_missing_downgrades_running_agents() {
     let worker = status_json
         .get("nodes")
         .and_then(Value::as_array)
-        .and_then(|nodes| nodes.iter().find(|node| {
-            node.get("name").and_then(Value::as_str) == Some(WORKER)
-        }))
-        .unwrap_or_else(|| panic!("RED7 setup: status brief must include worker; json={status_json}"));
+        .and_then(|nodes| {
+            nodes
+                .iter()
+                .find(|node| node.get("name").and_then(Value::as_str) == Some(WORKER))
+        })
+        .unwrap_or_else(|| {
+            panic!("RED7 setup: status brief must include worker; json={status_json}")
+        });
     assert_eq!(
         worker.get("runtime_status").and_then(Value::as_str),
         Some("unknown"),
@@ -318,24 +352,43 @@ fn status_session_missing_downgrades_running_agents() {
 #[serial(env)]
 fn status_summary_counts_ignore_stale_running() {
     let case = RecoveryCase::new("summary-stale-running")
-        .with_status_has_session(false)
+        .with_old_team_session(false)
         .with_old_server_live(true);
     case.seed_status_state();
     let output = case.run_ta(&[
-        "status", "--workspace", case.workspace_str(), "--team", TEAM, "--json", "--detail",
+        "status",
+        "--workspace",
+        case.workspace_str(),
+        "--team",
+        TEAM,
+        "--json",
+        "--detail",
     ]);
     let status = json_output(&output, "RED8 current status brief");
     let nodes = status["nodes"].as_array().expect("current brief nodes");
     let stale_workers: Vec<_> = nodes.iter().filter(|node| node["name"] == WORKER).collect();
-    assert_eq!(stale_workers.len(), 1, "fixture must expose the stale worker: {status}");
-    assert_eq!(stale_workers.iter().filter(|node| node["runtime_status"] == "running").count(), 0,
-        "stale running agents must not inflate the current running count: {status}");
-    assert!(stale_workers.iter().any(|node| matches!(node["runtime_status"].as_str(), Some("stopped" | "unknown"))),
-        "stale running must be stopped or unknown: {status}");
+    assert_eq!(
+        stale_workers.len(),
+        1,
+        "fixture must expose the stale worker: {status}"
+    );
+    assert_eq!(
+        stale_workers
+            .iter()
+            .filter(|node| node["runtime_status"] == "running")
+            .count(),
+        0,
+        "stale running agents must not inflate the current running count: {status}"
+    );
+    assert!(
+        stale_workers
+            .iter()
+            .any(|node| matches!(node["runtime_status"].as_str(), Some("stopped" | "unknown"))),
+        "stale running must be stopped or unknown: {status}"
+    );
 }
 
 struct RecoveryCase {
-    leader: hermetic_guard::proc_guard::FixtureGroup,
     old_worker: hermetic_guard::proc_guard::FixtureGroup,
     old_worker_birth: String,
     env: hermetic_guard::HermeticTestEnv,
@@ -344,26 +397,31 @@ struct RecoveryCase {
     old_server_live: bool,
     old_team_session: bool,
     old_team_tuple: bool,
-    status_has_session: bool,
     tmux_env_socket: String,
 }
 
 impl RecoveryCase {
     fn new(tag: &str) -> Self {
-        let env = hermetic_guard::HermeticTestEnv::enter(tag);
-        let workspace = env.workspace(tag);
+        let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader(tag);
+        let workspace = env.root().to_path_buf();
         fs::create_dir_all(workspace.join("agents")).expect("create agents dir");
         fs::create_dir_all(workspace.join(".team/runtime")).expect("create runtime dir");
         let fake_bin = workspace.join("fake-bin");
         fs::create_dir_all(&fake_bin).expect("create fake-bin");
         // c8639440: stale workers must be owned carriers, never arbitrary host PID constants.
         let old_worker = hermetic_guard::spawn_owned_coordinator(&workspace);
-        let old_worker_birth = team_agent_contract::host::process::process_birth_identity(old_worker.id())
-            .expect("live fixture carrier birth identity");
-        let leader = hermetic_guard::spawn_owned_coordinator(&workspace);
-        let tmux_env_socket = workspace.join("live-caller.sock").to_string_lossy().into_owned();
+        let old_worker_birth =
+            team_agent_contract::host::process::process_birth_identity(old_worker.id())
+                .expect("live fixture carrier birth identity");
+        let mut tmux = Command::new(hermetic_guard::fixture_tmux_binary());
+        env.configure_command(&mut tmux);
+        let out = tmux
+            .args(["display-message", "-p", "#{socket_path}"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let tmux_env_socket = text(&out.stdout).trim().to_owned();
         Self {
-            leader,
             old_worker,
             old_worker_birth,
             env,
@@ -372,7 +430,6 @@ impl RecoveryCase {
             old_server_live: true,
             old_team_session: false,
             old_team_tuple: false,
-            status_has_session: true,
             // 0afe88c5: scoped claims originate from an observed absolute caller endpoint.
             tmux_env_socket,
         }
@@ -383,9 +440,16 @@ impl RecoveryCase {
         if !live {
             self.old_worker.kill().unwrap();
             self.old_worker.wait().unwrap();
-            assert_ne!(team_agent_contract::host::process::process_birth_identity(self.old_worker.id()).ok(),
-                Some(self.old_worker_birth.clone()));
-            eprintln!("expired fixture carrier pid={} birth={}", self.old_worker.id(), self.old_worker_birth);
+            assert_ne!(
+                team_agent_contract::host::process::process_birth_identity(self.old_worker.id())
+                    .ok(),
+                Some(self.old_worker_birth.clone())
+            );
+            eprintln!(
+                "expired fixture carrier pid={} birth={}",
+                self.old_worker.id(),
+                self.old_worker_birth
+            );
         }
         self
     }
@@ -400,22 +464,12 @@ impl RecoveryCase {
         self
     }
 
-    fn with_status_has_session(mut self, present: bool) -> Self {
-        self.status_has_session = present;
-        self
-    }
-
-    fn with_tmux_env_socket(mut self, socket: &str) -> Self {
-        self.tmux_env_socket = socket.to_string();
-        self
-    }
-
     fn workspace_str(&self) -> &str {
         self.workspace.to_str().expect("workspace path is utf8")
     }
 
     fn new_socket(&self) -> &str {
-        "ta-0529-new-live"
+        &self.tmux_env_socket
     }
 
     fn fake_tmux(&self) -> PathBuf {
@@ -432,14 +486,7 @@ impl RecoveryCase {
         } else {
             String::new()
         };
-        let caller_line = pane_line(
-            CALLER_PANE,
-            LEADER_SESSION,
-            "leader",
-            "codex",
-            &self.workspace,
-            self.leader.id(),
-        );
+
         let script = format!(
             r#"#!/bin/sh
 endpoint="default"
@@ -456,71 +503,32 @@ if [ "$endpoint" = "{dead_env_socket}" ]; then
   echo "no server running on dead caller endpoint" >&2
   exit 1
 fi
-is_old=false
-case "$endpoint" in
-  "{old_socket}") is_old=true ;;
-esac
-is_new=false
-case "$endpoint" in
-  "{new_socket}"|*/"{new_socket}"|ta-*) is_new=true ;;
-esac
+# Only the historical endpoint is simulated: one guard needs a contradictory
+# missing-session / still-observable-worker tuple. Never synthesize a caller.
+if [ "$endpoint" != "{old_socket}" ]; then
+  exec '{tmux}' "$@"
+fi
 case " $* " in
   *" list-sessions "*)
-    if [ "$is_old" = "true" ]; then
-      if [ "{old_server_live}" = "true" ]; then
-        printf '%s\n' 'unrelated-session: 1 windows'
-        exit 0
-      fi
-      echo "no server running on old endpoint" >&2
-      exit 1
-    fi
-    printf '%s\n' '{leader_session}: 1 windows'
-    exit 0
-    ;;
-  *" has-session "*)
-    if [ "$is_old" = "true" ]; then
-      if [ "{old_team_session}" = "true" ]; then
-        exit 0
-      fi
-      exit 1
-    fi
-    if [ "{status_has_session}" = "true" ]; then
+    if [ "{old_server_live}" = "true" ]; then
+      printf '%s\n' 'unrelated-session: 1 windows'
       exit 0
     fi
+    echo "no server running on old endpoint" >&2
     exit 1
     ;;
-  *" list-panes "*)
-    if [ "$is_old" = "true" ]; then
-      printf '%s' '{old_tuple_line}'
-      exit 0
-    fi
-    if [ "$is_new" = "true" ] || [ "$endpoint" = "default" ]; then
-      printf '%s' '{caller_line}'
-      exit 0
-    fi
-    printf '%s' '{caller_line}'
-    exit 0
-    ;;
-  *" display-message "*)
-    printf '%s\n' '{leader_pid}'
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
+  *" has-session "*) [ "{old_team_session}" = "true" ] ;;
+  *" list-panes "*) printf '%s' '{old_tuple_line}' ;;
+  *) exit 1 ;;
 esac
 "#,
             log_path = shell_single_quoted_payload(&self.tmux_log_path().to_string_lossy()),
             old_socket = OLD_SOCKET,
             dead_env_socket = DEAD_ENV_SOCKET,
-            new_socket = self.new_socket(),
+            tmux = hermetic_guard::fixture_tmux_binary().display(),
             old_server_live = bool_word(self.old_server_live),
             old_team_session = bool_word(self.old_team_session),
-            status_has_session = bool_word(self.status_has_session),
             old_tuple_line = shell_single_quoted_payload(&old_tuple_line),
-            caller_line = shell_single_quoted_payload(&caller_line),
-            leader_session = LEADER_SESSION,
-            leader_pid = self.leader.id(),
         );
         fs::write(&tmux, script).expect("write fake tmux");
         #[cfg(unix)]
@@ -711,37 +719,29 @@ tasks: []
     }
 
     fn run_ta(&self, args: &[&str]) -> Output {
-        let _ = self.fake_tmux();
+        self.command(args).output().expect("run team-agent")
+    }
+
+    fn run_with_dead_endpoint(&self, args: &[&str]) -> Output {
+        self.command(args)
+            .env("TMUX", format!("{DEAD_ENV_SOCKET},12345,0"))
+            .output()
+            .expect("run with dead endpoint")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        self.fake_tmux();
         let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        self.env.configure_command(&mut command);
+        command.args(args).current_dir(&self.workspace).env(
+            "PATH",
+            format!(
+                "{}:{}",
+                self.fake_bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
         command
-            .args(args)
-            .current_dir(&self.workspace)
-            .env("HOME", self.env.home())
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.fake_bin.display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
-            .env("TMUX", format!("{},12345,0", self.tmux_env_socket))
-            .env("TMUX_PANE", CALLER_PANE)
-            .env("TEAM_AGENT_LEADER_PROVIDER", "codex")
-            .env("TEAM_AGENT_MACHINE_FINGERPRINT", "machine-0529-red");
-        for key in [
-            "TEAM_AGENT_LEADER_PANE_ID",
-            "TEAM_AGENT_LEADER_SESSION_UUID",
-            "TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE",
-            "TEAM_AGENT_WORKSPACE",
-            "TEAM_AGENT_TEAM_ID",
-            "TEAM_AGENT_OWNER_TEAM_ID",
-            "TEAM_AGENT_ACTIVE_TEAM",
-            "TEAM_AGENT_ID",
-        ] {
-            command.env_remove(key);
-        }
-        command.output().expect("run team-agent")
     }
 
     fn read_state(&self) -> Value {
@@ -751,9 +751,13 @@ tasks: []
     fn observed_caller_endpoint(&self) -> String {
         // 0afe88c5: an unrelated discovery probe is not the caller observation.
         assert!(Path::new(&self.tmux_env_socket).is_absolute());
-        assert!(self.tmux_log().lines().any(|line|
-            line.split('\t').next() == Some(self.tmux_env_socket.as_str())
-                && line.contains(" list-panes ")), "caller must actually be observed: {}", self.tmux_log());
+        assert!(
+            self.tmux_log().lines().any(|line| line.split('\t').next()
+                == Some(self.tmux_env_socket.as_str())
+                && line.contains(" list-panes ")),
+            "caller must actually be observed: {}",
+            self.tmux_log()
+        );
         self.tmux_env_socket.clone()
     }
 
@@ -792,7 +796,6 @@ fn stopped_worker() -> Value {
         "worker_state": "DEAD"
     })
 }
-
 
 fn pane_line(
     pane: &str,

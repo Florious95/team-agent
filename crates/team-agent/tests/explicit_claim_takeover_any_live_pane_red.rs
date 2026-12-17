@@ -3,30 +3,23 @@
 //! A live caller pane is enough. The pane must not be rejected because tmux reports
 //! `pane_current_command=node` for an npm-launched Codex process.
 
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Output;
-#[cfg(unix)]
 use std::process::{Child, ChildStdin, Command, Stdio};
-#[cfg(unix)]
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use team_agent::messaging::leader_channel::{
-    resolve_live_leader_channel, LeaderChannelResolution,
-};
+use team_agent::messaging::leader_channel::{resolve_live_leader_channel, LeaderChannelResolution};
 
 #[path = "support/hermetic.rs"]
 mod hermetic;
 use hermetic::HermeticTestEnv;
-
-const CALLER_PANE: &str = "%9";
 
 #[test]
 #[serial_test::serial(env)]
@@ -38,37 +31,65 @@ fn claim_leader_and_takeover_accept_live_node_caller_pane() {
     // The npm-launched Codex leader pane reports pane_current_command=node.
     // Its provider comes from the live pane process (an interpreter running
     // the codex entrypoint script), never the pane's command name.
-    let pane_process = PaneProcess::spawn(&ws);
-    let fake_tmux = fake_tmux_bin(&ws, pane_process.0.id());
-    let path = format!(
-        "{}:{}",
-        fake_tmux.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    // 0afe88c5 (lease.rs absolute-endpoint rule): an explicit claim stamps
-    // the caller's observed pane on an absolute tmux endpoint.
-    let tmux = format!("{},123,0", hermetic.root().join("tmux-any-live-pane.sock").display());
-    let caller_env = [
-        ("PATH", path.as_str()),
-        ("TMUX", tmux.as_str()),
-        ("TMUX_PANE", CALLER_PANE),
-        ("TEAM_AGENT_LEADER_PROVIDER", "codex"),
-        ("TEAM_AGENT_MACHINE_FINGERPRINT", "machine-a"),
-    ];
-
-    let claim = hermetic.run_cli_env(
-        &ws,
-        &[
-            "claim-leader",
-            "--workspace",
-            ws.to_str().unwrap(),
-            "--team",
-            "current",
-            "--confirm",
-            "--json",
-        ],
-        &caller_env,
-    );
+    let socket = hermetic::short_tmux_socket("node-claim");
+    std::fs::write(
+        ws.join("codex.js"),
+        r#"
+const fs = require('fs');
+const {spawnSync} = require('child_process');
+require('readline').createInterface({input: process.stdin}).on('line', verb => {
+    if (!['claim-leader', 'takeover'].includes(verb)) return;
+    const out = spawnSync(process.argv[2], [verb, '--workspace', process.cwd(),
+        '--team', 'current', '--confirm', '--json']);
+    fs.writeFileSync(verb + '.out', out.stdout);
+    fs.writeFileSync(verb + '.err', out.stderr);
+    fs.writeFileSync(verb + '.tmp', String(out.status));
+    fs.renameSync(verb + '.tmp', verb + '.rc');
+});
+"#,
+    )
+    .unwrap();
+    let tmux = |args: &[&str]| {
+        let out = Command::new(hermetic::fixture_tmux_binary())
+            .arg("-S")
+            .arg(&socket)
+            .args(["-f", "/dev/null"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let pane = tmux(&[
+        "new-session",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-c",
+        ws.to_str().unwrap(),
+        "node",
+        "codex.js",
+        env!("CARGO_BIN_EXE_team-agent"),
+    ]);
+    hermetic.register_owned_tmux_socket(&socket);
+    let run = |verb: &str| {
+        use std::os::unix::process::ExitStatusExt;
+        tmux(&["send-keys", "-t", &pane, verb, "Enter"]);
+        let rc = ws.join(format!("{verb}.rc"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !rc.exists() {
+            assert!(Instant::now() < deadline, "node failed to run {verb}");
+            thread::sleep(Duration::from_millis(25));
+        }
+        let code = std::fs::read_to_string(rc).unwrap().parse::<i32>().unwrap();
+        Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: std::fs::read(ws.join(format!("{verb}.out"))).unwrap(),
+            stderr: std::fs::read(ws.join(format!("{verb}.err"))).unwrap(),
+        }
+    };
+    let claim = run("claim-leader");
     let mut failures = Vec::new();
     if let Some(failure) = cli_success_failure(
         &claim,
@@ -78,25 +99,25 @@ fn claim_leader_and_takeover_accept_live_node_caller_pane() {
     }
     assert_single_registry_source(&hermetic, "claim-leader");
 
-    let takeover = hermetic.run_cli_env(
-        &ws,
-        &[
-            "takeover",
-            "--workspace",
-            ws.to_str().unwrap(),
-            "--team",
-            "current",
-            "--confirm",
-            "--json",
-        ],
-        &caller_env,
-    );
+    let receiver = current_receiver(&ws);
+    assert_eq!(receiver["pane_current_command"], "node");
+    assert_eq!(receiver["provider"], "codex");
+    assert_eq!(receiver["provider_attribution"], "attributed");
+    let takeover = run("takeover");
     // e0652b62 retired `takeover`: it is refused before any effect and names
     // the replacement; the claim-leader registry entry is left unchanged.
-    let refusal = format!("{}{}", String::from_utf8_lossy(&takeover.stdout), String::from_utf8_lossy(&takeover.stderr));
-    if takeover.status.success() || !(refusal.contains("retired") && refusal.contains("claim-leader")) {
-        failures.push(format!("takeover must be a retired verb naming claim-leader; code={:?} output={refusal}",
-            takeover.status.code()));
+    let refusal = format!(
+        "{}{}",
+        String::from_utf8_lossy(&takeover.stdout),
+        String::from_utf8_lossy(&takeover.stderr)
+    );
+    if takeover.status.success()
+        || !(refusal.contains("retired") && refusal.contains("claim-leader"))
+    {
+        failures.push(format!(
+            "takeover must be a retired verb naming claim-leader; code={:?} output={refusal}",
+            takeover.status.code()
+        ));
     }
     assert_single_registry_source(&hermetic, "claim-leader");
     hermetic.assert_real_registry_unchanged(real_registry);
@@ -112,85 +133,30 @@ fn claim_leader_and_takeover_accept_live_node_caller_pane() {
 #[serial_test::serial(env)]
 fn cross_workspace_claims_reuse_live_nonce_and_internal_claim_preserves_grants() {
     let real_registry = HermeticTestEnv::real_home_registry_snapshot();
-    let hermetic = HermeticTestEnv::enter("shared-pane-nonce");
-    let parent = hermetic.workspace("parent");
+    let hermetic = HermeticTestEnv::for_subprocess_with_leader("shared-pane-nonce");
+    let fixture = fixture_pane(&hermetic);
     let workspace_a = hermetic.workspace("external-a");
     let workspace_b = hermetic.workspace("external-b");
-    let workspace_internal = hermetic.workspace("internal");
+    let workspace_internal = hermetic.root().to_owned();
     for workspace in [&workspace_a, &workspace_b, &workspace_internal] {
         seed_runtime_state(workspace);
     }
 
-    let nonce_file = hermetic.root().join("live-pane-nonce");
-    let fake_tmux = shared_nonce_fake_tmux_bin(hermetic.root());
-    let path = format!(
-        "{}:{}",
-        fake_tmux.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let endpoint = hermetic.root().join("tmux-shared.sock");
-    let tmux = format!("{},123,0", endpoint.display());
-    let parent_path = parent.to_string_lossy().to_string();
-    let common = [
-        ("PATH", path.as_str()),
-        ("TMUX", tmux.as_str()),
-        ("TMUX_PANE", CALLER_PANE),
-        ("FAKE_NONCE_FILE", nonce_file.to_str().unwrap()),
-        ("TEAM_AGENT_LEADER_PROVIDER", "codex"),
-        ("TEAM_AGENT_MACHINE_FINGERPRINT", "shared-pane-test"),
-    ];
-
-    let claim_a = hermetic.run_cli_env(
-        &workspace_a,
-        &[
-            "claim-leader",
-            "--workspace",
-            workspace_a.to_str().unwrap(),
-            "--team",
-            "current",
-            "--confirm",
-            "--json",
-        ],
-        &[
-            common[0],
-            common[1],
-            common[2],
-            common[3],
-            common[4],
-            common[5],
-            ("FAKE_PANE_CWD", parent_path.as_str()),
-        ],
-    );
+    let live_nonce = || fixture_live_nonce(&fixture.socket, &fixture.pane).unwrap();
+    let claim_a = claim_current(&hermetic, &workspace_a, &[]);
     assert!(
         cli_success_failure(&claim_a, "external workspace A claim").is_none(),
         "external workspace A claim failed: stdout={} stderr={}",
         String::from_utf8_lossy(&claim_a.stdout),
         String::from_utf8_lossy(&claim_a.stderr)
     );
-    let first_nonce = std::fs::read_to_string(&nonce_file).unwrap();
-    assert!(!first_nonce.trim().is_empty(), "first claim must write a nonce");
-
-    let claim_b = hermetic.run_cli_env(
-        &workspace_b,
-        &[
-            "claim-leader",
-            "--workspace",
-            workspace_b.to_str().unwrap(),
-            "--team",
-            "current",
-            "--confirm",
-            "--json",
-        ],
-        &[
-            common[0],
-            common[1],
-            common[2],
-            common[3],
-            common[4],
-            common[5],
-            ("FAKE_PANE_CWD", parent_path.as_str()),
-        ],
+    let first_nonce = live_nonce();
+    assert!(
+        !first_nonce.trim().is_empty(),
+        "first claim must write a nonce"
     );
+
+    let claim_b = claim_current(&hermetic, &workspace_b, &[]);
     assert!(
         cli_success_failure(&claim_b, "external workspace B claim").is_none(),
         "external workspace B claim failed: stdout={} stderr={}",
@@ -198,32 +164,12 @@ fn cross_workspace_claims_reuse_live_nonce_and_internal_claim_preserves_grants()
         String::from_utf8_lossy(&claim_b.stderr)
     );
     assert_eq!(
-        std::fs::read_to_string(&nonce_file).unwrap(),
+        live_nonce(),
         first_nonce,
         "second external claim must not rotate the shared live pane nonce"
     );
 
-    let claim_internal = hermetic.run_cli_env(
-        &workspace_internal,
-        &[
-            "claim-leader",
-            "--workspace",
-            workspace_internal.to_str().unwrap(),
-            "--team",
-            "current",
-            "--confirm",
-            "--json",
-        ],
-        &[
-            common[0],
-            common[1],
-            common[2],
-            common[3],
-            common[4],
-            common[5],
-            ("FAKE_PANE_CWD", workspace_internal.to_str().unwrap()),
-        ],
-    );
+    let claim_internal = claim_current(&hermetic, &workspace_internal, &[]);
     assert!(
         cli_success_failure(&claim_internal, "internal workspace claim").is_none(),
         "internal workspace claim failed: stdout={} stderr={}",
@@ -231,7 +177,7 @@ fn cross_workspace_claims_reuse_live_nonce_and_internal_claim_preserves_grants()
         String::from_utf8_lossy(&claim_internal.stderr)
     );
     assert_eq!(
-        std::fs::read_to_string(&nonce_file).unwrap(),
+        live_nonce(),
         first_nonce,
         "an internal claim must not rotate an external grant's live nonce"
     );
@@ -241,15 +187,9 @@ fn cross_workspace_claims_reuse_live_nonce_and_internal_claim_preserves_grants()
     assert_eq!(receiver_a["binding_nonce"], json!(first_nonce.trim()));
     assert_eq!(receiver_b["binding_nonce"], json!(first_nonce.trim()));
 
-    // Resolve both persisted external receivers after the later internal claim;
-    // the fake inventory now reports the internal workspace cwd, so this proves
-    // the explicit grant + shared live nonce path rather than an in-workspace pass.
-    let _path = hermetic.with_env("PATH", &path);
-    let _tmux = hermetic.with_env("TMUX", &tmux);
-    let _pane = hermetic.with_env("TMUX_PANE", CALLER_PANE);
-    let _cwd = hermetic.with_env("FAKE_PANE_CWD", workspace_internal.to_str().unwrap());
-    let _nonce = hermetic.with_env("FAKE_NONCE_FILE", nonce_file.to_str().unwrap());
-    let transport = team_agent::transport_factory::tmux_endpoint_transport(endpoint.to_str().unwrap());
+    // The pane cwd is the internal workspace, outside both external grants.
+    let transport =
+        team_agent::transport_factory::tmux_endpoint_transport(fixture.socket.to_str().unwrap());
     for (workspace, receiver) in [(&workspace_a, &receiver_a), (&workspace_b, &receiver_b)] {
         assert!(
             matches!(
@@ -267,80 +207,36 @@ fn cross_workspace_claims_reuse_live_nonce_and_internal_claim_preserves_grants()
 #[serial_test::serial(env)]
 fn concurrent_first_claims_persist_shared_conditional_write_winner() {
     let real_registry = HermeticTestEnv::real_home_registry_snapshot();
-    let hermetic = HermeticTestEnv::enter("shared-pane-nonce-concurrent");
-    let parent = hermetic.workspace("parent");
+    let hermetic = HermeticTestEnv::for_subprocess_with_leader("shared-pane-nonce-concurrent");
+    let fixture = fixture_pane(&hermetic);
     let workspace_a = hermetic.workspace("external-a");
     let workspace_b = hermetic.workspace("external-b");
     for workspace in [&workspace_a, &workspace_b] {
         seed_runtime_state(workspace);
     }
 
-    let nonce_file = hermetic.root().join("live-pane-nonce");
+    assert!(fixture_live_nonce(&fixture.socket, &fixture.pane).is_none());
     let observers = hermetic.root().join("empty-observers");
     let arrivals = hermetic.root().join("set-option-arrivals");
     let set_log = hermetic.root().join("set-option.log");
-    let fake_tmux = shared_nonce_fake_tmux_bin(hermetic.root());
-    let path = format!(
-        "{}:{}",
-        fake_tmux.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let endpoint = hermetic.root().join("tmux-shared.sock");
-    let tmux = format!("{},123,0", endpoint.display());
-    let parent_path = parent.to_string_lossy().to_string();
-    let nonce_path = nonce_file.to_str().unwrap();
-    let workspace_a_str = workspace_a.to_str().unwrap();
-    let workspace_b_str = workspace_b.to_str().unwrap();
-
+    let wrapper = rendezvous_tmux_bin(hermetic.root());
+    let path = format!("{}:{}", wrapper.display(), std::env::var("PATH").unwrap());
+    let claim = |workspace: &Path, id: &str| {
+        claim_current(
+            &hermetic,
+            workspace,
+            &[
+                ("PATH", &path),
+                ("OBSERVER_ID", id),
+                ("OBSERVER_ROOT", hermetic.root().to_str().unwrap()),
+                ("OBSERVER_SOCKET", fixture.socket.to_str().unwrap()),
+                ("OBSERVER_PANE", &fixture.pane),
+            ],
+        )
+    };
     let (claim_a, claim_b) = thread::scope(|scope| {
-        let handle_a = scope.spawn(|| {
-            hermetic.run_cli_env(
-                &workspace_a,
-                &[
-                    "claim-leader",
-                    "--workspace",
-                    workspace_a_str,
-                    "--team",
-                    "current",
-                    "--confirm",
-                    "--json",
-                ],
-                &[
-                    ("PATH", path.as_str()),
-                    ("TMUX", tmux.as_str()),
-                    ("TMUX_PANE", CALLER_PANE),
-                    ("FAKE_NONCE_FILE", nonce_path),
-                    ("FAKE_EMPTY_OBSERVER_ID", "a"),
-                    ("TEAM_AGENT_LEADER_PROVIDER", "codex"),
-                    ("TEAM_AGENT_MACHINE_FINGERPRINT", "shared-pane-concurrent"),
-                    ("FAKE_PANE_CWD", parent_path.as_str()),
-                ],
-            )
-        });
-        let handle_b = scope.spawn(|| {
-            hermetic.run_cli_env(
-                &workspace_b,
-                &[
-                    "claim-leader",
-                    "--workspace",
-                    workspace_b_str,
-                    "--team",
-                    "current",
-                    "--confirm",
-                    "--json",
-                ],
-                &[
-                    ("PATH", path.as_str()),
-                    ("TMUX", tmux.as_str()),
-                    ("TMUX_PANE", CALLER_PANE),
-                    ("FAKE_NONCE_FILE", nonce_path),
-                    ("FAKE_EMPTY_OBSERVER_ID", "b"),
-                    ("TEAM_AGENT_LEADER_PROVIDER", "codex"),
-                    ("TEAM_AGENT_MACHINE_FINGERPRINT", "shared-pane-concurrent"),
-                    ("FAKE_PANE_CWD", parent_path.as_str()),
-                ],
-            )
-        });
+        let handle_a = scope.spawn(|| claim(&workspace_a, "a"));
+        let handle_b = scope.spawn(|| claim(&workspace_b, "b"));
         (
             handle_a.join().expect("claim A thread"),
             handle_b.join().expect("claim B thread"),
@@ -379,7 +275,7 @@ fn concurrent_first_claims_persist_shared_conditional_write_winner() {
             .unwrap_or_default()
     );
 
-    let winner = std::fs::read_to_string(&nonce_file).unwrap();
+    let winner = fixture_live_nonce(&fixture.socket, &fixture.pane).unwrap();
     assert!(
         !winner.trim().is_empty(),
         "concurrent first claims must persist one live pane nonce"
@@ -416,12 +312,8 @@ fn concurrent_first_claims_persist_shared_conditional_write_winner() {
     assert_eq!(receiver_a["binding_nonce"], json!(winner.trim()));
     assert_eq!(receiver_b["binding_nonce"], json!(winner.trim()));
 
-    let _path = hermetic.with_env("PATH", &path);
-    let _tmux = hermetic.with_env("TMUX", &tmux);
-    let _pane = hermetic.with_env("TMUX_PANE", CALLER_PANE);
-    let _cwd = hermetic.with_env("FAKE_PANE_CWD", parent_path.as_str());
-    let _nonce = hermetic.with_env("FAKE_NONCE_FILE", nonce_path);
-    let transport = team_agent::transport_factory::tmux_endpoint_transport(endpoint.to_str().unwrap());
+    let transport =
+        team_agent::transport_factory::tmux_endpoint_transport(fixture.socket.to_str().unwrap());
     for (workspace, receiver) in [(&workspace_a, &receiver_a), (&workspace_b, &receiver_b)] {
         assert!(
             matches!(
@@ -435,32 +327,30 @@ fn concurrent_first_claims_persist_shared_conditional_write_winner() {
     hermetic.assert_real_registry_unchanged(real_registry);
 }
 
-#[cfg(unix)]
 #[test]
 #[serial_test::serial(env)]
 fn shared_pane_after_external_and_internal_claims_repeats_mcp_send_and_report_result() {
     let real_registry = HermeticTestEnv::real_home_registry_snapshot();
-    let hermetic = HermeticTestEnv::enter("claim-comms");
-    let parent = hermetic.workspace("parent");
-    let workspace_a = hermetic.workspace("external-a");
-    let workspace_b = hermetic.workspace("external-b");
-    let fixture = start_shared_leader_pane(&hermetic, &parent);
-    for workspace in [&parent, &workspace_a, &workspace_b] {
-        seed_comms_runtime_state(workspace, &fixture.session, &fixture.socket);
+    let hermetic = HermeticTestEnv::for_subprocess_with_leader("claim-comms");
+    let parent = hermetic.root().to_owned();
+    let fixture = fixture_pane(&hermetic);
+    let internal_worker = HermeticTestEnv::for_subprocess_with_leader("internal");
+    let worker_a = HermeticTestEnv::for_subprocess_with_leader("external-a");
+    let worker_b = HermeticTestEnv::for_subprocess_with_leader("external-b");
+    let workspace_a = worker_a.root().to_owned();
+    let workspace_b = worker_b.root().to_owned();
+    for (workspace, worker) in [
+        (&parent, &internal_worker),
+        (&workspace_a, &worker_a),
+        (&workspace_b, &worker_b),
+    ] {
+        seed_comms_runtime_state(workspace, &fixture.session, &fixture.socket, worker);
     }
 
     let candidate = PathBuf::from(env!("CARGO_BIN_EXE_team-agent"))
         .canonicalize()
         .expect("canonicalize candidate team-agent");
-    let tmux = format!("{},12345,0", fixture.socket.display());
-    let claim_env = [
-        ("TMUX", tmux.as_str()),
-        ("TMUX_PANE", fixture.pane.as_str()),
-        ("TEAM_AGENT_LEADER_PROVIDER", "codex"),
-        ("TEAM_AGENT_MACHINE_FINGERPRINT", "claim-comms"),
-    ];
-
-    let claim_a = claim_current(&hermetic, &workspace_a, &claim_env);
+    let claim_a = claim_current(&hermetic, &workspace_a, &[]);
     assert!(
         cli_success_failure(&claim_a, "external workspace A claim").is_none(),
         "external workspace A claim failed: stdout={} stderr={}",
@@ -468,9 +358,12 @@ fn shared_pane_after_external_and_internal_claims_repeats_mcp_send_and_report_re
         String::from_utf8_lossy(&claim_a.stderr)
     );
     let first_nonce = receiver_nonce(&workspace_a);
-    assert!(!first_nonce.is_empty(), "first claim must persist a binding nonce");
+    assert!(
+        !first_nonce.is_empty(),
+        "first claim must persist a binding nonce"
+    );
 
-    let claim_b = claim_current(&hermetic, &workspace_b, &claim_env);
+    let claim_b = claim_current(&hermetic, &workspace_b, &[]);
     assert!(
         cli_success_failure(&claim_b, "external workspace B claim").is_none(),
         "external workspace B claim failed: stdout={} stderr={}",
@@ -487,8 +380,8 @@ fn shared_pane_after_external_and_internal_claims_repeats_mcp_send_and_report_re
 
     // R-M3: no per-workspace coordinator is spawned any more (the daemon was retired; M1 send and
     // report are direct). The shared-pane claim, delivery and inbox-isolation oracles are unchanged.
-    let mut mcp_a = spawn_worker_mcp(&hermetic, &candidate, &workspace_a);
-    let mut mcp_b = spawn_worker_mcp(&hermetic, &candidate, &workspace_b);
+    let mut mcp_a = spawn_worker_mcp(&worker_a, &candidate, &workspace_a);
+    let mut mcp_b = spawn_worker_mcp(&worker_b, &candidate, &workspace_b);
     let pid = std::process::id();
     let round1 = [
         format!("CANARY_A1S_{pid}"),
@@ -498,7 +391,14 @@ fn shared_pane_after_external_and_internal_claims_repeats_mcp_send_and_report_re
     ];
     mcp_round(&mut mcp_a, &mut mcp_b, &round1);
     if let Err(capture) = wait_for_pane_tokens(&fixture.socket, &fixture.pane, &round1) {
-        dump_comms_refusal("round1", &workspace_a, &workspace_b, &fixture, &round1, &capture);
+        dump_comms_refusal(
+            "round1",
+            &workspace_a,
+            &workspace_b,
+            &fixture,
+            &round1,
+            &capture,
+        );
         let missing = round1
             .iter()
             .filter(|token| !capture.contains(token.as_str()))
@@ -507,7 +407,7 @@ fn shared_pane_after_external_and_internal_claims_repeats_mcp_send_and_report_re
         panic!("fixture pane missing canaries {missing:?}; capture={capture:?}");
     }
 
-    let claim_internal = claim_current(&hermetic, &parent, &claim_env);
+    let claim_internal = claim_current(&hermetic, &parent, &[]);
     assert!(
         cli_success_failure(&claim_internal, "internal parent claim").is_none(),
         "internal parent claim failed: stdout={} stderr={}",
@@ -536,7 +436,14 @@ fn shared_pane_after_external_and_internal_claims_repeats_mcp_send_and_report_re
     ];
     mcp_round(&mut mcp_a, &mut mcp_b, &round2);
     if let Err(capture) = wait_for_pane_tokens(&fixture.socket, &fixture.pane, &round2) {
-        dump_comms_refusal("round2", &workspace_a, &workspace_b, &fixture, &round2, &capture);
+        dump_comms_refusal(
+            "round2",
+            &workspace_a,
+            &workspace_b,
+            &fixture,
+            &round2,
+            &capture,
+        );
         let missing = round2
             .iter()
             .filter(|token| !capture.contains(token.as_str()))
@@ -564,152 +471,58 @@ fn current_receiver(workspace: &Path) -> Value {
     state["teams"]["current"]["leader_receiver"].clone()
 }
 
-fn shared_nonce_fake_tmux_bin(root: &Path) -> PathBuf {
-    let bin_dir = root.join("shared-nonce-fake-bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    let tmux = bin_dir.join("tmux");
-    // Concurrent first claims: lock the first inventory as empty, wait until
-    // both set-option -o clients arrive before publishing, then mkdir-lock and
-    // rename a complete nonce into place. Waits are file rendezvous with a
-    // wall-clock deadline, not sleep-based races.
-    let script = r##"#!/bin/sh
-root=$(dirname "$FAKE_NONCE_FILE")
-# This pane exists only on the caller's absolute socket, not every discovery candidate.
-if [ "$1" != "-S" ] || [ "$2" != "$root/tmux-shared.sock" ]; then
-  exit 1
-fi
-observers="$root/empty-observers"
-arrivals="$root/set-option-arrivals"
-setlog="$root/set-option.log"
-lockdir="$root/nonce.lockdir"
-needed=${FAKE_EMPTY_NEEDED:-2}
-deadline=${FAKE_WAIT_DEADLINE_SECS:-3}
-
-file_count() {
-  ls -1 "$1" 2>/dev/null | wc -l | tr -d ' '
+/// Rendezvous only: the real server supplies the inventory, serializes both
+/// conditional writes and supplies the winning nonce to the losing client.
+fn rendezvous_tmux_bin(root: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = root.join("rendezvous");
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(hermetic::fixture_tmux_binary(), bin.join("real-tmux")).unwrap();
+    let tmux = bin.join("tmux");
+    std::fs::write(&tmux, r##"#!/bin/sh
+real="$OBSERVER_ROOT/rendezvous/real-tmux"
+if [ "$1" != "-S" ] || [ "$2" != "$OBSERVER_SOCKET" ]; then exec "$real" "$@"; fi
+log="$OBSERVER_ROOT/set-option.log"
+barrier() {
+    mkdir -p "$1"
+    : > "$1/$OBSERVER_ID"
+    n=0
+    while [ ! -f "$1/a" ] || [ ! -f "$1/b" ]; do
+        n=$((n+1))
+        [ "$n" -lt 300 ] || exit 42
+        sleep 0.05
+    done
 }
-
-wait_for_files() {
-  dir=$1
-  need=$2
-  what=$3
-  mkdir -p "$dir"
-  start=$(date +%s)
-  while :; do
-    have=$(file_count "$dir")
-    [ -n "$have" ] || have=0
-    if [ "$have" -ge "$need" ]; then
-      return 0
-    fi
-    now=$(date +%s)
-    if [ $((now - start)) -ge "$deadline" ]; then
-      printf 'fake-tmux fixture timeout: %s have=%s need=%s\n' "$what" "$have" "$need" >&2
-      exit 42
-    fi
-  done
-}
-
-acquire_lock() {
-  start=$(date +%s)
-  while ! mkdir "$lockdir" 2>/dev/null; do
-    now=$(date +%s)
-    if [ $((now - start)) -ge "$deadline" ]; then
-      printf 'fake-tmux fixture timeout: nonce lock\n' >&2
-      exit 42
-    fi
-  done
-}
-
-read_nonce() {
-  if [ -f "$FAKE_NONCE_FILE" ]; then
-    cat "$FAKE_NONCE_FILE"
-  fi
-}
-
-publish_nonce() {
-  staging="$root/nonce.staging.$$"
-  if ! printf '%s' "$1" > "$staging"; then
-    rm -f "$staging"
-    rmdir "$lockdir" 2>/dev/null
-    printf 'fake-tmux fixture error: staging nonce write failed\n' >&2
-    exit 42
-  fi
-  if ! mv "$staging" "$FAKE_NONCE_FILE"; then
-    rm -f "$staging"
-    rmdir "$lockdir" 2>/dev/null
-    printf 'fake-tmux fixture error: nonce publish failed\n' >&2
-    exit 42
-  fi
-}
-
 case " $* " in
   *" list-panes "*)
-    nonce=""
-    if [ -n "$FAKE_EMPTY_OBSERVER_ID" ]; then
-      if [ ! -f "$observers/$FAKE_EMPTY_OBSERVER_ID" ]; then
-        mkdir -p "$observers"
-        printf 'empty\n' > "$observers/$FAKE_EMPTY_OBSERVER_ID"
-        wait_for_files "$observers" "$needed" "empty list-panes observers"
-        nonce=""
-      else
-        nonce=$(read_nonce)
-      fi
-    else
-      nonce=$(read_nonce)
+    if [ ! -f "$OBSERVER_ROOT/empty-observers/$OBSERVER_ID" ]; then
+        "$real" "$@" || exit 1
+        nonce=$("$real" -S "$OBSERVER_SOCKET" show-options -pqv -t "$OBSERVER_PANE" @team_agent_pane_binding_nonce)
+        [ -z "$nonce" ] || exit 42
+        barrier "$OBSERVER_ROOT/empty-observers"
+        exit 0
     fi
-    cwd="${FAKE_PANE_CWD:-/tmp}"
-    printf '%%9\tteam-current\t0\tleader\t0\t/dev/ttys001\tcodex\t1\t%s\t1\t0\t4242\t%s\n' "$cwd" "$nonce"
-    exit 0
     ;;
-  *" set-option "*)
-    last=""
-    has_o=0
-    for arg do
-      [ "$arg" = "-o" ] && has_o=1
-      last=$arg
-    done
-    printf 'id=%s o=%s nonce=%s\n' "${FAKE_EMPTY_OBSERVER_ID:-none}" "$has_o" "$last" >> "$setlog"
-    if [ -n "$FAKE_EMPTY_OBSERVER_ID" ]; then
-      mkdir -p "$arrivals"
-      printf 'here\n' > "$arrivals/$FAKE_EMPTY_OBSERVER_ID"
-      wait_for_files "$arrivals" "$needed" "set-option arrivals"
+  *" set-option "*" @team_agent_pane_binding_nonce "*)
+    case " $* " in *" -o "*) opt=1 ;; *) opt=0 ;; esac
+    printf 'id=%s o=%s attempt\n' "$OBSERVER_ID" "$opt" >> "$log"
+    barrier "$OBSERVER_ROOT/set-option-arrivals"
+    err="$OBSERVER_ROOT/write-$OBSERVER_ID.err"
+    "$real" "$@" 2> "$err"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf 'wrote id=%s\n' "$OBSERVER_ID" >> "$log"
+    elif grep -q 'already set' "$err"; then
+        printf 'already_set id=%s\n' "$OBSERVER_ID" >> "$log"
     fi
-    acquire_lock
-    if [ "$has_o" = 1 ] && [ -f "$FAKE_NONCE_FILE" ]; then
-      rmdir "$lockdir"
-      printf 'already_set id=%s\n' "${FAKE_EMPTY_OBSERVER_ID:-none}" >> "$setlog"
-      echo "already set: @team_agent_pane_binding_nonce" >&2
-      exit 1
-    fi
-    publish_nonce "$last"
-    printf 'wrote id=%s nonce=%s\n' "${FAKE_EMPTY_OBSERVER_ID:-none}" "$last" >> "$setlog"
-    rmdir "$lockdir"
-    exit 0
-    ;;
-  *" show-options "*)
-    nonce=$(read_nonce)
-    if [ -n "$nonce" ]; then
-      printf '%s\n' "$nonce"
-      exit 0
-    fi
-    exit 1
-    ;;
-  *" display-message "*)
-    printf 'codex\n'
-    exit 0
-    ;;
-  *)
-    exit 0
+    cat "$err" >&2
+    exit "$rc"
     ;;
 esac
-"##;
-    std::fs::write(&tmux, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    bin_dir
+exec "$real" "$@"
+"##).unwrap();
+    std::fs::set_permissions(tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
 }
 
 fn assert_single_registry_source(hermetic: &HermeticTestEnv, source: &str) {
@@ -783,70 +596,20 @@ fn seed_runtime_state(ws: &Path) {
     .unwrap();
 }
 
-/// A bounded (<=120s), test-owned live pane process (`<interpreter> codex.py`,
-/// the shape of `node .../codex.js`); killed on drop.
-struct PaneProcess(std::process::Child);
-
-impl PaneProcess {
-    fn spawn(ws: &Path) -> Self {
-        let script = ws.join("codex.py");
-        std::fs::write(&script, "import time\ntime.sleep(100)\n").unwrap();
-        Self(std::process::Command::new("python3").arg(&script).spawn().unwrap())
-    }
-}
-
-impl Drop for PaneProcess {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn fake_tmux_bin(ws: &Path, pane_pid: u32) -> PathBuf {
-    let bin_dir = ws.join("fake-bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    let tmux = bin_dir.join("tmux");
-    let line = format!(
-        "{pane}\tteam-current\t0\tleader\t0\t/dev/ttys001\tnode\t1\t{cwd}\t1\t0\t{pane_pid}\n",
-        pane = CALLER_PANE,
-        cwd = ws.display(),
-    );
-    let script = format!(
-        r#"#!/bin/sh
-case " $* " in
-  *" list-panes "*)
-    printf '%s' '{line}'
-    exit 0
-    ;;
-  *" display-message "*)
-    printf 'node\n'
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-"#
-    );
-    std::fs::write(&tmux, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    bin_dir
-}
-
-#[cfg(unix)]
-fn seed_comms_runtime_state(ws: &Path, session_name: &str, endpoint: &Path) {
+fn seed_comms_runtime_state(
+    ws: &Path,
+    session_name: &str,
+    endpoint: &Path,
+    worker: &HermeticTestEnv,
+) {
     let endpoint = endpoint.to_string_lossy();
-    let worker = json!({
-        "provider": "fake",
-        "status": "running",
-        "session_name": session_name,
-        "tmux_endpoint": endpoint,
-        "tmux_socket": endpoint
-    });
+    let pane = fixture_pane(worker);
+    let agents = json!({"worker_a": {
+        "agent_id": "worker_a", "owner_team_id": "current", "provider": "fake",
+        "status": "running", "session_name": pane.session, "tmux_endpoint": pane.socket,
+        "pane_id": pane.pane, "pane_pid": pane.pid,
+        "pane_birth_identity": team_agent_contract::host::process::process_birth_identity(pane.pid).unwrap()
+    }});
     team_agent::state::persist::save_runtime_state(
         ws,
         &json!({
@@ -857,9 +620,7 @@ fn seed_comms_runtime_state(ws: &Path, session_name: &str, endpoint: &Path) {
             "tmux_endpoint": endpoint,
             "tmux_socket": endpoint,
             "transport": { "kind": "tmux" },
-            "agents": {
-                "worker_a": worker.clone()
-            },
+            "agents": agents,
             "teams": {
                 "current": {
                     "team_key": "current",
@@ -867,9 +628,7 @@ fn seed_comms_runtime_state(ws: &Path, session_name: &str, endpoint: &Path) {
                     "team_dir": ws.to_string_lossy(),
                     "tmux_endpoint": endpoint,
                     "tmux_socket": endpoint,
-                    "agents": {
-                        "worker_a": worker
-                    },
+                    "agents": agents,
                     "tasks": [
                         { "id": "task_comms", "assignee": "worker_a", "status": "pending" }
                     ]
@@ -883,7 +642,6 @@ fn seed_comms_runtime_state(ws: &Path, session_name: &str, endpoint: &Path) {
     .unwrap();
 }
 
-#[cfg(unix)]
 fn claim_current(hermetic: &HermeticTestEnv, workspace: &Path, env: &[(&str, &str)]) -> Output {
     hermetic.run_cli_env(
         workspace,
@@ -900,7 +658,6 @@ fn claim_current(hermetic: &HermeticTestEnv, workspace: &Path, env: &[(&str, &st
     )
 }
 
-#[cfg(unix)]
 fn receiver_nonce(workspace: &Path) -> String {
     current_receiver(workspace)["binding_nonce"]
         .as_str()
@@ -908,105 +665,41 @@ fn receiver_nonce(workspace: &Path) -> String {
         .to_string()
 }
 
-#[cfg(unix)]
 struct SharedLeaderPane {
     session: String,
     socket: PathBuf,
     pane: String,
+    pid: u32,
 }
 
-#[cfg(unix)]
-fn start_shared_leader_pane(hermetic: &HermeticTestEnv, cwd: &Path) -> SharedLeaderPane {
-    let bin_dir = hermetic.root().join("provider-bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    let codex = bin_dir.join("codex");
-    if !codex.exists() {
-        std::os::unix::fs::symlink("/bin/cat", &codex).unwrap();
-    }
-    let socket = hermetic::short_tmux_socket("claim-comms");
-    let socket_str = socket.to_str().expect("tmux socket utf8");
-    let session = format!("ta-cc-{}", std::process::id());
-    let _ = Command::new("tmux")
-        .args(["-S", socket_str, "kill-server"])
-        .output();
-    let created = Command::new("tmux")
+fn fixture_pane(env: &HermeticTestEnv) -> SharedLeaderPane {
+    let mut query = Command::new(hermetic::fixture_tmux_binary());
+    env.configure_command(&mut query);
+    let out = query
         .args([
-            "-S",
-            socket_str,
-            "new-session",
-            "-d",
-            "-s",
-            &session,
-            "-n",
-            "leader",
-            "-c",
-            cwd.to_str().unwrap(),
-            codex.to_str().unwrap(),
-        ])
-        .output()
-        .expect("tmux new-session");
-    assert!(
-        created.status.success(),
-        "tmux new-session failed: stderr={}",
-        String::from_utf8_lossy(&created.stderr)
-    );
-    let _ = Command::new("tmux")
-        .args([
-            "-S",
-            socket_str,
-            "set-option",
-            "-t",
-            &session,
-            "history-limit",
-            "5000",
-        ])
-        .output();
-    let pane_out = Command::new("tmux")
-        .args([
-            "-S",
-            socket_str,
             "display-message",
             "-p",
-            "-t",
-            &format!("{session}:leader"),
-            "#{pane_id}",
+            "#{socket_path}\t#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}",
         ])
         .output()
-        .expect("tmux pane id");
-    assert!(
-        pane_out.status.success(),
-        "tmux pane id failed: stderr={}",
-        String::from_utf8_lossy(&pane_out.stderr)
-    );
-    let pane = String::from_utf8_lossy(&pane_out.stdout).trim().to_string();
-    assert!(
-        pane.starts_with('%'),
-        "expected fixture pane id, got {pane:?}"
-    );
-    hermetic.register_owned_tmux_socket(&socket);
-    let pid_out = Command::new("tmux")
-        .args([
-            "-S",
-            socket_str,
-            "display-message",
-            "-p",
-            "-t",
-            &pane,
-            "#{pane_pid}",
-        ])
-        .output()
-        .expect("tmux pane pid");
-    if let Ok(pid) = String::from_utf8_lossy(&pid_out.stdout).trim().parse() {
-        hermetic.register_owned_pid(pid);
-    }
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let info = String::from_utf8(out.stdout).unwrap();
+    let mut fields = info.trim().split('\t');
+    let socket = PathBuf::from(fields.next().unwrap());
+    let session = fields.next().unwrap().to_owned();
+    let pane = fields.next().unwrap().to_owned();
+    let pid = fields.next().unwrap().parse().unwrap();
+    assert_eq!(Path::new(fields.next().unwrap()), env.root());
+    assert!(pane.starts_with('%'));
     SharedLeaderPane {
         session,
         socket,
         pane,
+        pid,
     }
 }
 
-#[cfg(unix)]
 struct WorkerMcp {
     child: Child,
     stdin: ChildStdin,
@@ -1014,7 +707,6 @@ struct WorkerMcp {
     next_id: i64,
 }
 
-#[cfg(unix)]
 impl WorkerMcp {
     fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
         let raw = self.rpc("tools/call", json!({"name": name, "arguments": arguments}));
@@ -1060,9 +752,8 @@ impl WorkerMcp {
             .stdout_rx
             .recv_timeout(Duration::from_secs(75))
             .unwrap_or_else(|_| panic!("timed out waiting for MCP {method}"));
-        let value: Value = serde_json::from_str(&line).unwrap_or_else(|error| {
-            panic!("invalid JSON-RPC for {method}: {error}; line={line}")
-        });
+        let value: Value = serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("invalid JSON-RPC for {method}: {error}; line={line}"));
         assert!(
             value.get("error").is_none(),
             "JSON-RPC {method} protocol error: {value}"
@@ -1071,7 +762,6 @@ impl WorkerMcp {
     }
 }
 
-#[cfg(unix)]
 impl Drop for WorkerMcp {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -1079,22 +769,16 @@ impl Drop for WorkerMcp {
     }
 }
 
-#[cfg(unix)]
 fn spawn_worker_mcp(hermetic: &HermeticTestEnv, candidate: &Path, workspace: &Path) -> WorkerMcp {
     let mut command = Command::new(candidate);
     command
         .args(["mcp-server", "--workspace", workspace.to_str().unwrap()])
-        .current_dir(workspace)
-        .env("HOME", hermetic.home())
-        .env("TEAM_AGENT_WORKSPACE", workspace)
-        .env("TEAM_AGENT_ID", "worker_a")
-        .env("TEAM_AGENT_OWNER_TEAM_ID", "current")
+        .current_dir(workspace);
+    hermetic.configure_command(&mut command);
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    for key in ["TMUX", "TMUX_PANE"] {
-        command.env_remove(key);
-    }
+        .stderr(Stdio::inherit());
     let mut child = command.spawn().expect("spawn candidate mcp-server");
     let stdin = child.stdin.take().expect("mcp stdin");
     let stdout = child.stdout.take().expect("mcp stdout");
@@ -1122,7 +806,6 @@ fn spawn_worker_mcp(hermetic: &HermeticTestEnv, candidate: &Path, workspace: &Pa
     client
 }
 
-#[cfg(unix)]
 fn mcp_round(mcp_a: &mut WorkerMcp, mcp_b: &mut WorkerMcp, tokens: &[String; 4]) {
     log_mcp_response(
         "A",
@@ -1168,7 +851,6 @@ fn mcp_round(mcp_a: &mut WorkerMcp, mcp_b: &mut WorkerMcp, tokens: &[String; 4])
     );
 }
 
-#[cfg(unix)]
 fn log_mcp_response(team: &str, tool: &str, body: Value) {
     eprintln!(
         "{}",
@@ -1192,7 +874,6 @@ fn log_mcp_response(team: &str, tool: &str, body: Value) {
     );
 }
 
-#[cfg(unix)]
 fn wait_for_pane_tokens(socket: &Path, pane: &str, tokens: &[String]) -> Result<String, String> {
     let socket_str = socket.to_str().expect("tmux socket utf8");
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -1207,7 +888,6 @@ fn wait_for_pane_tokens(socket: &Path, pane: &str, tokens: &[String]) -> Result<
     Err(last)
 }
 
-#[cfg(unix)]
 fn capture_fixture_pane(socket: &str, pane: &str) -> String {
     let output = Command::new("tmux")
         .args([
@@ -1231,18 +911,23 @@ fn capture_fixture_pane(socket: &str, pane: &str) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-#[cfg(unix)]
 fn inbox_contains_token(workspace: &Path, token: &str) -> bool {
     let inbox = team_agent::inbox_store::read(workspace, "leader", 64, Some("current"))
         .expect("read scoped append-only leader inbox");
-    inbox["messages"].as_array().expect("inbox messages").iter().any(|record| {
-        assert_eq!(record["team"], "current");
-        assert_eq!(record["recipient"], "leader");
-        record["content"].as_str().is_some_and(|content| content.contains(token))
-    })
+    inbox["messages"]
+        .as_array()
+        .expect("inbox messages")
+        .iter()
+        .any(|record| {
+            assert_eq!(record["team"], "current");
+            assert_eq!(record["recipient"], "leader");
+            assert_eq!(record["sender"], "worker_a");
+            record["content"]
+                .as_str()
+                .is_some_and(|content| content.contains(token))
+        })
 }
 
-#[cfg(unix)]
 fn assert_canonical_current_team_receiver(workspace: &Path, label: &str) {
     let state = team_agent::state::persist::load_runtime_state(workspace).unwrap();
     let team_keys = state
@@ -1270,7 +955,9 @@ fn assert_canonical_current_team_receiver(workspace: &Path, label: &str) {
         "{label}: active_team_key must stay current"
     );
     assert_eq!(
-        state["teams"]["current"].get("team_key").and_then(Value::as_str),
+        state["teams"]["current"]
+            .get("team_key")
+            .and_then(Value::as_str),
         Some("current"),
         "{label}: teams.current.team_key must stay current"
     );
@@ -1295,7 +982,6 @@ fn assert_canonical_current_team_receiver(workspace: &Path, label: &str) {
     );
 }
 
-#[cfg(unix)]
 fn dump_comms_refusal(
     stage: &str,
     workspace_a: &Path,
@@ -1318,7 +1004,6 @@ fn dump_comms_refusal(
     );
 }
 
-#[cfg(unix)]
 fn workspace_refusal(workspace: &Path, fixture: &SharedLeaderPane) -> Value {
     let state = team_agent::state::persist::load_runtime_state(workspace).unwrap_or(json!({}));
     let receiver = state
@@ -1347,7 +1032,6 @@ fn workspace_refusal(workspace: &Path, fixture: &SharedLeaderPane) -> Value {
     })
 }
 
-#[cfg(unix)]
 fn message_refusal_rows(workspace: &Path) -> Value {
     let db = workspace.join(".team/runtime/team.db");
     if !db.exists() {
@@ -1377,7 +1061,6 @@ fn message_refusal_rows(workspace: &Path) -> Value {
     json!(rows)
 }
 
-#[cfg(unix)]
 fn blocked_delivery_events(workspace: &Path) -> Value {
     let path = workspace.join(".team/logs/events.jsonl");
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -1408,7 +1091,6 @@ fn blocked_delivery_events(workspace: &Path) -> Value {
     json!(events)
 }
 
-#[cfg(unix)]
 fn fixture_live_nonce(socket: &Path, pane: &str) -> Option<String> {
     let output = Command::new("tmux")
         .args([

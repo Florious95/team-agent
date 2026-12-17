@@ -7,6 +7,24 @@ use std::time::{Duration, Instant};
 use crate::contract::plan::EnvironmentDelta;
 use crate::contract::types::require_absolute;
 
+/// Identity and authority are established by the launch, never inherited settings.
+pub fn framework_identity(key: &str) -> bool {
+    key.starts_with("TEAM_AGENT_CALLER_")
+        || key.starts_with("TEAM_AGENT_LEADER_")
+        || key.starts_with("TEAM_AGENT_MCP_AUTO_APPROVE")
+        || matches!(
+            key,
+            "TEAM_AGENT_MACHINE_FINGERPRINT"
+                | "TEAM_AGENT_TEAM_ID"
+                | "TEAM_AGENT_OWNER_TEAM_ID"
+                | "TEAM_AGENT_ID"
+                | "TEAM_AGENT_AGENT_ID"
+                | "TEAM_AGENT_WORKSPACE"
+                | "TEAM_AGENT_MCP_LEADER_UUID"
+                | "TEAM_AGENT_AUTH_MODE"
+        )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutputLimits {
     pub stdout: usize,
@@ -188,7 +206,12 @@ impl CommandRunner for RealCommandRunner {
             for key in &request.environment.remove {
                 command.env_remove(key);
             }
-            command.envs(&request.environment.set);
+            for (key, _) in std::env::vars_os() {
+                if key.to_str().is_some_and(framework_identity) {
+                    command.env_remove(key);
+                }
+            }
+            command.envs(request.environment.set.iter().filter(|(key, _)| !framework_identity(key)));
             let Ok(mut child) = command.spawn() else {
                 return before_start(CommandEnd::NotStarted, started);
             };

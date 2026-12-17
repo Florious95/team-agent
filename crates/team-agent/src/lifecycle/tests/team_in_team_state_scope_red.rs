@@ -259,8 +259,9 @@ impl OwnerGateCase {
 }
 
 fn run_owner_gate_case(case: OwnerGateCase) -> Result<(), String> {
+    let terminal = hermetic_guard::HermeticTestEnv::enter("dual-scope");
+    let _caller = hermetic_guard::offline_caller(&terminal, "%2", "codex");
     let fixture = ScopeFixture::new(case.label);
-    let _env = EnvGuard::set("TMUX_PANE", "%2");
     let before = load_runtime_state(&fixture.root).map_err(|e| e.to_string())?;
     let before_child_receiver = before
         .pointer("/teams/child/leader_receiver/pane_id")
@@ -602,7 +603,8 @@ fn assert_parent_start_agent_ignores_child_owner_projection() -> Result<(), Stri
         .with_session_owner("team-parent", &root, "parent")
         .with_session_owner("team-child", &root, "child")
         .with_windows(vec![WindowName::new("subleader_w")]);
-    let _pane = EnvGuard::set("TMUX_PANE", "%2");
+    let terminal = hermetic_guard::HermeticTestEnv::enter("child-projection");
+    let _caller = hermetic_guard::offline_caller(&terminal, "%2", "codex");
     let _uuid = EnvGuard::set("TEAM_AGENT_LEADER_SESSION_UUID", "uuid-child");
     let result = start_agent_with_transport(
         &root,
@@ -809,17 +811,27 @@ impl ScopeFixture {
         seed_canonical_state(
             &root,
             vec![
-                team_entry(
-                    "parent",
-                    &parent,
-                    "%2",
-                    1,
-                    &[(
-                        "subleader_w",
-                        "running",
-                        json!(["mcp_team", "dangerous_auto_approve"]),
-                    )],
-                ),
+                {
+                    let (key, mut parent) = team_entry(
+                        "parent",
+                        &parent,
+                        "%2",
+                        1,
+                        &[(
+                            "subleader_w",
+                            "running",
+                            json!(["mcp_team", "dangerous_auto_approve"]),
+                        )],
+                    );
+                    parent["team_owner"]["tmux_socket"] = json!("/tmp/tmux.sock");
+                    let receiver = &mut parent["leader_receiver"];
+                    receiver["status"] = json!("attached");
+                    receiver["tmux_socket"] = json!("/tmp/tmux.sock");
+                    receiver["pane_pid"] = json!(std::process::id());
+                    receiver["pane_birth_identity"] =
+                        json!(crate::lifecycle::carrier::birth_identity(std::process::id()));
+                    (key, parent)
+                },
                 team_entry(
                     "child",
                     &child,

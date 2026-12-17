@@ -26,6 +26,9 @@ use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStag
 #[test]
 #[serial(env)]
 fn compatible_api_profile_writes_claude_settings_and_project_state_with_mcp_servers() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("claude-compatible-config");
     let ws = tmp_dir("compatible-config-files");
     super::launch_spawn::seed_healthy_coordinator(&ws);

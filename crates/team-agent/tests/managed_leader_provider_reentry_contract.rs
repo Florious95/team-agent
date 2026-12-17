@@ -36,7 +36,6 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
@@ -50,12 +49,7 @@ const WORKER: &str = "worker";
 const RENDERER_WORKER: &str = "helper";
 const TEAM_SESSION: &str = "team-current";
 const LEADER_SESSION: &str = "team-agent-leader-claude_code-ws-nonce";
-const LEADER_PANE: &str = "%42";
-const OTHER_PANE: &str = "%77";
-const TMUX_SOCKET: &str = "/private/tmp/ta-0535-managed-reentry.sock";
 const OWNER_EPOCH: u64 = 7;
-
-static CASE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 #[serial(env)]
@@ -63,7 +57,7 @@ fn managed_leader_reentry_preserves_worker_session_identity() {
     let case = ReentryCase::new("same-pane");
     case.seed_managed_leader_state("old-managed-uuid");
 
-    let out = case.run_leader_provider(LEADER_PANE, None);
+    let out = case.run_leader_provider(None);
     assert!(
         out.status.success(),
         "RED1 setup: same-pane provider re-entry should be accepted; output={}; tmux_log={}",
@@ -95,7 +89,7 @@ fn same_physical_pane_with_new_uuid_is_still_owner() {
     let case = ReentryCase::new("same-pane-new-uuid");
     case.seed_managed_leader_state("old-managed-uuid");
 
-    let out = case.run_leader_provider(LEADER_PANE, Some("new-provider-process-uuid"));
+    let out = case.run_leader_provider(Some("new-provider-process-uuid"));
     let text = output_text(&out);
     assert!(
         out.status.success(),
@@ -120,8 +114,17 @@ fn same_physical_pane_with_new_uuid_is_still_owner() {
         state
             .pointer(&format!("/teams/{TEAM}/leader_receiver/pane_id"))
             .and_then(Value::as_str),
-        Some(LEADER_PANE),
+        Some(case.leader_pane.as_str()),
         "RED2: same physical pane remains the canonical receiver; state={state}"
+    );
+    assert_eq!(
+        state["teams"].as_object().unwrap().len(),
+        1,
+        "reentry must not allocate a team: {state}"
+    );
+    assert_eq!(
+        state["teams"][TEAM]["team_owner"]["leader_session_uuid"], "old-managed-uuid",
+        "inherited override cannot displace an attached leader: {state}"
     );
     assert_epoch_non_regressive(&state, "RED2");
     assert_stage3_root_owner_absent(&state, "RED2");
@@ -135,7 +138,7 @@ fn explicit_external_pane_without_controlling_tty_is_refused() {
     case.seed_refusal_durable_canaries();
     let durable_before = case.refusal_durable_snapshot();
 
-    let out = case.run_leader_provider_without_controlling_tty(LEADER_PANE);
+    let out = case.run_leader_provider_without_controlling_tty(&case.leader_pane);
 
     assert_catalog_refusal(
         &case,
@@ -158,7 +161,7 @@ fn explicit_external_controlling_tty_not_matching_pane_is_refused() {
     case.seed_refusal_durable_canaries();
     let durable_before = case.refusal_durable_snapshot();
 
-    let out = case.run_leader_provider_with_mismatched_tty(LEADER_PANE);
+    let out = case.run_leader_provider_with_mismatched_tty(&case.leader_pane);
 
     assert_catalog_refusal(
         &case,
@@ -179,7 +182,7 @@ fn explicit_external_matching_tty_in_foreign_workspace_is_refused() {
     case.seed_refusal_durable_canaries();
     let durable_before = case.refusal_durable_snapshot();
 
-    let out = case.run_leader_provider_from_foreign_workspace(LEADER_PANE);
+    let out = case.run_leader_provider_from_foreign_workspace();
 
     assert_catalog_refusal(
         &case,
@@ -195,16 +198,16 @@ fn explicit_external_matching_tty_in_foreign_workspace_is_refused() {
 #[test]
 #[serial(env)]
 fn different_pane_does_not_silently_steal_managed_leader_binding() {
-    let case = ReentryCase::new("different-pane");
+    let case = ReentryCase::from_pane("different-pane", false);
     case.seed_managed_leader_state("old-managed-uuid");
 
-    let _out = case.run_leader_provider(OTHER_PANE, Some("other-pane-uuid"));
+    let out = case.run_leader_provider(Some("other-pane-uuid"));
     let state = case.read_state();
     assert_eq!(
         state.pointer(&format!("/teams/{TEAM}/leader_receiver/pane_id"))
             .and_then(Value::as_str),
-        Some(LEADER_PANE),
-        "RED3: running `team-agent claude` from a different pane must not silently rewrite canonical leader_receiver to {OTHER_PANE}; state={state}; tmux_log={}",
+        Some(case.leader_pane.as_str()),
+        "RED3: running `team-agent claude` from a different pane must not silently rewrite canonical leader_receiver to the caller; output={out:?}; state={state}; tmux_log={}",
         case.tmux_log()
     );
     assert_worker_session_not_polluted(&state, "RED3");
@@ -218,7 +221,8 @@ fn status_human_and_summary_render_canonical_unknown_over_legacy_working_health(
     case.seed_status_unknown_renderer_state();
 
     let workspace = case.workspace_str();
-    let human = case.run_ta(
+    let human = case.env.run_cli(
+        &case.workspace,
         &[
             "status",
             "--workspace",
@@ -227,8 +231,6 @@ fn status_human_and_summary_render_canonical_unknown_over_legacy_working_health(
             TEAM,
             "--detail",
         ],
-        LEADER_PANE,
-        None,
     );
     let human_text = output_text(&human);
     assert!(
@@ -249,7 +251,8 @@ fn status_human_and_summary_render_canonical_unknown_over_legacy_working_health(
         ));
     }
 
-    let summary = case.run_ta(
+    let summary = case.env.run_cli(
+        &case.workspace,
         &[
             "status",
             "--workspace",
@@ -258,8 +261,6 @@ fn status_human_and_summary_render_canonical_unknown_over_legacy_working_health(
             TEAM,
             "--summary",
         ],
-        LEADER_PANE,
-        None,
     );
     let summary_text = output_text(&summary);
     assert!(
@@ -268,7 +269,9 @@ fn status_human_and_summary_render_canonical_unknown_over_legacy_working_health(
         case.read_state()
     );
     let summary_stdout = String::from_utf8_lossy(&summary.stdout);
-    if !summary_stdout.contains("name: helper") || !summary_stdout.contains("runtime_status: unknown") {
+    if !summary_stdout.contains("name: helper")
+        || !summary_stdout.contains("runtime_status: unknown")
+    {
         failures.push(format!(
             "summary compatibility flag must preserve the same seven-field unknown projection; output={summary_text}"
         ));
@@ -282,52 +285,119 @@ fn status_human_and_summary_render_canonical_unknown_over_legacy_working_health(
 }
 
 struct ReentryCase {
-    _env: hermetic_guard::HermeticTestEnv,
+    env: hermetic_guard::HermeticTestEnv,
     workspace: PathBuf,
-    foreign_workspace: PathBuf,
+
     fake_bin: PathBuf,
+    socket: String,
+    leader_pane: String,
+    leader_pid: u32,
+    worker_pane: String,
+    worker_pid: u32,
 }
 
 impl ReentryCase {
     fn new(tag: &str) -> Self {
-        let id = CASE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let env = hermetic_guard::HermeticTestEnv::enter(&format!("0535-{tag}-{id}"));
-        let workspace = env.workspace(tag);
-        let foreign_workspace = env.workspace(&format!("{tag}-foreign"));
+        Self::from_pane(tag, true)
+    }
+
+    fn from_pane(tag: &str, caller_is_leader: bool) -> Self {
+        let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader(tag);
+        let workspace = env.root().to_path_buf();
+
         let fake_bin = workspace.join("fake-bin");
         fs::create_dir_all(&fake_bin).expect("create fake bin");
+        let tmux = |args: &[&str]| {
+            let mut command = Command::new(hermetic_guard::fixture_tmux_binary());
+            env.configure_command(&mut command);
+            let output = command.args(args).output().expect("drive fixture tmux");
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let format = "#{pane_id} #{pane_pid}";
+        let socket = tmux(&["display-message", "-p", "#{socket_path}"]);
+        let caller = tmux(&["display-message", "-p", format]);
+        let leader = if caller_is_leader {
+            tmux(&[
+                "rename-session",
+                LEADER_SESSION,
+                ";",
+                "rename-window",
+                "claude_code",
+            ]);
+            caller
+        } else {
+            let leader = tmux(&[
+                "new-session",
+                "-d",
+                "-P",
+                "-F",
+                format,
+                "-s",
+                LEADER_SESSION,
+                "-n",
+                "claude_code",
+                "sleep",
+                "90",
+            ]);
+            assert_ne!(caller, leader);
+            leader
+        };
+        let worker = tmux(&[
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            format,
+            "-s",
+            TEAM_SESSION,
+            "-n",
+            WORKER,
+            "sleep",
+            "90",
+        ]);
+        let (leader_pane, leader_pid) = leader.split_once(' ').unwrap();
+        let (worker_pane, worker_pid) = worker.split_once(' ').unwrap();
         let case = Self {
-            _env: env,
+            env,
             workspace,
-            foreign_workspace,
+
             fake_bin,
+            socket,
+            leader_pane: leader_pane.to_owned(),
+            leader_pid: leader_pid.parse().unwrap(),
+            worker_pane: worker_pane.to_owned(),
+            worker_pid: worker_pid.parse().unwrap(),
         };
         case.write_fake_provider();
-        case.write_fake_tmux(LEADER_PANE, "/dev/ttys0535", &case.workspace);
         case
     }
 
     fn seed_managed_leader_state(&self, uuid: &str) {
+        let birth =
+            team_agent_contract::host::process::process_birth_identity(self.leader_pid).unwrap();
         let receiver = json!({
             "mode": "direct_tmux",
             "status": "attached",
             "provider": "claude_code",
-            "pane_id": LEADER_PANE,
-            "pane": LEADER_PANE,
-            "pane_pid": 53_542,
+            "pane_id": self.leader_pane,
+            "pane": self.leader_pane,
+            "pane_pid": self.leader_pid,
+            "pane_birth_identity": birth,
             "session_name": LEADER_SESSION,
             "window_name": "claude_code",
-            "tmux_socket": TMUX_SOCKET,
+            "tmux_socket": self.socket,
             "leader_session_uuid": uuid,
             "owner_epoch": OWNER_EPOCH,
             "attached_at": "2026-07-13T00:00:00Z",
             "discovery": "managed_leader"
         });
         let owner = json!({
-            "pane_id": LEADER_PANE,
+            "pane_id": self.leader_pane,
             "provider": "claude_code",
-            "pane_pid": 53_542,
-            "tmux_socket": TMUX_SOCKET,
+            "pane_pid": self.leader_pid,
+            "pane_birth_identity": birth,
+            "tmux_socket": self.socket,
             "leader_session_uuid": uuid,
             "machine_fingerprint": "machine-0535",
             "owner_epoch": OWNER_EPOCH,
@@ -341,8 +411,8 @@ impl ReentryCase {
             "session_name": TEAM_SESSION,
             "team_dir": self.workspace_str(),
             "spec_path": self.workspace.join("team.spec.yaml").to_string_lossy(),
-            "tmux_endpoint": TMUX_SOCKET,
-            "tmux_socket": TMUX_SOCKET,
+            "tmux_endpoint": self.socket,
+            "tmux_socket": self.socket,
             "leader": { "id": "leader", "provider": "fake" },
             "agents": {
                 WORKER: {
@@ -351,8 +421,8 @@ impl ReentryCase {
                     "model": "fake",
                     "window": WORKER,
                     "status": "running",
-                    "pane_id": "%9",
-                    "pane_pid": 53_509,
+                    "pane_id": self.worker_pane,
+                    "pane_pid": self.worker_pid,
                     "owner_team_id": TEAM
                 }
             },
@@ -363,8 +433,8 @@ impl ReentryCase {
                     "session_name": TEAM_SESSION,
                     "team_dir": self.workspace_str(),
                     "spec_path": self.workspace.join("team.spec.yaml").to_string_lossy(),
-                    "tmux_endpoint": TMUX_SOCKET,
-                    "tmux_socket": TMUX_SOCKET,
+                    "tmux_endpoint": self.socket,
+                    "tmux_socket": self.socket,
                     "leader": { "id": "leader", "provider": "fake" },
                     "agents": {
                         WORKER: {
@@ -373,10 +443,15 @@ impl ReentryCase {
                             "model": "fake",
                             "window": WORKER,
                             "status": "running",
-                            "pane_id": "%9",
-                            "pane_pid": 53_509,
+                            "pane_id": self.worker_pane,
+                            "pane_pid": self.worker_pid,
                             "owner_team_id": TEAM
                         }
+                    },
+                    "leader_client": {
+                        "attach_mode":"managed", "reentry":false, "leader_session_uuid":uuid,
+                        "pane_id":self.leader_pane, "pane_pid":self.leader_pid,
+                        "pane_birth_identity":birth, "tmux_socket":self.socket
                     },
                     "leader_receiver": receiver,
                     "team_owner": owner,
@@ -397,7 +472,7 @@ impl ReentryCase {
 
     fn seed_refusal_durable_canaries(&self) {
         let registry_path = self
-            ._env
+            .env
             .home()
             .join(".team-agent/leaders/reentry-canary.json");
         fs::write(
@@ -405,7 +480,7 @@ impl ReentryCase {
             serde_json::to_vec_pretty(&json!({
                 "team_key": TEAM,
                 "workspace": self.workspace,
-                "pane_id": LEADER_PANE,
+                "pane_id": self.leader_pane,
             }))
             .expect("serialize refusal registry canary"),
         )
@@ -415,7 +490,7 @@ impl ReentryCase {
     fn refusal_durable_snapshot(&self) -> RefusalDurableSnapshot {
         RefusalDurableSnapshot::capture(
             &self.workspace.join(".team"),
-            &self._env.home().join(".team-agent/leaders"),
+            &self.env.home().join(".team-agent/leaders"),
             &self.workspace.join(".team/runtime/team.db"),
         )
     }
@@ -443,8 +518,8 @@ impl ReentryCase {
                 "confidence": 0.6,
                 "rationale": "fake_ready_structural"
             },
-            "pane_id": "%9",
-            "pane_pid": 53_509,
+            "pane_id": self.worker_pane,
+            "pane_pid": self.worker_pid,
             "owner_team_id": TEAM,
             "spawn_cwd": self.workspace_str(),
             "spawned_at": "2026-07-13T00:00:00Z"
@@ -455,8 +530,8 @@ impl ReentryCase {
             "session_name": TEAM_SESSION,
             "team_dir": self.workspace_str(),
             "spec_path": self.workspace.join("team.spec.yaml").to_string_lossy(),
-            "tmux_endpoint": TMUX_SOCKET,
-            "tmux_socket": TMUX_SOCKET,
+            "tmux_endpoint": self.socket,
+            "tmux_socket": self.socket,
             "leader": { "id": "leader", "provider": "fake" },
             "agents": {
                 RENDERER_WORKER: agent
@@ -468,8 +543,8 @@ impl ReentryCase {
                     "session_name": TEAM_SESSION,
                     "team_dir": self.workspace_str(),
                     "spec_path": self.workspace.join("team.spec.yaml").to_string_lossy(),
-                    "tmux_endpoint": TMUX_SOCKET,
-                    "tmux_socket": TMUX_SOCKET,
+                    "tmux_endpoint": self.socket,
+                    "tmux_socket": self.socket,
                     "leader": { "id": "leader", "provider": "fake" },
                     "agents": {
                         RENDERER_WORKER: agent
@@ -489,28 +564,29 @@ impl ReentryCase {
         save_runtime_state(&self.workspace, &state).expect("seed renderer runtime state");
     }
 
-
-    fn run_leader_provider(&self, pane: &str, uuid_override: Option<&str>) -> Output {
-        self.run_ta_with_controlling_tty(
-            &["claude", "--json"],
-            pane,
-            uuid_override,
-            None,
-            &self.workspace,
-        )
+    fn run_leader_provider(&self, uuid_override: Option<&str>) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        self.env.configure_command(&mut command);
+        command
+            .args(["claude", "--json"])
+            .current_dir(&self.workspace)
+            .env("PATH", self.test_path());
+        if let Some(uuid) = uuid_override {
+            command.env("TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE", uuid);
+        }
+        command.output().expect("run leader from the fixture pane")
     }
 
     fn run_leader_provider_without_controlling_tty(&self, pane: &str) -> Output {
-        self.write_fake_tmux(pane, "/dev/ttys0535", &self.workspace);
         let (stdin_master, stdin_slave, _stdin_tty) =
             open_pty().expect("allocate redirected stdin tty");
         let stdin_rdev =
             fd_rdev(stdin_slave.as_raw_fd()).expect("measure no-control stdin slave rdev");
-        let measurement_path = self._env.root().join("no-controlling-tty-measurement");
+        let measurement_path = self.env.root().join("no-controlling-tty-measurement");
         let measurement_file =
             measurement_file(&measurement_path).expect("create no-control measurement file");
         let measurement_fd = measurement_file.as_raw_fd();
-        let mut command = self.command(&["claude", "--external-leader", "--json"], pane, None);
+        let mut command = self.external_command(pane);
         command
             .stdin(Stdio::from(stdin_slave))
             .stdout(Stdio::piped())
@@ -536,55 +612,25 @@ impl ReentryCase {
         output
     }
 
-    fn run_leader_provider_with_mismatched_tty(&self, pane: &str) -> Output {
-        let (_other_master, _other_slave, other_tty) =
-            open_pty().expect("allocate distinct pane tty");
-        self.run_ta_with_controlling_tty(
-            &["claude", "--external-leader", "--json"],
-            pane,
-            None,
-            Some(&other_tty),
-            &self.workspace,
-        )
-    }
-
-    fn run_leader_provider_from_foreign_workspace(&self, pane: &str) -> Output {
-        self.run_ta_with_controlling_tty(
-            &["claude", "--external-leader", "--json"],
-            pane,
-            None,
-            None,
-            &self.foreign_workspace,
-        )
-    }
-
-    fn run_ta(&self, args: &[&str], pane: &str, uuid_override: Option<&str>) -> Output {
-        self.write_fake_tmux(pane, "/dev/ttys0535", &self.workspace);
-        self.command(args, pane, uuid_override)
+    fn run_leader_provider_from_foreign_workspace(&self) -> Output {
+        let foreign = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader("foreign");
+        let mut command = self.external_command(&self.leader_pane);
+        foreign.configure_command(&mut command);
+        command
+            .env("HOME", self.env.home())
             .output()
-            .expect("run team-agent CLI")
+            .expect("external provider from foreign pane")
     }
 
-    fn run_ta_with_controlling_tty(
-        &self,
-        args: &[&str],
-        pane: &str,
-        uuid_override: Option<&str>,
-        observed_pane_tty: Option<&str>,
-        observed_workspace: &Path,
-    ) -> Output {
-        let (master, slave, caller_tty) = open_pty().expect("allocate controlling tty");
+    fn run_leader_provider_with_mismatched_tty(&self, pane: &str) -> Output {
+        let (master, slave, _) = open_pty().expect("allocate controlling tty");
         let expected_tdev = fd_rdev(slave.as_raw_fd()).expect("measure controlling slave rdev");
-        let measurement_path = self._env.root().join("controlling-tty-measurement");
+        let measurement_path = self.env.root().join("controlling-tty-measurement");
         let measurement_file =
             measurement_file(&measurement_path).expect("create controlling-tty measurement file");
         let measurement_fd = measurement_file.as_raw_fd();
-        self.write_fake_tmux(
-            pane,
-            observed_pane_tty.unwrap_or(&caller_tty),
-            observed_workspace,
-        );
-        let mut command = self.command(args, pane, uuid_override);
+        let mut command = self.external_command(pane);
+
         command
             .stdin(Stdio::from(slave))
             .stdout(Stdio::piped())
@@ -616,40 +662,38 @@ impl ReentryCase {
         output
     }
 
-    fn command(&self, args: &[&str], pane: &str, uuid_override: Option<&str>) -> Command {
+    fn test_path(&self) -> String {
+        format!(
+            "{}:{}",
+            self.fake_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        )
+    }
+
+    // Negative controls deliberately execute outside the leader process tree.
+    fn external_command(&self, pane: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
-        command
-            .args(args)
-            .current_dir(&self.workspace)
-            .env("HOME", self._env.home())
-            .env("TEAM_AGENT_TEST_TMP", self._env.root())
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.fake_bin.display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
-            .env("TMUX", format!("{TMUX_SOCKET},12345,0"))
-            .env("TMUX_PANE", pane)
-            .env("TEAM_AGENT_LEADER_PROVIDER", "claude_code")
-            .env("TEAM_AGENT_MACHINE_FINGERPRINT", "machine-0535");
-        for key in [
-            "TEAM_AGENT_LEADER_PANE_ID",
-            "TEAM_AGENT_LEADER_SESSION_UUID",
-            "TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE",
-            "TEAM_AGENT_WORKSPACE",
-            "TEAM_AGENT_TEAM_ID",
-            "TEAM_AGENT_OWNER_TEAM_ID",
-            "TEAM_AGENT_ACTIVE_TEAM",
-            "TEAM_AGENT_ID",
-        ] {
+        for key in hermetic_guard::CALLER_IDENTITY_ENVS {
             command.env_remove(key);
         }
-        if let Some(uuid) = uuid_override {
-            command.env("TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE", uuid);
-        }
+        command
+            .args(["claude", "--external-leader", "--json"])
+            .current_dir(&self.workspace)
+            .env("HOME", self.env.home())
+            .env("PATH", self.test_path())
+            .env("TMUX", format!("{},0,0", self.socket))
+            .env("TMUX_PANE", pane);
+        write_executable(
+            &self.fake_bin.join("tmux"),
+            &format!(
+                r#"#!/bin/sh
+printf '%s\n' "$*" >> '{}'
+exec '{}' "$@"
+"#,
+                self.tmux_log_path().display(),
+                hermetic_guard::fixture_tmux_binary().display()
+            ),
+        );
         command
     }
 
@@ -666,109 +710,6 @@ exit 0
             self.workspace.join("fake-claude.log").display()
         );
         write_executable(&self.fake_bin.join("claude"), &script);
-    }
-
-    fn write_fake_tmux(&self, caller_pane: &str, caller_tty: &str, caller_workspace: &Path) {
-        let leader_line = pane_line(
-            LEADER_PANE,
-            LEADER_SESSION,
-            "claude_code",
-            "zsh",
-            if caller_pane == LEADER_PANE {
-                caller_workspace
-            } else {
-                &self.workspace
-            },
-            53_542,
-            if caller_pane == LEADER_PANE {
-                caller_tty
-            } else {
-                "/dev/ttys0535"
-            },
-        );
-        let other_line = pane_line(
-            OTHER_PANE,
-            "user-shell",
-            "shell",
-            "zsh",
-            if caller_pane == OTHER_PANE {
-                caller_workspace
-            } else {
-                &self.workspace
-            },
-            53_577,
-            if caller_pane == OTHER_PANE {
-                caller_tty
-            } else {
-                "/dev/ttys0577"
-            },
-        );
-        let worker_line = pane_line(
-            "%9",
-            TEAM_SESSION,
-            WORKER,
-            "team-agent",
-            &self.workspace,
-            53_509,
-            "/dev/ttys0509",
-        );
-        let script = format!(
-            r#"#!/bin/sh
-endpoint="default"
-target=""
-previous=""
-for arg in "$@"; do
-  if [ "$previous" = "-S" ] || [ "$previous" = "-L" ]; then
-    endpoint="$arg"
-  fi
-  if [ "$previous" = "-t" ]; then
-    target="$arg"
-  fi
-  previous="$arg"
-done
-printf '%s	%s\n' "$endpoint" "$*" >> '{log_path}'
-case " $* " in
-  *" list-panes "*)
-    printf '%s' '{leader_line}'
-    printf '%s' '{other_line}'
-    printf '%s' '{worker_line}'
-    exit 0
-    ;;
-  *" display-message "*)
-    case "$target" in
-      "{leader_pane}") printf '%s\n' '53542'; exit 0 ;;
-      "{other_pane}") printf '%s\n' '53577'; exit 0 ;;
-      "%9") printf '%s\n' '53509'; exit 0 ;;
-      *) printf '%s\n' '{leader_pane}'; exit 0 ;;
-    esac
-    ;;
-  *" has-session "*)
-    case "$target" in
-      "{team_session}"|"{leader_session}"|"user-shell") exit 0 ;;
-      *) exit 1 ;;
-    esac
-    ;;
-  *" list-sessions "*)
-    printf '%s\n' '{team_session}: 1 windows'
-    printf '%s\n' '{leader_session}: 1 windows'
-    printf '%s\n' 'user-shell: 1 windows'
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-"#,
-            log_path = shell_single_quoted_payload(&self.tmux_log_path().to_string_lossy()),
-            leader_line = shell_single_quoted_payload(&leader_line),
-            other_line = shell_single_quoted_payload(&other_line),
-            worker_line = shell_single_quoted_payload(&worker_line),
-            leader_pane = LEADER_PANE,
-            other_pane = OTHER_PANE,
-            team_session = TEAM_SESSION,
-            leader_session = LEADER_SESSION,
-        );
-        write_executable(&self.fake_bin.join("tmux"), &script);
     }
 
     fn read_state(&self) -> Value {
@@ -1083,7 +1024,9 @@ fn assert_recovery_action(object: &serde_json::Map<String, Value>, label: &str) 
     let argv = hint.split_whitespace().collect::<Vec<_>>();
     assert!(
         argv.starts_with(&["team-agent", "claim-leader"])
-            && !argv.iter().any(|arg| *arg == "--confirm" || *arg == "takeover"),
+            && !argv
+                .iter()
+                .any(|arg| *arg == "--confirm" || *arg == "takeover"),
         "{label}: recovery hint must be a directly executable catalog action; output={}",
         Value::Object(object.clone())
     );
@@ -1449,21 +1392,6 @@ impl ImmutableDbFacts {
     }
 }
 
-fn pane_line(
-    pane: &str,
-    session: &str,
-    window: &str,
-    command: &str,
-    cwd: &Path,
-    pid: u32,
-    tty: &str,
-) -> String {
-    format!(
-        "{pane}\t{session}\t0\t{window}\t0\t{tty}\t{command}\t1\t{}\t1\t0\t{pid}\n",
-        cwd.display()
-    )
-}
-
 fn open_pty() -> io::Result<(File, File, String)> {
     let mut master = -1;
     let mut slave = -1;
@@ -1512,8 +1440,4 @@ fn write_executable(path: &Path, script: &str) {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod executable");
     }
-}
-
-fn shell_single_quoted_payload(raw: &str) -> String {
-    raw.replace('\\', "\\\\").replace('\'', "'\"'\"'")
 }

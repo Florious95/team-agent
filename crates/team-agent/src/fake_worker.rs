@@ -134,10 +134,10 @@ fn report_fake_result(
     output: &mut impl Write,
 ) -> Result<(), FakeWorkerError> {
     let envelope = fake_envelope(workspace, agent_id, message_id, task_id);
-    let owner_team = std::env::var("TEAM_AGENT_OWNER_TEAM_ID")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
+    let seat = crate::state::caller::resolve(workspace)
+        .map_err(|e| FakeWorkerError::Report(e.into()))?.member
+        .filter(|seat| seat.agent == agent_id)
+        .ok_or_else(|| FakeWorkerError::Report("worker scope could not be verified".into()))?;
     let _ = source_content;
     // Same result route as MCP report_result: the envelope decides its presentation.
     let normalized = crate::mcp_server::normalize::normalize_report_envelope(&envelope);
@@ -146,11 +146,9 @@ fn report_fake_result(
         class: normalized.presentation.class,
         case_id: normalized.presentation.case_id.clone(),
     };
-    let authority = owner_team.as_deref().map_or(
-        crate::station::send::Authority::Operator { sender: agent_id },
-        |team| crate::station::send::Authority::Seat { sender: agent_id, team });
+    let authority = crate::station::send::Authority::Seat { sender: agent_id, team: &seat.team };
     crate::station::send::execute(crate::station::send::Request {
-        workspace, team: owner_team.as_deref(), to: "leader",
+        workspace, team: Some(&seat.team), to: "leader",
         content: envelope["summary"].as_str().unwrap_or(""),
         task_id: envelope["task_id"].as_str(), message_id: None,
         presentation: &presentation, mailbox: false, envelope: Some(&envelope),
@@ -202,10 +200,17 @@ mod tests {
             N.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        // M1 routes every report through station::send, which resolves the team state.
+        let pane = std::env::var("TMUX_PANE").unwrap();
+        let endpoint = crate::tmux_backend::socket_name_from_tmux_env().unwrap();
+        let pid = crate::platform::process::current_parent_pid().unwrap();
+        let mut worker = serde_json::json!({
+            "agent_id":"w1", "status":"running", "provider":"fake",
+            "pane_id": pane, "tmux_socket": endpoint,
+        });
+        crate::lifecycle::carrier::record(worker.as_object_mut().unwrap(), Some(pid));
         crate::state::persist::save_runtime_state(
             &dir,
-            &serde_json::json!({"session_name": "team-fake", "agents": {"w1": {"provider": "fake"}}}),
+            &serde_json::json!({"session_name": "team-fake", "agents": {"w1": worker}}),
         )
         .unwrap();
         dir
@@ -257,6 +262,9 @@ mod tests {
     // result_envelope_v1; READY (idle) + WORKING markers printed. Golden _report_fake_result.
     #[test]
     fn fake_worker_team_agent_message_reports_golden_envelope() {
+        if crate::hermetic::HermeticTestEnv::rerun_in_terminal() {
+            return;
+        }
         let ws = fake_ws();
         let input = "TEAM_AGENT_MESSAGE {\"message_id\":\"m1\",\"task_id\":\"t1\"}\n";
         let mut out: Vec<u8> = Vec::new();
@@ -279,6 +287,9 @@ mod tests {
     // _parse_rendered_message + _report_fake_result.
     #[test]
     fn fake_worker_rendered_message_reports_same_golden_envelope() {
+        if crate::hermetic::HermeticTestEnv::rerun_in_terminal() {
+            return;
+        }
         let ws = fake_ws();
         let input = "Team Agent message from leader for t1:\nplease do X\n[team-agent-token:m1]\n";
         let mut out: Vec<u8> = Vec::new();
@@ -294,6 +305,9 @@ mod tests {
 
     #[test]
     fn fake_worker_direct_message_uses_message_scope_instead_of_manual() {
+        if crate::hermetic::HermeticTestEnv::rerun_in_terminal() {
+            return;
+        }
         let ws = fake_ws();
         let input = "Team Agent message from leader:\nplease do X\n[team-agent-token:m1]\n";
         let mut out: Vec<u8> = Vec::new();

@@ -68,6 +68,9 @@ fn is_created(report: &Result<QuickStartReport, team_agent::lifecycle::Lifecycle
 #[test]
 #[serial(env)]
 fn a_team_key_that_is_not_one_plain_segment_is_refused_before_anything_is_written() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let env = hermetic_guard::HermeticTestEnv::enter_with_leader("p0h1-8-team-key");
     let mut violations = Vec::new();
     for (index, key) in ["../x", "..", ".", "a/b", "x/../y", "a\\b"].iter().enumerate() {
@@ -101,6 +104,9 @@ fn a_team_key_that_is_not_one_plain_segment_is_refused_before_anything_is_writte
 #[test]
 #[serial(env)]
 fn a_plain_team_key_still_creates_the_team_under_the_runtime_folder() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let env = hermetic_guard::HermeticTestEnv::enter_with_leader("p0h1-8-plain-key");
     let workspace = env.workspace("p0h1-8-plain");
     super::launch_spawn::seed_healthy_coordinator(&workspace);

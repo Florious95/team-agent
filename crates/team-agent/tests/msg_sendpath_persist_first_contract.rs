@@ -112,6 +112,14 @@ fn c2_positional_alias_and_real_mcp_share_physical_delivery() {
     sent(cli(&fixture, &["--to-name", "worker-1", "alias"]));
     // M5 admission ruling: an explicit self-target is refused before any effect, so the MCP sender is
     // the leader seat (the fixture's leader is its own distinct pane, c28a675f).
+    mcp_sim_harness::bind_fixture_pane(
+        &fixture.root,
+        "current",
+        "leader",
+        fixture.socket.as_ref(),
+        &fixture.leader_pane,
+        Some(&fixture.root.join("leader-received")),
+    );
     let mut worker = mcp_sim_harness::spawn_mcp_client(&fixture.root, "leader", "current");
     let report = worker.call_tool(
         "send_message",

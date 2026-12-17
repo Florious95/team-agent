@@ -13,6 +13,14 @@ use serde_json::json;
 #[test]
 fn mcp_stdio_report_result_appends_envelope_without_creating_database() {
     let fixture = DirectFixture::new();
+    mcp_sim_harness::bind_fixture_pane(
+        &fixture.root,
+        "current",
+        "worker-1",
+        fixture.socket.as_ref(),
+        &fixture.pane,
+        Some(&fixture.root.join("received")),
+    );
     let mut worker = mcp_sim_harness::spawn_mcp_client(&fixture.root, "worker-1", "current");
     let canary = "CANARY_MCP_STDIO_RESULT_9d0a58f7e9d842a9b6b78a5ec2ed4e31";
     let worker_status = "triage/needs-review#β";

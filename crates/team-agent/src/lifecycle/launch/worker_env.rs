@@ -2,10 +2,6 @@
 //! purpose: worker 进程的环境变量与 argv 占位符处理，以及各 provider 的角色注入落盘
 //! contract:
 //!   provides:
-//!     - name: inherited_env_with_team_overrides
-//!       what: 由当前进程环境按白名单派生 worker spawn 环境，并叠加 team 身份
-//!     - name: apply_mcp_auto_approval_env
-//!       what: 清除继承的 MCP 自动放行标记并禁用 leader bypass
 //!     - name: apply_copilot_instructions_overlay
 //!       what: 把角色提示词写成 per-agent 的 AGENTS.md 并指向它
 //!     - name: fill_spawn_placeholders_full
@@ -72,83 +68,12 @@ pub(super) fn spawn_timestamp_for_agent(offset_micros: u32) -> String {
     }
 }
 
-
-/// ---
-/// purpose: 给出 auth_mode 写进环境变量时的稳定字符串
-/// returns: subscription、official_api 或 compatible_api
-/// ---
-/// #229 B-layer worker env contract (`worker_spawn_inherits_parent_process_env_for_proxy_and_ca`):
-/// every worker `transport.spawn_first/into` MUST receive an env map that is the **complete**
-/// `team-agent` process environ (so the child sees the user's PATH ordering, HTTP_PROXY /
-/// HTTPS_PROXY / ALL_PROXY / NO_PROXY, NODE_EXTRA_CA_CERTS / SSL_CERT_FILE / CURL_CA_BUNDLE /
-/// REQUESTS_CA_BUNDLE / GIT_SSL_CAINFO, plus any wrapper-sourced vars), **then** overlay the
-/// Team Agent identity three-tuple. This equals POSIX "child inherits parent environ" — the same
-/// behavior the user gets when typing `codex` from their own shell. Zero hardcoded paths, zero
-/// wrapper-name assumptions, generic across providers.
-///
-/// `TMUX` / `TMUX_PANE` are stripped because they bind the inherited shell to the **launching**
-/// tmux pane; leaving them in would point worker-side tmux integrations at the wrong pane.
 pub(crate) fn auth_mode_env_value(mode: AuthMode) -> &'static str {
     match mode {
         AuthMode::Subscription => "subscription",
         AuthMode::OfficialApi => "official_api",
         AuthMode::CompatibleApi => "compatible_api",
     }
-}
-
-/// ---
-/// purpose: 由当前进程环境派生 worker 的 spawn 环境
-/// params:
-///   team_id: 作为 owner team id 重新注入给 worker
-///   auth_mode: 写进环境的 auth_mode 字符串
-/// returns: 白名单过滤后的环境，leader 身份类变量与 TMUX 绑定变量已被剥离
-/// ---
-pub(crate) fn inherited_env_with_team_overrides(
-    workspace: &Path,
-    agent_id: &str,
-    team_id: Option<&str>,
-    auth_mode: Option<&str>,
-) -> BTreeMap<String, String> {
-    // 0.3.28 Step 3: delegate to `layout::worker_env::worker_spawn_env` which
-    // implements Python's whitelist semantics (`providers.py:130-145`). The
-    // whitelist:
-    //   * Keeps PATH-like vars, locale, provider creds (CLAUDE_*/OPENAI_*/
-    //     COPILOT_*/GH_*/GEMINI_*/GOOGLE_*) + posix identifiers only.
-    //   * Strips ALL `TEAM_AGENT_LEADER_*` and
-    //     `TEAM_AGENT_MACHINE_FINGERPRINT` (leader identity contamination,
-    //     E60 root).
-    //   * Strips `TEAM_AGENT_TEAM_ID` (the leader's team_id — re-injected
-    //     as `TEAM_AGENT_OWNER_TEAM_ID` for the worker).
-    //   * Strips `COPILOT_DISABLE_TERMINAL_TITLE` (re-injected per-agent by
-    //     `apply_copilot_instructions_overlay` based on the WORKER's provider).
-    //   * Strips `TMUX` / `TMUX_PANE` (would attach worker to leader's pane).
-    crate::layout::worker_env::worker_spawn_env(
-        std::env::vars(),
-        workspace,
-        agent_id,
-        team_id,
-        auth_mode,
-    )
-}
-
-/// ---
-/// purpose: 清除继承的 MCP 自动放行标记，并把 leader bypass 置零
-/// ---
-pub(crate) fn apply_mcp_auto_approval_env(
-    env: &mut BTreeMap<String, String>,
-    _safety: &DangerousApproval,
-) {
-    for key in [
-        "TEAM_AGENT_LEADER_BYPASS",
-        "TEAM_AGENT_LEADER_BYPASS_SOURCE",
-        "TEAM_AGENT_LEADER_BYPASS_PROVIDER",
-        "TEAM_AGENT_LEADER_BYPASS_FLAG",
-        "TEAM_AGENT_MCP_AUTO_APPROVE",
-        "TEAM_AGENT_MCP_AUTO_APPROVE_SOURCE",
-    ] {
-        env.remove(key);
-    }
-    env.insert("TEAM_AGENT_LEADER_BYPASS".to_string(), "0".to_string());
 }
 
 /// ---
@@ -495,10 +420,6 @@ fn capture_root_follows_the_new_plan_without_clobbering_resume_context() {
 ///   argv: 就地改写；整串等于占位符时整体替换，否则按子串替换
 ///   team_id: None 时按空串替换
 /// ---
-/// Same as [`fill_spawn_placeholders`] plus `{team_id}` substitution everywhere it
-/// appears as a SUBSTRING (the MCP config encodes it as `mcp_servers.team_orchestrator
-/// .env.TEAM_AGENT_OWNER_TEAM_ID="{team_id}"`, embedded inside `-c key=value` strings,
-/// so a token-equality replace would miss it).
 pub(crate) fn fill_spawn_placeholders_full(
     argv: &mut [String],
     workspace: &Path,

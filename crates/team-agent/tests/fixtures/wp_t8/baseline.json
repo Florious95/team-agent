@@ -56,32 +56,32 @@
   ],
   "rpc_single": [
     0,
-    "{\"jsonrpc\":\"2.0\",\"id\":17,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"team\\\": \\\"leader\\\", \\\"session_name\\\": \\\"crew\\\", \\\"leader_attach_command\\\": \\\"tmux -L a attach -t crew:leader\\\", \\\"ready\\\": false, \\\"not_ready\\\": {\\\"reasons\\\": [\\\"leader_receiver_unbound\\\"], \\\"agents\\\": []}, \\\"grok_slot\\\": {\\\"readable\\\": true, \\\"consistent\\\": true, \\\"disk_team_agent_id\\\": null, \\\"disk_owner_team_id\\\": null, \\\"disk_auth_mode\\\": null, \\\"expected_owner_team_id\\\": \\\"alpha\\\", \\\"expected_auth_mode\\\": null, \\\"live_seats\\\": [], \\\"pre_first_turn\\\": [], \\\"reason\\\": \\\"toml carries no per-seat identity keys; identity inherits from pane env\\\"}, \\\"grok_identity_slot_ok\\\": true, \\\"agents\\\": {\\\"amber\\\": {\\\"status\\\": \\\"running\\\", \\\"provider\\\": \\\"pi\\\"}}, \\\"teams\\\": {\\\"alpha\\\": {\\\"team_key\\\": \\\"alpha\\\", \\\"status\\\": \\\"running\\\", \\\"legacy_alias\\\": \\\"first-name\\\", \\\"tmux_socket\\\": \\\"a\\\", \\\"session_name\\\": \\\"crew\\\", \\\"leader_receiver\\\": {\\\"status\\\": \\\"attached\\\", \\\"pane_id\\\": \\\"%9\\\"}, \\\"agents\\\": {\\\"amber\\\": {\\\"status\\\": \\\"running\\\", \\\"provider\\\": \\\"pi\\\", \\\"model\\\": \\\"fixture-model\\\", \\\"effort\\\": \\\"high\\\", \\\"mcp_ready\\\": true, \\\"process_started\\\": true, \\\"window_name\\\": \\\"work\\\", \\\"pane_id\\\": \\\"%1\\\", \\\"tmux_socket\\\": \\\"a\\\"}}}}, \\\"sibling_warning\\\": null, \\\"team_key\\\": \\\"alpha\\\"}\"}],\"isError\":false}}\n",
+    "{\"jsonrpc\":\"2.0\",\"id\":17,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"team\\\": \\\"leader\\\", \\\"session_name\\\": \\\"crew\\\", \\\"leader_attach_command\\\": \\\"tmux -L a attach -t crew:leader\\\", \\\"ready\\\": false, \\\"not_ready\\\": {\\\"reasons\\\": [\\\"leader_receiver_unbound\\\"], \\\"agents\\\": []}, \\\"grok_slot\\\": {\\\"readable\\\": true, \\\"consistent\\\": true, \\\"disk_team_agent_id\\\": null, \\\"disk_owner_team_id\\\": null, \\\"disk_auth_mode\\\": null, \\\"expected_owner_team_id\\\": \\\"alpha\\\", \\\"expected_auth_mode\\\": null, \\\"live_seats\\\": [], \\\"pre_first_turn\\\": [], \\\"reason\\\": \\\"toml carries no legacy per-seat keys\\\"}, \\\"grok_identity_slot_ok\\\": true, \\\"agents\\\": {\\\"amber\\\": {\\\"status\\\": \\\"running\\\", \\\"provider\\\": \\\"pi\\\"}}, \\\"teams\\\": {\\\"alpha\\\": {\\\"team_key\\\": \\\"alpha\\\", \\\"status\\\": \\\"running\\\", \\\"legacy_alias\\\": \\\"first-name\\\", \\\"tmux_socket\\\": \\\"a\\\", \\\"session_name\\\": \\\"crew\\\", \\\"leader_receiver\\\": {\\\"status\\\": \\\"attached\\\", \\\"pane_id\\\": \\\"%9\\\"}, \\\"agents\\\": {\\\"amber\\\": {\\\"status\\\": \\\"running\\\", \\\"provider\\\": \\\"pi\\\", \\\"model\\\": \\\"fixture-model\\\", \\\"effort\\\": \\\"high\\\", \\\"mcp_ready\\\": true, \\\"process_started\\\": true, \\\"window_name\\\": \\\"work\\\", \\\"pane_id\\\": \\\"%1\\\", \\\"tmux_socket\\\": \\\"a\\\"}}}}, \\\"sibling_warning\\\": null, \\\"team_key\\\": \\\"alpha\\\"}\"}],\"isError\":false}}\n",
     ""
   ],
   "rpc_wrong": [
     0,
-    "{\"jsonrpc\":\"2.0\",\"id\":17,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": false, \\\"reason\\\": \\\"mcp.scope_refused\\\", \\\"error_code\\\": \\\"mcp.scope_refused\\\", \\\"exc_type\\\": \\\"McpScopeRefused\\\", \\\"message\\\": \\\"mcp.scope_refused\\\", \\\"error\\\": \\\"mcp.scope_refused\\\", \\\"status\\\": \\\"refused\\\", \\\"hint\\\": \\\"owner team could not be resolved\\\"}\"}],\"isError\":true}}\n",
+    "{\"jsonrpc\":\"2.0\",\"id\":17,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": false, \\\"reason\\\": \\\"mcp.scope_refused\\\", \\\"error_code\\\": \\\"mcp.scope_refused\\\", \\\"exc_type\\\": \\\"McpScopeRefused\\\", \\\"message\\\": \\\"mcp.scope_refused\\\", \\\"error\\\": \\\"mcp.scope_refused\\\", \\\"status\\\": \\\"refused\\\", \\\"hint\\\": \\\"verified owner team is required for multi-team MCP\\\"}\"}],\"isError\":true}}\n",
     ""
   ],
   "audit_wrong": {
     "canonical_owner_team_id": null,
     "event": "mcp.scope_refused",
-    "message": "owner team could not be resolved",
+    "message": "verified owner team is required for multi-team MCP",
     "owner_team_id": null,
     "reason": "scope_refused",
-    "requested_owner_team_id": "absent",
+    "requested_owner_team_id": null,
     "ts": "<RFC3339>"
   },
   "rpc_missing": [
     0,
-    "{\"jsonrpc\":\"2.0\",\"id\":17,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": false, \\\"reason\\\": \\\"mcp.scope_refused\\\", \\\"error_code\\\": \\\"mcp.scope_refused\\\", \\\"exc_type\\\": \\\"McpScopeRefused\\\", \\\"message\\\": \\\"mcp.scope_refused\\\", \\\"error\\\": \\\"mcp.scope_refused\\\", \\\"status\\\": \\\"refused\\\", \\\"hint\\\": \\\"TEAM_AGENT_OWNER_TEAM_ID is required for multi-team MCP\\\"}\"}],\"isError\":true}}\n",
+    "{\"jsonrpc\":\"2.0\",\"id\":17,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": false, \\\"reason\\\": \\\"mcp.scope_refused\\\", \\\"error_code\\\": \\\"mcp.scope_refused\\\", \\\"exc_type\\\": \\\"McpScopeRefused\\\", \\\"message\\\": \\\"mcp.scope_refused\\\", \\\"error\\\": \\\"mcp.scope_refused\\\", \\\"status\\\": \\\"refused\\\", \\\"hint\\\": \\\"verified owner team is required for multi-team MCP\\\"}\"}],\"isError\":true}}\n",
     ""
   ],
   "audit_missing": {
     "canonical_owner_team_id": null,
     "event": "mcp.scope_refused",
-    "message": "TEAM_AGENT_OWNER_TEAM_ID is required for multi-team MCP",
+    "message": "verified owner team is required for multi-team MCP",
     "owner_team_id": null,
     "reason": "scope_refused",
     "requested_owner_team_id": null,

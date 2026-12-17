@@ -126,30 +126,33 @@ fn m01_tools_list_wire_exposes_exactly_three_tools_for_all_service_scopes() {
         }));
         let report = tools.iter().find(|tool| tool["name"] == "report_result").unwrap();
         assert_eq!(report["description"], json!("Report task completion with a durable result envelope. Optional presentation routing controls live leader display, not persistence."));
-        assert_eq!(report["inputSchema"], json!({
-            "type":"object", "required":[], "additionalProperties":false,
-            "properties":{
-                "envelope":{"type":"object","description":"Optional full result envelope.","additionalProperties":true},
-                "summary":{"type":"string","description":"Short result summary."},
-                "status":{"type":"string","description":"Result status."},
-                "changes":{"type":"array","description":"Changed files or artifacts.","items":{"type":"object","additionalProperties":true}},
-                "tests":{"type":"array","description":"Tests or checks performed.","items":{"type":"object","additionalProperties":true}},
-                "risks":{"type":"array","description":"Risks or blockers.","items":{"type":"object","additionalProperties":true}},
-                "artifacts":{"type":"array","description":"Artifact references.","items":{"type":"object","additionalProperties":true}},
-                "next_actions":{"type":"array","description":"Suggested next actions.","items":{"type":"object","additionalProperties":true}},
-                "task_id":{"type":"string","description":"Optional task id override."},
-                "agent_id":{"type":"string","description":"Optional reporting agent id; must match framework-injected TEAM_AGENT_ID."},
-                "presentation":{
-                    "type":"object", "description":"Optional durable presentation routing.",
-                    "properties":{
-                        "sink":{"type":"string","enum":["leader","casefile","silent"]},
-                        "class":{"type":"string","enum":["message","progress","stage_result","stage_pass","bounce","blocking","final_review","timeout"]},
-                        "case_id":{"type":"string"}
-                    },
-                    "required":["sink","class"], "additionalProperties":false
+        assert_eq!(
+            report["inputSchema"],
+            json!({
+                "type":"object", "required":[], "additionalProperties":false,
+                "properties":{
+                    "envelope":{"type":"object","description":"Optional full result envelope.","additionalProperties":true},
+                    "summary":{"type":"string","description":"Short result summary."},
+                    "status":{"type":"string","description":"Result status."},
+                    "changes":{"type":"array","description":"Changed files or artifacts.","items":{"type":"object","additionalProperties":true}},
+                    "tests":{"type":"array","description":"Tests or checks performed.","items":{"type":"object","additionalProperties":true}},
+                    "risks":{"type":"array","description":"Risks or blockers.","items":{"type":"object","additionalProperties":true}},
+                    "artifacts":{"type":"array","description":"Artifact references.","items":{"type":"object","additionalProperties":true}},
+                    "next_actions":{"type":"array","description":"Suggested next actions.","items":{"type":"object","additionalProperties":true}},
+                    "task_id":{"type":"string","description":"Optional task id override."},
+                    "agent_id":{"type":"string","description":"Optional reporting agent id; must match the verified server identity."},
+                    "presentation":{
+                        "type":"object", "description":"Optional durable presentation routing.",
+                        "properties":{
+                            "sink":{"type":"string","enum":["leader","casefile","silent"]},
+                            "class":{"type":"string","enum":["message","progress","stage_result","stage_pass","bounce","blocking","final_review","timeout"]},
+                            "case_id":{"type":"string"}
+                        },
+                        "required":["sink","class"], "additionalProperties":false
+                    }
                 }
-            }
-        }));
+            })
+        );
         let status = tools.iter().find(|tool| tool["name"] == "get_team_status").unwrap();
         assert_eq!(status["description"], json!("Return machine-readable team status."));
         assert_eq!(status["inputSchema"], json!({
@@ -318,11 +321,21 @@ impl Drop for PathGuard {
     }
 }
 
-fn assert_pi_wrapper_identity(path: &Path, agent_id: &str, team_id: &str) {
+fn assert_pi_wrapper_is_scoped(path: &Path) {
     let source = std::fs::read_to_string(path).unwrap();
-    assert!(source.contains("\"TEAM_AGENT_ID\""), "wrapper must retain framework-owned agent identity");
-    assert!(source.contains(&format!("\"TEAM_AGENT_ID\":\"{agent_id}\"")), "wrong wrapper agent identity: {}", path.display());
-    assert!(source.contains(&format!("\"TEAM_AGENT_OWNER_TEAM_ID\":\"{team_id}\"")), "wrong wrapper owner team: {}", path.display());
+    for key in [
+        "TEAM_AGENT_ID",
+        "TEAM_AGENT_OWNER_TEAM_ID",
+        "TEAM_AGENT_WORKSPACE",
+        "TEAM_AGENT_AUTH_MODE",
+        "TEAM_AGENT_MCP_LEADER_UUID",
+    ] {
+        assert!(
+            !source.contains(key),
+            "wrapper exported {key}: {}",
+            path.display()
+        );
+    }
     assert!(source.contains("\"command\":\"/"), "candidate MCP command must stay absolutely pinned: {}", path.display());
     assert!(source.contains("\"includeTools\":["), "runtime wrapper lost the Team tool allowlist");
     assert!(source.contains("pi.registerMcpServer(alias"), "runtime wrapper must use the native registration API");
@@ -418,21 +431,21 @@ fn m03_initial_resume_and_pi_leader_materialization_all_consume_three_tools() {
     ).expect("initial Pi worker launch must materialize its MCP registration");
     let worker_path = case.path().join(".team/runtime/pi/teamA/worker_a/team-mcp.ts");
     let initial = include_tools_from_wrapper(&worker_path);
-    assert_pi_wrapper_identity(&worker_path, "worker_a", "teamA");
+    assert_pi_wrapper_is_scoped(&worker_path);
     std::fs::remove_file(&worker_path).expect("force restart path to rematerialize the worker wrapper");
     // The restart API may report a separate coordinator-readiness failure in this isolated
     // transport fixture; M03 observes the actual per-seat wrapper emitted by its restart plan.
     let restart_result = team_agent::lifecycle::restart_with_session_convergence_deadline(case.path(), true, Some("teamA"), None);
     assert!(worker_path.is_file(), "restart did not materialize a fresh worker Pi wrapper: {restart_result:?}");
     let resumed = include_tools_from_wrapper(&worker_path);
-    assert_pi_wrapper_identity(&worker_path, "worker_a", "teamA");
+    assert_pi_wrapper_is_scoped(&worker_path);
 
     // Execute the real leader dispatcher; this writes the per-leader Pi wrapper before
     // starting the provider and exercises the same start plan consumed by the CLI.
     let _ = team_agent::cli::emit::run(&["pi".to_string()], case.path());
     let leader_path = case.path().join(".team/runtime/pi/teamA/leader/team-mcp.ts");
     let leader = include_tools_from_wrapper(&leader_path);
-    assert_pi_wrapper_identity(&leader_path, "leader", "teamA");
+    assert_pi_wrapper_is_scoped(&leader_path);
     let expected = BTreeSet::from(RETAINED.map(str::to_string));
     assert!(
         initial.len() == 3 && resumed.len() == 3 && leader.len() == 3,

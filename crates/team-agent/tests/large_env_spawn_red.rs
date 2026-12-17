@@ -15,7 +15,7 @@
 //!      tmux envelope), a token-shaped secret, a value full of shell metacharacters, and
 //!      `CLAUDE_EFFORT`, which Team Agent must never hand to a worker.
 //!   3. `team-agent start --from .team/current ...` must succeed. Each worker process sees
-//!      every operator variable byte-for-byte plus its `TEAM_AGENT_*` overlay, and
+//!      every operator variable byte-for-byte without a framework identity overlay, and
 //!      `CLAUDE_EFFORT` stays unset.
 //!   4. No operator value appears in any worker pane's `#{pane_start_command}` or in the
 //!      pane process argv.
@@ -73,7 +73,21 @@ impl Fixture {
         let bin = root.join("test-bin");
         fs::create_dir_all(&bin).unwrap();
         let script = format!(
-            "#!/usr/bin/env bash\nset -eu\nif [ -n \"${{TEAM_AGENT_AGENT_ID:-}}\" ] && [ -n \"${{TEAM_AGENT_WORKSPACE:-}}\" ]; then\n  out=\"${{TEAM_AGENT_WORKSPACE}}/{LAUNCH_DIR}/${{TEAM_AGENT_AGENT_ID}}.env\"\n  env -0 > \"$out.tmp\" && mv \"$out.tmp\" \"$out\"\n  exec -a claude {} fake-worker --workspace \"${{TEAM_AGENT_WORKSPACE}}\" --agent-id \"${{TEAM_AGENT_AGENT_ID}}\"\nfi\ncase \"${{1:-}}\" in\n  --version|-v) echo '2.1.309 (Claude Code)'; exit 0 ;;\nesac\nexit 0\n",
+            r#"#!/usr/bin/env bash
+set -eu
+case "${{1:-}}" in
+  --version|-v) echo '2.1.309 (Claude Code)'; exit 0 ;;
+esac
+while [ "$#" -ge 2 ]; do
+  if [ "$1" = --name ]; then
+    out="$PWD/{LAUNCH_DIR}/$2.env"
+    env -0 > "$out.tmp" && mv "$out.tmp" "$out"
+    exec -a claude {} fake-worker --workspace "$PWD" --agent-id "$2"
+  fi
+  shift
+done
+exit 1
+"#,
             quote(&ta_binary())
         );
         let executable = bin.join("claude");
@@ -158,14 +172,25 @@ impl Fixture {
                     None => failures.push(format!("{phase}: {agent} did not inherit operator variable {key}")),
                 }
             }
-            if env.get("TEAM_AGENT_AGENT_ID").map(String::as_str) != Some(agent) {
-                failures.push(format!("{phase}: {agent} TEAM_AGENT_AGENT_ID={:?}", env.get("TEAM_AGENT_AGENT_ID")));
+            for key in [
+                "TEAM_AGENT_AGENT_ID",
+                "TEAM_AGENT_ID",
+                "TEAM_AGENT_WORKSPACE",
+                "TEAM_AGENT_OWNER_TEAM_ID",
+                "TEAM_AGENT_CALLER_PROVIDER",
+                "TEAM_AGENT_CALLER_PANE_ID",
+                "TEAM_AGENT_CALLER_TMUX_ENDPOINT",
+                "TEAM_AGENT_AUTH_MODE",
+                "TEAM_AGENT_LEADER_BYPASS",
+            ] {
+                if env.contains_key(key) {
+                    failures.push(format!("{phase}: {agent} inherited {key}"));
+                }
             }
-            let seen_ws = env.get("TEAM_AGENT_WORKSPACE").and_then(|p| fs::canonicalize(p).ok());
+            let seen_ws = env.get("PWD").and_then(|p| fs::canonicalize(p).ok());
             if seen_ws.as_deref() != Some(workspace.as_path()) {
                 failures.push(format!(
-                    "{phase}: {agent} TEAM_AGENT_WORKSPACE={:?}, expected {}",
-                    env.get("TEAM_AGENT_WORKSPACE"),
+                    "{phase}: {agent} expected cwd {}",
                     workspace.display()
                 ));
             }

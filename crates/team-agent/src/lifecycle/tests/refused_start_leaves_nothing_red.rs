@@ -140,6 +140,9 @@ impl Case {
 #[test]
 #[serial(env)]
 fn a_profile_refusal_during_launch_leaves_nothing_and_the_corrected_retry_creates_the_team() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let case = Case::with_first_team("p0h1-3-profile");
     let second_dir = case.workspace.join("second");
     write_team(&second_dir, SECOND, &[("b1", "profile: corpkey\n")]);
@@ -166,6 +169,9 @@ fn a_profile_refusal_during_launch_leaves_nothing_and_the_corrected_retry_create
 #[test]
 #[serial(env)]
 fn a_session_conflict_leaves_nothing_of_the_new_team() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let case = Case::with_first_team("p0h1-3-conflict");
     let second_dir = case.workspace.join("second");
     write_team(&second_dir, SECOND, &[("b1", "")]);
@@ -183,6 +189,9 @@ fn a_session_conflict_leaves_nothing_of_the_new_team() {
 #[test]
 #[serial(env)]
 fn a_refusal_at_a_later_teammate_stops_the_earlier_ones_and_leaves_nothing() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let case = Case::with_first_team("p0h1-3-later");
     let second_dir = case.workspace.join("second");
     // Roster order is the sorted file order: b1 spawns, then b2 is refused for its missing profile.

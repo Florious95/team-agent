@@ -30,12 +30,15 @@ const RUNTIME_TEAM_KEY: &str = "teamdir";
 #[test]
 #[serial(env)]
 fn worker_spawn_inherits_parent_process_env_for_proxy_and_ca() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
+    let _caller = hermetic_guard::HermeticTestEnv::enter_with_leader("worker-env");
     let _guard = EnvGuard::set([
         ("TA_SPAWN_ENV_CANARY", "FOO"),
         ("HTTP_PROXY", "http://canary-proxy:1"),
         ("NODE_EXTRA_CA_CERTS", "/canary/ca.pem"),
-        ("TMUX", "/tmp/tmux-canary/default,1"),
-        ("TMUX_PANE", "%canary"),
+        ("TEAM_AGENT_CALLER_PANE_ID", "%canary"),
     ]);
 
     let launch_team = compiled_team_dir("launch", &[("worker_a", "Launch Worker")]);
@@ -101,12 +104,6 @@ fn tmux_control_filter_uses_env_keys_not_substring_in_inherited_values() {
             "NODE_EXTRA_CA_CERTS".to_string(),
             "/canary/ca.pem".to_string(),
         ),
-        ("TEAM_AGENT_WORKSPACE".to_string(), "/ws".to_string()),
-        (
-            "TEAM_AGENT_OWNER_TEAM_ID".to_string(),
-            "teamdir".to_string(),
-        ),
-        ("TEAM_AGENT_AGENT_ID".to_string(), "worker_a".to_string()),
         (
             "HARNESS_PROBE".to_string(),
             "printf 'LS_USR_BIN_TMUX=%s\\n'\n".to_string(),
@@ -276,7 +273,6 @@ fn spawn_env_contract_failures(
         ("TA_SPAWN_ENV_CANARY", Some("FOO")),
         ("HTTP_PROXY", Some("http://canary-proxy:1")),
         ("NODE_EXTRA_CA_CERTS", Some("/canary/ca.pem")),
-        ("TEAM_AGENT_OWNER_TEAM_ID", Some("teamdir")),
     ] {
         match (spawn.env.get(key).map(String::as_str), expected) {
             (Some(actual), Some(wanted)) if actual == wanted => {}
@@ -288,17 +284,18 @@ fn spawn_env_contract_failures(
             )),
         }
     }
-    if spawn
-        .env
-        .get("TEAM_AGENT_WORKSPACE")
-        .is_none_or(|value| value.is_empty())
-    {
-        failures.push(format!("{surface}: missing `TEAM_AGENT_WORKSPACE` overlay"));
-    }
-    if spawn.env.get("TEAM_AGENT_AGENT_ID").map(String::as_str) != Some(agent_id) {
-        failures.push(format!(
-            "{surface}: missing `TEAM_AGENT_AGENT_ID={agent_id}` overlay"
-        ));
+    for key in [
+        "TEAM_AGENT_WORKSPACE",
+        "TEAM_AGENT_OWNER_TEAM_ID",
+        "TEAM_AGENT_AGENT_ID",
+        "TEAM_AGENT_ID",
+        "TEAM_AGENT_CALLER_PROVIDER",
+        "TEAM_AGENT_LEADER_BYPASS",
+        "TEAM_AGENT_AUTH_MODE",
+    ] {
+        if spawn.env.contains_key(key) {
+            failures.push(format!("{surface}: {agent_id} exports {key}"));
+        }
     }
     if spawn_env_has_tmux_control_assignment(spawn) {
         let present: Vec<&str> = ["TMUX", "TMUX_PANE"]

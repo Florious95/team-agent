@@ -97,6 +97,9 @@ fn rc6_shutdown_real_cli_fake_team_json_no_residuals_and_runner_survives() {
 #[file_serial(tmux)]
 #[serial_test::serial(env)]
 fn depth_independent_domain_teams_remain_roots_with_leader_named_workers() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic_env =
         hermetic_guard::HermeticTestEnv::enter_with_leader("depth-independent-domains");
     let case = RealCase::new("depth-independent-domains");

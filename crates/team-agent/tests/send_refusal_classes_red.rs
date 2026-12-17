@@ -67,11 +67,17 @@ fn command(root: &Path) -> Command {
 }
 
 /// The tool server of worker `worker-a` of team `alpha`, fed the given frames; returns each answer.
+#[path = "support/hermetic.rs"]
+mod hermetic;
+
 fn tool_server(root: &Path, frames: &[Value]) -> Vec<Value> {
-    let mut child = command(root)
-        .env("TEAM_AGENT_ID", "worker-a")
-        .env("TEAM_AGENT_OWNER_TEAM_ID", "alpha")
-        .env("TEAM_AGENT_WORKSPACE", root)
+    let terminal = hermetic::HermeticTestEnv::for_subprocess_with_leader("send-refusal");
+    let path = root.join(".team/runtime/state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    terminal.bind_worker(&mut state["teams"]["alpha"]["agents"]["worker-a"]);
+    std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut child = terminal
+        .worker_command(env!("CARGO_BIN_EXE_team-agent"), root)
         .args(["mcp-server", "--workspace"])
         .arg(root)
         .stdin(Stdio::piped())

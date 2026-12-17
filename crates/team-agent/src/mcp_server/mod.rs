@@ -26,8 +26,8 @@
 //!   - [`AgentId`] / [`TaskId`] / [`TeamKey`] (step 2 ids) — identity/scope anchors.
 //!
 //! 铁律 (card §11, Rust 绝不重蹈 Python 坑):
-//!   - **scope 锚 env, 禁候选扫描** (C13-C17/bug-064/082): sender identity =
-//!     spawn-time `TEAM_AGENT_ID`; scope = `TEAM_AGENT_OWNER_TEAM_ID`. `to="*"`
+//!   - **scope 锚定已核实的启动记录** (C13-C17/bug-064/082): sender identity =
+//!     verified launch binding (member, team, incarnation). `to="*"`
 //!     defaults to the sender team; worker-origin RPC arguments cannot widen
 //!     that scope. A peer not in scope → typed [`ToolError`] with
 //!     [`ToolErrorReason::PeerNotInScope`] — never leak other-team peer names.

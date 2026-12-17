@@ -345,6 +345,9 @@ fn clone_ok(case: &Case, source: &str, dest: &str, phase: &str) {
 #[test]
 #[serial_test::serial(env)]
 fn clone_agent_preserves_source_tools() {
+    if HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let case = Case::start();
     let qs = case.run(&[
         // 1d2d4d5a: preserve the role declarations through the public start surface.

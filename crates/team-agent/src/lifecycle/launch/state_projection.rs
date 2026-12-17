@@ -46,7 +46,7 @@ use super::identity::{explicit_active_team_key, runtime_team_key_for_spec};
 use super::leader_context::{
     owner_pane_belongs_to_other_team, seed_unbound_launched_owner, unbound_launched_owner,
 };
-use super::spec_state::{has_positive_caller_leader_env, spec_agent_values};
+use super::spec_state::spec_agent_values;
 use super::worker_env::spawn_timestamp_for_agent;
 
 /// ---
@@ -312,14 +312,14 @@ pub(super) fn preserve_existing_leader_topology(
     let Some(obj) = launched.as_object_mut() else {
         return;
     };
-    let existing_team = existing
-        .get("teams")
-        .and_then(serde_json::Value::as_object)
-        .and_then(|teams| teams.get(launched_key))
-        .unwrap_or(existing);
+    let existing_team = match existing["teams"].as_object().filter(|teams| !teams.is_empty()) {
+        Some(teams) => teams.get(launched_key),
+        None if crate::state::projection::team_state_key(existing) == launched_key => Some(existing),
+        None => None,
+    };
     for key in ["is_external_leader", "leader_client"] {
         if !obj.contains_key(key) {
-            if let Some(value) = existing_team.get(key).or_else(|| existing.get(key)) {
+            if let Some(value) = existing_team.and_then(|team| team.get(key)) {
                 obj.insert(key.to_string(), value.clone());
             }
         }
@@ -332,9 +332,7 @@ pub(super) fn preserve_existing_leader_topology(
 ///   launched: 就地改写
 /// ---
 pub(super) fn drop_bare_worker_seeded_owner(launched: &mut serde_json::Value, launched_key: &str) {
-    if has_positive_caller_leader_env() {
-        return;
-    }
+
     let pane = launched
         .get("team_owner")
         .and_then(|owner| owner.get("pane_id"))
@@ -517,14 +515,7 @@ pub(super) fn drop_worker_pane_seeded_owner(
     else {
         return;
     };
-    let leader_pane = std::env::var("TEAM_AGENT_LEADER_PANE_ID")
-        .ok()
-        .filter(|value| !value.is_empty());
-    let tmux_pane = std::env::var("TMUX_PANE")
-        .ok()
-        .filter(|value| !value.is_empty());
-    let has_leader_identity_env = has_positive_caller_leader_env();
-    let seeded_from_bare_tmux = !has_leader_identity_env && tmux_pane.as_deref() == Some(pane);
+    let seeded_from_bare_tmux = std::env::var("TMUX_PANE").as_deref() == Ok(pane);
     let caller_tmux_socket = crate::tmux_backend::socket_name_from_tmux_env();
     if seeded_from_bare_tmux
         && (tmux_sockets_match_or_unknown(caller_tmux_socket.as_deref(), worker_tmux_socket)

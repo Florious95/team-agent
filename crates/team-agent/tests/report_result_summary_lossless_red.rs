@@ -39,6 +39,14 @@ fn report_result_notification_preserves_long_multiline_summary_verbatim() {
         "fixture must not supply the forbidden truncation marker"
     );
 
+    sim::bind_fixture_pane(
+        &fixture.root,
+        "current",
+        "worker-1",
+        fixture.socket.as_ref(),
+        &fixture.pane,
+        Some(&fixture.root.join("received")),
+    );
     let mut worker =
         sim::spawn_mcp_client_without_catalog_check(&fixture.root, "worker-1", "current");
     let report = worker.call_tool(

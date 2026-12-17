@@ -50,7 +50,6 @@ struct Seat {
     workspace: PathBuf,
     candidate: PathBuf,
     wrapper: PathBuf,
-    agent_id: &'static str,
 }
 
 impl Seat {
@@ -66,7 +65,6 @@ impl Seat {
             workspace,
             candidate,
             wrapper,
-            agent_id,
         }
     }
 
@@ -76,13 +74,7 @@ impl Seat {
             raw: json!({
                 "team_orchestrator": {
                     "command": self.candidate,
-                    "args": ["mcp-server", "--workspace", self.workspace],
-                    "env": {
-                        "TEAM_AGENT_WORKSPACE": self.workspace,
-                        "TEAM_AGENT_ID": self.agent_id,
-                        "TEAM_AGENT_AGENT_ID": self.agent_id,
-                        "TEAM_AGENT_OWNER_TEAM_ID": "team-a"
-                    }
+                    "args": ["mcp-server", "--workspace", self.workspace]
                 }
             }),
         };
@@ -90,9 +82,6 @@ impl Seat {
             destination: &self.wrapper,
             candidate_executable: &self.candidate,
             mcp_config: &config,
-            team_id: "team-a",
-            agent_id: self.agent_id,
-            workspace: &self.workspace,
             include_tools: &TOOLS,
         })
         .expect("materialize the Pi seat extension");
@@ -128,7 +117,6 @@ impl Seat {
         let output = command
             .current_dir(&self.workspace)
             .env("HOME", self.hermetic.home())
-            .env_remove("TEAM_AGENT_LEADER_SESSION_UUID")
             .output()
             .expect("run the Pi host fixture");
         assert!(

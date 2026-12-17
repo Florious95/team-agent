@@ -32,16 +32,34 @@ impl Drop for TestRoot {
     }
 }
 
-fn workspace(root: &Path, name: &str, team: &str) -> PathBuf {
+#[path = "support/hermetic.rs"]
+mod hermetic;
+
+struct Workspace(PathBuf, hermetic::HermeticTestEnv);
+impl std::ops::Deref for Workspace {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+impl AsRef<std::ffi::OsStr> for Workspace {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+
+fn workspace(root: &Path, name: &str, team: &str) -> Workspace {
     let path = root.join(name);
     std::fs::create_dir_all(path.join(".team/runtime")).unwrap();
-    let team_state = json!({
+    let terminal = hermetic::HermeticTestEnv::for_subprocess_with_leader("scope");
+    let mut team_state = json!({
         "team_key": team, "team_id": team,
         "agents": {
             "worker-a": {"owner_team_id": team, "status": "running"},
             "peer-c": {"owner_team_id": team, "status": "running"}
         }
     });
+    terminal.bind_worker(&mut team_state["agents"]["worker-a"]);
     std::fs::write(
         path.join(".team/runtime/state.json"),
         serde_json::to_vec(&json!({
@@ -50,28 +68,35 @@ fn workspace(root: &Path, name: &str, team: &str) -> PathBuf {
         .unwrap(),
     )
     .unwrap();
-    path
+    Workspace(path, terminal)
 }
 
-fn command(source: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("TEAM_AGENT_") {
-            command.env_remove(key);
-        }
-    }
-    command
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .env("HOME", source)
-        .env("TEAM_AGENT_ID", "worker-a")
-        .env("TEAM_AGENT_OWNER_TEAM_ID", "alpha")
-        .env("TEAM_AGENT_WORKSPACE", source)
-        .current_dir(source);
-    command
+fn command(source: &Workspace) -> Command {
+    source
+        .1
+        .worker_command(env!("CARGO_BIN_EXE_team-agent"), source)
 }
 
-fn cli_output(source: &Path, target: &Path, team: &str, args: &[&str]) -> std::process::Output {
+fn operator(source: &Workspace) -> Workspace {
+    let terminal = hermetic::HermeticTestEnv::for_subprocess_with_leader("scope-operator");
+    let path = source.join(".team/runtime/state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut receiver =
+        json!({"status":"attached","owner_epoch":1,"leader_session_uuid":"alpha-leader"});
+    terminal.bind_worker(&mut receiver);
+    state["teams"]["alpha"]["team_owner"] = json!({"pane_id":receiver["pane_id"],
+        "owner_epoch":1, "leader_session_uuid":"alpha-leader"});
+    state["teams"]["alpha"]["leader_receiver"] = receiver;
+    std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+    Workspace(source.0.clone(), terminal)
+}
+
+fn cli_output(
+    source: &Workspace,
+    target: &Path,
+    team: &str,
+    args: &[&str],
+) -> std::process::Output {
     command(source)
         .args(args)
         .arg("--workspace")
@@ -81,11 +106,12 @@ fn cli_output(source: &Path, target: &Path, team: &str, args: &[&str]) -> std::p
         .unwrap()
 }
 
-fn cli(source: &Path, target: &Path, team: &str, args: &[&str]) -> Value {
+fn cli(source: &Workspace, target: &Path, team: &str, args: &[&str]) -> Value {
     let output = cli_output(source, target, team, args);
     assert!(
         output.status.success(),
-        "{}",
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
@@ -96,15 +122,28 @@ fn qualified_sender_excludes_only_its_actual_seat_from_broadcast() {
     let root = TestRoot::new();
     let source = workspace(root.path(), "source", "alpha");
     let target = workspace(root.path(), "target", "beta");
-    // 76bdf29d: an intra-team sender is recorded by its short seat id; a
-    // cross-workspace sender stays fully qualified.
-    let qualified = format!("{}::alpha/worker-a", source.display());
-    for (workspace, team, expected, sender) in [
-        (&source, "alpha", vec!["peer-c"], "worker-a"),
-        (&target, "beta", vec!["peer-c", "worker-a"], qualified.as_str()),
+    let leader = operator(&source);
+    let refused = cli_output(
+        &source,
+        &target,
+        "beta",
+        &["send", "*", "blocked", "--mailbox"],
+    );
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("peer_not_in_scope"));
+    let qualified = format!("{}::alpha/leader", source.display());
+    for (caller, workspace, team, expected, sender) in [
+        (&source, &source, "alpha", vec!["peer-c"], "worker-a"),
+        (
+            &leader,
+            &target,
+            "beta",
+            vec!["peer-c", "worker-a"],
+            qualified.as_str(),
+        ),
     ] {
         let result = cli(
-            &source,
+            caller,
             workspace,
             team,
             &["send", "*", "identity probe", "--mailbox"],
@@ -118,12 +157,12 @@ fn qualified_sender_excludes_only_its_actual_seat_from_broadcast() {
             .collect();
         recipients.sort_unstable();
         assert_eq!(recipients, expected);
-        let inbox = cli(&source, workspace, team, &["inbox", "peer-c", "-n", "1"]);
+        let inbox = cli(caller, workspace, team, &["inbox", "peer-c", "-n", "1"]);
         assert_eq!(inbox["messages"][0]["sender"], sender);
     }
 }
 
-fn mcp(source: &Path, targets: &[Value]) -> Vec<Value> {
+fn mcp(source: &Workspace, targets: &[Value]) -> Vec<Value> {
     let calls: Vec<_> = targets
         .iter()
         .map(|target| {
@@ -138,7 +177,7 @@ fn mcp(source: &Path, targets: &[Value]) -> Vec<Value> {
     mcp_calls(source, &calls)
 }
 
-fn mcp_calls(source: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
+fn mcp_calls(source: &Workspace, calls: &[(&str, Value)]) -> Vec<Value> {
     let mut child = command(source)
         .args(["mcp-server", "--workspace"])
         .arg(source)
@@ -333,19 +372,69 @@ fn single_refusal_contract_is_preserved_in_batches_without_snapshot_writes() {
     let root = TestRoot::new();
     let source = workspace(root.path(), "source", "alpha");
     let target = workspace(root.path(), "target", "current");
+    let leader = operator(&source);
     let before = std::fs::read(source.join(".team/runtime/state.json")).unwrap();
     let target_before = std::fs::read(target.join(".team/runtime/state.json")).unwrap();
     let cross = format!("{}::missing/leader", target.display());
+    // A worker cannot reach foreign naming diagnostics. Its denial has a
+    // scope detail, not the operator's legacy name-resolution envelope.
+    let denied = |args: &[&str]| {
+        let out = cli_output(&source, &source, "alpha", args);
+        assert!(!out.status.success());
+        let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(body["reason"], "peer_not_in_scope");
+        assert_eq!(body["invalid_details"][0]["reason"], "peer_not_in_scope");
+        assert_eq!(body["invalid_details"][0]["target"], cross);
+        assert!(!body.to_string().contains("current/leader"));
+        body
+    };
+    let one = denied(&["send", "--to-name", &cross, "refusal probe", "--mailbox"]);
+    let batch = denied(&[
+        "send",
+        "--to",
+        &format!("peer-c,{cross}"),
+        "refusal probe",
+        "--mailbox",
+    ]);
+    assert_eq!(batch["invalid_details"], one["invalid_details"]);
+    assert_eq!(batch["not_attempted"], json!(["peer-c"]));
     for (raw, reason, suggestion) in [
         ("peer-x", "name_not_resolvable", Some("alpha/peer-c")),
         ("alhpa/leader", "name_not_resolvable", Some("alpha/leader")),
         ("zzzzzzzzzz", "name_not_resolvable", None),
         (cross.as_str(), "team_key_not_found", None),
     ] {
-        let single: Value = serde_json::from_slice(&cli_output(&source, &source, "alpha",
-            &["send", "--to-name", raw, "refusal probe", "--mailbox"]).stdout).unwrap();
-        let batch: Value = serde_json::from_slice(&cli_output(&source, &source, "alpha",
-            &["send", "--to", &format!("peer-c,{raw}"), "refusal probe", "--mailbox"]).stdout).unwrap();
+        let caller = if reason == "team_key_not_found" {
+            &leader
+        } else {
+            &source
+        };
+        let single: Value = serde_json::from_slice(
+            &cli_output(
+                caller,
+                &source,
+                "alpha",
+                &["send", "--to-name", raw, "refusal probe", "--mailbox"],
+            )
+            .stdout,
+        )
+        .unwrap();
+        let batch: Value = serde_json::from_slice(
+            &cli_output(
+                caller,
+                &source,
+                "alpha",
+                &[
+                    "send",
+                    "--to",
+                    &format!("peer-c,{raw}"),
+                    "refusal probe",
+                    "--mailbox",
+                ],
+            )
+            .stdout,
+        )
+        .unwrap();
         assert_eq!(single["reason"], reason);
         for key in ["ok", "status", "reason", "error", "action", "log", "candidates", "requested_name", "suggested_name", "requested_team", "available_team_keys"] {
             assert_eq!(single.get(key), batch.get(key), "{raw}: {key}");
@@ -525,7 +614,8 @@ fn missing_native_authority_has_typed_receipts_and_recovery_actions() {
 fn lifecycle_target_save_preserves_peer_capture_and_reservation() {
     use team_agent::state::repository::{StateRepository, StateWriteIntent};
     let root = TestRoot::new();
-    let source = workspace(root.path(), "source", "alpha");
+    let source = root.path().join("source");
+    std::fs::create_dir_all(source.join(".team/runtime")).unwrap();
     let team = json!({"team_key":"alpha", "team_id":"alpha", "session_name":"fixture", "agents":{
         "a":{"provider":"claude","status":"running","pane_id":"%1","spawn_epoch":1,
             "session_id":null,"_pending_session_id":"a-new"},

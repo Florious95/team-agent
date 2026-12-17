@@ -38,6 +38,177 @@ fn test_binary_path() -> PathBuf {
     path
 }
 
+/// The pane shell stays alive as the carrier. Only JSON-RPC crosses the
+/// FIFOs; the server gets native terminal coordinates and no seat claims.
+fn rpc_pane_argv(
+    workspace: &Path,
+    channel: &Path,
+    binary: &Path,
+    capture: Option<&Path>,
+) -> Vec<String> {
+    std::fs::create_dir(channel).unwrap();
+    assert!(Command::new("mkfifo")
+        .current_dir(channel)
+        .args(["input", "output"])
+        .status()
+        .unwrap()
+        .success());
+    vec![
+        "sh".into(),
+        "-c".into(),
+        r#"stty -echo
+if [ -n "$4" ]; then
+    stty raw
+    printf '\033[?2004h'
+    cat </dev/tty >> "$4" &
+else
+    cat </dev/tty &
+fi
+# Wait for the next writer before reopening output so the previous
+# reader always sees EOF, even when the shell loops before cat runs.
+while :; do
+    {
+        env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" \
+            sh -c 'echo $$ > "$1/pid"; exec "$2" mcp-server --workspace "$3"' server "$1" "$2" "$3"
+        echo $? > "$1/status"
+    } < "$1/input" > "$1/output"
+done"#
+            .into(),
+        "worker".into(),
+        channel.display().to_string(),
+        binary.display().to_string(),
+        workspace.display().to_string(),
+        capture
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
+    ]
+}
+
+/// Publish the observed carrier before connecting the FIFOs. Preserve the
+/// fixture's roster, other endpoints and shape (including large archives).
+fn publish_seat(workspace: &Path, team: &str, seat: &str, socket: &Path, pane: &str) {
+    let path = workspace.join(".team/runtime/state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let info = TmuxBackend::with_runner_for_tmux_endpoint(
+        Box::new(team_agent::tmux_backend::RealCommandRunner),
+        socket.to_str().unwrap(),
+    )
+    .list_targets()
+    .unwrap()
+    .into_iter()
+    .find(|info| info.pane_id.as_str() == pane)
+    .expect("live MCP carrier");
+    let owner = &mut state["teams"][team];
+    let row = if seat == "leader" {
+        assert_eq!(owner["leader"]["pane_id"], pane);
+        owner["leader_receiver"] = json!({
+            "mode": "direct_tmux", "status": "attached", "owner_epoch": 1,
+            "leader_session_uuid": "fixture-leader", "tmux_socket": socket
+        });
+        &mut owner["leader_receiver"]
+    } else {
+        let row = &mut owner["agents"][seat];
+        assert!(row.is_object(), "missing fixture seat {team}/{seat}");
+        if row["provider"].is_null() {
+            row["provider"] = json!("fake");
+        }
+        row
+    };
+    row["pane_id"] = json!(pane);
+    row["pane_pid"] = json!(info.pane_pid.expect("carrier pid"));
+    row["spawned_at"] = json!(chrono::Utc::now().to_rfc3339());
+    row["tmux_socket"] = json!(socket);
+    if state["active_team_key"] == team && state["agents"][seat].is_object() {
+        state["agents"][seat] = state["teams"][team]["agents"][seat].clone();
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+}
+
+/// Replace only the sender in a test-owned terminal, retaining its pane ID.
+/// Direct delivery fixtures can keep recording any input to that pane.
+pub fn bind_fixture_pane(
+    workspace: &Path,
+    team: &str,
+    seat: &str,
+    socket: &Path,
+    pane: &str,
+    capture: Option<&Path>,
+) {
+    let channel = workspace.join(format!(".rpc-{seat}"));
+    let argv = rpc_pane_argv(workspace, &channel, &test_binary_path(), capture);
+    let output = Command::new("tmux")
+        .arg("-S")
+        .arg(socket)
+        .args(["respawn-pane", "-k", "-t", pane, "-c"])
+        .arg(workspace)
+        .args(argv)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "respawn MCP carrier: {output:?}");
+    publish_seat(workspace, team, seat, socket, pane);
+}
+
+/// A fixture without an existing terminal gets a private, reaped server.
+pub struct McpPane(proc_guard::TmuxRoot);
+
+impl McpPane {
+    pub fn new(
+        workspace: &Path,
+        team: &str,
+        seat: &str,
+        binary: &Path,
+        home: &Path,
+        tmpdir: &Path,
+    ) -> Self {
+        let root = proc_guard::TmuxRoot::new();
+        let socket = root.path().join("mcp.sock");
+        let argv = rpc_pane_argv(workspace, &root.path().join("rpc"), binary, None);
+        let output = Command::new("tmux")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", home)
+            .env("TMPDIR", tmpdir)
+            .arg("-S")
+            .arg(&socket)
+            .args([
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "-c",
+            ])
+            .arg(workspace)
+            .args(argv)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "spawn MCP carrier: {output:?}");
+        let pane = String::from_utf8(output.stdout).unwrap();
+        publish_seat(workspace, team, seat, &socket, pane.trim());
+        Self(root)
+    }
+
+    pub fn connect(&self) -> std::process::Child {
+        relay(&self.0.path().join("rpc"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("connect MCP stdio")
+    }
+
+    /// Read after a response: this is the exec'd MCP server, not the relay.
+    pub fn server_pid(&self) -> u32 {
+        std::fs::read_to_string(self.0.path().join("rpc/pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+}
+
 pub struct McpSimHarness {
     workspace: PathBuf,
     backend: TmuxBackend,
@@ -252,16 +423,8 @@ impl McpSimHarness {
 
     fn spawn_pane(&mut self, name: &str, first: bool) {
         let window = WindowName::new(name);
-        // Disable pty input echo BEFORE exec'ing cat so the canary text isn't visible
-        // twice in `tmux capture-pane` (once from terminal local echo on paste, once
-        // from cat's stdout). Real Codex/Claude panes don't run with default
-        // ICANON+ECHO; the contract is calibrated for "one rendered occurrence per
-        // injected message". Plumbing-only — no contract assertions touched.
-        let argv = vec![
-            "sh".to_string(),
-            "-lc".to_string(),
-            "stty -echo 2>/dev/null; exec cat".to_string(),
-        ];
+        let channel = self.workspace.join(format!(".rpc-{name}"));
+        let argv = rpc_pane_argv(&self.workspace, &channel, &test_binary_path(), None);
         let env = BTreeMap::new();
         let result = if first {
             self.backend
@@ -280,16 +443,7 @@ impl McpSimHarness {
         let worker_b = self.panes["worker_b"].as_str();
         let worker_c = self.panes["worker_c"].as_str();
         let session_name = self.session.as_str();
-        // 0.4.0 refactor: lifecycle ops (stop_agent, restart, reset) now
-        // run through `ensure_owner_allowed_for_state`. The MCP sim spawns
-        // `worker_b` as the caller, so seed the team owner pane to worker_b
-        // so the owner-gate's pane-equality bypass (`caller_pane ==
-        // owner_pane → return None`) lets the lifecycle op proceed. Without
-        // this, every stop/restart/reset call refuses with
-        // `team_owner_mismatch`. The test contract is about the LIFECYCLE
-        // side effect, not the owner gate (which has its own dedicated
-        // tests in state/owner_gate.rs).
-        //
+        // Workers and leader have distinct live panes with a process witness per seat.
         // Owner-team delivery projects `teams.<owner>` as the inject view
         // (`project_top_level_view`). Nested teamA must therefore carry the
         // same session_name and worker pane/window bindings as the current
@@ -298,7 +452,7 @@ impl McpSimHarness {
         // worker_b/worker_c panes never show the canary. Leader inject still
         // uses top-level `leader_receiver` via carry; do not copy that into
         // nested teamA (`clear_leader_receiver_binding` only clears top-level).
-        let agents = json!({
+        let mut agents = json!({
             "worker_a": {
                 "provider": "fake",
                 "status": "running",
@@ -318,6 +472,14 @@ impl McpSimHarness {
                 "pane_id": worker_c
             }
         });
+        for pane in self.backend.list_targets().unwrap() {
+            for agent in agents.as_object_mut().unwrap().values_mut() {
+                if agent["pane_id"] == pane.pane_id.as_str() {
+                    agent["pane_pid"] = json!(pane.pane_pid.unwrap());
+                    agent["spawned_at"] = json!(chrono::Utc::now().to_rfc3339());
+                }
+            }
+        }
         team_agent::state::persist::save_runtime_state(
             &self.workspace,
             &json!({
@@ -327,7 +489,7 @@ impl McpSimHarness {
                 "leader": {"id": "leader"},
                 "team_owner": {
                     "owner_epoch": 1,
-                    "pane_id": worker_b,
+                    "pane_id": leader_pane,
                     "leader_session_uuid": "leader-session-team-a"
                 },
                 "leader_receiver": {
@@ -420,12 +582,17 @@ pub fn ready_delivery_worker(
     let carrier = std::process::id();
     let config = workspace.join(".team/runtime/mcp").join(format!("{worker}.json"));
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    std::fs::write(&config, serde_json::to_vec(&json!({
-        "mcpServers": {"team_orchestrator": {
-            "command": test_binary_path().canonicalize().unwrap(),
-            "env": {"TEAM_AGENT_WORKSPACE": workspace, "TEAM_AGENT_ID": worker, "TEAM_AGENT_OWNER_TEAM_ID": owner}
-        }}
-    })).unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "mcpServers": {"team_orchestrator": {
+                "command": test_binary_path().canonicalize().unwrap(),
+                "args": ["mcp-server", "--workspace", workspace]
+            }}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     state["team_key"] = json!(owner);
     state["active_team_key"] = json!(owner);
     let agent = &mut state["agents"][worker];
@@ -487,10 +654,50 @@ pub fn spawn_mcp_client_without_catalog_check(
     spawn_mcp_client_with_catalog_check(workspace, worker_id, owner_team_id, false, None)
 }
 
+/// Connect to the controlled provider's child. Direct-workspace tests
+/// without a simulated terminal run the actual server as a direct child.
+pub fn mcp_stdio_command(
+    workspace: &Path,
+    worker: &str,
+    program: &str,
+    args: &[String],
+) -> Command {
+    let channel = workspace.join(format!(".rpc-{worker}"));
+    if !channel.is_dir() {
+        let mut command = Command::new(program);
+        command.args(args);
+        return command;
+    }
+    assert_eq!(
+        Path::new(program).canonicalize().unwrap(),
+        test_binary_path().canonicalize().unwrap()
+    );
+    assert_eq!(
+        args,
+        ["mcp-server", "--workspace", workspace.to_str().unwrap()]
+    );
+    relay(&channel)
+}
+
+fn relay(channel: &Path) -> Command {
+    let mut command = Command::new("sh");
+    command
+        .args([
+            "-c",
+            r#"cat < "$1/output" &
+cat > "$1/input"
+wait
+exit "$(cat "$1/status")""#,
+            "rpc",
+        ])
+        .arg(channel);
+    command
+}
+
 fn spawn_mcp_client_with_catalog_check(
     workspace: &Path,
     worker_id: &str,
-    owner_team_id: &str,
+    _owner_team_id: &str,
     check_catalog: bool,
     tmux_root: Option<&Path>,
 ) -> McpClient {
@@ -500,26 +707,7 @@ fn spawn_mcp_client_with_catalog_check(
         "--workspace".to_string(),
         workspace.to_string_lossy().to_string(),
     ];
-    let mut env = BTreeMap::from([
-        (
-            "TEAM_AGENT_WORKSPACE".to_string(),
-            workspace.to_string_lossy().to_string(),
-        ),
-        ("TEAM_AGENT_ID".to_string(), worker_id.to_string()),
-        (
-            "TEAM_AGENT_OWNER_TEAM_ID".to_string(),
-            owner_team_id.to_string(),
-        ),
-        // 0.4.0 refactor: lifecycle ops (stop/restart/reset) check owner via
-        // check_team_owner. The MCP child process has no TMUX_PANE so the
-        // pane-equality bypass doesn't fire; provide the matching
-        // leader_session_uuid so the same-uuid bypass allows the call.
-        // Value must equal the harness's seeded team_owner.leader_session_uuid.
-        (
-            "TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE".to_string(),
-            "leader-session-team-a".to_string(),
-        ),
-    ]);
+    let mut env = BTreeMap::new();
     if let Some(root) = tmux_root {
         env.insert("TMUX_TMPDIR".into(), root.to_string_lossy().into_owned());
     }
@@ -528,17 +716,8 @@ fn spawn_mcp_client_with_catalog_check(
         .join("test-evidence")
         .join(format!("mcp-rpc-{worker_id}.jsonl"));
     let _ = std::fs::remove_file(&trace_path);
-    let mut command = Command::new(&program);
-    command.args(&args);
-    for (key, value) in &env {
-        command.env(key, value);
-    }
-    // 0.4.0 refactor: owner-gate's same-uuid bypass requires caller_pane to
-    // be empty OR equal to owner_pane. The MCP child process must not inherit
-    // a stray TMUX_PANE from the harness parent (which would set caller_pane
-    // to the harness's own pane, breaking the bypass).
-    command.env_remove("TMUX_PANE");
-    command.env_remove("TMUX");
+    let mut command = mcp_stdio_command(workspace, worker_id, &program, &args);
+    command.envs(&env);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(unix)]
     let mut child = proc_guard::FixtureGroup::spawn(&mut command, workspace, Duration::from_secs(120));

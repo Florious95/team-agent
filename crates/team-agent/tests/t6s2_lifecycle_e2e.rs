@@ -24,6 +24,9 @@
 mod proc_guard;
 
 use proc_guard::FixtureGroup;
+#[path = "support/hermetic.rs"]
+mod terminal;
+
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::BufRead;
@@ -381,20 +384,27 @@ impl Team {
             .spawn()
             .unwrap();
         let caller_socket = root.join("c.sock");
-        let created = Command::new(&tmux)
-            .args(["-u", "-S"])
-            .arg(&caller_socket)
-            .args(["-f", "/dev/null", "new-session", "-d", "-s", "fixture-caller", "-c"])
-            .arg(&home)
-            .args(["-P", "-F", "#{pane_id}", "exec sleep 120"])
-            .env("HOME", &home)
-            .env("TMUX_TMPDIR", &tmux_tmpdir)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .output()
-            .unwrap();
-        assert!(created.status.success(), "fixture caller failed: {}", text(&created));
-        let caller_pane = String::from_utf8(created.stdout).unwrap().trim().to_string();
+        let caller_pane = terminal::HermeticTestEnv::start_driver(
+            Command::new(&tmux)
+                .args(["-u", "-S"])
+                .arg(&caller_socket)
+                .args([
+                    "-f",
+                    "/dev/null",
+                    "new-session",
+                    "-d",
+                    "-s",
+                    "fixture-caller",
+                    "-c",
+                ])
+                .arg(&home)
+                .env("HOME", &home)
+                .env("TMUX_TMPDIR", &tmux_tmpdir)
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE"),
+            &root.join("caller.sock"),
+            env!("CARGO_BIN_EXE_team-agent"),
+        );
         let path_env = format!(
             "{}:{}:{}:/usr/bin:/bin",
             root.join("fakeps").display(),
@@ -409,13 +419,12 @@ impl Team {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        let mut command = terminal::HermeticTestEnv::driver_client(
+            &self.root.join("caller.sock"),
+            args,
+            &self.root,
+        );
         command
-            .args(args)
-            .arg("--workspace")
-            .arg(&self.root)
-            .current_dir(&self.root)
-            .env_clear()
             .env("HOME", &self.home)
             .env("PATH", &self.path_env)
             .env("TERM", "xterm-256color")
@@ -423,7 +432,6 @@ impl Team {
             .env("TMUX_TMPDIR", &self.tmux_tmpdir)
             .env("TMUX", format!("{},0,0", self.caller_socket.display()))
             .env("TMUX_PANE", &self.caller_pane)
-            .env("TEAM_AGENT_LEADER_PROVIDER", "fake")
             .env("T6S2_CASE", &self.root)
             .env("T6S2_REAL_PS", real_ps());
         command

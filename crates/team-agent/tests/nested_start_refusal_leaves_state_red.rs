@@ -30,7 +30,7 @@ const TMUX: &str = r#"#!/bin/sh
 case "$1" in -L|-S) shift 2;; esac
 case "$*" in
  'display-message -p -t %7 -F #{pane_current_command}') echo claude; exit 0;;
- 'list-panes -a -F #{pane_id}__TA_FIELD__'*) printf '%%7__TA_FIELD__caller__TA_FIELD__0__TA_FIELD__leader__TA_FIELD__0__TA_FIELD__tty__TA_FIELD__claude__TA_FIELD__1__TA_FIELD__%s__TA_FIELD__1__TA_FIELD__0__TA_FIELD__1__TA_FIELD__\n' "$PWD"; exit 0;;
+ 'list-panes -a -F #{pane_id}__TA_FIELD__'*) printf '%%7__TA_FIELD__caller__TA_FIELD__0__TA_FIELD__leader__TA_FIELD__0__TA_FIELD__tty__TA_FIELD__claude__TA_FIELD__1__TA_FIELD__%s__TA_FIELD__1__TA_FIELD__0__TA_FIELD__<PID>__TA_FIELD__\n' "$PWD"; exit 0;;
  *has-session*-child*) exit 0;;
  *) printf '%s\n' "$*" >> "$OTHER_TMUX"; exit 64;;
 esac
@@ -74,7 +74,11 @@ impl Case {
             fs::create_dir_all(path).unwrap();
         }
         let shim = bin.join("tmux");
-        fs::write(&shim, TMUX).unwrap();
+        fs::write(
+            &shim,
+            TMUX.replace("<PID>", &std::process::id().to_string()),
+        )
+        .unwrap();
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
         let other_tmux = root.join("other-tmux");
         fs::write(&other_tmux, "").unwrap();
@@ -111,8 +115,6 @@ impl Case {
             .env("TMUX_TMPDIR", &self.tmp)
             .env("TEAM_AGENT_TEST_TMP", &self.tmp)
             .env("OTHER_TMUX", &self.other_tmux)
-            .env("TEAM_AGENT_OWNER_TEAM_ID", PARENT)
-            .env("TEAM_AGENT_WORKSPACE", &self.ws)
             .env("TMUX_PANE", "%7")
             .env("TMUX", format!("{},1,0", self.tmp.join("s").display()))
             .args(["start", "--team", "child", "--from"])
@@ -144,7 +146,15 @@ fn parent_state() -> Value {
 #[test]
 fn le22_nested_start_refused_for_an_existing_child_session_leaves_state_byte_identical() {
     let case = Case::new();
-    let before = serde_json::to_vec_pretty(&parent_state()).unwrap();
+    let mut parent = parent_state();
+    let lead = &mut parent["teams"][PARENT]["agents"]["lead"];
+    lead["pane_id"] = json!("%7");
+    lead["pane_pid"] = json!(std::process::id());
+    lead["pane_birth_identity"] = json!(
+        team_agent_contract::host::process::process_birth_identity(std::process::id()).unwrap()
+    );
+    lead["native_endpoint"] = json!(case.tmp.join("s"));
+    let before = serde_json::to_vec_pretty(&parent).unwrap();
     fs::write(&case.state, &before).unwrap();
 
     let out = case.nested_start();

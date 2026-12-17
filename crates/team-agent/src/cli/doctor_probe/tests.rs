@@ -296,7 +296,7 @@ fn storage_failure_is_not_relabelled_as_missing_leader() -> crate::TestResult {
         workspace: scratch.0.clone(),
         team: None,
         task: None,
-        sender: crate::messaging::TrustedSender::leader(),
+        sender: crate::messaging::TrustedSender::operator(),
         no_ack: false,
         no_wait: true,
         watch_result: false,

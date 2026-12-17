@@ -117,7 +117,7 @@ fn r5_restart_auto_attach_registers_isolated_live_leader_entry() {
             current_command: Some("codex".to_string()),
             current_path: Some(case.workspace.clone()),
             active: true,
-            pane_pid: None,
+            pane_pid: Some(std::process::id()),
             leader_env: Default::default(),
         }]);
     let report = crate::transport_factory::with_leader_endpoint_transport(
@@ -506,11 +506,7 @@ impl RestartAutoAttachCase {
             ),
             ("TMUX", Some(format!("{},12345,0", self.tmux_socket))),
             ("TMUX_PANE", Some(CALLER_PANE.to_string())),
-            ("TEAM_AGENT_LEADER_PROVIDER", Some("codex".to_string())),
-            (
-                "TEAM_AGENT_MACHINE_FINGERPRINT",
-                Some("machine-0515-red".to_string()),
-            ),
+            ("TEAM_AGENT_LEADER_PROVIDER", None),
             ("TEAM_AGENT_LEADER_PANE_ID", None),
             ("TEAM_AGENT_LEADER_SESSION_UUID", None),
             ("TEAM_AGENT_WORKSPACE", None),
@@ -555,6 +551,7 @@ impl RestartAutoAttachCase {
                         "tmux_socket": self.tmux_socket.as_str(),
                         "team_owner": {
                             "pane_id": CALLER_PANE,
+                            "leader_session_uuid": "fixture-leader-0515",
                             "owner_epoch": 1,
                             "provider": "codex"
                         },
@@ -562,6 +559,9 @@ impl RestartAutoAttachCase {
                             "mode": "direct_tmux",
                             "status": "attached",
                             "pane_id": CALLER_PANE,
+                            "pane_pid": std::process::id(),
+                            "pane_birth_identity": crate::lifecycle::carrier::birth_identity(std::process::id()),
+                            "leader_session_uuid": "fixture-leader-0515",
                             "owner_epoch": 1,
                             "provider": "codex",
                             "tmux_socket": self.tmux_socket.as_str()

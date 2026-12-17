@@ -55,7 +55,7 @@
 use crate::hermetic;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use crate::lifecycle::*;
@@ -144,20 +144,14 @@ pub(super) fn initial_runtime_state(
     state.insert("tasks".to_string(), spec_tasks_json(spec));
     state.insert("is_external_leader".to_string(), serde_json::json!(false));
     let mut state = serde_json::Value::Object(state);
-    if !seed_launched_owner_from_env(&mut state, scoped_endpoint) {
+    if !seed_launched_owner(&mut state, scoped_endpoint) {
         let team_id = crate::state::projection::team_state_key(&state);
         seed_unbound_launched_owner(&mut state, &team_id);
     }
     state
 }
 
-/// ---
-/// purpose: 从环境里的 caller 身份种入 launched owner
-/// params:
-///   state: 待改写的 state，成功时写入 owner 与 leader receiver
-/// returns: true 表示已种入，取不到 caller 身份或无 pane 时为 false
-/// ---
-pub(super) fn seed_launched_owner_from_env(
+fn seed_launched_owner(
     state: &mut serde_json::Value,
     scoped_endpoint: Option<&str>,
 ) -> bool {
@@ -170,26 +164,12 @@ pub(super) fn seed_launched_owner_from_env(
     ) else {
         return false;
     };
-    let current_pane = std::env::var("TMUX_PANE")
-        .ok()
-        .filter(|pane| !pane.is_empty());
-    let current_endpoint = crate::tmux_backend::socket_name_from_tmux_env();
-    match crate::layout::worker_env::caller_provider_resolution(
-        current_pane.as_deref(),
-        current_endpoint.as_deref(),
-        scoped_endpoint,
-    ) {
-        crate::layout::worker_env::CallerProviderResolution::Invalid => return false,
-        crate::layout::worker_env::CallerProviderResolution::Valid(provider) => {
-            caller.provider = crate::provider::wire::provider_wire(provider).to_string();
-        }
-        crate::layout::worker_env::CallerProviderResolution::Absent => {}
-    }
-    // Absent keeps the existing explicit/direct pane path. Do not unbind a
-    // caller TMUX_PANE just because launcher context and LEADER_PROVIDER are
-    // both missing; that is the external-leader same-id-across-sockets case.
-    // Invalid already returned. Do not replace a missing provider with broad
-    // pane/process attribution.
+    let Some(workspace) = state["workspace"].as_str() else { return false };
+    let Ok(binding) = crate::state::caller::resolve(Path::new(workspace)) else { return false };
+    let Some((socket, pane)) = &binding.terminal else { return false };
+    if pane.pane_id.as_str() != caller.pane_id || scoped_endpoint.is_some_and(|endpoint|
+        !crate::topology::same_endpoint(endpoint, socket)) { return false; }
+    caller.provider = crate::provider::wire::provider_wire(binding.launch_provider().0).to_string();
     seed_launched_owner_from_caller_with_provider_lookup(state, caller, |_| None)
 }
 
@@ -256,26 +236,7 @@ pub fn seed_launched_owner_from_caller_with_provider_lookup(
     true
 }
 
-/// ---
-/// purpose: 判断环境里是否带有任一 leader 身份变量
-/// returns: pane id、session uuid、其 override 或 provider 任一非空即 true
-/// ---
-pub(super) fn has_positive_caller_leader_env() -> bool {
-    env_nonempty("TEAM_AGENT_LEADER_PANE_ID")
-        || env_nonempty("TEAM_AGENT_LEADER_SESSION_UUID")
-        || env_nonempty("TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE")
-        || env_nonempty("TEAM_AGENT_LEADER_PROVIDER")
-}
 
-/// ---
-/// purpose: 判断某环境变量存在且非空
-/// returns: 存在且非空为 true
-/// ---
-pub(super) fn env_nonempty(key: &str) -> bool {
-    std::env::var(key)
-        .ok()
-        .is_some_and(|value| !value.is_empty())
-}
 
 /// ---
 /// purpose: 把 spec 的 tasks 列表转成 JSON 数组
@@ -659,24 +620,12 @@ pub(crate) fn provider_display_str(provider: Provider) -> &'static str {
     }
 }
 
-/// ---
-/// purpose: 由 team 目录推出 workspace 根
-/// returns: 解析成功用解析值，失败时退到 team 目录的父目录，没有父目录则用 team 目录本身
-/// ---
-pub(super) fn team_workspace(team_dir: &Path) -> PathBuf {
-    crate::model::paths::team_workspace(team_dir).unwrap_or_else(|_| {
-        team_dir
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| team_dir.to_path_buf())
-    })
-}
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
-    use crate::layout::worker_env::{CALLER_ENDPOINT_ENV, CALLER_PANE_ENV, CALLER_PROVIDER_ENV};
+
     use crate::model::enums::Provider;
     use serde_json::json;
 
@@ -739,74 +688,49 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(env)]
-    fn seed_absent_caller_keeps_direct_tmux_pane_without_unbinding() {
-        let hermetic = HermeticTestEnv::enter("seed-absent-direct-pane");
-        let _tmux = hermetic.with_env("TMUX", "/tmp/default-tmux-socket,123,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%0");
-        let mut state = seed_state();
-        assert!(
-            seed_launched_owner_from_env(&mut state, Some("/tmp/product-team.sock")),
-            "Absent caller context must still seed the caller's TMUX_PANE; state={state}"
-        );
-        assert_eq!(owner_pane(&state), Some("%0"));
-        assert_eq!(receiver_pane(&state), Some("%0"));
-        assert!(
-            owner_provider(&state).is_none(),
-            "direct pane seed must not invent a provider; state={state}"
-        );
+    fn seed_takes_only_observed_caller_or_lookup_and_refuses_a_missing_pane() {
+        for (pane, command, provider) in [
+            ("%1", "pi", Some("pi")),
+            ("%2", "", Some("codex")),
+            ("", "", None),
+        ] {
+            let mut state = seed_state();
+            let caller = crate::state::owner_gate::CallerIdentity {
+                pane_id: pane.into(),
+                tmux_socket: None,
+                provider: command.into(),
+                machine_fingerprint: "m".into(),
+                leader_session_uuid: "session".into(),
+                leader_session_uuid_source: "derived".into(),
+            };
+            assert_eq!(
+                seed_launched_owner_from_caller_with_provider_lookup(&mut state, caller, |_| Some(
+                    Provider::Codex
+                )),
+                !pane.is_empty()
+            );
+            assert_eq!(owner_pane(&state), provider.map(|_| pane));
+            assert_eq!(receiver_pane(&state), provider.map(|_| pane));
+            assert_eq!(owner_provider(&state), provider);
+        }
     }
 
     #[test]
     #[serial_test::serial(env)]
-    fn seed_valid_caller_uses_typed_provider_and_same_scoped_endpoint() {
-        let hermetic = HermeticTestEnv::enter("seed-valid-scoped");
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "pi");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+    fn seed_live_terminal_rejects_another_socket_and_ignores_a_stale_declaration() {
+        if HermeticTestEnv::rerun_in_terminal() {
+            return;
+        }
+        let env = HermeticTestEnv::enter_with_leader("seed-terminal");
         let mut state = seed_state();
-        assert!(seed_launched_owner_from_env(
-            &mut state,
-            Some("/tmp/tmux.sock")
-        ));
-        assert_eq!(owner_pane(&state), Some("%1"));
-        assert_eq!(owner_provider(&state), Some("pi"));
-        assert_eq!(receiver_pane(&state), Some("%1"));
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn seed_invalid_caller_does_not_fall_back_to_direct_pane() {
-        let hermetic = HermeticTestEnv::enter("seed-invalid-scoped");
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "pi");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
-        let mut state = seed_state();
-        assert!(
-            !seed_launched_owner_from_env(&mut state, Some("/tmp/product.sock")),
-            "scoped endpoint mismatch must fail closed; state={state}"
-        );
-        assert!(owner_pane(&state).is_none(), "state={state}");
-        assert!(receiver_pane(&state).is_none(), "state={state}");
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn seed_absent_keeps_explicit_leader_provider() {
-        let hermetic = HermeticTestEnv::enter("seed-absent-explicit");
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%3");
-        let _leader = hermetic.with_env("TEAM_AGENT_LEADER_PROVIDER", "pi");
-        let mut state = seed_state();
-        assert!(seed_launched_owner_from_env(
-            &mut state,
-            Some("/tmp/tmux.sock")
-        ));
-        assert_eq!(owner_pane(&state), Some("%3"));
-        assert_eq!(owner_provider(&state), Some("pi"));
+        state["workspace"] = json!(env.workspace("isolated"));
+        let _leader = env.with_env("TEAM_AGENT_LEADER_PROVIDER", "pi");
+        assert!(!seed_launched_owner(&mut state, Some("/tmp/product.sock")));
+        assert!(owner_pane(&state).is_none());
+        assert!(seed_launched_owner(&mut state, None));
+        let pane = std::env::var("TMUX_PANE").unwrap();
+        assert_eq!(owner_pane(&state), Some(pane.as_str()));
+        assert_eq!(receiver_pane(&state), Some(pane.as_str()));
+        assert_ne!(owner_provider(&state), Some("pi"));
     }
 }

@@ -29,7 +29,9 @@ use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStag
 #[test]
 #[serial(env)]
 fn quick_start_team_id_persists_requested_team_key_for_lifecycle_selection() {
-    let _env = EnvGuard::unset();
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("team-in-team-requested-key");
     let root = tmp_dir("team-id-key");
     seed_healthy_coordinator(&root);
@@ -70,6 +72,9 @@ fn quick_start_team_id_persists_requested_team_key_for_lifecycle_selection() {
 #[cfg(unix)]
 #[serial(env)]
 fn quick_start_workspace_override_is_not_dropped_before_runtime_state_write() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     // 1d2d4d5a / e0652b62: exercise the public replacement, not removed handler names.
     let env = hermetic_guard::HermeticTestEnv::enter_with_leader("workspace-override");
     let source = write_team_dir(&env.workspace("source-root"), "source", "worker");

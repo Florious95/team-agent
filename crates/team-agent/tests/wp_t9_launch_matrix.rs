@@ -19,9 +19,11 @@ fn val<'a>(a: &'a [String], key: &str) -> &'a str {
 fn common_worker(c: &Case, r: &[String], id: &str) {
     assert_eq!(Path::new(&r[0]), c.ws);
     assert_eq!(Path::new(&r[1]), c.root.join("h"));
-    assert_eq!(&r[2..5], [id, id, "t9"]);
-    assert_eq!(Path::new(&r[5]), c.ws);
-    assert_eq!(&r[8..10], [U, U]);
+    assert_eq!(
+        &r[2..10],
+        [U; 8],
+        "{id}: framework or provider identity leaked"
+    );
 }
 // All remaining worker argv items are flag/value pairs except Copilot's switches.
 // Validate pair positions, not an unordered search for the same flags.
@@ -49,8 +51,7 @@ fn mcp(c: &Case, path: &str, transport_key: &str) {
         )
     );
     assert_eq!(server["args"], json!(["mcp-server", "--workspace", c.ws]));
-    assert_eq!(server["env"]["TEAM_AGENT_ID"], "worker");
-    assert_eq!(server["env"]["TEAM_AGENT_OWNER_TEAM_ID"], "t9");
+    assert!(!server["env"].to_string().contains("TEAM_AGENT_"));
 }
 fn cold(c: &Case, p: &str) {
     c.docs(&[("worker", p)]);
@@ -272,9 +273,7 @@ fn leader(p: &str) {
     assert_eq!(&r[2..5], [U, U, U]);
     assert_eq!(Path::new(&r[0]), c.ws);
     assert_eq!(Path::new(&r[1]), c.root.join("h"));
-    assert_eq!(Path::new(&r[5]), c.ws);
-    assert_eq!(r[6], if p == "claude" { "claude_code" } else { p });
-    assert!(r[7] != U && !r[7].is_empty());
+    assert_eq!(&r[5..8], [U; 3]);
     let a = &r[15..];
     if p == "pi" {
         pairs(
@@ -303,10 +302,9 @@ fn leader(p: &str) {
             &["--mcp-config", "--append-system-prompt", "--matrix-tail"],
         );
         let m: serde_json::Value = serde_json::from_str(val(a, "--mcp-config")).unwrap();
-        assert_eq!(
-            m["mcpServers"]["team_orchestrator"]["env"]["TEAM_AGENT_ID"],
-            "leader"
-        )
+        let server = &m["mcpServers"]["team_orchestrator"];
+        assert_eq!(server["args"], json!(["mcp-server", "--workspace", c.ws]));
+        assert!(!server["env"].to_string().contains("TEAM_AGENT_"));
     }
     if p == "codex" {
         let config = &a[..a.len() - 2];
@@ -325,12 +323,6 @@ fn leader(p: &str) {
                 "allow_login_shell",
                 "mcp_servers.team_orchestrator.command",
                 "mcp_servers.team_orchestrator.args",
-                "mcp_servers.team_orchestrator.env.TEAM_AGENT_WORKSPACE",
-                "mcp_servers.team_orchestrator.env.TEAM_AGENT_ID",
-                "mcp_servers.team_orchestrator.env.TEAM_AGENT_OWNER_TEAM_ID",
-                "mcp_servers.team_orchestrator.env.TEAM_AGENT_AUTH_MODE",
-                "mcp_servers.team_orchestrator.env.TEAM_AGENT_TEAM_ID",
-                "mcp_servers.team_orchestrator.env.TEAM_AGENT_MCP_LEADER_UUID",
                 "developer_instructions"
             ]
         );
@@ -378,6 +370,7 @@ fn native_kiro_env_and_config_at_launch() {
     let mut c = Case::new();
     let (r, cfg) = c.native_receipt("kiro", "kiro-cli");
     assert_eq!(Path::new(&r[0]), c.ws);
+    assert_eq!(&r[2..8], [U; 6]);
     assert_eq!(r[12], "tui");
     let a = &r[15..];
     assert_eq!(
@@ -405,6 +398,7 @@ fn native_grok_env_and_config_at_launch() {
     let mut c = Case::new();
     let (r, cfg) = c.native_receipt("grok", "grok");
     assert_eq!(Path::new(&r[0]), c.ws);
+    assert_eq!(&r[2..8], [U; 6]);
     assert_eq!(&r[13..15], [U, U]);
     let a = &r[15..];
     assert_eq!(

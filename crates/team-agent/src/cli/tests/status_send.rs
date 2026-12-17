@@ -519,7 +519,7 @@ fn send_args_fixture() -> SendArgs {
         workspace,
         team: Some("teamA".into()),
         task: Some("t-1".into()),
-        sender: TrustedSender::leader(),
+        sender: TrustedSender::operator(),
         no_ack: true,
         no_wait: true,
         watch_result: true,

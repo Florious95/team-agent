@@ -115,12 +115,13 @@ fn owner_bind_refused_event_name_is_owner_bind_refused() {
 #[test]
 #[serial_test::serial(env)]
 fn emit_owner_bound_event_logs_prefix_only_never_full_uuid() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _lock = ENV_LOCK.lock().unwrap();
-    let hermetic = hermetic::HermeticTestEnv::enter("owner-bound-uuid");
+    let hermetic = hermetic::HermeticTestEnv::enter_with_leader("owner-bound-uuid");
     let ws = hermetic.workspace("emit");
-    let _pane = hermetic.with_env("TMUX_PANE", "%7");
-    let _fingerprint = hermetic.with_env("TEAM_AGENT_MACHINE_FINGERPRINT", "fp");
-    let _provider = hermetic.with_env("TEAM_AGENT_LEADER_PROVIDER", "codex");
+    let pane = std::env::var("TMUX_PANE").unwrap();
     let result = bind_owner_from_caller_pane(&ws, &TeamKey::new("default"), None).unwrap();
     assert!(
         result.ok,
@@ -143,7 +144,7 @@ fn emit_owner_bound_event_logs_prefix_only_never_full_uuid() {
         .iter()
         .find(|e| e["event"] == serde_json::json!("owner.bound_from_caller_pane"))
         .expect("必写 owner.bound_from_caller_pane");
-    assert_eq!(ev["caller_pane_id"], serde_json::json!("%7"));
+    assert_eq!(ev["caller_pane_id"], serde_json::json!(pane));
     assert_eq!(
         ev["caller_current_command"],
         serde_json::json!(result.caller_current_command)

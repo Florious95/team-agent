@@ -61,8 +61,8 @@ fn identity_os_user(env: &dyn IdentityEnv) -> String {
 
 ///
 /// `_identity_machine_fingerprint`(`state.py:279`):team_owner/leader_receiver 的非空
-/// machine_fingerprint 优先,否则 env `TEAM_AGENT_MACHINE_FINGERPRINT` or `""`。
-fn identity_machine_fingerprint(state: &Value, env: &dyn IdentityEnv) -> String {
+/// machine_fingerprint 优先,否则为空。
+fn identity_machine_fingerprint(state: &Value, _env: &dyn IdentityEnv) -> String {
     for key in ["team_owner", "leader_receiver"] {
         if let Some(fp) = state
             .get(key)
@@ -74,7 +74,7 @@ fn identity_machine_fingerprint(state: &Value, env: &dyn IdentityEnv) -> String 
             return fp.to_string();
         }
     }
-    env_str(env, "TEAM_AGENT_MACHINE_FINGERPRINT")
+    String::new()
 }
 
 ///
@@ -82,7 +82,7 @@ fn identity_machine_fingerprint(state: &Value, env: &dyn IdentityEnv) -> String 
 /// 顺序派生 workspace 绝对路径(各分支先 `resolve()` 再做 parent 导航)。
 fn identity_workspace_abspath(
     state: &Value,
-    env: &dyn IdentityEnv,
+    _env: &dyn IdentityEnv,
     workspace: Option<&Path>,
 ) -> String {
     if let Some(ws) = state
@@ -126,18 +126,8 @@ fn identity_workspace_abspath(
         };
         return path_str(&result);
     }
-    // fallback: workspace or env TEAM_AGENT_WORKSPACE or cwd,再 resolve()。
-    let base: PathBuf = match workspace {
-        Some(w) => w.to_path_buf(),
-        None => {
-            let envws = env_str(env, "TEAM_AGENT_WORKSPACE");
-            if !envws.is_empty() {
-                PathBuf::from(envws)
-            } else {
-                std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-            }
-        }
-    };
+    let base = workspace.map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."));
     path_str(&realpath_like(&base))
 }
 
@@ -227,7 +217,7 @@ pub fn migrate_state_identity(
 }
 
 ///
-/// `_caller_identity_from_env`(`state.py:316`):env override/env/derived + caller tmux endpoint。
+/// Derive a session label. A label alone never proves pane ownership.
 pub fn caller_identity_from_env(
     state: Option<&Value>,
     env: &dyn IdentityEnv,
@@ -236,59 +226,33 @@ pub fn caller_identity_from_env(
 ) -> Result<CallerIdentity, ModelError> {
     let empty = json!({});
     let state = state.unwrap_or(&empty);
-    let machine_fingerprint = env_str(env, "TEAM_AGENT_MACHINE_FINGERPRINT");
-    let override_uuid = env_str(env, "TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE");
-    let env_uuid = env_str(env, "TEAM_AGENT_LEADER_SESSION_UUID");
-    let leader_uuid = if !override_uuid.is_empty() {
-        override_uuid.clone()
-    } else if !env_uuid.is_empty() {
-        env_uuid.clone()
-    } else {
-        // team_id or env TEAM_AGENT_TEAM_ID or team_state_key(state)
-        let tid = match team_id {
-            Some(t) if !t.is_empty() => t.to_string(),
-            _ => {
-                let envtid = env_str(env, "TEAM_AGENT_TEAM_ID");
-                if !envtid.is_empty() {
-                    envtid
-                } else {
-                    team_state_key(state)
-                }
-            }
-        };
-        LeaderSessionUuid::derive(
-            &machine_fingerprint,
-            &identity_workspace_abspath(state, env, workspace),
-            &identity_os_user(env),
-            &tid,
-        )?
-        .as_str()
-        .to_string()
-    };
-    let source = if !override_uuid.is_empty() {
-        "explicit-override"
-    } else if !env_uuid.is_empty() {
-        "env"
-    } else {
-        "derived"
-    };
-    let pane_id = {
-        let p = env_str(env, "TEAM_AGENT_LEADER_PANE_ID");
-        if !p.is_empty() {
-            p
-        } else {
-            env_str(env, "TMUX_PANE")
-        }
-    };
+    let machine_fingerprint = String::new();
+    let tid = team_id
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| team_state_key(state));
+    let leader_uuid = LeaderSessionUuid::derive(
+        &machine_fingerprint,
+        &identity_workspace_abspath(state, env, workspace),
+        &identity_os_user(env),
+        &tid,
+    )?
+    .as_str()
+    .to_string();
+    let pane_id = env_str(env, "TMUX_PANE");
     Ok(CallerIdentity {
         pane_id,
         tmux_socket: env.var("TMUX").and_then(|value| {
-            value.split(',').next().filter(|socket| !socket.is_empty()).map(str::to_owned)
+            value
+                .split(',')
+                .next()
+                .filter(|socket| !socket.is_empty())
+                .map(str::to_owned)
         }),
-        provider: env_str(env, "TEAM_AGENT_LEADER_PROVIDER"),
+        provider: String::new(),
         machine_fingerprint,
         leader_session_uuid: leader_uuid,
-        leader_session_uuid_source: source.to_string(),
+        leader_session_uuid_source: "derived".to_string(),
     })
 }
 
@@ -333,7 +297,7 @@ mod tests {
         assert_eq!(identity_os_user(&env(&[("USER", "alice")])), "alice");
         assert_eq!(identity_os_user(&env(&[("USERNAME", "bob")])), "bob");
         assert_eq!(identity_os_user(&env(&[])), "");
-        // state record fp 优先 env。
+        // Persisted fingerprints are historical data, not environment credentials.
         let s = json!({"team_owner": {"machine_fingerprint": "from-owner"}});
         assert_eq!(
             identity_machine_fingerprint(&s, &env(&[("TEAM_AGENT_MACHINE_FINGERPRINT", "envfp")])),
@@ -344,40 +308,38 @@ mod tests {
                 &json!({}),
                 &env(&[("TEAM_AGENT_MACHINE_FINGERPRINT", "envfp")])
             ),
-            "envfp"
+            ""
         );
     }
 
     #[test]
-    fn caller_identity_derived_env_override_golden() {
-        let base = [
-            ("TEAM_AGENT_MACHINE_FINGERPRINT", "fp1"),
-            ("TEAM_AGENT_WORKSPACE", "/ws/proj"),
+    fn caller_identity_uses_only_native_coordinates_and_local_scope() {
+        let state = json!({"workspace": "/ws/proj"});
+        let mut vars = vec![
             ("USER", "alice"),
+            ("TMUX_PANE", "%9"),
+            ("TMUX", "/tmp/live.sock,12,0"),
+        ];
+        let resolve = |vars: &[(&str, &str)]| {
+            caller_identity_from_env(Some(&state), &env(vars), Some("teamA"), None).unwrap()
+        };
+        let expected = LeaderSessionUuid::derive("", "/ws/proj", "alice", "teamA").unwrap();
+        for extra in [
+            ("TEAM_AGENT_MACHINE_FINGERPRINT", "fp1"),
+            ("TEAM_AGENT_WORKSPACE", "/ws/old"),
             ("TEAM_AGENT_LEADER_PANE_ID", "%5"),
             ("TEAM_AGENT_LEADER_PROVIDER", "codex"),
-        ];
-        // derived(golden uuid 由 Python 真相源算出;/ws/proj 两机皆不存在 → realpath 词法等价)。
-        let cid =
-            caller_identity_from_env(Some(&json!({})), &env(&base), Some("teamA"), None).unwrap();
-        assert_eq!(cid.leader_session_uuid, "379f5e361ec429edabea7022391e8ca8");
-        assert_eq!(cid.leader_session_uuid_source, "derived");
-        assert_eq!(cid.pane_id, "%5");
-        assert_eq!(cid.provider, "codex");
-        assert_eq!(cid.machine_fingerprint, "fp1");
-
-        let mut env_v: Vec<(&str, &str)> = base.to_vec();
-        env_v.push(("TEAM_AGENT_LEADER_SESSION_UUID", "envuuid123"));
-        let cid_env =
-            caller_identity_from_env(Some(&json!({})), &env(&env_v), Some("teamA"), None).unwrap();
-        assert_eq!(cid_env.leader_session_uuid, "envuuid123");
-        assert_eq!(cid_env.leader_session_uuid_source, "env");
-
-        env_v.push(("TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE", "ovr999"));
-        let cid_ovr =
-            caller_identity_from_env(Some(&json!({})), &env(&env_v), Some("teamA"), None).unwrap();
-        assert_eq!(cid_ovr.leader_session_uuid, "ovr999");
-        assert_eq!(cid_ovr.leader_session_uuid_source, "explicit-override");
+            ("TEAM_AGENT_LEADER_SESSION_UUID", "envuuid123"),
+            ("TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE", "ovr999"),
+        ] {
+            vars.push(extra);
+            let cid = resolve(&vars);
+            assert_eq!(cid.leader_session_uuid, expected.as_str());
+            assert_eq!(cid.leader_session_uuid_source, "derived");
+            assert_eq!(cid.pane_id, "%9");
+            assert_eq!(cid.tmux_socket.as_deref(), Some("/tmp/live.sock"));
+            assert!(cid.provider.is_empty() && cid.machine_fingerprint.is_empty());
+        }
     }
 
     #[test]
@@ -409,7 +371,7 @@ mod tests {
             .unwrap()
             .to_string();
         // 与 derive 公式一致(workspace=/ws 不存在 → 词法 "/ws")。
-        let expected = LeaderSessionUuid::derive("fp", "/ws", "u", "tid")
+        let expected = LeaderSessionUuid::derive("", "/ws", "u", "tid")
             .unwrap()
             .as_str()
             .to_string();

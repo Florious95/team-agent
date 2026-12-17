@@ -179,9 +179,21 @@ fn serve<R: BufRead, W: Write>(
     mut writer: W,
     worker: Option<std::path::PathBuf>,
 ) -> Result<ServerRunReport, McpError> {
-    let tools = TeamOrchestratorTools::new(workspace);
+    let canonical = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+    let workspace = canonical.as_path();
+    // Verify once before reading RPCs. Only the launch binding crosses the
+    // pipe; the transient worker owns the full workspace snapshot and probes.
+    let tools = if let Some(exe) = worker.as_deref() {
+        let mut receipt = Vec::new();
+        if run_call(exe, workspace, None, &mut receipt)? {
+            return Err(std::io::Error::other("MCP binding capture failed").into());
+        }
+        TeamOrchestratorTools::from_binding(workspace, serde_json::from_slice(&receipt)?)
+    } else {
+        TeamOrchestratorTools::new(workspace)
+    };
     let mut report = ServerRunReport::default();
-    let marker = McpServerLifecycleMarker::from_env(workspace);
+    let marker = McpServerLifecycleMarker::new(workspace, &tools);
     marker.write_started();
     let result = run_session(&tools, reader, &mut writer, &mut report, &marker, worker.as_deref());
     match &result {
@@ -219,7 +231,7 @@ fn run_session<R: BufRead, W: Write>(
                 h.jsonrpc.as_deref() == Some("2.0") && h.method.as_deref() != Some("tools/call")
             });
             if !local {
-                let error_frame = match run_call(exe, &marker.workspace, line, &mut frame_buf) {
+                let error_frame = match run_call(exe, &marker.workspace, Some((tools, line)), &mut frame_buf) {
                     Ok(error_frame) => {
                         writer.write_all(&frame_buf)?;
                         error_frame
@@ -265,14 +277,44 @@ fn run_session<R: BufRead, W: Write>(
 // Separate a well-formed error response from a worker/transport failure.
 const ERROR_FRAME: i32 = 2;
 
-fn run_call(exe: &Path, workspace: &Path, line: &str, frame: &mut Vec<u8>) -> std::io::Result<bool> {
+fn run_call(
+    exe: &Path,
+    workspace: &Path,
+    call: Option<(&TeamOrchestratorTools, &str)>,
+    frame: &mut Vec<u8>,
+) -> std::io::Result<bool> {
     use std::io::Read;
     use std::process::{Command, Stdio};
-    let mut child = Command::new(exe).arg("mcp-tool-once").arg("--workspace").arg(workspace)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let input = child.stdin.take().ok_or_else(|| std::io::Error::other("missing worker stdin"))
-        .and_then(|mut stdin| stdin.write_all(line.as_bytes()));
-    let read = child.stdout.take().ok_or_else(|| std::io::Error::other("missing worker stdout"))
+    let mut command = Command::new(exe);
+    crate::layout::worker_env::scrub_command(&mut command);
+    let mut child = command
+        .arg("mcp-tool-once")
+        .arg("--workspace")
+        .arg(workspace)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let input = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("missing worker stdin"))
+        .and_then(|mut stdin| {
+            // Private framing, separate from all RPC arguments. This pins a
+            // generation but never grants it: the child verifies it again.
+            stdin.write_all(b"\0")?;
+            if let Some((tools, line)) = call {
+                serde_json::to_writer(&mut stdin, &tools.binding)?;
+                stdin.write_all(b"\n")?;
+                stdin.write_all(line.as_bytes())
+            } else {
+                // An empty private header requests capture, not a tool call.
+                stdin.write_all(b"\n")
+            }
+        });
+    let read = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("missing worker stdout"))
         .and_then(|mut stdout| stdout.read_to_end(frame));
     let status = child.wait()?;
     input?;
@@ -282,15 +324,49 @@ fn run_call(exe: &Path, workspace: &Path, line: &str, frame: &mut Vec<u8>) -> st
         Some(ERROR_FRAME) => true,
         _ => return Err(std::io::Error::other(format!("MCP tool worker: {status}"))),
     };
-    if !frame.ends_with(b"\n") { return Err(std::io::Error::other("incomplete MCP worker frame")); }
+    if !frame.ends_with(b"\n") {
+        return Err(std::io::Error::other("incomplete MCP worker frame"));
+    }
     Ok(error_frame)
 }
 
 /// Single request on stdin. No session lifecycle or independent handshake.
 pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
     let mut line = Vec::new();
-    std::io::stdin().lock().read_until(b'\n', &mut line)?;
-    let tools = TeamOrchestratorTools::for_call(workspace);
+    let mut stdin = std::io::stdin().lock();
+    stdin.read_until(b'\n', &mut line)?;
+    if line == b"\0\n" {
+        let tools = TeamOrchestratorTools::for_call(workspace);
+        let mut out = std::io::stdout().lock();
+        serde_json::to_writer(&mut out, &tools.binding)?;
+        out.write_all(b"\n")?;
+        out.flush()?;
+        return Ok(0);
+    }
+    let tools = if let Some(header) = line.strip_prefix(b"\0") {
+        let binding: Option<crate::state::caller::Binding> = serde_json::from_slice(header)?;
+        line.clear();
+        stdin.read_until(b'\n', &mut line)?;
+        // A standalone invocation cannot supply its own launch receipt.
+        #[cfg(unix)]
+        if binding.is_some() {
+            use team_agent_contract::host::process::process_executable_path;
+            if crate::platform::process::current_parent_pid()
+                .and_then(|pid| process_executable_path(pid).ok())
+                .zip(process_executable_path(std::process::id()).ok())
+                .is_none_or(|(parent, worker)| parent != worker)
+            {
+                return Err(std::io::Error::other("invalid MCP worker parent").into());
+            }
+        }
+        #[cfg(not(unix))]
+        if binding.is_some() {
+            return Err(std::io::Error::other("unsupported MCP worker parent").into());
+        }
+        TeamOrchestratorTools::from_binding(workspace, binding)
+    } else {
+        TeamOrchestratorTools::for_call(workspace)
+    };
     let mut report = ServerRunReport::default();
     let (frame, _) = handle_stdin_line(&tools, &line, &mut report)?;
     if let Some(value) = frame {
@@ -299,7 +375,11 @@ pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
         out.write_all(b"\n")?;
         out.flush()?;
     }
-    Ok(if report.error_frames != 0 { ERROR_FRAME } else { 0 })
+    Ok(if report.error_frames != 0 {
+        ERROR_FRAME
+    } else {
+        0
+    })
 }
 
 enum ResponseKind {
@@ -391,11 +471,11 @@ struct McpServerLifecycleMarker {
 }
 
 impl McpServerLifecycleMarker {
-    fn from_env(workspace: &Path) -> Self {
+    fn new(workspace: &Path, tools: &TeamOrchestratorTools) -> Self {
         Self {
             workspace: workspace.to_path_buf(),
-            agent_id: non_empty_env("TEAM_AGENT_ID"),
-            owner_team_id: non_empty_env("TEAM_AGENT_OWNER_TEAM_ID"),
+            agent_id: tools.binding.as_ref().map(|b| b.agent.clone()),
+            owner_team_id: tools.binding.as_ref().map(|b| b.team.clone()),
             started_at: chrono::Utc::now(),
             pid: std::process::id(),
             ppid: parent_pid(),
@@ -453,12 +533,7 @@ impl McpServerLifecycleMarker {
     }
 }
 
-fn non_empty_env(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
+
 
 // 0.5.x Windows portability Batch 3: parent-pid probe routes through
 // `crate::platform::process::current_parent_pid`. Unix uses
@@ -585,7 +660,7 @@ fn tool_properties(tool: McpTool) -> serde_json::Map<String, Value> {
                 &mut properties,
                 "agent_id",
                 string_property(
-                    "Optional reporting agent id; must match framework-injected TEAM_AGENT_ID.",
+                    "Optional reporting agent id; must match the verified server identity.",
                 ),
             );
             insert_property(

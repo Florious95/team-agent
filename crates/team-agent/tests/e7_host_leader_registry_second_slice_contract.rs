@@ -231,7 +231,6 @@ fn e7_leaders_lists_live_stale_and_ambiguous_without_worker_rows() {
 
     let first = run_cli_with_home(
         &home,
-        &live_a.tmux_socket,
         &live_a.workspace,
         vec!["leaders".into(), "--json".into()],
     );
@@ -247,7 +246,6 @@ fn e7_leaders_lists_live_stale_and_ambiguous_without_worker_rows() {
     live_b.kill_session();
     let default_after_kill = run_cli_with_home(
         &home,
-        &live_a.tmux_socket,
         &live_a.workspace,
         vec!["leaders".into(), "--json".into()],
     );
@@ -265,7 +263,6 @@ fn e7_leaders_lists_live_stale_and_ambiguous_without_worker_rows() {
 
     let all = run_cli_with_home(
         &home,
-        &live_a.tmux_socket,
         &live_a.workspace,
         vec!["leaders".into(), "--all".into(), "--json".into()],
     );
@@ -287,7 +284,6 @@ fn e7_leaders_lists_live_stale_and_ambiguous_without_worker_rows() {
 
     let stale_only = run_cli_with_home(
         &home,
-        &live_a.tmux_socket,
         &live_a.workspace,
         vec!["leaders".into(), "--stale".into(), "--json".into()],
     );
@@ -315,7 +311,6 @@ fn e7_leaders_lists_live_stale_and_ambiguous_without_worker_rows() {
 
     let ambiguous = run_cli_with_home(
         &home,
-        &live_a.tmux_socket,
         &live_a.workspace,
         vec!["leaders".into(), "--json".into()],
     );
@@ -334,7 +329,7 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
     let env = HermeticTestEnv::enter("e7-send-to-leader");
     let home = env.home().to_path_buf();
     let sender = RuntimeCase::with_home(&env, "sender", "sender", home.clone());
-    sender.seed_state_without_receiver("sender");
+    let caller = sender.claim_sender();
 
     let target = RuntimeCase::with_home(&env, "send-live-target", "alpha", home.clone());
     let pane = target.start_leader_pane("leader");
@@ -350,7 +345,8 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
     );
 
     let live_token = unique_token("E7_TO_LEADER_LIVE");
-    let live = sender.run_cli_with_env(
+    let live = sender.send_from(
+        &caller,
         vec![
             "send".into(),
             "--detail".into(),
@@ -361,7 +357,6 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
             live_token.clone(),
             "--json".into(),
         ],
-        &[("TEAM_AGENT_ID", "e7-test".to_string())],
     );
     let live_json = json_output(&live, "send --to-leader alpha --json");
     assert_json_ok(
@@ -373,22 +368,28 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
     assert_eq!(live_json["pane_id"], pane);
     assert_eq!(live_json["recipient"], "leader");
     assert!(live_json["accepted"].is_null());
-    let inbox = team_agent::inbox_store::read(&target.workspace, "leader", 16, Some("alpha")).unwrap();
+    let inbox =
+        team_agent::inbox_store::read(&target.workspace, "leader", 16, Some("alpha")).unwrap();
     let records = inbox["messages"].as_array().unwrap();
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0]["message_id"], live_json["message_id"], "receipt identifies the inbox record, not a ledger row");
+    assert_eq!(
+        records[0]["message_id"], live_json["message_id"],
+        "receipt identifies the inbox record, not a ledger row"
+    );
     assert_eq!(records[0]["content"], live_token);
-    // R-M5 (D-A13-ID): a cross-workspace sender is recorded qualified as
-    // `<sender workspace>::<team>/<agent>`. The team segment is not pinned here (see the M5
-    // excision report: it renders `unknown` although the sender workspace has team `sender`).
-    let qualified = records[0]["sender"].as_str().unwrap_or_default();
-    let sender_root = sender.workspace.canonicalize().unwrap();
-    assert!(qualified.starts_with(&format!("{}::", sender_root.display())) && qualified.ends_with("/e7-test"), "{qualified}");
+    // A registered leader may send across workspaces. The stale seat name is not its identity.
+    assert_eq!(
+        records[0]["sender"],
+        format!("{}::sender/leader", sender.workspace.display())
+    );
     assert_eq!(records[0]["team"], "alpha");
     assert_eq!(message_count(&target.workspace, &live_token), 0);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while !capture_pane(&target.tmux_socket, &pane).contains(&live_token) {
-        assert!(std::time::Instant::now() < deadline, "selected registry endpoint did not receive {live_token}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "selected registry endpoint did not receive {live_token}"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 
@@ -405,7 +406,8 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
         "seed",
     );
     let ambiguous_token = unique_token("E7_TO_LEADER_AMBIG");
-    let ambiguous = sender.run_cli_with_env(
+    let ambiguous = sender.send_from(
+        &caller,
         vec![
             "send".into(),
             "--workspace".into(),
@@ -415,7 +417,6 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
             ambiguous_token.clone(),
             "--json".into(),
         ],
-        &[("TEAM_AGENT_ID", "e7-test".to_string())],
     );
     let ambiguous_json = json_output(&ambiguous, "send --to-leader ambiguous --json");
     assert_eq!(
@@ -443,6 +444,17 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
         "E7 RED: ambiguous send must not create target DB rows"
     );
 
+    let after =
+        team_agent::inbox_store::read(&target.workspace, "leader", 16, Some("alpha")).unwrap();
+    assert_eq!(
+        after["messages"], inbox["messages"],
+        "collision wrote to first candidate"
+    );
+    assert!(
+        !duplicate.workspace.join(".team/inbox").exists(),
+        "collision wrote to second candidate"
+    );
+
     let stale = RuntimeCase::with_home(&env, "send-stale-target", "deadteam", home.clone());
     let stale_pane = stale.start_leader_pane("leader");
     stale.seed_state_with_receiver_status("deadteam", &stale_pane, 3, "down");
@@ -457,7 +469,8 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
     );
     stale.kill_session();
     let stale_token = unique_token("E7_TO_LEADER_STALE");
-    let stale_out = sender.run_cli_with_env(
+    let stale_out = sender.send_from(
+        &caller,
         vec![
             "send".into(),
             "--detail".into(),
@@ -468,15 +481,25 @@ fn e7_send_to_leader_resolves_unique_refuses_ambiguous_and_never_misroutes_stale
             stale_token.clone(),
             "--json".into(),
         ],
-        &[("TEAM_AGENT_ID", "e7-test".to_string())],
     );
     let stale_json = json_output(&stale_out, "send --to-leader stale --json");
     // R-M1b (M1 store-first): a dead registry endpoint stores the message in that target's inbox and
     // reports the physical failure; it never falls back to another live leader.
-    assert_eq!((stale_json["status"].clone(), stale_json["live"].clone()), (json!("stored"), json!(false)),
-        "dead physical endpoint must not be reported live: {stale_json}");
+    assert_eq!(
+        (stale_json["status"].clone(), stale_json["live"].clone()),
+        (json!("stored"), json!(false)),
+        "dead physical endpoint must not be reported live: {stale_json}"
+    );
     assert!(stale_json.get("delivery").is_none(), "{stale_json}");
-    assert!(stale_json["delivery_error"].as_str().is_some_and(|error| !error.is_empty()), "{stale_json}");
+    let stored =
+        team_agent::inbox_store::read(&stale.workspace, "leader", 16, Some("deadteam")).unwrap();
+    assert_eq!(stored["messages"][0]["content"], stale_token);
+    assert!(
+        stale_json["delivery_error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "{stale_json}"
+    );
     assert_pane_not_contains(
         &target.tmux_socket,
         &pane,
@@ -496,7 +519,7 @@ fn e7_send_to_leader_appends_explicit_offline_inbox_without_queue() {
     let env = HermeticTestEnv::enter("e7-send-to-leader-mailbox");
     let home = env.home().to_path_buf();
     let sender = RuntimeCase::with_home(&env, "sender-mailbox", "sender", home.clone());
-    sender.seed_state_without_receiver("sender");
+    let caller = sender.claim_sender();
     let target = RuntimeCase::with_home(&env, "mailbox-target", "mailbox", home.clone());
     target.seed_state_without_receiver("mailbox");
     write_registry_entry(
@@ -510,7 +533,8 @@ fn e7_send_to_leader_appends_explicit_offline_inbox_without_queue() {
     );
 
     let token = unique_token("E7_TO_LEADER_MAILBOX");
-    let output = sender.run_cli_with_env(
+    let output = sender.send_from(
+        &caller,
         vec![
             "send".into(),
             "--detail".into(),
@@ -522,14 +546,18 @@ fn e7_send_to_leader_appends_explicit_offline_inbox_without_queue() {
             "--mailbox".into(),
             "--json".into(),
         ],
-        &[("TEAM_AGENT_ID", "e7-test".to_string())],
     );
     let body = json_output(&output, "explicit registry mailbox");
-    assert_json_ok(&output, &body, "offline mailbox is independent of leader attachment");
+    assert_json_ok(
+        &output,
+        &body,
+        "offline mailbox is independent of leader attachment",
+    );
     assert_eq!(body["status"], "stored");
     // R-M1a receipt shape: a mailbox send is stored and never live (no separate `mailbox` key).
     assert_eq!(body["live"], false, "{body}");
-    let inbox = team_agent::inbox_store::read(&target.workspace, "leader", 8, Some("mailbox")).expect("read target inbox");
+    let inbox = team_agent::inbox_store::read(&target.workspace, "leader", 8, Some("mailbox"))
+        .expect("read target inbox");
     let records = inbox["messages"].as_array().expect("inbox records");
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["message_id"], body["message_id"]);
@@ -537,7 +565,10 @@ fn e7_send_to_leader_appends_explicit_offline_inbox_without_queue() {
     assert_eq!(records[0]["team"], "mailbox");
     assert_eq!(records[0]["recipient"], "leader");
     // R-M1c: no inbox file of any layout leaks into the sender workspace.
-    assert!(!sender.workspace.join(".team/inbox").exists(), "no sender-workspace leak");
+    assert!(
+        !sender.workspace.join(".team/inbox").exists(),
+        "no sender-workspace leak"
+    );
     assert_eq!(message_count(&target.workspace, &token), 0);
 }
 
@@ -596,7 +627,6 @@ fn e7_explicit_prune_removes_only_terminal_entries_without_listing_side_effects(
     ] {
         let output = run_cli_with_home(
             &home,
-            &live.tmux_socket,
             &live.workspace,
             args.into_iter().map(String::from).collect(),
         );
@@ -623,7 +653,6 @@ fn e7_explicit_prune_removes_only_terminal_entries_without_listing_side_effects(
 
     let default = run_cli_with_home(
         &home,
-        &live.tmux_socket,
         &live.workspace,
         vec!["leaders".into(), "--json".into()],
     );
@@ -634,7 +663,6 @@ fn e7_explicit_prune_removes_only_terminal_entries_without_listing_side_effects(
 
     let all = run_cli_with_home(
         &home,
-        &live.tmux_socket,
         &live.workspace,
         vec!["leaders".into(), "--all".into(), "--json".into()],
     );
@@ -645,7 +673,6 @@ fn e7_explicit_prune_removes_only_terminal_entries_without_listing_side_effects(
 
     let stale = run_cli_with_home(
         &home,
-        &live.tmux_socket,
         &live.workspace,
         vec!["leaders".into(), "--stale".into(), "--json".into()],
     );
@@ -656,7 +683,6 @@ fn e7_explicit_prune_removes_only_terminal_entries_without_listing_side_effects(
 
     let dry_run = run_cli_with_home(
         &home,
-        &live.tmux_socket,
         &live.workspace,
         vec![
             "leaders".into(),
@@ -696,7 +722,6 @@ fn e7_explicit_prune_removes_only_terminal_entries_without_listing_side_effects(
 
     let prune = run_cli_with_home(
         &home,
-        &live.tmux_socket,
         &live.workspace,
         vec!["leaders".into(), "--prune".into(), "--json".into()],
     );
@@ -725,70 +750,55 @@ fn e7_explicit_prune_removes_only_terminal_entries_without_listing_side_effects(
 
 fn assert_tmux_binding_registers(env: &HermeticTestEnv, verb: &str) -> Result<(), String> {
     let case = RuntimeCase::new(env, &format!("bind-{verb}"), "alpha");
-    let pane = case.start_leader_pane("leader");
-    let second_pane = case.start_extra_pane("new-leader");
+    let caller = HermeticTestEnv::for_subprocess_with_leader("registry-claim");
     // e0652b62 retired attach-leader and takeover: each is refused before any
     // effect (no registry entry), and its binding hook is re-expressed on the
     // replacement: plain claim-leader for attach, claim-leader --confirm for
     // takeover's preemption.
     if verb != "claim-leader" {
-        let refused = case.run_cli(vec![verb.into(), "--workspace".into(), case.workspace_arg(),
-            "--team".into(), "alpha".into(), "--json".into()]);
+        let refused = case.run_cli(vec![
+            verb.into(),
+            "--workspace".into(),
+            case.workspace_arg(),
+            "--team".into(),
+            "alpha".into(),
+            "--json".into(),
+        ]);
         let text = String::from_utf8_lossy(&refused.stdout);
-        if refused.status.success() || !(text.contains("retired") && text.contains("claim-leader"))
-            || !registry_entries(&case.home).is_empty() {
-            return Err(format!("{verb}: retired verb must refuse without effects; stdout={text}"));
+        if refused.status.success()
+            || !(text.contains("retired") && text.contains("claim-leader"))
+            || !registry_entries(&case.home).is_empty()
+        {
+            return Err(format!(
+                "{verb}: retired verb must refuse without effects; stdout={text}"
+            ));
         }
     }
-    match verb {
-        "attach-leader" => {
-            case.seed_state_without_receiver("alpha");
-            let output = case.run_cli_with_env(
-                vec![
-                    "claim-leader".into(),
-                    "--workspace".into(),
-                    case.workspace_arg(),
-                    "--team".into(),
-                    "alpha".into(),
-                    "--json".into(),
-                ],
-                &[("TMUX_PANE", pane.clone())],
-            );
-            assert_command_succeeded(&output, "attach-leader -> claim-leader")?;
-        }
-        "claim-leader" => {
-            case.seed_state_without_receiver("alpha");
-            let output = case.run_cli_with_env(
-                vec![
-                    "claim-leader".into(),
-                    "--workspace".into(),
-                    case.workspace_arg(),
-                    "--team".into(),
-                    "alpha".into(),
-                    "--confirm".into(),
-                    "--json".into(),
-                ],
-                &[("TMUX_PANE", pane.clone())],
-            );
-            assert_command_succeeded(&output, "claim-leader")?;
-        }
-        "takeover" => {
-            case.seed_state_with_receiver("alpha", &pane, 4);
-            let output = case.run_cli_with_env(
-                vec![
-                    "claim-leader".into(),
-                    "--workspace".into(),
-                    case.workspace_arg(),
-                    "--team".into(),
-                    "alpha".into(),
-                    "--confirm".into(),
-                    "--json".into(),
-                ],
-                &[("TMUX_PANE", second_pane.clone())],
-            );
-            assert_command_succeeded(&output, "takeover -> claim-leader --confirm")?;
-        }
-        other => panic!("unknown verb {other}"),
+    if verb == "takeover" {
+        let pane = case.start_leader_pane("leader");
+        case.seed_state_with_receiver("alpha", &pane, 4);
+    } else {
+        case.seed_state_without_receiver("alpha");
+    }
+    let mut args = vec![
+        "claim-leader",
+        "--workspace",
+        case.workspace.to_str().unwrap(),
+        "--team",
+        "alpha",
+        "--json",
+    ];
+    if verb != "attach-leader" {
+        args.push("--confirm");
+    }
+    let output = caller.run_cli_env(
+        &case.workspace,
+        &args,
+        &[("HOME", case.home.to_str().unwrap())],
+    );
+    let receipt = assert_command_succeeded(&output, verb)?;
+    if verb == "takeover" {
+        assert_eq!(receipt["reason"], "confirmed_takeover", "{receipt}");
     }
 
     let entries = registry_entries(&case.home);
@@ -799,7 +809,13 @@ fn assert_tmux_binding_registers(env: &HermeticTestEnv, verb: &str) -> Result<()
     }
     let entry = &entries[0].1;
     // Every arm now binds through claim-leader (e0652b62), the registry source.
-    assert_registry_schema(entry, &case.workspace, "alpha", "direct_tmux", "claim-leader");
+    assert_registry_schema(
+        entry,
+        &case.workspace,
+        "alpha",
+        "direct_tmux",
+        "claim-leader",
+    );
     if entry
         .pointer("/channel/pane_id")
         .and_then(Value::as_str)
@@ -977,37 +993,11 @@ fn json_output_result(output: &Output) -> Result<Value, String> {
         .map_err(|error| format!("stdout must be JSON: {error}; stdout={stdout:?}"))
 }
 
-fn run_cli_with_home(home: &Path, socket: &Path, cwd: &Path, args: Vec<String>) -> Output {
-    run_cli_with_home_env(home, socket, cwd, args, &[])
-}
-
-fn run_cli_with_home_env(
-    home: &Path,
-    socket: &Path,
-    cwd: &Path,
-    args: Vec<String>,
-    env_pairs: &[(&str, String)],
-) -> Output {
+fn run_cli_with_home(home: &Path, cwd: &Path, args: Vec<String>) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
-    command
-        .args(args)
-        .current_dir(cwd)
-        .env("HOME", home)
-        .env("TMUX", format!("{},12345,0", socket.display()));
-    for key in [
-        "TEAM_AGENT_LEADER_PANE_ID",
-        "TEAM_AGENT_LEADER_SESSION_UUID",
-        "TEAM_AGENT_LEADER_PROVIDER",
-        "TEAM_AGENT_ID",
-        "TEAM_AGENT_TEAM_ID",
-        "TEAM_AGENT_WORKSPACE",
-        "TEAM_AGENT_OWNER_TEAM_ID",
-        "TMUX_PANE",
-    ] {
+    command.args(args).current_dir(cwd).env("HOME", home);
+    for key in hermetic_guard::CALLER_IDENTITY_ENVS {
         command.env_remove(key);
-    }
-    for (key, value) in env_pairs {
-        command.env(key, value);
     }
     command.output().expect("run team-agent")
 }
@@ -1142,7 +1132,6 @@ fn message_count(workspace: &Path, token: &str) -> i64 {
     .unwrap_or(0)
 }
 
-
 fn channel_for_pane(case: &RuntimeCase, pane: &str) -> Value {
     json!({
         "pane_id": pane,
@@ -1223,17 +1212,30 @@ impl<'a> RuntimeCase<'a> {
     }
 
     fn run_cli(&self, args: Vec<String>) -> Output {
-        run_cli_with_home(&self.home, &self.tmux_socket, &self.workspace, args)
+        run_cli_with_home(&self.home, &self.workspace, args)
     }
 
-    fn run_cli_with_env(&self, args: Vec<String>, env_pairs: &[(&str, String)]) -> Output {
-        run_cli_with_home_env(
-            &self.home,
-            &self.tmux_socket,
+    fn claim_sender(&self) -> HermeticTestEnv {
+        self.seed_state_without_receiver("sender");
+        let caller = HermeticTestEnv::for_subprocess_with_leader("registry-sender");
+        let out = caller.run_cli_env(
             &self.workspace,
-            args,
-            env_pairs,
-        )
+            &["claim-leader", "--team", "sender", "--json"],
+            &[("HOME", self.home.to_str().unwrap())],
+        );
+        assert_command_succeeded(&out, "claim sender").unwrap();
+        caller
+    }
+
+    fn send_from(&self, caller: &HermeticTestEnv, args: Vec<String>) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        command.args(args).current_dir(&self.workspace);
+        caller.configure_command(&mut command);
+        command
+            .env("HOME", &self.home)
+            .env("TEAM_AGENT_ID", "e7-test")
+            .output()
+            .unwrap()
     }
 
     fn start_leader_pane(&self, window: &str) -> String {
@@ -1267,36 +1269,6 @@ impl<'a> RuntimeCase<'a> {
         let pane = self.pane_id_for(window);
         self.register_pane_pid(&pane);
         self.env.register_owned_tmux_socket(&self.tmux_socket);
-        pane
-    }
-
-    fn start_extra_pane(&self, window: &str) -> String {
-        let socket = self.tmux_socket.to_str().expect("tmux socket utf8");
-        let program = self.provider_program();
-        let cwd = self.workspace_arg();
-        let output = Command::new("tmux")
-            .args([
-                "-S",
-                socket,
-                "new-window",
-                "-d",
-                "-t",
-                &self.session_name,
-                "-n",
-                window,
-                "-c",
-                &cwd,
-                &program,
-            ])
-            .output()
-            .expect("tmux new-window");
-        assert!(
-            output.status.success(),
-            "tmux new-window failed: stderr={}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let pane = self.pane_id_for(window);
-        self.register_pane_pid(&pane);
         pane
     }
 

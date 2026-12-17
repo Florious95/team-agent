@@ -337,6 +337,10 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
                 if parsed.targets.is_some() || parsed.to_name.is_some() || parsed.to_leader.is_some() || parsed.mailbox {
                     return Err(CliError::Usage("raw send cannot be combined with semantic addressing or --mailbox".into()));
                 }
+                let caller = crate::state::caller::resolve(cwd).map_err(|e| CliError::Usage(e.into()))?;
+                if caller.member.is_some() || caller.displaced || caller.other_worker_workspace.is_some() {
+                    return Err(CliError::Usage("peer_not_in_scope: raw pane delivery requires an operator".into()));
+                }
                 let message = send_message(&parsed, cwd, 0)?;
                 crate::direct_delivery::direct_send(socket, pane, dialect, &message.join(" ")).map_err(CliError::Runtime)?;
                 let mut value = json!({"ok":true, "status":"sent", "pane_id":pane});
@@ -1277,7 +1281,11 @@ fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
         Vec::new()
     };
     let workspace = workspace(&parsed, cwd);
-    let sender = trusted_cli_sender(cwd, &workspace, parsed.team.as_deref(), target.as_deref().or(parsed.to_name.as_deref()))?;
+    let (sender, bound_team) = trusted_cli_sender(cwd, &workspace, parsed.team.as_deref(),
+        target.as_deref().or(parsed.to_name.as_deref()).or(parsed.targets.as_deref()))?;
+    if sender.seat_team().is_some() && parsed.to_leader.is_some() {
+        return Err(CliError::Usage("peer_not_in_scope: a seat cannot use host leader aliases".into()));
+    }
     let presentation_value = if parsed.presentation_sink.is_some()
         || parsed.message_class.is_some()
         || parsed.case_id.is_some()
@@ -1299,7 +1307,7 @@ fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
     if normalized.deprecation.is_some() {
         eprintln!("Warning: legacy send settings are deprecated. Use team-agent send <agent> 'task message'; add --mailbox for storage without injection.");
     }
-    let team = parsed.team.or_else(|| crate::state::selector::calling_leader_team(&workspace));
+    let team = parsed.team.or(bound_team);
     Ok(SendArgs {
         target,
         message,
@@ -1322,95 +1330,75 @@ fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
     })
 }
 
-fn trusted_cli_sender(cwd: &Path, workspace: &Path, team: Option<&str>, target: Option<&str>) -> Result<TrustedSender, CliError> {
-    let terminal = crate::tmux_backend::socket_name_from_tmux_env().zip(std::env::var("TMUX_PANE").ok());
-    let agent_id = std::env::var("TEAM_AGENT_ID").ok()
-        .map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
-    // An own-team worker needs one seat lookup, not any leader discovery.
-    // Check the physical seat so inherited worker variables cannot rename a leader.
-    if let (Some(agent), Some((socket, pane)), Some(target)) =
-        (agent_id.as_deref().filter(|id| *id != "leader"), terminal.as_ref(), target)
-    {
-        if let Ok(address) = crate::messaging::parse_logical_address(target) {
-            let destination = address.workspace.as_deref().unwrap_or(workspace);
-            let directory = match address.target {
-                crate::messaging::LogicalAddressTarget::Worker(recipient) =>
-                    crate::direct_delivery::directory_for_recipient(destination, team, &recipient).ok(),
-                crate::messaging::LogicalAddressTarget::TeamEntity { team, .. } =>
-                    crate::direct_delivery::directory(destination, Some(&team)).ok(),
-                _ => None,
-            };
-            if let Some(directory) = directory {
-                if directory.endpoint(agent).is_ok_and(|seat|
-                    crate::direct_delivery::leader_target_is_sender(&seat, Some(socket), Some(pane)))
-                {
-                    if let Some(team) = directory.team {
-                        return Ok(TrustedSender::from_runtime_identity_with_source(
-                            crate::model::ids::AgentId::new(agent), directory.workspace.display(), &team,
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    // Only the caller's cwd and the explicitly selected workspace are local scope.
-    let local = match &terminal {
-        Some((socket, pane)) => crate::direct_delivery::leader_directory_for_terminal(cwd, socket, pane)
-            .or_else(|| (cwd != workspace).then(|| crate::direct_delivery::leader_directory_for_terminal(workspace, socket, pane)).flatten()),
-        None => crate::direct_delivery::leader_directory_for_ancestors(cwd),
-    };
-    if let Some(directory) = local {
-        return Ok(match directory.team {
-            Some(team) => TrustedSender::from_runtime_identity_with_source(
-                crate::model::ids::AgentId::new("leader"), directory.workspace.display(), &team,
-            ),
-            None => TrustedSender::leader(),
-        });
-    }
-    // Off-workspace discovery compares registry fields only: no external state
-    // reads, canonicalization or tmux probes. Scrubbed shells never use it.
-    if let Some((socket, pane)) = &terminal {
-        if let Some(entry) = crate::leader::registry::snapshots().into_iter()
-            .filter(|entry| entry.status == "attached"
-                && entry.channel["tmux_socket"].as_str() == Some(socket.as_str())
-                && entry.channel["pane_id"].as_str() == Some(pane.as_str()))
-            .min_by_key(|entry| entry.team_key == "current")
-        {
-            return Ok(TrustedSender::from_runtime_identity_with_source(
-                crate::model::ids::AgentId::new("leader"), entry.workspace.display(), &entry.team_key,
-            ));
-        }
-    }
-    let worker_context = ["TEAM_AGENT_OWNER_TEAM_ID", "TEAM_AGENT_AGENT_ID"]
-        .into_iter()
-        .any(|key| {
-            std::env::var(key)
-                .ok()
-                .is_some_and(|value| !value.trim().is_empty())
-        });
-    let Some(agent_id) = agent_id else {
-        if worker_context {
+fn trusted_cli_sender(
+    cwd: &Path,
+    workspace: &Path,
+    team: Option<&str>,
+    target: Option<&str>,
+) -> Result<(TrustedSender, Option<String>), CliError> {
+    let cwd = crate::model::paths::canonical_run_workspace(cwd)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+    let destination = crate::model::paths::canonical_run_workspace(workspace)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+    let mut source = &cwd;
+    let mut caller =
+        crate::state::caller::resolve(source).map_err(|e| CliError::Usage(e.into()))?;
+    if let Some(worker_workspace) = &caller.other_worker_workspace {
+        if worker_workspace.canonicalize().ok().as_ref() != Some(&destination) {
             return Err(CliError::Usage(
-                "send requires framework-injected TEAM_AGENT_ID; refusing leader identity fallback"
-                    .to_string(),
+                "peer_not_in_scope: seat cannot widen workspace scope".into(),
             ));
         }
-        return Ok(TrustedSender::operator());
-    };
-    let source_workspace = std::env::var("TEAM_AGENT_WORKSPACE")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| cwd.display().to_string());
-    let source_team = std::env::var("TEAM_AGENT_OWNER_TEAM_ID")
-        .ok()
-        .or_else(|| std::env::var("TEAM_AGENT_TEAM_ID").ok())
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
-    Ok(TrustedSender::from_runtime_identity_with_source(
-        crate::model::ids::AgentId::new(agent_id),
-        source_workspace,
-        &source_team,
-    ))
+    }
+    if caller.member.is_none()
+        && caller.leaders.is_empty()
+        && !caller.displaced
+        && cwd != destination
+    {
+        source = &destination;
+        caller = crate::state::caller::resolve(source).map_err(|e| CliError::Usage(e.into()))?;
+    }
+    let qualified = target
+        .and_then(|t| crate::messaging::parse_logical_address(t).ok())
+        .and_then(|address| match address.target {
+            crate::messaging::LogicalAddressTarget::TeamEntity { team, .. } => Some(team),
+            _ => None,
+        });
+    let selected = team.or(qualified.as_deref());
+    let leader = caller
+        .leaders
+        .iter()
+        .find(|leader| Some(leader.team.as_str()) == selected);
+    if let Some(member) = &caller.member {
+        if source != &destination {
+            return Err(CliError::Usage(
+                "peer_not_in_scope: seat cannot widen workspace scope".into(),
+            ));
+        }
+        // Membership never confers operator privileges, even when the same
+        // process leads a child team. Limit the entire batch to that role.
+        let seat = leader.unwrap_or(member);
+        let sender = TrustedSender::seat(&seat.agent, source, &seat.team);
+        return Ok((sender, Some(seat.team.clone())));
+    }
+    if leader.is_none() && caller.managed_team.is_none() && caller.leaders.len() > 1 {
+        return Err(CliError::Usage(crate::state::caller::LOST.into()));
+    }
+    if let Some(leader) = leader.or_else(|| caller.leaders.first()) {
+        let sender = TrustedSender::from_runtime_identity_with_source(
+            crate::model::ids::AgentId::new("leader"),
+            source.display(),
+            &leader.team,
+        );
+        return Ok((
+            sender,
+            (source == &destination).then(|| leader.team.clone()),
+        ));
+    }
+    if caller.displaced || caller.retained.is_some() {
+        return Err(CliError::Usage(crate::state::caller::LOST.into()));
+    }
+    Ok((TrustedSender::operator(), None))
 }
 
 fn warn_send_legacy_delivery_flags(args: &[String]) {

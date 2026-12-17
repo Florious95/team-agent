@@ -40,10 +40,7 @@ use super::*;
 
 trait FreshQuickStartLeaderBindingOps {
     fn caller_pane(&mut self) -> Option<String>;
-    fn caller_resolution(&mut self) -> crate::layout::worker_env::CallerProviderResolution {
-        crate::layout::worker_env::CallerProviderResolution::Absent
-    }
-    fn explicit_provider(&mut self) -> Option<String>;
+
     fn tmux_endpoint(&mut self) -> Option<String>;
     fn observe_command(&mut self, pane: &PaneId) -> Option<String>;
     fn attach(
@@ -97,24 +94,6 @@ impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<
         std::env::var("TMUX_PANE")
             .ok()
             .filter(|pane| !pane.is_empty())
-    }
-
-    fn caller_resolution(&mut self) -> crate::layout::worker_env::CallerProviderResolution {
-        let current_pane = std::env::var("TMUX_PANE")
-            .ok()
-            .filter(|pane| !pane.is_empty());
-        let current_endpoint = crate::tmux_backend::socket_name_from_tmux_env();
-        crate::layout::worker_env::caller_provider_resolution(
-            current_pane.as_deref(),
-            current_endpoint.as_deref(),
-            self.tmux_endpoint().as_deref(),
-        )
-    }
-
-    fn explicit_provider(&mut self) -> Option<String> {
-        std::env::var("TEAM_AGENT_LEADER_PROVIDER")
-            .ok()
-            .filter(|provider| !provider.is_empty())
     }
 
     fn tmux_endpoint(&mut self) -> Option<String> {
@@ -182,10 +161,8 @@ impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<
             expected_receiver.as_ref(),
             self.nonce_writer,
         ) {
-            Ok((receiver, _)) => {
-                let owner = state.get("team_owner").cloned();
-                let receiver = serde_json::to_value(receiver).ok();
-                self.applied_grant = owner.zip(receiver);
+            Ok((_, grant)) => {
+                self.applied_grant = Some((grant.owner, grant.receiver));
                 self.last_failure_reason = None;
                 true
             }
@@ -498,44 +475,14 @@ fn bind_fresh_quick_start_leader_with<O: FreshQuickStartLeaderBindingOps>(
         return refuse_fresh_bind(workspace, team_key, "caller_pane", "caller_pane_missing");
     };
     let pane = PaneId::new(pane);
-    let Some(command) = ops
-        .observe_command(&pane)
-        .filter(|command| !command.trim().is_empty())
-    else {
-        return refuse_fresh_bind(
-            workspace,
-            team_key,
-            "command_observation",
-            "command_unobservable",
-        );
+    if ops.observe_command(&pane).is_none_or(|command| command.trim().is_empty()) {
+        return refuse_fresh_bind(workspace, team_key, "command_observation", "command_unobservable");
+    }
+    let binding = match crate::state::caller::from_state(&state) {
+        Ok(caller) => caller,
+        Err(_) => return refuse_fresh_bind(workspace, team_key, "strict_provider", "invalid_caller_tuple"),
     };
-    let provider = match ops.caller_resolution() {
-        crate::layout::worker_env::CallerProviderResolution::Valid(provider) => provider,
-        crate::layout::worker_env::CallerProviderResolution::Invalid => {
-            return refuse_fresh_bind(
-                workspace,
-                team_key,
-                "strict_provider",
-                "invalid_caller_tuple",
-            );
-        }
-        crate::layout::worker_env::CallerProviderResolution::Absent => {
-            match crate::leader::owner_bind::strict_owner_bind_provider(
-                ops.explicit_provider().as_deref(),
-                &command,
-            ) {
-                Some(provider) => provider,
-                None => {
-                    return refuse_fresh_bind(
-                        workspace,
-                        team_key,
-                        "strict_provider",
-                        "provider_unresolved",
-                    );
-                }
-            }
-        }
-    };
+    let provider = binding.launch_provider().0;
     let endpoint = ops.tmux_endpoint();
     let has_persisted_binding = ["team_owner", "leader_receiver"]
         .iter()
@@ -938,12 +885,12 @@ fn list_caller_targets(
 }
 
 fn preflight_fresh_leader_identity(
+    workspace: &Path,
     transport: &dyn Transport,
 ) -> Option<(String, Vec<String>, Vec<String>)> {
     let pane = std::env::var("TMUX_PANE")
         .ok()
         .filter(|pane| !pane.is_empty());
-    let current_endpoint = crate::tmux_backend::socket_name_from_tmux_env();
     let refusal = |stage: &str, reason: &str, action: &str| {
         Some((
             format!("quick-start refused before spawn: {}", reason.replace('_', " ")),
@@ -951,23 +898,6 @@ fn preflight_fresh_leader_identity(
             vec![action.to_string()],
         ))
     };
-    let resolution = crate::layout::worker_env::caller_provider_resolution(
-        pane.as_deref(),
-        current_endpoint.as_deref(),
-        caller_tmux_endpoint(transport).as_deref(),
-    );
-    if matches!(resolution, crate::layout::worker_env::CallerProviderResolution::Invalid) {
-        let detail = crate::layout::worker_env::invalid_caller_tuple_message(
-            pane.as_deref(),
-            current_endpoint.as_deref(),
-            caller_tmux_endpoint(transport).as_deref(),
-        );
-        return Some((
-            format!("quick-start refused before spawn: {detail}"),
-            vec![format!("stage=strict_provider reason=invalid_caller_tuple; {detail}")],
-            vec![crate::layout::worker_env::CALLER_CONTEXT_RECOVERY.into()],
-        ));
-    }
     let Some(pane) = pane else {
         return refusal("caller_pane", "caller_pane_missing",
             "run start from the intended live Leader provider pane; no workers or coordinator were started");
@@ -984,16 +914,6 @@ fn preflight_fresh_leader_identity(
         return refusal("command_observation", "command_unobservable",
             "run from a live provider pane; do not run claim-leader");
     }
-    if matches!(resolution, crate::layout::worker_env::CallerProviderResolution::Absent) {
-        let explicit = std::env::var("TEAM_AGENT_LEADER_PROVIDER")
-            .ok().filter(|provider| !provider.is_empty());
-        if crate::leader::owner_bind::strict_owner_bind_provider(explicit.as_deref(), &command).is_none() {
-            return refusal("strict_provider", "provider_unresolved",
-                "TEAM_AGENT_LEADER_PROVIDER names no known provider; unset it or set a known provider, then retry; do not run claim-leader");
-        }
-    }
-    // A typed caller tuple is identity evidence, not proof that its pane still
-    // exists. Use the caller's endpoint, never the worker server's same %id.
     let targets = match list_caller_targets(transport) {
         Ok(targets) => targets,
         Err(_) => return refusal("caller_pane", "caller_pane_unobservable",
@@ -1003,6 +923,14 @@ fn preflight_fresh_leader_identity(
         return refusal("caller_pane", "caller_pane_not_live",
             "run from the intended live Leader pane; no workers or coordinator were started");
     };
+    if !crate::state::caller::owns_process(target) {
+        return refusal("strict_provider", "invalid_caller_tuple",
+            "The terminal does not own the calling process; retry from the actual leader terminal");
+    }
+    if let Err(reason) = crate::state::caller::resolve(workspace) {
+        return refusal("strict_provider", if reason == "provider_unresolved" { reason } else { "invalid_caller_tuple" },
+            "The current terminal or binding could not be verified; retry from the actual leader terminal");
+    }
     if target.current_path.as_ref().is_none_or(|path| path.as_os_str().is_empty()) {
         return refusal("caller_pane", "caller_cwd_unobservable",
             "inspect the intended Leader pane workspace before retrying start");
@@ -1055,7 +983,8 @@ pub fn quick_start(
     yes: bool,
     team_id: Option<&str>,
 ) -> Result<QuickStartReport, LifecycleError> {
-    let workspace = team_workspace(agents_dir);
+    let workspace = crate::model::paths::team_workspace(agents_dir)
+        .unwrap_or_else(|_| agents_dir.parent().unwrap_or(agents_dir).to_path_buf());
     quick_start_in_workspace(&workspace, agents_dir, name, yes, team_id)
 }
 
@@ -1142,7 +1071,7 @@ pub fn quick_start_in_workspace_with_backend(
             LifecycleError::TeamSelect("team_key required for --backend conpty on Windows".into())
         })?;
         let caller_transport = quick_start_tmux_backend(&workspace);
-        if let Some((summary, blockers, next_actions)) = preflight_fresh_leader_identity(&caller_transport) {
+        if let Some((summary, blockers, next_actions)) = preflight_fresh_leader_identity(&workspace, &caller_transport) {
             return Ok(QuickStartReport::PreflightBlocked {
                 summary, blockers, next_actions, attach_commands: Vec::new(),
             });
@@ -1198,7 +1127,8 @@ pub(crate) fn quick_start_with_transport(
     team_id: Option<&str>,
     transport: &dyn Transport,
 ) -> Result<QuickStartReport, LifecycleError> {
-    let workspace = team_workspace(agents_dir);
+    let workspace = crate::model::paths::team_workspace(agents_dir)
+        .unwrap_or_else(|_| agents_dir.parent().unwrap_or(agents_dir).to_path_buf());
     quick_start_with_transport_in_workspace(&workspace, agents_dir, name, yes, team_id, transport)
 }
 
@@ -1239,14 +1169,7 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
     discover: &mut dyn FnMut(&str) -> Result<Vec<String>, ()>,
 ) -> Result<QuickStartReport, LifecycleError> {
     validate_requested_team_key(team_id.or(name))?;
-    // B-7 / 036b N38 三行 fail-fast — TEAM_AGENT_LEADER_PANE_ID 主动路径在 quick-start
-    // 入口验活;死/缺(Dead)的 pane 必须明确报错,不可 silent bind 到 spawner /
-    // owner_bind / lease / display 任一消费点。被动路径(display/seed 等)各自走
-    // 降级+event,不在这里挡。错误三行式:error(含 pane id 字面)/action(unset
-    // 或修 env)/log(env var 名)。
-    let team_workspace = team_workspace(agents_dir);
-    let warning_workspaces = [workspace, team_workspace.as_path()];
-    validate_active_leader_pane_env_with_workspaces(transport, &warning_workspaces)?;
+
     if !agents_dir.exists() {
         return Err(LifecycleError::Compile(format!(
             "agents dir not found: {}",
@@ -1299,12 +1222,7 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
             )
         });
     let requested_team = Some(canonical_team_key.clone());
-    let team_depth = quick_start_depth_guard(
-        &workspace,
-        agents_dir,
-        requested_team.as_deref(),
-        matches!(transport.kind(), crate::transport::BackendKind::Tmux),
-    )?;
+
     let state_path = crate::state::persist::runtime_state_path(&workspace);
     let mut leader_bootstrap = None;
     if state_path.exists() {
@@ -1408,8 +1326,7 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
     let session_name = spec_session_name(&spec);
     // team_key 已在入口由显式 id/name 或 compiled spec identity 单次确定。
     let state_team_key = canonical_team_key;
-    warn_ignored_owner_team_id(workspace.as_path(), agents_dir, &state_team_key);
-    if let Some((summary, blockers, next_actions)) = preflight_fresh_leader_identity(transport) {
+    if let Some((summary, blockers, next_actions)) = preflight_fresh_leader_identity(&workspace, transport) {
         return Ok(QuickStartReport::PreflightBlocked {
             summary,
             blockers,
@@ -1417,6 +1334,8 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
             attach_commands: Vec::new(),
         });
     }
+    let team_depth = quick_start_depth_guard(&workspace)?;
+    warn_ignored_owner_team_id(workspace.as_path(), agents_dir, &state_team_key);
     if let Some(bootstrap) = &leader_bootstrap {
         // Allow initialization, not takeover of the existing leader binding.
         ensure_owner_allowed_for_state(bootstrap, None)?;
@@ -1647,7 +1566,9 @@ fn preserve_quick_start_bootstrap_binding(
 mod fresh_quick_start_leader_binding_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
-    use crate::layout::worker_env::{CALLER_ENDPOINT_ENV, CALLER_PANE_ENV, CALLER_PROVIDER_ENV};
+    const CALLER_PROVIDER_ENV: &str = "TEAM_AGENT_CALLER_PROVIDER";
+    const CALLER_PANE_ENV: &str = "TEAM_AGENT_CALLER_PANE_ID";
+    const CALLER_ENDPOINT_ENV: &str = "TEAM_AGENT_CALLER_TMUX_ENDPOINT";
     use crate::transport::test_support::OfflineTransport;
     use crate::transport::{PaneId, PaneInfo, SessionName, WindowName};
     use serde_json::json;
@@ -1658,18 +1579,19 @@ mod fresh_quick_start_leader_binding_tests {
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+    use super::hermetic::offline_caller;
+
     #[test]
     #[serial_test::serial(env)]
     fn admitted_worker_caller_uses_its_own_server_not_the_child_worker_server() {
+        if HermeticTestEnv::rerun_in_terminal() {
+            return;
+        }
         let env = HermeticTestEnv::enter_with_leader("worker-child-caller");
-        let pane = std::env::var("TMUX_PANE").unwrap();
         let endpoint = crate::tmux_backend::socket_name_from_tmux_env().unwrap();
-        let _provider = env.with_env(CALLER_PROVIDER_ENV, "fake");
-        let _pane = env.with_env(CALLER_PANE_ENV, &pane);
-        let _endpoint = env.with_env(CALLER_ENDPOINT_ENV, &endpoint);
         let child = OfflineTransport::new().with_tmux_endpoint("different-child-worker-server");
         assert_eq!(caller_tmux_endpoint(&child).as_deref(), Some(endpoint.as_str()));
-        assert!(preflight_fresh_leader_identity(&child).is_none());
+        assert!(preflight_fresh_leader_identity(env.root(), &child).is_none());
     }
 
     #[test]
@@ -1690,7 +1612,7 @@ mod fresh_quick_start_leader_binding_tests {
             "market-research", "grandchildcare-research", "childcare-research",
             "childrens-library", "child", "child-independent", "grandchild",
         ] {
-            let depth = quick_start_depth_guard(&workspace, &workspace, Some(name), true).unwrap();
+            let depth = quick_start_depth_guard(&workspace).unwrap();
             assert_eq!(depth.team_depth, 1, "{name}");
             assert_eq!(depth.parent_team_key, None, "{name}");
         }
@@ -1698,7 +1620,7 @@ mod fresh_quick_start_leader_binding_tests {
 
     #[test]
     #[serial_test::serial(env)]
-    fn depth_uses_only_workspace_scoped_owner_context() {
+    fn depth_never_takes_an_owner_from_environment_even_in_the_same_workspace() {
         let env = HermeticTestEnv::enter("depth-owner-provenance");
         let workspace = env.workspace("ws");
         let foreign = env.workspace("foreign");
@@ -1710,20 +1632,12 @@ mod fresh_quick_start_leader_binding_tests {
             }
         })).unwrap();
         let _owner = env.with_env("TEAM_AGENT_OWNER_TEAM_ID", "parent");
-        for name in ["market-research", "childcare-research", "grandchildcare-research"] {
-            let unscoped = quick_start_depth_guard(&workspace, &workspace, Some(name), true).unwrap();
-            assert_eq!(unscoped.parent_team_key, None);
-            assert_eq!(unscoped.team_depth, 1);
-            {
-                let _scope = env.with_env("TEAM_AGENT_WORKSPACE", foreign.to_str().unwrap());
-                let depth = quick_start_depth_guard(&workspace, &workspace, Some(name), true).unwrap();
-                assert_eq!(depth.parent_team_key, None);
-                assert_eq!(depth.team_depth, 1);
-            }
-            let _scope = env.with_env("TEAM_AGENT_WORKSPACE", workspace.to_str().unwrap());
-            let depth = quick_start_depth_guard(&workspace, &workspace, Some(name), true).unwrap();
-            assert_eq!(depth.parent_team_key.as_deref(), Some("parent"));
-            assert_eq!(depth.team_depth, 3);
+        for scope in [None, Some(&foreign), Some(&workspace)] {
+            let _scope =
+                scope.map(|path| env.with_env("TEAM_AGENT_WORKSPACE", path.to_str().unwrap()));
+            let depth = quick_start_depth_guard(&workspace).unwrap();
+            assert_eq!(depth.parent_team_key, None);
+            assert_eq!(depth.team_depth, 1);
         }
     }
 
@@ -1734,7 +1648,7 @@ mod fresh_quick_start_leader_binding_tests {
         env.scrub_tmux();
         env.assert_no_real_tmux();
         let transport = OfflineTransport::new();
-        let refusal = preflight_fresh_leader_identity(&transport)
+        let refusal = preflight_fresh_leader_identity(env.root(), &transport)
             .expect("a missing caller must not reach worker/coordinator spawn");
         assert!(refusal.1.iter().any(|reason| reason.contains("caller_pane_missing")));
         assert!(!env.home().join(".team").exists());
@@ -1752,7 +1666,7 @@ mod fresh_quick_start_leader_binding_tests {
         std::env::set_var(CALLER_PROVIDER_ENV, "pi");
         std::env::set_var(CALLER_ENDPOINT_ENV, "/private/tmp/issue337/default");
         let transport = OfflineTransport::new().with_tmux_endpoint("/private/tmp/issue337/default");
-        let refusal = preflight_fresh_leader_identity(&transport)
+        let refusal = preflight_fresh_leader_identity(env.root(), &transport)
             .expect("typed identity is not a live pane observation");
         assert!(refusal.1.iter().any(|reason| reason.contains("unobservable") || reason.contains("not_live")));
         assert!(!env.home().join(".team").exists());
@@ -1783,41 +1697,29 @@ mod fresh_quick_start_leader_binding_tests {
     #[test]
     #[serial_test::serial(env)]
     fn issue337_exact_live_typed_caller_passes_readonly_preflight() {
-        let env = HermeticTestEnv::enter("issue337-positive");
-        env.scrub_tmux();
-        env.assert_no_real_tmux();
-        let _tmux = env.with_env("TMUX", "/private/tmp/issue337/default,1,0");
-        let _pane = env.with_env("TMUX_PANE", "%1");
+        if HermeticTestEnv::rerun_in_terminal() {
+            return;
+        }
+        let env = HermeticTestEnv::enter_with_leader("issue337-positive");
         let _provider = env.with_env(CALLER_PROVIDER_ENV, "pi");
         let _caller = env.with_env(CALLER_PANE_ENV, "%1");
         let _endpoint = env.with_env(CALLER_ENDPOINT_ENV, "/private/tmp/issue337/default");
-        let transport = OfflineTransport::new()
-            .with_tmux_endpoint("/private/tmp/issue337/default")
-            .with_pane_current_command("%1", "bash")
-            .with_targets(vec![caller_target(env.workspace("caller"), None)]);
-        assert!(preflight_fresh_leader_identity(&transport).is_none());
+        let transport = OfflineTransport::new();
+        assert!(preflight_fresh_leader_identity(env.root(), &transport).is_none());
         assert!(transport.spawn_records().is_empty());
     }
 
-    // Any external agent CLI in a live tmux pane passes preflight with no
-    // provider env; only a mistyped explicit provider stays unresolved.
     #[test]
     #[serial_test::serial(env)]
     fn generic_external_cli_caller_passes_preflight_without_provider_env() {
-        let env = HermeticTestEnv::enter("generic-cli-preflight");
-        env.scrub_tmux();
-        env.assert_no_real_tmux();
-        let _tmux = env.with_env("TMUX", "/private/tmp/generic-cli/default,1,0");
-        let _pane = env.with_env("TMUX_PANE", "%1");
-        let transport = OfflineTransport::new()
-            .with_tmux_endpoint("/private/tmp/generic-cli/default")
-            .with_pane_current_command("%1", "antigravity")
-            .with_targets(vec![caller_target(env.workspace("caller"), None)]);
-        assert!(preflight_fresh_leader_identity(&transport).is_none());
+        if HermeticTestEnv::rerun_in_terminal() {
+            return;
+        }
+        let env = HermeticTestEnv::enter_with_leader("generic-cli-preflight");
+        let transport = OfflineTransport::new();
+        assert!(preflight_fresh_leader_identity(env.root(), &transport).is_none());
         let _explicit = env.with_env("TEAM_AGENT_LEADER_PROVIDER", "no-such-provider");
-        let refusal = preflight_fresh_leader_identity(&transport)
-            .expect("a mistyped explicit provider is never replaced");
-        assert_eq!(refusal.1, vec!["stage=strict_provider reason=provider_unresolved".to_string()]);
+        assert!(preflight_fresh_leader_identity(env.root(), &transport).is_none());
         assert!(transport.spawn_records().is_empty());
     }
 
@@ -1941,7 +1843,7 @@ mod fresh_quick_start_leader_binding_tests {
     struct MockOps {
         provider: String,
         pane: Option<String>,
-        explicit_provider: Option<String>,
+
         endpoint: Option<String>,
         command: Option<String>,
         attach_ok: bool,
@@ -1963,7 +1865,7 @@ mod fresh_quick_start_leader_binding_tests {
             Self {
                 provider: "codex".to_string(),
                 pane: Some("%42".to_string()),
-                explicit_provider: Some("codex".to_string()),
+
                 endpoint: Some("/private/tmp/tmux-test/default".to_string()),
                 command: Some("codex".to_string()),
                 attach_ok: true,
@@ -1986,7 +1888,7 @@ mod fresh_quick_start_leader_binding_tests {
         fn with_provider(provider: &str) -> Self {
             Self {
                 provider: provider.to_string(),
-                explicit_provider: Some(provider.to_string()),
+
                 command: Some(provider.to_string()),
                 ..Self::default()
             }
@@ -1998,9 +1900,6 @@ mod fresh_quick_start_leader_binding_tests {
             self.pane.clone()
         }
 
-        fn explicit_provider(&mut self) -> Option<String> {
-            self.explicit_provider.clone()
-        }
 
         fn tmux_endpoint(&mut self) -> Option<String> {
             self.endpoint.clone()
@@ -2141,9 +2040,12 @@ mod fresh_quick_start_leader_binding_tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn fresh_binding_persists_then_registers_then_requires_canonical_readback_provider_independent()
     {
         let workspace = workspace("positive");
+        let hermetic = HermeticTestEnv::enter("codex-caller");
+        let _caller = offline_caller(&hermetic, "%42", "codex");
         let mut ops = MockOps::default();
         assert!(bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
         assert_eq!(
@@ -2310,7 +2212,6 @@ mod fresh_quick_start_leader_binding_tests {
                 "command_observation",
                 "command_unobservable",
             ),
-            ("unknown_provider", "strict_provider", "provider_unresolved"),
             (
                 "existing_owner",
                 "persisted_binding",
@@ -2334,12 +2235,7 @@ mod fresh_quick_start_leader_binding_tests {
             match case {
                 "missing_pane" => ops.pane = None,
                 "empty_command" => ops.command = Some("  ".to_string()),
-                // Only an explicit value naming no provider stays unresolved;
-                // an unattributed command is a generic external CLI leader.
-                "unknown_provider" => {
-                    ops.explicit_provider = Some("unknown".to_string());
-                    ops.command = Some("node".to_string());
-                }
+
                 "existing_owner" => state["team_owner"] = json!({"pane_id": "%old"}),
                 "attach_failure" => ops.attach_ok = false,
                 "registry_failure" => ops.register_ok = false,
@@ -2410,8 +2306,6 @@ mod fresh_quick_start_leader_binding_tests {
             "missing_pane",
             "unverifiable_pane",
             "empty_command",
-            "unknown_provider",
-            "unknown_explicit_provider",
             "team_mismatch",
             "existing_owner",
             "existing_receiver",
@@ -2432,16 +2326,7 @@ mod fresh_quick_start_leader_binding_tests {
                 "missing_pane" => ops.pane = None,
                 "unverifiable_pane" => ops.command = None,
                 "empty_command" => ops.command = Some("  ".to_string()),
-                // An unattributed command alone now binds the generic leader;
-                // only an explicit value naming no provider is refused.
-                "unknown_provider" => {
-                    ops.explicit_provider = Some("unknown".to_string());
-                    ops.command = Some("node".to_string());
-                }
-                "unknown_explicit_provider" => {
-                    ops.explicit_provider = Some("unknown".to_string());
-                    ops.command = Some("codex".to_string());
-                }
+
                 "existing_owner" => state["team_owner"] = json!({"pane_id": "%old"}),
                 "existing_receiver" => state["leader_receiver"] = json!({"pane_id": "%old"}),
                 "provider_mismatch"
@@ -2568,9 +2453,6 @@ mod fresh_quick_start_leader_binding_tests {
             Some("%42".to_string())
         }
 
-        fn explicit_provider(&mut self) -> Option<String> {
-            Some("codex".to_string())
-        }
 
         fn tmux_endpoint(&mut self) -> Option<String> {
             Some("/private/tmp/tmux-test/default".to_string())
@@ -2615,6 +2497,8 @@ mod fresh_quick_start_leader_binding_tests {
     #[test]
     #[serial_test::serial(env)]
     fn ambient_dual_state_registers_and_reads_back_when_workspace_socket_is_missing() {
+        let hermetic = HermeticTestEnv::enter("observed-codex");
+        let _caller = offline_caller(&hermetic, "%42", "codex");
         let workspace = ambient_dual_state_workspace("ambient-dual-state");
         let home = workspace.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -2840,11 +2724,6 @@ mod fresh_quick_start_leader_binding_tests {
         fn caller_pane(&mut self) -> Option<String> {
             self.inner.caller_pane()
         }
-
-        fn explicit_provider(&mut self) -> Option<String> {
-            self.inner.explicit_provider()
-        }
-
         fn tmux_endpoint(&mut self) -> Option<String> {
             self.inner.tmux_endpoint()
         }
@@ -2960,7 +2839,10 @@ mod fresh_quick_start_leader_binding_tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn seeded_cleanup_preserves_equal_epoch_persisted_concurrent_owner() {
+        let hermetic = HermeticTestEnv::enter("observed-codex");
+        let _caller = offline_caller(&hermetic, "%42", "codex");
         let (workspace, seed) = workspace_with_matching_seed("seed-cleanup-concurrent");
         let takeover = takeover_binding(1);
         let mut ops = failed_register_ops(Some(takeover_binding(1)), false);
@@ -2975,7 +2857,10 @@ mod fresh_quick_start_leader_binding_tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn seeded_cleanup_preserves_epoch2_takeover_owner_receiver_epoch() {
+        let hermetic = HermeticTestEnv::enter("observed-codex");
+        let _caller = offline_caller(&hermetic, "%42", "codex");
         let (workspace, seed) = workspace_with_matching_seed("seed-cleanup-epoch2");
         let takeover = takeover_binding(2);
         let mut ops = failed_register_ops(Some(takeover_binding(2)), false);
@@ -3669,15 +3554,6 @@ mod fresh_quick_start_leader_binding_tests {
         fn caller_pane(&mut self) -> Option<String> {
             self.inner.caller_pane()
         }
-
-        fn caller_resolution(&mut self) -> crate::layout::worker_env::CallerProviderResolution {
-            self.inner.caller_resolution()
-        }
-
-        fn explicit_provider(&mut self) -> Option<String> {
-            self.inner.explicit_provider()
-        }
-
         fn tmux_endpoint(&mut self) -> Option<String> {
             self.inner.tmux_endpoint()
         }
@@ -3763,10 +3639,24 @@ mod fresh_quick_start_leader_binding_tests {
 
     fn seeded_runtime_owner(workspace: &Path) -> serde_json::Value {
         let mut state = crate::state::persist::load_runtime_state(workspace).unwrap();
-        assert!(super::spec_state::seed_launched_owner_from_env(
-            &mut state,
-            Some("/tmp/tmux.sock")
-        ));
+        let provider = state["teams"]["fresh"]["agents"]["sol"]["provider"]
+            .as_str()
+            .unwrap_or("codex");
+        let caller = crate::state::owner_gate::CallerIdentity {
+            pane_id: "%1".into(),
+            tmux_socket: Some("/tmp/tmux.sock".into()),
+            provider: provider.into(),
+            machine_fingerprint: "m".into(),
+            leader_session_uuid: "session".into(),
+            leader_session_uuid_source: "derived".into(),
+        };
+        assert!(
+            super::spec_state::seed_launched_owner_from_caller_with_provider_lookup(
+                &mut state,
+                caller,
+                |_| None
+            )
+        );
         crate::state::persist::save_runtime_state(workspace, &state).unwrap();
         crate::state::persist::load_runtime_state(workspace)
             .unwrap()
@@ -3793,7 +3683,7 @@ mod fresh_quick_start_leader_binding_tests {
             current_command: Some("bash".to_string()),
             current_path: Some(path),
             active: true,
-            pane_pid: Some(101),
+            pane_pid: Some(std::process::id()),
             leader_env,
         }
     }
@@ -3801,15 +3691,11 @@ mod fresh_quick_start_leader_binding_tests {
     fn bind_seeded_caller(target: PaneInfo, hermetic_name: &str) -> (bool, Option<&'static str>) {
         let hermetic = HermeticTestEnv::enter(hermetic_name);
         let workspace = runtime_workspace(&hermetic, "fresh");
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let seed = seeded_runtime_owner(&workspace);
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash")
+            .with_pane_current_command("%1", "codex")
             .with_targets(vec![target]);
         let mut ops = RuntimeFreshQuickStartLeaderBindingOps {
             transport: &transport,
@@ -3865,15 +3751,11 @@ mod fresh_quick_start_leader_binding_tests {
     fn seeded_runtime_bind_dead_pane_still_refuses() {
         let hermetic = HermeticTestEnv::enter("runtime-dead-pane");
         let workspace = runtime_workspace(&hermetic, "fresh");
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let seed = seeded_runtime_owner(&workspace);
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash");
+            .with_pane_current_command("%1", "codex");
         let mut ops = RuntimeFreshQuickStartLeaderBindingOps {
             transport: &transport,
             last_failure_reason: None,
@@ -3978,16 +3860,12 @@ mod fresh_quick_start_leader_binding_tests {
         let workspace = runtime_workspace(&hermetic, "fresh");
         let parent = hermetic.root().join("parent");
         std::fs::create_dir_all(&parent).unwrap();
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let seed = seeded_runtime_owner(&workspace);
         let target = caller_target(parent, Some("shared-live-nonce"));
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash")
+            .with_pane_current_command("%1", "codex")
             .with_targets(vec![target.clone()]);
         let mut ops = RuntimeFreshQuickStartLeaderBindingOps {
             transport: &transport,
@@ -4113,18 +3991,14 @@ mod fresh_quick_start_leader_binding_tests {
     #[serial_test::serial(env)]
     fn seeded_runtime_children_reuse_live_pane_nonce_without_overwrite() {
         let hermetic = HermeticTestEnv::enter("runtime-seeded-shared-nonce");
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let parent = hermetic.root().join("parent");
         std::fs::create_dir_all(&parent).unwrap();
         let target_without_nonce = caller_target(parent.clone(), None);
         let target_with_winner = caller_target(parent, Some("writer-winner"));
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash")
+            .with_pane_current_command("%1", "codex")
             .with_targets(vec![target_with_winner.clone()])
             .with_target_snapshots(vec![vec![target_without_nonce]]);
         let first_workspace = runtime_workspace(&hermetic, "child-a");
@@ -4225,15 +4099,6 @@ mod fresh_quick_start_leader_binding_tests {
         fn caller_pane(&mut self) -> Option<String> {
             self.inner.caller_pane()
         }
-
-        fn caller_resolution(&mut self) -> crate::layout::worker_env::CallerProviderResolution {
-            self.inner.caller_resolution()
-        }
-
-        fn explicit_provider(&mut self) -> Option<String> {
-            self.inner.explicit_provider()
-        }
-
         fn tmux_endpoint(&mut self) -> Option<String> {
             self.inner.tmux_endpoint()
         }
@@ -4315,17 +4180,13 @@ mod fresh_quick_start_leader_binding_tests {
         let workspace = runtime_workspace(&hermetic, "fresh");
         let parent = hermetic.root().join("parent");
         std::fs::create_dir_all(&parent).unwrap();
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let seed = seeded_runtime_owner(&workspace);
         let target_without_nonce = caller_target(parent.clone(), None);
         let target_with_nonce = caller_target(parent, Some("writer-winner"));
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash")
+            .with_pane_current_command("%1", "codex")
             .with_targets(vec![target_with_nonce.clone()])
             .with_target_snapshots(vec![vec![target_without_nonce], vec![target_with_nonce]]);
         let mut ops = RuntimeCommitFailureOps {
@@ -4386,16 +4247,12 @@ mod fresh_quick_start_leader_binding_tests {
         let workspace = runtime_workspace(&hermetic, "fresh");
         let parent = hermetic.root().join("parent");
         std::fs::create_dir_all(&parent).unwrap();
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let seed = seeded_runtime_owner(&workspace);
         let target = caller_target(parent, Some("post-save-event-nonce"));
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash")
+            .with_pane_current_command("%1", "codex")
             .with_targets(vec![target]);
         let mut ops = RuntimeCommitFailureOps {
             inner: RuntimeFreshQuickStartLeaderBindingOps {
@@ -4447,11 +4304,7 @@ mod fresh_quick_start_leader_binding_tests {
         let workspace = runtime_workspace(&hermetic, "fresh");
         let parent = hermetic.root().join("parent");
         std::fs::create_dir_all(&parent).unwrap();
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let seed = seeded_runtime_owner(&workspace);
         let first_target = caller_target(parent.clone(), Some("before-readback"));
         let mut changed_target = first_target.clone();
@@ -4461,7 +4314,7 @@ mod fresh_quick_start_leader_binding_tests {
         );
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash")
+            .with_pane_current_command("%1", "codex")
             .with_target_snapshots(vec![vec![first_target], vec![changed_target]]);
         let mut ops = RuntimeFreshQuickStartLeaderBindingOps {
             transport: &transport,
@@ -4506,16 +4359,12 @@ mod fresh_quick_start_leader_binding_tests {
         let workspace = runtime_workspace(&hermetic, "fresh");
         let parent = hermetic.root().join("parent");
         std::fs::create_dir_all(&parent).unwrap();
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let seed = seeded_runtime_owner(&workspace);
         let target = caller_target(parent, Some("readback-nonce"));
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash")
+            .with_pane_current_command("%1", "codex")
             .with_targets(vec![target]);
         let mut ops = RuntimeCommitFailureOps {
             inner: RuntimeFreshQuickStartLeaderBindingOps {
@@ -4565,16 +4414,12 @@ mod fresh_quick_start_leader_binding_tests {
         let workspace = runtime_workspace(&hermetic, "fresh");
         let parent = hermetic.root().join("parent");
         std::fs::create_dir_all(&parent).unwrap();
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let seed = seeded_runtime_owner(&workspace);
         let target = caller_target(parent, Some("readback-winner-nonce"));
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash")
+            .with_pane_current_command("%1", "codex")
             .with_targets(vec![target]);
         let mut ops = RuntimeCommitFailureOps {
             inner: RuntimeFreshQuickStartLeaderBindingOps {
@@ -4643,16 +4488,12 @@ mod fresh_quick_start_leader_binding_tests {
             let workspace = runtime_workspace(&hermetic, "fresh");
             let parent = hermetic.root().join("parent");
             std::fs::create_dir_all(&parent).unwrap();
-            let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-            let _pane = hermetic.with_env("TMUX_PANE", "%1");
-            let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-            let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-            let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+            let _caller = offline_caller(&hermetic, "%1", "codex");
             let seed = seeded_runtime_owner(&workspace);
             let target = caller_target(parent, Some("rollback-error-nonce"));
             let transport = OfflineTransport::new()
                 .with_tmux_endpoint("/tmp/tmux.sock")
-                .with_pane_current_command("%1", "bash")
+                .with_pane_current_command("%1", "codex")
                 .with_targets(vec![target]);
             let mut ops = RuntimeCommitFailureOps {
                 inner: RuntimeFreshQuickStartLeaderBindingOps {
@@ -4719,15 +4560,11 @@ mod fresh_quick_start_leader_binding_tests {
             let workspace = runtime_workspace(&hermetic, "fresh");
             let parent = hermetic.root().join("parent");
             std::fs::create_dir_all(&parent).unwrap();
-            let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-            let _pane = hermetic.with_env("TMUX_PANE", "%1");
-            let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-            let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-            let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+            let _caller = offline_caller(&hermetic, "%1", "codex");
             let seed = seeded_runtime_owner(&workspace);
             let mut transport = OfflineTransport::new()
                 .with_tmux_endpoint("/tmp/tmux.sock")
-                .with_pane_current_command("%1", "bash");
+                .with_pane_current_command("%1", "codex");
             match observation {
                 "list-error" => {
                     transport = transport.with_list_targets_error("pane query failed");
@@ -4779,11 +4616,7 @@ mod fresh_quick_start_leader_binding_tests {
         let workspace = runtime_workspace(&hermetic, "fresh");
         let parent = hermetic.root().join("parent");
         std::fs::create_dir_all(&parent).unwrap();
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let seed = seeded_runtime_owner(&workspace);
         let mut state =
             crate::state::projection::resolve_runtime_team_scope(&workspace, Some("fresh"))
@@ -4857,11 +4690,7 @@ mod fresh_quick_start_leader_binding_tests {
         let workspace = runtime_workspace(&hermetic, "fresh");
         let parent = hermetic.root().join("parent");
         std::fs::create_dir_all(&parent).unwrap();
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "codex");
         let seed = seeded_runtime_owner(&workspace);
         let concurrent_writer =
             |_: &str, _: &PaneId, _: &str| -> Result<String, crate::leader::LeaderError> {
@@ -4882,7 +4711,7 @@ mod fresh_quick_start_leader_binding_tests {
         let target = caller_target(parent, None);
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash")
+            .with_pane_current_command("%1", "codex")
             .with_targets(vec![target]);
         let mut ops = RuntimeFreshQuickStartLeaderBindingOps {
             transport: &transport,
@@ -4940,41 +4769,6 @@ mod fresh_quick_start_leader_binding_tests {
         assert_eq!(winner_entry.channel["pane_id"], json!("%winner"));
     }
 
-    #[test]
-    #[serial_test::serial(env)]
-    fn runtime_socket_and_explicit_conflicts_refuse_without_command_fallback() {
-        for (tag, endpoint, leader, scoped) in [
-            ("socket", "/tmp/other.sock", None, "/tmp/tmux.sock"),
-            ("scoped", "/tmp/tmux.sock", None, "/tmp/product.sock"),
-            (
-                // The explicit leader provider intentionally conflicts with the
-                // caller provider; worker_env must reject this before command fallback.
-                "leader",
-                "/tmp/tmux.sock",
-                Some("claude"),
-                "/tmp/tmux.sock",
-            ),
-        ] {
-            let hermetic = HermeticTestEnv::enter(&format!("runtime-conflict-{tag}"));
-            let workspace = runtime_workspace(&hermetic, tag);
-            let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-            let _pane = hermetic.with_env("TMUX_PANE", "%1");
-            let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "codex");
-            let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-            let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, endpoint);
-            let _leader =
-                leader.map(|value| hermetic.with_env("TEAM_AGENT_LEADER_PROVIDER", value));
-            let transport = OfflineTransport::new()
-                .with_tmux_endpoint(scoped)
-                .with_pane_current_command("%1", "codex");
-            let mut ops = RecordingRuntimeOps::new(&transport);
-            assert!(
-                !bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap(),
-                "{tag} must refuse"
-            );
-            assert_eq!(ops.attach_calls, 0, "{tag}");
-        }
-    }
 
     #[test]
     fn pi_tool_category_is_transparently_accepted_by_compiler() {
@@ -5015,8 +4809,11 @@ mod fresh_quick_start_leader_binding_tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn fresh_binding_persists_then_registers_then_requires_canonical_readback() {
         let workspace = workspace_with_provider("positive-pi", "pi");
+        let hermetic = HermeticTestEnv::enter("pi-caller");
+        let _caller = offline_caller(&hermetic, "%42", "pi");
         let mut ops = MockOps::with_provider("pi");
         assert!(bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
         assert_eq!(ops.attached_provider, Some(crate::provider::Provider::Pi));
@@ -5043,24 +4840,6 @@ mod fresh_quick_start_leader_binding_tests {
         );
     }
 
-    #[test]
-    #[serial_test::serial(env)]
-    fn runtime_valid_caller_binds_typed_pi_through_bash() {
-        let hermetic = HermeticTestEnv::enter("runtime-valid-pi-bash");
-        let workspace = runtime_workspace_with_provider(&hermetic, "fresh", "pi");
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "pi");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
-        let transport = OfflineTransport::new()
-            .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash");
-        let mut ops = RecordingRuntimeOps::new(&transport);
-        assert!(bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
-        assert_eq!(ops.attached_provider, Some(crate::provider::Provider::Pi));
-        assert_eq!(ops.attach_calls, 1);
-    }
 
     #[test]
     #[serial_test::serial(env)]
@@ -5069,11 +4848,7 @@ mod fresh_quick_start_leader_binding_tests {
         let workspace = runtime_workspace_with_provider(&hermetic, "fresh", "pi");
         let parent = hermetic.root().join("parent");
         std::fs::create_dir_all(&parent).unwrap();
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "pi");
-        let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%1");
-        let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
+        let _caller = offline_caller(&hermetic, "%1", "pi");
         let seed = seeded_runtime_owner(&workspace);
         let mut state =
             crate::state::projection::resolve_runtime_team_scope(&workspace, Some("fresh"))
@@ -5142,11 +4917,10 @@ mod fresh_quick_start_leader_binding_tests {
 
     #[test]
     #[serial_test::serial(env)]
-    fn runtime_invalid_caller_refuses_even_when_command_is_pi() {
+    fn stale_worker_identity_does_not_displace_a_live_pi_command() {
         let hermetic = HermeticTestEnv::enter("runtime-invalid-command-pi");
         let workspace = runtime_workspace_with_provider(&hermetic, "fresh", "pi");
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
+        let _caller = offline_caller(&hermetic, "%1", "pi");
         let _provider = hermetic.with_env(CALLER_PROVIDER_ENV, "pi");
         let _caller_pane = hermetic.with_env(CALLER_PANE_ENV, "%9");
         let _caller_endpoint = hermetic.with_env(CALLER_ENDPOINT_ENV, "/tmp/tmux.sock");
@@ -5154,16 +4928,10 @@ mod fresh_quick_start_leader_binding_tests {
             .with_tmux_endpoint("/tmp/tmux.sock")
             .with_pane_current_command("%1", "pi");
         let mut ops = RecordingRuntimeOps::new(&transport);
-        assert!(!bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
-        assert_eq!(ops.attach_calls, 0);
-        assert_eq!(ops.attached_provider, None);
-        assert_eq!(
-            refusal_reason(&workspace),
-            Some((
-                "strict_provider".to_string(),
-                "invalid_caller_tuple".to_string()
-            ))
-        );
+        assert!(bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
+        assert_eq!(ops.attach_calls, 1);
+        assert_eq!(ops.attached_provider, Some(crate::provider::Provider::Pi));
+        assert_eq!(refusal_reason(&workspace), None);
     }
 
     // quick-start L2 (HF-1, #571): the owner and receiver written by a fresh
@@ -5174,12 +4942,11 @@ mod fresh_quick_start_leader_binding_tests {
         for (tag, command, explicit, expected) in [
             ("generic", "antigravity", None, "generic_external_cli"),
             ("adapted-command", "codex", None, "attributed"),
-            ("explicit-env", "bash", Some("pi"), "attributed"),
+            ("stale-env", "bash", Some("pi"), "generic_external_cli"),
         ] {
             let hermetic = HermeticTestEnv::enter(&format!("qs-attribution-{tag}"));
             let workspace = runtime_workspace_with_provider(&hermetic, tag, "pi");
-            let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-            let _pane = hermetic.with_env("TMUX_PANE", "%1");
+            let _caller = offline_caller(&hermetic, "%1", command);
             let _explicit = explicit.map(|provider| hermetic.with_env("TEAM_AGENT_LEADER_PROVIDER", provider));
             let mut target = caller_target(workspace.clone(), Some("hf1-attribution-nonce"));
             target.current_command = Some(command.to_string());
@@ -5221,21 +4988,10 @@ mod fresh_quick_start_leader_binding_tests {
 
     #[test]
     #[serial_test::serial(env)]
-    fn runtime_absent_keeps_explicit_and_direct_paths() {
+    fn direct_and_generic_commands_ignore_untrusted_provider_variables() {
         let hermetic = HermeticTestEnv::enter("runtime-absent-compat");
-        let workspace = runtime_workspace_with_provider(&hermetic, "explicit", "pi");
-        let _tmux = hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0");
-        let _pane = hermetic.with_env("TMUX_PANE", "%1");
-        let _leader = hermetic.with_env("TEAM_AGENT_LEADER_PROVIDER", "pi");
-        let transport = OfflineTransport::new()
-            .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "bash");
-        let mut ops = RecordingRuntimeOps::new(&transport);
-        assert!(bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
-        assert_eq!(ops.attached_provider, Some(crate::provider::Provider::Pi));
-
+        let _caller = offline_caller(&hermetic, "%1", "pi");
         let workspace = runtime_workspace_with_provider(&hermetic, "direct", "pi");
-        drop(_leader);
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
             .with_pane_current_command("%1", "pi");
@@ -5247,6 +5003,7 @@ mod fresh_quick_start_leader_binding_tests {
         // shell wrapper) leads through the generic dialect without any env.
         for command in ["antigravity", "bash"] {
             let workspace = runtime_workspace_with_provider(&hermetic, command, "pi");
+            let _caller = offline_caller(&hermetic, "%1", command);
             let transport = OfflineTransport::new()
                 .with_tmux_endpoint("/tmp/tmux.sock")
                 .with_pane_current_command("%1", command);
@@ -5260,21 +5017,20 @@ mod fresh_quick_start_leader_binding_tests {
             assert_eq!(refusal_reason(&workspace), None);
         }
 
-        // A mistyped explicit declaration is still refused, never replaced.
+        // A foreign provider declaration cannot reject an actual generic terminal.
         let workspace = runtime_workspace_with_provider(&hermetic, "unknown-explicit", "pi");
+        let _caller = offline_caller(&hermetic, "%1", "antigravity");
         let _leader = hermetic.with_env("TEAM_AGENT_LEADER_PROVIDER", "no-such-provider");
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
             .with_pane_current_command("%1", "antigravity");
         let mut ops = RecordingRuntimeOps::new(&transport);
-        assert!(!bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
-        assert_eq!(ops.attach_calls, 0);
+        assert!(bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
+        assert_eq!(ops.attach_calls, 1);
         assert_eq!(
-            refusal_reason(&workspace),
-            Some((
-                "strict_provider".to_string(),
-                "provider_unresolved".to_string()
-            ))
+            ops.attached_provider,
+            Some(crate::leader::provider_attribution::GENERIC_LEADER_PROVIDER)
         );
+        assert_eq!(refusal_reason(&workspace), None);
     }
 }

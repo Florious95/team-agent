@@ -3,10 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
 
-#[path = "support/hermetic.rs"]
-mod hermetic_guard;
 #[path = "support/cli_surface.rs"]
 mod cli_surface;
+#[path = "support/hermetic.rs"]
+mod hermetic_guard;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -206,7 +206,8 @@ fn external_leader_opt_out_is_honored_for_all_provider_passthrough_commands() {
         // it never names the managed `leader` window (tmux log check below).
         assert!(
             value["leader_window"].is_null()
-                || (value["leader_window"] == value["provider"] && value["leader_window"] != json!("leader")),
+                || (value["leader_window"] == value["provider"]
+                    && value["leader_window"] != json!("leader")),
             "{command}: {value}"
         );
         assert_eq!(value["leader_attach_command"], Value::Null, "{command}");
@@ -276,8 +277,9 @@ fn external_leader_after_dashdash_fails_with_visible_guidance() {
 #[test]
 #[serial(env)]
 fn attach_leader_uses_state_recorded_tmux_socket_endpoint() {
-    let workspace = tmp_dir("attach-state-socket");
-    let socket_path = workspace.join("state-socket");
+    let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader("attach-state-socket");
+    let workspace = env.root().to_owned();
+    let (socket_path, pane) = caller_coordinates(&env);
     save_runtime_state(
         &workspace,
         &json!({
@@ -290,24 +292,10 @@ fn attach_leader_uses_state_recorded_tmux_socket_endpoint() {
     )
     .expect("seed state with recorded socket endpoint");
     let fake = FakeLauncherTools::new(&workspace);
-    fake.write_tmux_script_for_attach_probe(&socket_path, "%77");
-    let _env = EnvGuard::set([
-        (
-            "PATH",
-            Some(format!(
-                "{}:{}",
-                fake.bin.display(),
-                std::env::var("PATH").unwrap_or_default()
-            )),
-        ),
-        ("TMUX", None),
-        ("TMUX_PANE", Some("%77".to_string())),
-    ]);
-
-    // e0652b62 retired attach-leader; its replacement is claim-leader from the
-    // intended leader pane, which keeps resolving that pane through the
-    // state-recorded tmux_socket with -S.
-    let attach = Command::new(bin())
+    // With only TMUX_PANE, claim must resolve the live pane on the state socket.
+    let attach = fake
+        .claim_command(&env)
+        .env_remove("TMUX")
         .args([
             "claim-leader",
             "--workspace",
@@ -326,7 +314,11 @@ fn attach_leader_uses_state_recorded_tmux_socket_endpoint() {
     let value: Value = serde_json::from_slice(&attach.stdout).expect("claim json");
     assert_eq!(value["ok"], json!(true), "{value}");
     let state = load_runtime_state(&workspace).expect("load state after claim");
-    assert_eq!(state["teams"]["current"]["leader_receiver"]["pane_id"], json!("%77"), "{state}");
+    assert_eq!(
+        state["teams"]["current"]["leader_receiver"]["pane_id"],
+        json!(pane),
+        "{state}"
+    );
     assert!(
         tmux_log
             .lines()
@@ -338,9 +330,16 @@ fn attach_leader_uses_state_recorded_tmux_socket_endpoint() {
 #[test]
 #[serial(env)]
 fn attach_leader_prefers_verified_caller_socket_over_worker_socket() {
-    let workspace = tmp_dir("attach-caller-socket");
-    let worker_socket = workspace.join("worker-socket");
-    let caller_socket = workspace.join("caller-socket");
+    let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader("attach-caller-socket");
+    let workspace = env.root().to_owned();
+    let (caller_socket, pane) = caller_coordinates(&env);
+    let worker = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader("worker-socket");
+    let (worker_socket, worker_pane) = caller_coordinates(&worker);
+    assert_eq!(
+        pane, worker_pane,
+        "two private servers must have a same-numbered pane"
+    );
+    assert_ne!(caller_socket, worker_socket);
     save_runtime_state(
         &workspace,
         &json!({
@@ -353,23 +352,8 @@ fn attach_leader_prefers_verified_caller_socket_over_worker_socket() {
     )
     .expect("seed state with worker socket endpoint");
     let fake = FakeLauncherTools::new(&workspace);
-    fake.write_tmux_script_for_attach_probe(&worker_socket, "%77");
-    let _env = EnvGuard::set([
-        (
-            "PATH",
-            Some(format!(
-                "{}:{}",
-                fake.bin.display(),
-                std::env::var("PATH").unwrap_or_default()
-            )),
-        ),
-        ("TMUX", Some(format!("{},123,0", caller_socket.display()))),
-        ("TMUX_PANE", Some("%77".to_string())),
-    ]);
-
-    // e0652b62 retired attach-leader; claim-leader keeps the verified
-    // $TMUX caller socket ahead of the persisted worker socket.
-    let attach = Command::new(bin())
+    let attach = fake
+        .claim_command(&env)
         .args([
             "claim-leader",
             "--workspace",
@@ -393,14 +377,20 @@ fn attach_leader_prefers_verified_caller_socket_over_worker_socket() {
         first_list.contains(caller_socket.to_str().unwrap()),
         "caller socket must be probed first for attach target discovery; tmux_log={tmux_log:?}"
     );
+    let state = load_runtime_state(&workspace).expect("load state after claim");
+    assert_eq!(
+        state["teams"]["current"]["leader_receiver"]["tmux_socket"],
+        json!(caller_socket)
+    );
 }
 
 #[test]
 #[serial(env)]
 fn attach_leader_uses_team_scoped_state_socket_endpoint() {
-    let workspace = tmp_dir("attach-team-socket");
+    let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader("attach-team-socket");
+    let workspace = env.root().to_owned();
     let top_socket = workspace.join("top-socket");
-    let child_socket = workspace.join("child-socket");
+    let (child_socket, pane) = caller_coordinates(&env);
     save_runtime_state(
         &workspace,
         &json!({
@@ -427,23 +417,9 @@ fn attach_leader_uses_team_scoped_state_socket_endpoint() {
     )
     .expect("seed state with team-scoped socket endpoint");
     let fake = FakeLauncherTools::new(&workspace);
-    fake.write_tmux_script_for_attach_probe(&child_socket, "%88");
-    let _env = EnvGuard::set([
-        (
-            "PATH",
-            Some(format!(
-                "{}:{}",
-                fake.bin.display(),
-                std::env::var("PATH").unwrap_or_default()
-            )),
-        ),
-        ("TMUX", None),
-        ("TMUX_PANE", Some("%88".to_string())),
-    ]);
-
-    // e0652b62 retired attach-leader; claim-leader --team child keeps
-    // resolving the caller pane through the child team's recorded socket.
-    let attach = Command::new(bin())
+    let attach = fake
+        .claim_command(&env)
+        .env_remove("TMUX")
         .args([
             "claim-leader",
             "--workspace",
@@ -465,7 +441,11 @@ fn attach_leader_uses_team_scoped_state_socket_endpoint() {
     assert_eq!(value["ok"], json!(true), "{value}");
     assert_eq!(value["resolved_team"], json!("child"), "{value}");
     let state = load_runtime_state(&workspace).expect("load state after claim");
-    assert_eq!(state["teams"]["child"]["leader_receiver"]["pane_id"], json!("%88"), "{state}");
+    assert_eq!(
+        state["teams"]["child"]["leader_receiver"]["pane_id"],
+        json!(pane),
+        "{state}"
+    );
     assert_eq!(
         state["teams"]["child"]["leader_receiver"]["tmux_socket"],
         json!(child_socket.to_string_lossy().to_string())
@@ -475,23 +455,17 @@ fn attach_leader_uses_team_scoped_state_socket_endpoint() {
 #[test]
 #[serial(env)]
 fn managed_leader_launcher_writes_client_diagnostics_outside_owner_gate() {
-    let workspace = tmp_dir("managed-client-diagnostic");
+    let env = hermetic_guard::HermeticTestEnv::enter("managed-client-diagnostic");
+    let workspace = env.workspace("managed-client-diagnostic");
     let fake = FakeLauncherTools::new(&workspace);
-    let _env = EnvGuard::set([
-        (
-            "PATH",
-            Some(format!(
-                "{}:{}",
-                fake.bin.display(),
-                std::env::var("PATH").unwrap_or_default()
-            )),
-        ),
-        ("TMUX", None),
-        ("TMUX_PANE", None),
-    ]);
+    fake.trace_tmux();
+    let _cleanup = RealTmuxCleanup {
+        workspace: workspace.clone(),
+    };
 
     let out = Command::new(bin())
         .args(["claude", "--json"])
+        .env("PATH", fake.test_path())
         .current_dir(&workspace)
         .output()
         .expect("run team-agent claude");
@@ -504,20 +478,30 @@ fn managed_leader_launcher_writes_client_diagnostics_outside_owner_gate() {
     let state = load_runtime_state(&workspace).expect("load runtime state");
 
     assert_eq!(state["is_external_leader"], json!(false));
-    assert_eq!(state["leader_client"]["diagnostic_only"], json!(true));
+
     assert!(
         state.get("leader_receiver").is_none()
             && state.get("team_owner").is_none()
             && state.get("owner_epoch").is_none(),
         "Stage 3d state saves strip legacy top-level owner copies; state={state}"
     );
+    let endpoint = state["teams"]["current"]["leader_receiver"]["tmux_socket"]
+        .as_str()
+        .expect("managed socket");
+    let out = Command::new(hermetic_guard::fixture_tmux_binary())
+        .args(["-S", endpoint, "list-panes", "-a", "-F", "#{pane_id}"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let pane = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(pane.lines().count(), 1, "one managed pane");
     assert_eq!(
         state["teams"]["current"]["leader_receiver"]["pane_id"],
-        json!("%42")
+        json!(pane.trim())
     );
     assert_eq!(
         state["teams"]["current"]["team_owner"]["pane_id"],
-        json!("%42")
+        json!(pane.trim())
     );
     for path in [
         "/teams/current/leader_receiver",
@@ -531,6 +515,7 @@ fn managed_leader_launcher_writes_client_diagnostics_outside_owner_gate() {
             "client diagnostic fields must not enter owner gate at {path}: {value}"
         );
     }
+    assert_eq!(state["leader_client"]["diagnostic_only"], json!(true));
 }
 
 #[test]
@@ -574,7 +559,8 @@ fn claude_code_is_not_a_public_leader_launcher_command() {
 #[test]
 #[ignore = "gated: runs the public launcher binary with stub tmux and claude on PATH"]
 #[file_serial(tmux)]
-fn claude_launcher_creates_its_leader_session_on_the_workspace_socket_and_prints_its_attach_command() {
+fn claude_launcher_creates_its_leader_session_on_the_workspace_socket_and_prints_its_attach_command(
+) {
     let workspace = tmp_dir("real-tmux");
     let backend = TmuxBackend::for_workspace(&workspace);
     backend.kill_server();
@@ -758,40 +744,54 @@ exit 0
         }
     }
 
-    fn write_tmux_script_for_attach_probe(&self, socket_path: &Path, pane_id: &str) {
+    fn test_path(&self) -> String {
+        format!(
+            "{}:{}",
+            self.bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        )
+    }
+
+    fn trace_tmux(&self) {
         write_executable(
             &self.bin.join("tmux"),
             &format!(
                 r#"#!/bin/sh
 printf '%s\n' "$*" >> '{}'
-if [ "$1" = "-V" ]; then
-  printf 'tmux 3.4\n'
-  exit 0
+tmux='{}'
+# There is no interactive attach client under libtest; verify its target on
+# the live server without taking over the test runner's terminal.
+if [ "$3" = attach-session ] && [ "$4" = -t ]; then
+  exec "$tmux" "$1" "$2" has-session -t "${{5%%:*}}"
 fi
-case " $* " in
-  *"-S {} list-panes"*)
-    printf '%s\tteam-current\t0\tleader\t0\t/dev/ttys001\tclaude\t1\t%s\t1\t0\t12345\n' '{pane_id}' '{workspace}'
-    exit 0
-    ;;
-  *" list-panes "*)
-    printf '%s\tteam-current\t0\tleader\t0\t/dev/ttys001\tclaude\t1\t%s\t1\t0\t12345\n' '{pane_id}' '{workspace}'
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
+exec "$tmux" "$@"
 "#,
                 self.tmux_log.display(),
-                socket_path.display(),
-                workspace = self
-                    .bin
-                    .parent()
-                    .expect("workspace fake-bin has parent")
-                    .to_string_lossy()
+                hermetic_guard::fixture_tmux_binary().display()
             ),
         );
     }
+
+    fn claim_command(&self, env: &hermetic_guard::HermeticTestEnv) -> Command {
+        self.trace_tmux();
+        let mut cmd = Command::new(bin());
+        env.configure_command(&mut cmd);
+        cmd.current_dir(env.root()).env("PATH", self.test_path());
+        cmd
+    }
+}
+
+fn caller_coordinates(env: &hermetic_guard::HermeticTestEnv) -> (PathBuf, String) {
+    let mut cmd = Command::new(hermetic_guard::fixture_tmux_binary());
+    env.configure_command(&mut cmd);
+    let out = cmd
+        .args(["display-message", "-p", "#{socket_path}\t#{pane_id}"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let line = String::from_utf8(out.stdout).unwrap();
+    let (endpoint, pane) = line.trim().split_once('\t').unwrap();
+    (PathBuf::from(endpoint), pane.to_owned())
 }
 
 struct RealTmuxCleanup {

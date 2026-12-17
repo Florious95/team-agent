@@ -1,13 +1,8 @@
 //!
 //! Positive provider attribution for leader panes.
 
-use std::collections::BTreeMap;
-use std::process::Command;
-
 use crate::provider::Provider;
 use crate::transport::PaneInfo;
-
-use super::helpers::{parse_provider, provider_wire};
 
 // Command grammar, not provider identity parsing: these are process argv/current-command
 // needles observed in tmux panes.
@@ -25,36 +20,14 @@ const COMMAND_GRAMMAR_PROVIDER_COMMANDS: &[(&str, Provider)] = &[
 
 /// Leader-only fallback for a live tmux pane whose CLI has no native adapter
 /// (any external agent CLI). It selects the input dialect only: buffered paste,
-/// a short floor, one Enter. It is exactly what `TEAM_AGENT_LEADER_PROVIDER=claude`
-/// parses to, and is never evidence for worker spawn, session capture or resume.
+/// a short floor, one Enter. Never evidence for worker capture or resume.
 /// The real command stays in the receiver's `pane_current_command`.
 pub(crate) const GENERIC_LEADER_PROVIDER: Provider = Provider::Claude;
 
 pub(crate) fn attribute_pane_provider(pane: &PaneInfo) -> Option<Provider> {
-    attribute_pane_provider_with_process(pane, provider_from_pid_env, provider_from_pid_argv)
-}
-
-fn attribute_pane_provider_with_process<FEnv, FArg>(
-    pane: &PaneInfo,
-    provider_from_env_pid: FEnv,
-    provider_from_argv_pid: FArg,
-) -> Option<Provider>
-where
-    FEnv: Fn(u32) -> Option<Provider>,
-    FArg: Fn(u32) -> Option<Provider>,
-{
-    provider_from_env(&pane.leader_env)
-        .or_else(|| pane.pane_pid.and_then(provider_from_env_pid))
-        .or_else(|| {
-            pane.current_command
-                .as_deref()
-                .and_then(attribute_command_provider)
-        })
-        .or_else(|| pane.pane_pid.and_then(&provider_from_argv_pid))
-        .or_else(|| {
-            pane.pane_pid
-                .and_then(|pid| provider_from_process_tree_argv(pid, &provider_from_argv_pid))
-        })
+    pane.current_command.as_deref().and_then(attribute_command_provider)
+        .or_else(|| pane.pane_pid.and_then(provider_from_pid_argv))
+        .or_else(|| pane.pane_pid.and_then(|pid| provider_from_process_tree_argv(pid, &provider_from_pid_argv)))
 }
 
 pub(crate) fn attribute_command_provider(command: &str) -> Option<Provider> {
@@ -78,13 +51,6 @@ pub(crate) fn command_matches_provider(provider: Provider, command: &str) -> boo
         .is_some_and(|candidate| provider_matches(candidate, provider))
 }
 
-
-fn provider_from_env(env: &BTreeMap<String, String>) -> Option<Provider> {
-    env.get("TEAM_AGENT_LEADER_PROVIDER")
-        .filter(|raw| !raw.is_empty())
-        .and_then(|raw| parse_provider(raw))
-}
-
 fn provider_from_pid_argv(pid: u32) -> Option<Provider> {
     process_command_line(pid)
         .as_deref()
@@ -100,12 +66,6 @@ fn provider_from_process_tree_argv(
         .into_iter()
         .filter(|pid| *pid != root_pid)
         .find_map(provider_from_argv_pid)
-}
-
-fn provider_from_pid_env(pid: u32) -> Option<Provider> {
-    process_environment(pid)
-        .as_deref()
-        .and_then(provider_from_env_text)
 }
 
 fn provider_from_command_text(text: &str) -> Option<Provider> {
@@ -151,12 +111,7 @@ fn provider_from_entrypoint(executable: &str, operand: Option<&str>) -> Option<P
     ].into_iter().find_map(|(prefix, provider)| package.starts_with(prefix).then_some(provider))
 }
 
-fn provider_from_env_text(text: &str) -> Option<Provider> {
-    text.split(|ch: char| ch == '\0' || ch.is_ascii_whitespace())
-        .find_map(|part| part.strip_prefix("TEAM_AGENT_LEADER_PROVIDER="))
-        .filter(|raw| !raw.is_empty())
-        .and_then(parse_provider)
-}
+
 
 pub(crate) fn provider_matches(candidate: Provider, expected: Provider) -> bool {
     candidate == expected
@@ -166,20 +121,6 @@ pub(crate) fn provider_matches(candidate: Provider, expected: Provider) -> bool 
         )
 }
 
-
-// 0.5.x Windows portability Batch 4: process command-line + environ
-// probes route through `crate::platform::argv`. Unix keeps
-// byte-preserving semantics (Linux `/proc/<pid>/cmdline` + `environ`;
-// other Unix `ps -p ... -o command=`; macOS environ is `None` because
-// the pre-batch code also returned `None` on non-Linux). Windows
-// returns `None` per design §Batch 4 conservative anchor (unknown
-// argv must never infer elevated approval).
-//
-// The command-line format expected by the caller is a
-// whitespace-joined single string, so we join the argv tokens after
-// the platform probe. On the non-Linux Unix `ps` fallback path the
-// tokens come already whitespace-split from `ps -o command=`; joining
-// them back with spaces reproduces the exact pre-batch shape.
 fn process_command_line(pid: u32) -> Option<String> {
     let argv = crate::platform::argv::argv_tokens(pid)?;
     if argv.is_empty() {
@@ -188,9 +129,7 @@ fn process_command_line(pid: u32) -> Option<String> {
     Some(argv.join(" "))
 }
 
-fn process_environment(pid: u32) -> Option<String> {
-    crate::platform::argv::environ_text(pid)
-}
+
 
 #[cfg(test)]
 mod tests {
@@ -208,7 +147,7 @@ mod tests {
             current_path: None,
             active: true,
             pane_pid: pid,
-            leader_env: BTreeMap::new(),
+            leader_env: Default::default(),
         }
     }
 
@@ -250,41 +189,21 @@ mod tests {
     }
 
     #[test]
-    fn pane_env_provider_wins_over_command() {
+    fn stale_pane_environment_cannot_override_command() {
         let mut pane = pane("codex", None);
         pane.leader_env.insert(
             "TEAM_AGENT_LEADER_PROVIDER".to_string(),
             "copilot".to_string(),
         );
 
+        assert_eq!(attribute_pane_provider(&pane), Some(Provider::Codex));
+    }
+
+    #[test]
+    fn attributed_wrapper_command_uses_its_argv_not_a_pane_variable() {
+        let mut pane = pane("node /opt/homebrew/bin/copilot", None);
+        pane.leader_env
+            .insert("TEAM_AGENT_LEADER_PROVIDER".into(), "pi".to_string());
         assert_eq!(attribute_pane_provider(&pane), Some(Provider::Copilot));
-    }
-
-    #[test]
-    fn node_form_copilot_is_attributed_from_process_argv() {
-        let pane = pane("node", Some(4242));
-
-        assert_eq!(
-            attribute_pane_provider_with_process(
-                &pane,
-                |_| None,
-                |pid| (pid == 4242).then_some(Provider::Copilot),
-            ),
-            Some(Provider::Copilot)
-        );
-    }
-
-    #[test]
-    fn process_env_provider_wins_for_node_form() {
-        let pane = pane("node /opt/homebrew/bin/copilot", Some(4242));
-
-        assert_eq!(
-            attribute_pane_provider_with_process(
-                &pane,
-                |pid| (pid == 4242).then_some(Provider::Copilot),
-                |_| Some(Provider::Codex),
-            ),
-            Some(Provider::Copilot)
-        );
     }
 }

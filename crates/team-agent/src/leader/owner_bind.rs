@@ -1,6 +1,6 @@
 //!
 //! leader::owner_bind — Family A 正源 owner 绑定 + leader 身份上下文派生
-//! (override / state / derive)。
+//! (state / derive)。
 
 use std::path::Path;
 
@@ -17,7 +17,7 @@ use super::{
     OwnerBindResult, ProviderAttribution, TeamOwner,
 };
 
-/// `_leader_identity_context`(`__init__.py:192`)。派生 leader 身份上下文(override / state / derive)。
+/// Reuse only the selected team's identity; otherwise derive it from this workspace.
 #[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub fn leader_identity_context(
     workspace: &Path,
@@ -46,23 +46,11 @@ pub fn leader_identity_context(
     let workspace_abspath = resolve_workspace_for_hash(workspace);
     let machine_fingerprint = state
         .and_then(|s| get_path_str(s, &["team_owner", "machine_fingerprint"]))
-        .or_else(|| std::env::var("TEAM_AGENT_MACHINE_FINGERPRINT").ok())
         .unwrap_or_default();
     let os_user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_default();
-    if let Ok(raw) = std::env::var("TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE") {
-        if !raw.is_empty() {
-            return Ok(LeaderIdentity {
-                leader_session_uuid: serde_json::from_value(Value::String(raw))?,
-                leader_session_uuid_source: LeaderSessionUuidSource::Override,
-                machine_fingerprint,
-                workspace_abspath,
-                os_user,
-                team_id,
-            });
-        }
-    }
+
     if let Some(state_uuid) = state
         .and_then(|s| get_path_str(s, &["team_owner", "leader_session_uuid"]))
         .or_else(|| {
@@ -97,7 +85,7 @@ pub fn leader_identity_context(
 // ── leader::binding — Family A 正源 owner 绑定 + derive_leader_session_uuid ──
 
 /// `bind_owner_from_caller_pane`(card §49;`leader_binding.py:46`)。Family A 正源 owner 绑定:
-/// 身份只来自 `$TMUX_PANE` + 一次定向 `tmux display-message` 查 `pane_current_command`。
+/// 使用已核实的调用进程与同一 tmux 端点上的实际窗格。
 /// 缺 `$TMUX_PANE` → refuse + `owner.bind_refused`(`reason=caller_pane_missing`)。
 #[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 pub fn bind_owner_from_caller_pane(
@@ -128,15 +116,13 @@ pub fn bind_owner_from_caller_pane(
             hint: Some(hint.to_string()),
         });
     };
-    let caller_info = tmux_pane_info(workspace, &pane);
-    let caller_current_command = caller_info
-        .as_ref()
-        .and_then(|info| info.current_command.clone())
-        .unwrap_or_else(|| tmux_pane_current_command(workspace, &pane).unwrap_or_default());
-    let (provider, attribution) = ProviderAttribution::from_observation(
-        observed_owner_provider(&caller_current_command, caller_info),
-    );
-    let machine_fingerprint = std::env::var("TEAM_AGENT_MACHINE_FINGERPRINT").unwrap_or_default();
+    let binding = crate::state::caller::resolve(workspace)
+        .map_err(|reason| LeaderError::Validation(reason.to_string()))?;
+    let caller_current_command = binding.terminal.as_ref()
+        .and_then(|(_, info)| info.current_command.clone()).filter(|cmd| !cmd.is_empty())
+        .ok_or_else(|| LeaderError::Validation("command_unobservable".into()))?;
+    let (provider, attribution) = binding.launch_provider();
+    let machine_fingerprint = String::new();
     let os_user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_default();
@@ -202,30 +188,6 @@ fn emit_owner_bound_event(
     Ok(())
 }
 
-fn observed_owner_provider(command: &str, pane: Option<PaneInfo>) -> Option<Provider> {
-    let env_provider = std::env::var("TEAM_AGENT_LEADER_PROVIDER")
-        .ok()
-        .and_then(|raw| super::helpers::parse_provider(&raw));
-    env_provider
-        .or_else(|| pane.as_ref().and_then(super::attribute_pane_provider))
-        .or_else(|| super::attribute_command_provider(command))
-}
-
-/// Fresh-bind provider. A command with no native adapter is a generic external
-/// CLI leader; only an explicit value naming no provider stays unresolved, so a
-/// mistyped declaration is never silently replaced.
-pub(crate) fn strict_owner_bind_provider(
-    explicit_provider: Option<&str>,
-    observed_command: &str,
-) -> Option<Provider> {
-    match explicit_provider.filter(|value| !value.is_empty()) {
-        Some(raw) => super::helpers::parse_provider(raw),
-        None => Some(super::attribute_command_provider(observed_command)
-            .unwrap_or(super::provider_attribution::GENERIC_LEADER_PROVIDER)),
-    }
-}
-
-
 #[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn family_a_identity(
     workspace: &Path,
@@ -244,18 +206,7 @@ fn family_a_identity(
             team_id: team_id.clone(),
         });
     }
-    if let Ok(raw) = std::env::var("TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE") {
-        if !raw.is_empty() {
-            return Ok(LeaderIdentity {
-                leader_session_uuid: serde_json::from_value(Value::String(raw))?,
-                leader_session_uuid_source: LeaderSessionUuidSource::Override,
-                machine_fingerprint: machine_fingerprint.to_string(),
-                workspace_abspath: resolve_workspace_for_hash(workspace),
-                os_user: os_user.to_string(),
-                team_id: team_id.clone(),
-            });
-        }
-    }
+
     let workspace_abspath = resolve_workspace_for_hash(workspace);
     let leader_session_uuid = LeaderSessionUuid::derive(
         machine_fingerprint,
@@ -271,46 +222,6 @@ fn family_a_identity(
         os_user: os_user.to_string(),
         team_id: team_id.clone(),
     })
-}
-
-#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
-fn tmux_pane_current_command(workspace: &Path, pane: &str) -> Result<String, LeaderError> {
-    // Phase 1d Batch 6: factory tmux workspace helper for grep-visibility.
-    // Tmux-only owner-bind (caller pane = tmux pane).
-    crate::transport_factory::tmux_workspace_transport(workspace)
-        .query(
-            &Target::Pane(PaneId::new(pane)),
-            PaneField::PaneCurrentCommand,
-        )
-        .map(|value| value.unwrap_or_default())
-        .map_err(|e| LeaderError::Tmux(e.to_string()))
-}
-
-fn tmux_pane_info(workspace: &Path, pane: &str) -> Option<PaneInfo> {
-    let target = PaneId::new(pane);
-    // Phase 1d Batch 6: same as above.
-    crate::transport_factory::tmux_workspace_transport(workspace)
-        .list_targets()
-        .ok()?
-        .into_iter()
-        .find(|info| info.pane_id == target)
-        .or_else(|| {
-            tmux_pane_current_command(workspace, pane)
-                .ok()
-                .map(|command| PaneInfo {
-                    pane_id: target,
-                    session: SessionName::new(""),
-                    window_index: None,
-                    window_name: None,
-                    pane_index: None,
-                    tty: None,
-                    current_command: (!command.is_empty()).then_some(command),
-                    current_path: None,
-                    active: true,
-                    pane_pid: None,
-                    leader_env: Default::default(),
-                })
-        })
 }
 
 // NOTE: `derive_leader_session_uuid`(`leader_binding.py:146`)已由
@@ -335,10 +246,6 @@ mod e11_provider_bind_tests {
         );
     }
 
-    #[test]
-    fn provider_independent_rejects_unknown_explicit_without_fallback() {
-        assert_eq!(strict_owner_bind_provider(Some("unknown"), "codex"), None);
-    }
 
     #[test]
     fn known_commands_map_via_single_source() {
@@ -374,31 +281,34 @@ mod e11_provider_bind_tests {
 mod claim_pi_carrier_tests {
     use super::*;
 
-    #[test]
-    fn strict_provider_never_falls_back_from_unknown_explicit() {
-        assert_eq!(
-            strict_owner_bind_provider(Some("pi"), "codex"),
-            Some(Provider::Pi)
-        );
-        assert_eq!(strict_owner_bind_provider(Some("unknown"), "codex"), None);
-        assert_eq!(strict_owner_bind_provider(Some("unknown"), "antigravity"), None);
-        assert_eq!(strict_owner_bind_provider(None, "pi"), Some(Provider::Pi));
-    }
 
     // Any external CLI with no native adapter leads through the generic dialect;
     // a known binary is never downgraded to it.
     #[test]
     fn unattributed_command_binds_generic_external_cli_leader() {
         use crate::leader::provider_attribution::GENERIC_LEADER_PROVIDER;
-        for command in ["antigravity", "agy", "node", "bash", "zsh", "totally-unknown"] {
+        for command in [
+            "antigravity",
+            "agy",
+            "node",
+            "bash",
+            "zsh",
+            "totally-unknown",
+        ] {
             assert_eq!(
-                strict_owner_bind_provider(None, command),
-                Some(GENERIC_LEADER_PROVIDER),
+                super::super::attribute_command_provider(command)
+                    .unwrap_or(GENERIC_LEADER_PROVIDER),
+                GENERIC_LEADER_PROVIDER,
                 "{command}"
             );
-            assert_eq!(strict_owner_bind_provider(Some(""), command), Some(GENERIC_LEADER_PROVIDER));
         }
-        assert_eq!(strict_owner_bind_provider(None, "codex"), Some(Provider::Codex));
-        assert_eq!(crate::provider::wire::provider_wire(GENERIC_LEADER_PROVIDER), "claude");
+        assert_eq!(
+            super::super::attribute_command_provider("codex"),
+            Some(Provider::Codex)
+        );
+        assert_eq!(
+            crate::provider::wire::provider_wire(GENERIC_LEADER_PROVIDER),
+            "claude"
+        );
     }
 }

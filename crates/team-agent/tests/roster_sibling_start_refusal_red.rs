@@ -20,7 +20,10 @@ use std::process::{Command, Output};
 
 const SID: &str = "11111111-2222-4333-8444-555555555555";
 
-struct Workspace(PathBuf);
+#[path = "support/hermetic.rs"]
+mod hermetic;
+
+struct Workspace(PathBuf, hermetic::HermeticTestEnv);
 impl Drop for Workspace {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -63,18 +66,20 @@ impl Workspace {
             teams[key] = value.clone();
         }
         let state = json!({"active_team_key": "research", "teams": teams});
-        std::fs::write(root.join(".team/runtime/state.json"), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
-        Self(root)
+        std::fs::write(
+            root.join(".team/runtime/state.json"),
+            serde_json::to_vec_pretty(&state).unwrap(),
+        )
+        .unwrap();
+        Self(
+            root,
+            hermetic::HermeticTestEnv::for_subprocess_with_leader("roster-caller"),
+        )
     }
     fn roster(&self) -> String {
         self.0.join(".team/current").to_string_lossy().into_owned()
     }
     fn run(&self, args: &[&str]) -> Output {
-        self.run_as(args, &[])
-    }
-    /// `run` from a calling leader: `caller` adds that leader's pane and owner uuid variables.
-    fn run_as(&self, args: &[&str], caller: &[(&str, &str)]) -> Output {
-        // Hermetic: nothing is inherited but the toolchain basics; HOME and cwd are the workspace.
         let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
         command.env_clear();
         for key in ["PATH", "TMPDIR", "TEAM_AGENT_TEST_TMP", "USER", "LANG"] {
@@ -82,9 +87,17 @@ impl Workspace {
                 command.env(key, value);
             }
         }
-        command.envs(caller.iter().copied());
         command.env("HOME", &self.0).current_dir(&self.0)
             .args(args).arg("--workspace").arg(&self.0).output().unwrap()
+    }
+    fn run_as_leader(&self, args: &[&str]) -> Output {
+        self.1
+            .worker_command(env!("CARGO_BIN_EXE_team-agent"), &self.0)
+            .args(args)
+            .arg("--workspace")
+            .arg(&self.0)
+            .output()
+            .unwrap()
     }
     fn edit_state(&self, edit: impl FnOnce(&mut Value)) {
         let path = self.0.join(".team/runtime/state.json");
@@ -241,13 +254,10 @@ fn g_fresh_roster_is_a_usage_error_outside_team_start() {
 }
 
 // Ownership at start is judged against the leader that is starting: the team being created has
-// no owner yet. Leader A is pane %7 with owner uuid UA; leader B is pane %8 with UB.
+// no owner yet. Leader A is pane %0 with owner uuid UA; leader B is pane %8 with UB.
 const UA: &str = "aaaaaaaa-0000-4000-8000-00000000000a";
 const UB: &str = "bbbbbbbb-0000-4000-8000-00000000000b";
 
-fn leader_a() -> [(&'static str, &'static str); 2] {
-    [("TMUX_PANE", "%7"), ("TEAM_AGENT_LEADER_SESSION_UUID", UA)]
-}
 
 fn owner(pane: &str, uuid: &str) -> Value {
     json!({"pane_id": pane, "leader_session_uuid": uuid, "provider": "claude_code", "owner_epoch": 1})
@@ -259,22 +269,20 @@ fn live_receiver(pane: &str, uuid: &str) -> Value {
            "pane_id": pane, "leader_session_uuid": uuid})
 }
 
-/// Leader A as `team-agent claude` launches it: its pane environment also names its provider, its
-/// launch team and this workspace.
-fn managed_leader_a(workspace: &str) -> [(&'static str, &str); 5] {
-    [("TMUX_PANE", "%7"), ("TEAM_AGENT_LEADER_SESSION_UUID", UA), ("TEAM_AGENT_LEADER_PROVIDER", "claude_code"),
-     ("TEAM_AGENT_TEAM_ID", "leader-aaaaaaaa0000400a"), ("TEAM_AGENT_WORKSPACE", workspace)]
-}
-
-fn start_as_leader_a(ws: &Workspace) -> (Value, Vec<String>) {
-    start_as(ws, &leader_a())
-}
 
 /// A leader starts team beta from `.team/current`; returns the refusal and asserts the parts
 /// that do not depend on ownership.
-fn start_as(ws: &Workspace, caller: &[(&str, &str)]) -> (Value, Vec<String>) {
+fn start_as_leader_a(ws: &Workspace) -> (Value, Vec<String>) {
     let before = ws.runtime_files();
-    let output = ws.run_as(&["start", "--from", ".team/current", "--team", "beta", "--dry-run", "--json"], caller);
+    let output = ws.run_as_leader(&[
+        "start",
+        "--from",
+        ".team/current",
+        "--team",
+        "beta",
+        "--dry-run",
+        "--json",
+    ]);
     let receipt = json_of(&output);
     assert_eq!(
         (output.status.code(), receipt["ok"].clone(), receipt["reason"].clone()),
@@ -296,8 +304,9 @@ fn r_start_by_the_siblings_own_leader_names_same_leader_and_offers_its_restart()
         let research = &mut state["teams"]["research"];
         research["status"] = json!("alive");
         research["owner_epoch"] = json!(1);
-        research["team_owner"] = owner("%7", UA);
-        research["leader_receiver"] = live_receiver("%7", UA);
+        research["team_owner"] = owner("%0", UA);
+        research["leader_receiver"] = live_receiver("%0", UA);
+        ws.1.bind_worker(&mut research["leader_receiver"]);
     });
     ws.register_leader("research");
     let (receipt, actions) = start_as_leader_a(&ws);
@@ -368,6 +377,9 @@ fn research_claimed_from_leader_a(tag: &str) -> Workspace {
         research["owner_epoch"] = json!(2);
         research["team_owner"] = owner("%8", UB);
         research["leader_receiver"] = live_receiver("%8", UB);
+        // The managed launch survives in the client record, but B owns the receiver.
+        research["leader_client"] = json!({"leader_session_uuid": UA, "provider": "claude"});
+        ws.1.bind_worker(&mut research["leader_client"]);
     });
     ws.register_leader("research");
     ws
@@ -376,8 +388,7 @@ fn research_claimed_from_leader_a(tag: &str) -> Workspace {
 #[test]
 fn r_a_leader_whose_team_another_leader_claimed_still_gets_the_same_roster_refusal() {
     let ws = research_claimed_from_leader_a("claimed-refusal");
-    let workspace = ws.0.to_string_lossy().into_owned();
-    let (receipt, actions) = start_as(&ws, &managed_leader_a(&workspace));
+    let (receipt, actions) = start_as_leader_a(&ws);
     assert_eq!(
         receipt["siblings"][0]["owner"], json!("another_live_leader"),
         "an explicit --team from a leader that leads no team goes on to the same-roster check, which \
@@ -389,12 +400,17 @@ fn r_a_leader_whose_team_another_leader_claimed_still_gets_the_same_roster_refus
 #[test]
 fn r_a_leader_whose_team_another_leader_claimed_creates_the_team_with_fresh_roster() {
     let ws = research_claimed_from_leader_a("claimed-fresh");
-    let workspace = ws.0.to_string_lossy().into_owned();
     let before = ws.runtime_files();
-    let output = ws.run_as(
-        &["start", "--from", ".team/current", "--team", "beta", "--fresh-roster", "--dry-run", "--json"],
-        &managed_leader_a(&workspace),
-    );
+    let output = ws.run_as_leader(&[
+        "start",
+        "--from",
+        ".team/current",
+        "--team",
+        "beta",
+        "--fresh-roster",
+        "--dry-run",
+        "--json",
+    ]);
     let receipt = json_of(&output);
     assert!(
         output.status.success() && receipt["ok"] == json!(true) && receipt.get("siblings").is_none(),
@@ -408,10 +424,9 @@ fn r_a_leader_whose_team_another_leader_claimed_creates_the_team_with_fresh_rost
 #[test]
 fn g_an_unscoped_start_from_a_leader_that_leads_no_team_is_still_refused_for_its_scope() {
     let ws = research_claimed_from_leader_a("claimed-unscoped");
-    let workspace = ws.0.to_string_lossy().into_owned();
     let before = ws.runtime_files();
     for args in [&["start", "--from", ".team/current", "--dry-run", "--json"][..], &["start", "--dry-run", "--json"][..]] {
-        let output = ws.run_as(args, &managed_leader_a(&workspace));
+        let output = ws.run_as_leader(args);
         let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         assert!(
             !output.status.success() && text.contains("leader scope could not be verified; no team selected"),

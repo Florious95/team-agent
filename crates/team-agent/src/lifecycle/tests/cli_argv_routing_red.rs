@@ -300,6 +300,9 @@ fn live_pane(ws: &Path) -> PaneInfo {
 #[test]
 #[serial(env)]
 fn a01_default_off_matches_explicit_off_at_cold_common_and_leader_boundaries() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-a01");
     f.switch(None);
     let cold = f.cold("copilot");
@@ -365,6 +368,9 @@ fn a01_default_off_matches_explicit_off_at_cold_common_and_leader_boundaries() {
 #[test]
 #[serial(env)]
 fn a02_off_invalid_and_unopted_bad_json_preserve_native_startup() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-a02");
     let base = f.cold("copilot");
     for raw in [
@@ -392,6 +398,9 @@ fn a02_off_invalid_and_unopted_bad_json_preserve_native_startup() {
 #[test]
 #[serial(env)]
 fn a02_forced_off_proves_no_config_open_with_fifo_and_bounded_child() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-fifo");
     let path = std::ffi::CString::new(f.config().as_os_str().as_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
@@ -443,6 +452,9 @@ fn off_fifo_child() {
 #[test]
 #[serial(env)]
 fn a03_persisted_enabled_and_env_override_apply_at_native_cold_boundary() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-a03");
     let base = f.cold("copilot");
     for (persisted, env, should_route) in [
@@ -469,6 +481,9 @@ fn a03_persisted_enabled_and_env_override_apply_at_native_cold_boundary() {
 #[test]
 #[serial(env)]
 fn a05_generated_literal_tokens_roundtrip_cli_json_native_and_posix_wrappers() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-literal");
     let base = f.cold("copilot");
     let sentinel = f.env.root().join("INJECTION-MUST-NOT-RUN");
@@ -584,6 +599,9 @@ provider_tests! {
 #[test]
 #[serial(env)]
 fn a06_fake_worker_is_outside_native_router_even_under_invalid_optin() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-fake");
     let base = f.cold("fake");
     f.raw("invalid JSON");
@@ -595,6 +613,9 @@ fn a06_fake_worker_is_outside_native_router_even_under_invalid_optin() {
 #[test]
 #[serial(env)]
 fn a07_leader_new_existing_exec_managed_new_session_and_attach_modes() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let mut samples = Vec::new();
     for existing in [false, true] {
         let f = Fixture::new("argv-leader");
@@ -661,6 +682,9 @@ fn a07_leader_new_existing_exec_managed_new_session_and_attach_modes() {
 #[test]
 #[serial(env)]
 fn a07_pi_explicit_invalid_arguments_remain_rejected_under_routing() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-pi-reject");
     f.seed(true, json!({"pi":["--mode","rpc"]}));
     f.switch(None);
@@ -687,6 +711,9 @@ fn a07_pi_explicit_invalid_arguments_remain_rejected_under_routing() {
 #[test]
 #[serial(env)]
 fn a08_quick_start_first_later_dry_run_and_live_noop() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-quick");
     f.seed(true, json!({"copilot":["cold-route"]}));
     f.switch(None);
@@ -710,6 +737,9 @@ fn a08_quick_start_first_later_dry_run_and_live_noop() {
 #[test]
 #[serial(env)]
 fn a09_start_fresh_missing_backing_reset_and_add_use_new_route_once() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-single");
     f.start_team("copilot", &["worker"]);
     f.seed(true, json!({"copilot":["single-route"]}));
@@ -777,6 +807,9 @@ fn a09_start_fresh_missing_backing_reset_and_add_use_new_route_once() {
 #[test]
 #[serial(env)]
 fn a09_resume_retains_session_metadata_while_routes_change() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-resume");
     f.start_team("pi", &["worker"]);
     let selected = crate::state::projection::select_runtime_state(&f.ws, Some("argvteam")).unwrap();
@@ -850,6 +883,9 @@ fn a09_resume_retains_session_metadata_while_routes_change() {
 #[test]
 #[serial(env)]
 fn a09_remove_rollback_respawns_original_seat_with_route_once() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-rollback");
     f.start_team("copilot", &["worker", "mate"]);
     f.mutate_agent("worker", |a| {
@@ -890,6 +926,9 @@ fn a09_remove_rollback_respawns_original_seat_with_route_once() {
 #[test]
 #[serial(env)]
 fn a09_pi_fork_inherits_session_and_routes_only_new_native_spawn() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-fork");
     f.start_team("pi", &["worker"]);
     let session = crate::lifecycle::launch::pi_mcp::pi_seat_paths(&f.ws, "argvteam", "worker")
@@ -930,6 +969,9 @@ fn a09_pi_fork_inherits_session_and_routes_only_new_native_spawn() {
 #[test]
 #[serial(env)]
 fn a09_claude_fork_spawns_native_fork_seat_and_leaves_source_unchanged() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-claude-fork");
     f.start_team("claude", &["worker"]);
     let parent = "11111111-2222-4333-8444-555555555555";
@@ -1035,6 +1077,10 @@ fn a09_claude_fork_spawns_native_fork_seat_and_leaves_source_unchanged() {
 #[test]
 #[serial(env)]
 fn a09_public_clone_reaches_native_argv_without_inheriting_old_route() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
+    let native_tmux = hermetic::fixture_tmux_binary();
     let f = Fixture::new("argv-clone");
     f.start_team("copilot", &["worker"]);
     // Public clone has no Transport seam: this fixture tmux executes the actual
@@ -1045,6 +1091,7 @@ fn a09_public_clone_reaches_native_argv_without_inheriting_old_route() {
         &f.bin.join("tmux"),
         &format!(
             r#"#!/bin/sh
+case " $* " in *" -S ${{TMUX%%,*}} "*) exec '{}' "$@";; esac
 if [ "$1" = -S ] || [ "$1" = -L ]; then shift 2; fi
 op=$1; shift
 case "$op" in
@@ -1068,6 +1115,7 @@ capture-pane) printf '%s\n' '❯' ' / commands · ? help';;
 *) exit 0;;
 esac
 "#,
+            native_tmux.display(),
             calls.display(),
             f.ws.display(),
             identity.display(),
@@ -1106,6 +1154,9 @@ esac
 #[test]
 #[serial(env)]
 fn a10_live_start_noop_is_not_validated_against_bad_route_config() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-keep");
     f.start_team("copilot", &["worker"]);
     f.mutate_agent("worker", |a| {
@@ -1143,6 +1194,9 @@ fn a10_live_start_noop_is_not_validated_against_bad_route_config() {
 #[test]
 #[serial(env)]
 fn a10_restart_first_parallel_later_reloads_mapping_without_stacking() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-restart");
     f.start_team("copilot", &["worker", "mate", "third"]);
     let mut samples = Vec::new();
@@ -1172,6 +1226,9 @@ fn a10_restart_first_parallel_later_reloads_mapping_without_stacking() {
 #[test]
 #[serial(env)]
 fn a11_enabled_bad_schema_fails_before_native_spawn_at_all_three_boundaries() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-errors");
     f.start_team("copilot", &["worker"]);
     for raw in [
@@ -1223,6 +1280,9 @@ fn a11_enabled_bad_schema_fails_before_native_spawn_at_all_three_boundaries() {
 #[test]
 #[serial(env)]
 fn a13_materializer_version_catalog_and_nonagent_command_builders_are_not_routed() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-probes");
     f.seed(
         true,
@@ -1247,6 +1307,9 @@ fn a13_materializer_version_catalog_and_nonagent_command_builders_are_not_routed
 #[test]
 #[serial(env)]
 fn a07_attach_existing_never_opens_enabled_invalid_route_config() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-attach");
     // This planner-only case explicitly models attach from outside tmux,
     // not the owned caller used by positive worker-start fixtures.
@@ -1262,6 +1325,9 @@ fn a07_attach_existing_never_opens_enabled_invalid_route_config() {
 #[test]
 #[serial(env)]
 fn a13_all_provider_version_and_auth_auxiliary_argv_are_native() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-aux");
     let mappings = CANONICAL
         .iter()
@@ -1280,6 +1346,9 @@ fn a13_all_provider_version_and_auth_auxiliary_argv_are_native() {
 #[test]
 #[serial(env)]
 fn a14_posix_native_recorder_literal_vector_positive_guard() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-posix-positive");
     let sentinel = f.env.root().join("MUST-NOT-EXIST");
     let argv = vec![
@@ -1338,6 +1407,9 @@ fn a14_posix_native_recorder_literal_vector_positive_guard() {
 #[test]
 #[serial(env)]
 fn a14_conpty_spawn_request_frame_preserves_routed_vector_not_windows_live_pass() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     use conpty_transport::protocol::{read_frame, write_frame, SpawnRequest};
     let f = Fixture::new("argv-conpty");
     f.seed(
@@ -1370,6 +1442,9 @@ fn a14_conpty_spawn_request_frame_preserves_routed_vector_not_windows_live_pass(
 #[test]
 #[serial(env)]
 fn issue381_every_cursor_name_adds_through_the_contract_leaf_never_legacy_agent() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("cursor-contract-add");
     f.start_team("copilot", &["worker"]);
     let before = crate::state::projection::select_runtime_state(&f.ws, Some("argvteam")).unwrap();
@@ -1410,6 +1485,9 @@ fn issue381_every_cursor_name_adds_through_the_contract_leaf_never_legacy_agent(
 #[test]
 #[serial(env)]
 fn a15_route_does_not_relax_running_start_reset_discard_or_unsupported_fork() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let f = Fixture::new("argv-old-refusals");
     f.start_team("copilot", &["worker"]);
     f.mutate_agent("worker", |a| {
@@ -1472,6 +1550,9 @@ fn a15_route_does_not_relax_running_start_reset_discard_or_unsupported_fork() {
 #[test]
 #[serial(env)]
 fn a16_cold_spawn_refuses_retired_or_missing_worker_provider_before_any_pane() {
+    if hermetic::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     use crate::model::yaml::Value as Yaml;
     // A pre-upgrade spec agent naming a retired legacy key, or naming no
     // provider at all, never falls back to a legacy engine. `grok` is a

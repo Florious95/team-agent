@@ -35,7 +35,10 @@ const CLAUDE_ROLE: &str = "---\nname: clauder\nrole: Claude Worker\nprovider: cl
 
 #[test]
 #[serial(env)]
-fn worker_mcp_owner_team_scope_must_match_runtime_team_key_not_spec_name() {
+fn worker_mcp_scope_uses_the_recorded_team_not_a_shell_assignment() {
+    if HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let hermetic = HermeticTestEnv::enter_with_leader("rs031-mcp-owner-scope");
     let team = mixed_provider_team_dir(&hermetic, "mcp-owner-scope");
     super::launch_spawn::seed_healthy_coordinator(team.parent().unwrap());
@@ -54,86 +57,65 @@ fn worker_mcp_owner_team_scope_must_match_runtime_team_key_not_spec_name() {
     let workspace = team.parent().expect("teamdir has parent workspace");
     let state = load_runtime_state(workspace).expect("runtime state written by launch");
     let runtime_team_key = team_agent::state::projection::team_state_key(&state);
-    // quickstart-team-key-divergence fix: quick-start now unifies the runtime
-    // key on the compiled `TEAM.md name:` (`verify031`), no longer the team
-    // directory basename. The invariant below (worker MCP owner scope must
-    // equal the runtime key, whatever it is) is unchanged.
+    // Both seats must belong to the compiled runtime team.
     assert_eq!(
         runtime_team_key, "verify031",
         "fixture precondition: runtime state key is the compiled team identity"
     );
 
-    let bad_scopes = transport
-        .spawn_envs()
-        .into_iter()
-        .filter_map(|env| env.get("TEAM_AGENT_OWNER_TEAM_ID").cloned())
-        .filter(|scope| scope.as_str() != runtime_team_key)
-        .collect::<Vec<_>>();
-    let bad_mcp_config_scopes = transport
-        .spawn_argvs()
-        .into_iter()
-        .filter(|argv| {
-            argv.iter().any(|arg| {
-                arg.contains("TEAM_AGENT_OWNER_TEAM_ID")
-                    && !arg.contains(&format!("TEAM_AGENT_OWNER_TEAM_ID=\"{runtime_team_key}\""))
-                    && !arg.contains(&format!("TEAM_AGENT_OWNER_TEAM_ID={runtime_team_key}"))
-            })
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        bad_scopes.is_empty() && bad_mcp_config_scopes.is_empty(),
-        "BUG-4 contract: worker MCP TEAM_AGENT_OWNER_TEAM_ID must match the runtime team key used by state. \
-         Mac mini saw coordinator notifications under `teamdir` but worker MCP scope_resolved under the spec name, \
-         so send_message(to=leader) looked in the wrong team and reported leader_not_attached. \
-         expected_scope={runtime_team_key:?} bad_scopes={bad_scopes:?} bad_mcp_config_scopes={bad_mcp_config_scopes:?} state={state}"
-    );
+    for seat in ["clauder", "faker"] {
+        assert!(
+            state["teams"][&runtime_team_key]["agents"][seat].is_object(),
+            "{state}"
+        );
+    }
+    for env in transport.spawn_envs() {
+        assert!(!env.contains_key("TEAM_AGENT_OWNER_TEAM_ID"));
+    }
+    for argv in transport.spawn_argvs() {
+        assert!(!argv
+            .iter()
+            .any(|arg| arg.contains("TEAM_AGENT_OWNER_TEAM_ID=")));
+    }
 }
 
 #[test]
 #[serial(env)]
 fn quick_start_preserves_external_leader_receiver_when_worker_pane_id_collides_across_tmux_sockets()
 {
-    let hermetic = HermeticTestEnv::enter("rs031-external-pane-collision");
-    let caller_endpoint = "/tmp/default-tmux-socket";
-    let _tmux = hermetic.with_env("TMUX", &format!("{caller_endpoint},123,0"));
-    let _pane = hermetic.with_env("TMUX_PANE", "%0");
-    let _provider = hermetic.with_env("TEAM_AGENT_LEADER_PROVIDER", "codex");
+    if HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
+    let hermetic = HermeticTestEnv::enter_with_leader("rs031-external-pane-collision");
+    let endpoint = std::env::var("TMUX").unwrap();
+    let caller_endpoint = endpoint.split(',').next().unwrap();
+    assert_eq!(std::env::var("TMUX_PANE").unwrap(), "%0");
     let team = fake_only_team_dir(&hermetic, "external-pane-collision");
     let workspace = team.parent().expect("teamdir has parent workspace");
-    // c28a675f / c8639440: distinct endpoints and an actual live external carrier.
-    let carrier = hermetic::spawn_owned_coordinator(workspace);
-    assert!(crate::lifecycle::carrier::birth_identity(carrier.id()).is_some());
-    let mut caller = PaneInfo {
-        pane_id: PaneId::new("%0"),
-        session: SessionName::new("leader"),
-        window_index: Some(0),
-        window_name: Some(WindowName::new("leader")),
-        pane_index: Some(0),
-        tty: None,
-        current_command: Some("codex".to_string()),
-        current_path: Some(workspace.to_path_buf()),
-        active: true,
-        pane_pid: Some(carrier.id()),
-        leader_env: Default::default(),
-    };
+    // The external carrier must differ from the worker on the other socket.
     // R-RS031 / 37928560: both observations carry the same already-published live nonce.
-    caller.leader_env.insert(
-        crate::tmux_backend::PANE_BINDING_NONCE_METADATA_KEY.to_string(),
-        "rs031-caller-nonce".to_string(),
-    );
+    let set = std::process::Command::new("tmux")
+        .args([
+            "-S",
+            caller_endpoint,
+            "set-option",
+            "-p",
+            "-t",
+            "%0",
+            "@team_agent_pane_binding_nonce",
+            "rs031-caller-nonce",
+        ])
+        .status()
+        .expect("publish fixture nonce");
+    assert!(set.success());
     let worker_endpoint = workspace.join("worker.sock").to_string_lossy().into_owned();
     let transport = RecordingTransport::new()
         .with_windows(vec![WindowName::new("faker")])
         .with_tmux_endpoint(worker_endpoint.clone())
-        .with_targets(vec![caller.clone()]);
-    let live = crate::transport::test_support::OfflineTransport::default()
-        .with_tmux_endpoint(caller_endpoint)
-        .with_targets(vec![caller]);
+        .with_targets(vec![pane_info("%0", "team-verify031", "faker")]);
     let launch = ready_launch(
-        crate::transport_factory::with_leader_endpoint_transport(caller_endpoint, live, || {
-            quick_start_with_transport(&team, None, true, None, &transport)
-        })
-        .expect("quick-start should reach worker spawn path"),
+        quick_start_with_transport(&team, None, true, None, &transport)
+            .expect("quick-start should reach worker spawn path"),
     );
     assert_eq!(launch.tmux_endpoint.as_deref(), Some(worker_endpoint.as_str()));
     let worker_pane = launch
@@ -148,7 +130,14 @@ fn quick_start_preserves_external_leader_receiver_when_worker_pane_id_collides_a
     );
 
     let state = load_runtime_state(workspace).expect("runtime state written by launch");
-    let receiver = state.pointer("/teams/verify031/leader_receiver").expect("canonical receiver");
+    let receiver = state
+        .pointer("/teams/verify031/leader_receiver")
+        .expect("canonical receiver");
+    let pid = receiver["pane_pid"]
+        .as_u64()
+        .expect("external leader carrier") as u32;
+    let birth = crate::lifecycle::carrier::birth_identity(pid).expect("external carrier live");
+    assert_eq!(receiver["pane_birth_identity"], birth);
     assert_eq!(receiver["binding_nonce"], "rs031-caller-nonce");
     assert_eq!(receiver["tmux_socket"], caller_endpoint);
     assert_eq!(receiver["scope_authority"], "fresh_caller");

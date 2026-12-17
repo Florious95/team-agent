@@ -2,7 +2,7 @@
 //! blank `content` and any undeclared key are refused as `invalid_tool_arguments`, and nothing is
 //! stored. Identity and scope keys keep their own refusals; the deprecated `presentation` input and
 //! the declared `to`/`content`/`mailbox` keep working. Driven through the shipped
-//! `team-agent mcp-server` over stdio; every send here uses the mailbox path, so no terminal is needed.
+//! `team-agent mcp-server` over stdio; every send here uses the mailbox path, from an owned worker terminal.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -52,18 +52,22 @@ fn command(workspace: &Path) -> Command {
             command.env(key, value);
         }
     }
-    command
-        .env("HOME", workspace)
-        .env("TEAM_AGENT_ID", "worker-a")
-        .env("TEAM_AGENT_OWNER_TEAM_ID", "alpha")
-        .env("TEAM_AGENT_WORKSPACE", workspace)
-        .current_dir(workspace);
+    command.env("HOME", workspace).current_dir(workspace);
     command
 }
 
 /// One `tools/call send_message` frame; returns (the JSON-RPC `result`, the decoded tool body).
+#[path = "support/hermetic.rs"]
+mod hermetic;
+
 fn call(workspace: &Path, arguments: Value) -> (Value, Value) {
-    let mut child = command(workspace)
+    let terminal = hermetic::HermeticTestEnv::for_subprocess_with_leader("send-args");
+    let path = workspace.join(".team/runtime/state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    terminal.bind_worker(&mut state["teams"]["alpha"]["agents"]["worker-a"]);
+    std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut child = terminal
+        .worker_command(env!("CARGO_BIN_EXE_team-agent"), workspace)
         .args(["mcp-server", "--workspace"])
         .arg(workspace)
         .stdin(Stdio::piped())

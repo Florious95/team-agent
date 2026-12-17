@@ -232,9 +232,6 @@ pub(crate) struct PiWrapperRequest<'a> {
     pub destination: &'a Path,
     pub candidate_executable: &'a Path,
     pub mcp_config: &'a McpConfig,
-    pub team_id: &'a str,
-    pub agent_id: &'a str,
-    pub workspace: &'a Path,
     pub include_tools: &'a [&'a str],
 }
 
@@ -312,27 +309,7 @@ fn render_pi_wrapper(request: &PiWrapperRequest<'_>, editor_generation: Option<&
                 .collect(),
         ),
     );
-    let env = server
-        .entry("env".to_string())
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| ProviderError::Command("Pi MCP server env must be an object".to_string()))?;
-    env.insert(
-        "TEAM_AGENT_WORKSPACE".to_string(),
-        serde_json::Value::String(request.workspace.to_string_lossy().into_owned()),
-    );
-    env.insert(
-        "TEAM_AGENT_ID".to_string(),
-        serde_json::Value::String(request.agent_id.to_string()),
-    );
-    env.insert(
-        "TEAM_AGENT_AGENT_ID".to_string(),
-        serde_json::Value::String(request.agent_id.to_string()),
-    );
-    env.insert(
-        "TEAM_AGENT_OWNER_TEAM_ID".to_string(),
-        serde_json::Value::String(request.team_id.to_string()),
-    );
+    server.remove("env");
     let definition = serde_json::to_string(&serde_json::Value::Object(server))
         .map_err(|error| ProviderError::Command(format!("serialize Pi MCP server: {error}")))?;
     let receipt_root = request
@@ -657,8 +634,9 @@ fn pi_path_entry() -> Result<PathBuf, ProviderError> {
 }
 
 fn command_stdout(executable: &Path, args: &[&str]) -> Result<Vec<u8>, ProviderError> {
-    let output = Command::new(executable)
-        .args(args)
+    let mut command = Command::new(executable);
+    crate::layout::worker_env::scrub_command(&mut command);
+    let output = command.args(args)
         .output()
         .map_err(|error| {
             ProviderError::Io(format!(
@@ -836,9 +814,6 @@ fn materialize_pi_plan_with_session(
         destination: &paths.wrapper,
         candidate_executable: &candidate,
         mcp_config: request.mcp_config,
-        team_id: request.team_id,
-        agent_id: request.agent_id,
-        workspace: request.workspace,
         include_tools: request.team_mcp_tools,
     }, pi_editor_generation.as_deref(), |from, to| std::fs::rename(from, to))?;
     let (argv, expected_session_id) = if let Some((_session_id, exact_path)) = resume {

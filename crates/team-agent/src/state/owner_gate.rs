@@ -40,7 +40,7 @@ pub struct CallerIdentity {
 }
 
 ///
-/// `check_team_owner`(`state.py:366`)的纯判定版:caller 身份 + 是否有 TEAM_AGENT_ID + liveness 注入。
+/// `check_team_owner`(`state.py:366`)的纯判定版:caller 身份 + 是否为已核实的成员 + liveness 注入。
 /// 返回 `None`=允许(own / 无 owner / 死 owner pane 可接管);`Some(dict)`=拒绝(team_owner_mismatch)。
 ///
 /// Stage 2 (identity-boundary unified plan, architect direction 2026-06-23):
@@ -55,7 +55,7 @@ pub struct CallerIdentity {
 pub fn check_team_owner(
     state: &Value,
     caller: &CallerIdentity,
-    has_team_agent_id: bool,
+    is_member: bool,
     liveness: &dyn PaneLivenessProbe,
 ) -> Option<Value> {
     let owner = crate::state::ownership::read_owner_value(state, "")?;
@@ -74,8 +74,8 @@ pub fn check_team_owner(
         .filter(|socket| !socket.is_empty())
         .or_else(|| state.pointer("/leader_receiver/tmux_socket").and_then(Value::as_str)
             .filter(|socket| !socket.is_empty()));
-    // Pane IDs are server-local; only legacy owners without an endpoint use pane-only identity.
-    let same_socket = owner_socket.is_none_or(|owner_socket| {
+    // Pane IDs are server-local; a missing endpoint cannot prove ownership.
+    let same_socket = owner_socket.is_some_and(|owner_socket| {
         caller.tmux_socket.as_deref().filter(|socket| !socket.is_empty())
             .is_some_and(|socket| crate::topology::same_endpoint(owner_socket, socket))
     });
@@ -86,28 +86,17 @@ pub fn check_team_owner(
     // 死 owner pane + 新 live caller(非 worker)→ 接管(pane-as-identity:死 pane 不锁活 caller)。
     if same_socket
         && !caller_pane.is_empty()
-        && !has_team_agent_id
+        && !is_member
         && !owner_pane.is_empty()
         && liveness.liveness(owner_pane) != PaneLiveness::Live
     {
         return None;
     }
-    // 同 uuid 且(无 caller_pane 或同 pane)→ own。
-    // 安全守卫(对抗 P0-A):**两边非空**才算同 uuid —— 堵住 owner_uuid=="" && caller_uuid=="" 的
-    // "" == "" allow-flip(否则缺 uuid 的 owner 会把外来空-uuid caller 误判为 own)。
-    // 注(对抗 verifier 确认的 P2 parity gap,安全侧):Python check_team_owner 开头调
-    // _migrate_team_identity 把缺 uuid 的 owner 填成 derived(故其 owner_uuid 恒非空);该迁移需
-    // env+workspace+可变 state,而本纯判定签名(`&Value` + 注入 liveness)尚不持有这些。
-    // identity::migrate_team_identity 已实现,但 check_team_owner 的实际 caller(env/workspace 来源)
-    // 在 step 11 messaging 才落地 —— 届时在此先 migrate owner identity 再判定,收口该 gap。
-    // 在此之前本守卫**偏严**:缺-uuid owner + 同-identity 异-pane caller 会被判 takeover(Python 判
-    // sticky/own)。**只过严不过松**(宁拒不误放),无安全洞。
+    // A derived UUID explains a collision; it is not proof of ownership.
     let same_uuid = !owner_uuid.is_empty() && !caller_uuid.is_empty() && caller_uuid == owner_uuid;
-    if same_uuid && (caller_pane.is_empty() || same_pane) {
-        return None;
-    }
+
     let reason_kind = if same_uuid { "sticky_bind_collision" } else { "owner_takeover_required" };
-    let action = if has_team_agent_id {
+    let action = if is_member {
         "Ask the owning leader to manage this team, or start your authorized sub-team with a new --team name."
     } else {
         "team-agent claim-leader --confirm"
@@ -239,7 +228,7 @@ mod tests {
     fn caller(pane: &str, uuid: &str) -> CallerIdentity {
         CallerIdentity {
             pane_id: pane.to_string(),
-            tmux_socket: None,
+            tmux_socket: Some("/tmp/owner.sock".into()),
             provider: "codex".to_string(),
             machine_fingerprint: "m".to_string(),
             leader_session_uuid: uuid.to_string(),
@@ -251,7 +240,7 @@ mod tests {
     const UNKNOWN: MockLiveness = MockLiveness(PaneLiveness::Unknown);
 
     fn state_owned(pane: &str, uuid: &str) -> Value {
-        json!({"team_owner": {"pane_id": pane, "leader_session_uuid": uuid, "provider": "codex"}})
+        json!({"team_owner": {"pane_id": pane, "leader_session_uuid": uuid, "tmux_socket": "/tmp/owner.sock", "provider": "codex"}})
     }
 
     #[test]
@@ -283,36 +272,40 @@ mod tests {
     }
 
     #[test]
-    fn recorded_socket_qualifies_pane_claims_but_not_pane_less_uuid() {
+    fn same_socket_and_pane_are_required_even_when_uuid_matches() {
         let mut state = state_owned("%0", "uuid-owner");
         state["team_owner"]["tmux_socket"] = json!("/tmp/owner.sock");
         for pane in ["%0", ""] {
             let mut c = caller(pane, "uuid-owner");
             c.tmux_socket = Some("/tmp/owner.sock".to_string());
-            assert!(check_team_owner(&state, &c, false, &LIVE).is_none());
+            assert_eq!(
+                check_team_owner(&state, &c, false, &LIVE).is_none(),
+                !pane.is_empty()
+            );
             for socket in [Some("/tmp/foreign.sock".to_string()), None] {
                 c.tmux_socket = socket;
                 for probe in [&LIVE, &DEAD, &UNKNOWN] {
-                    assert_eq!(check_team_owner(&state, &c, false, probe).is_none(), pane.is_empty());
+                    assert!(check_team_owner(&state, &c, false, probe).is_some());
                 }
             }
         }
     }
 
     #[test]
-    fn pane_less_caller_still_requires_matching_nonempty_uuid() {
+    fn pane_less_caller_cannot_take_ownership_by_uuid() {
         let mut state = state_owned("%0", "uuid-owner");
         state["team_owner"]["tmux_socket"] = json!("/tmp/owner.sock");
-        for uuid in ["", "uuid-other"] {
+        for uuid in ["", "uuid-other", "uuid-owner"] {
             assert!(check_team_owner(&state, &caller("", uuid), false, &LIVE).is_some());
         }
     }
 
     #[test]
-    fn receiver_socket_fallback_preserves_owner_precedence_and_legacy_matching() {
+    fn receiver_socket_fallback_preserves_owner_precedence_without_bare_pane_matching() {
         let mut state = state_owned("%0", "uuid-owner");
+        state["team_owner"]["tmux_socket"] = Value::Null;
         let mut c = caller("%0", "uuid-other");
-        assert!(check_team_owner(&state, &c, true, &LIVE).is_none());
+        assert!(check_team_owner(&state, &c, true, &LIVE).is_some());
         state["leader_receiver"] = json!({"tmux_socket": "/tmp/receiver.sock"});
         assert!(check_team_owner(&state, &c, true, &LIVE).is_some());
         c.tmux_socket = Some("/tmp/receiver.sock".to_string());
@@ -361,10 +354,9 @@ mod tests {
     }
 
     #[test]
-    fn same_uuid_no_pane_is_own_sticky_bind_when_pane_differs() {
+    fn same_uuid_without_matching_live_pane_is_not_authority() {
         let s = state_owned("%owner", "uuid-shared");
-        // 同 uuid 无 caller_pane → own。
-        assert!(check_team_owner(&s, &caller("", "uuid-shared"), true, &LIVE).is_none());
+        assert!(check_team_owner(&s, &caller("", "uuid-shared"), true, &LIVE).is_some());
         // 同 uuid 但不同 live pane → sticky_bind_collision 拒绝。
         let r = check_team_owner(&s, &caller("%other", "uuid-shared"), true, &LIVE).unwrap();
         assert_eq!(r["reason_kind"], json!("sticky_bind_collision"));

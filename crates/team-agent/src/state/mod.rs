@@ -2,6 +2,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub(crate) mod abnormal_watch;
+pub(crate) mod caller;
 pub mod identity;
 // Stage 0 of identity-boundary unified plan (architect direction 2026-06-23):
 // shared identity primitives. Pure additive — Stage 1+ consume these.

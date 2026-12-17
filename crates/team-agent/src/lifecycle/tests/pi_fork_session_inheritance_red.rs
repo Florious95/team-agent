@@ -482,6 +482,9 @@ fn forked_target_file(fixture: &Fixture, state: &Value, target: &str) -> PathBuf
 #[test]
 #[serial(env)]
 fn r01_public_lifecycle_port_pi_fork_must_create_a_distinct_seat() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let source = fixture.state()["agents"][SOURCE].clone();
     assert_eq!(source["provider"], "pi");
@@ -514,6 +517,9 @@ fn r01_public_lifecycle_port_pi_fork_must_create_a_distinct_seat() {
 #[test]
 #[serial(env)]
 fn r02_r03_fork_is_an_independent_identity_with_the_exact_complete_v3_tree() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let transport = fixture.transport();
     let source_before = fs::read(&fixture.source_file).expect("source backing before fork");
@@ -662,6 +668,9 @@ fn r02_r03_fork_is_an_independent_identity_with_the_exact_complete_v3_tree() {
 #[test]
 #[serial(env)]
 fn r04_target_materializes_the_latest_role_changing_only_identity_and_label() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let transport = fixture.transport();
     fixture
@@ -712,6 +721,9 @@ fn r04_target_materializes_the_latest_role_changing_only_identity_and_label() {
 #[test]
 #[serial(env)]
 fn r05_bad_source_tuples_and_jsonl_fail_closed_without_a_fresh_target() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let original_state = fixture.state();
     let original_bytes = fs::read(&fixture.source_file).expect("source bytes");
@@ -862,6 +874,9 @@ fn r05_bad_source_tuples_and_jsonl_fail_closed_without_a_fresh_target() {
 #[test]
 #[serial(env)]
 fn r06_target_collisions_preserve_existing_roster_spec_and_resource_bytes() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let mut state = fixture.state();
     state["agents"][TARGET] = json!({"status":"stopped","provider":"pi","sentinel":"must-survive"});
@@ -908,6 +923,9 @@ fn r06_target_collisions_preserve_existing_roster_spec_and_resource_bytes() {
 #[test]
 #[serial(env)]
 fn r07_capture_observation_does_not_replace_the_inherited_target_tuple() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let transport = fixture.transport();
     fixture.fork(TARGET, None, &transport).expect(
@@ -955,6 +973,9 @@ fn r07_capture_observation_does_not_replace_the_inherited_target_tuple() {
 #[test]
 #[serial(env)]
 fn r08_sibling_observation_racing_with_target_spawn_is_not_lost() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let mut observed = fixture.state();
     observed["agents"]["sibling"] = json!({
@@ -1001,6 +1022,9 @@ fn r08_sibling_observation_racing_with_target_spawn_is_not_lost() {
 #[test]
 #[serial(env)]
 fn r09_spawn_failure_is_compensated_without_an_alive_target_on_deleted_backing() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let transport = fixture
         .transport()
@@ -1039,6 +1063,9 @@ fn r09_spawn_failure_is_compensated_without_an_alive_target_on_deleted_backing()
 #[test]
 #[serial(env)]
 fn r09_pane_verification_failure_compensates_the_new_target() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let transport = fixture.transport().with_spawned_panes_addressable(false);
     let result = fixture.fork(TARGET, None, &transport);
@@ -1082,6 +1109,9 @@ fn r09_pane_verification_failure_compensates_the_new_target() {
 #[test]
 #[serial(env)]
 fn r11_source_and_target_backings_remain_independently_loadable() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let transport = fixture.transport();
     fixture
@@ -1148,6 +1178,9 @@ fn r11_source_and_target_backings_remain_independently_loadable() {
 #[test]
 #[serial(env)]
 fn r12_pi_clone_and_non_pi_in_window_fork_compatibility_are_preserved() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let workspace = Path::new("/workspace/pi-fork-contract");
     let source_paths = pi_seat_paths(workspace, "team-a", SOURCE);
     let clone_paths = pi_seat_paths(workspace, "team-a", TARGET);
@@ -1168,6 +1201,9 @@ fn r12_pi_clone_and_non_pi_in_window_fork_compatibility_are_preserved() {
 #[test]
 #[serial(env)]
 fn pi_fork_from_legacy_backing_creates_native_target() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let fixture = Fixture::new();
     let legacy_root = fixture.source_paths.runtime_root.join("sessions");
     let legacy_file = legacy_root.join(
@@ -1195,6 +1231,9 @@ fn pi_fork_from_legacy_backing_creates_native_target() {
 #[test]
 #[serial(env)]
 fn r13_cascading_fork_inherits_variant1_hello_and_reply_without_aliasing_any_seat() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     const VARIANT1: &str = "variant1";
     const VARIANT2: &str = "variant2";
 

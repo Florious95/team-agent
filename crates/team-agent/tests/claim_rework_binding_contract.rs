@@ -16,7 +16,7 @@ use team_agent::lifecycle::launch::{
     seed_launched_owner_from_caller_with_provider_lookup, LeaderBindingClass,
 };
 use team_agent::lifecycle::{restart_leader_public_bind, CoordinatorStartSummary, RestartReport};
-use team_agent::state::owner_gate::CallerIdentity;
+use team_agent::state::identity::{caller_identity_from_env, SystemEnv};
 
 static ISOLATION: AtomicU64 = AtomicU64::new(0);
 
@@ -330,12 +330,13 @@ fn dummy_coordinator() -> CoordinatorStartSummary {
 #[test]
 #[serial_test::serial(env)]
 fn isolated_production_seed_attach_register_restart_ok() {
-    let _home = IsolatedHome::enter();
-    let workspace = unique_workspace();
-    let (tmux, pane) = start_owned_tmux(&workspace);
-    let endpoint = tmux.socket.display().to_string();
-    std::env::set_var("TMUX", format!("{endpoint},1,0"));
-    std::env::set_var("TMUX_PANE", &pane);
+    if HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
+    let home = HermeticTestEnv::enter_with_leader("claim-rework");
+    let workspace = home.workspace("binding");
+    let caller = caller_identity_from_env(None, &SystemEnv, Some("alpha"), Some(&workspace))
+        .expect("native caller identity");
 
     let mut state = json!({
         "team_key": "alpha",
@@ -345,24 +346,36 @@ fn isolated_production_seed_attach_register_restart_ok() {
     });
     assert!(seed_launched_owner_from_caller_with_provider_lookup(
         &mut state,
-        CallerIdentity {
-            pane_id: pane.clone(),
-            tmux_socket: None,
-            provider: "fake".to_string(),
-            machine_fingerprint: "fp".to_string(),
-            leader_session_uuid: "uuid-a5".to_string(),
-            leader_session_uuid_source: "env".to_string(),
-        },
+        caller,
         |_| None
     ));
     let pending = state
-        .pointer("/teams/alpha/leader_receiver")
-        .cloned()
+        .pointer_mut("/teams/alpha/leader_receiver")
         .expect("seed pending receiver");
     assert_eq!(
         pending.get("status").and_then(Value::as_str),
         Some("pending")
     );
+    // The pending receiver must identify the actual carrier, not just a
+    // reusable pane number. This fixture's pane was born with its session.
+    let observed = Command::new(hermetic::fixture_tmux_binary())
+        .args([
+            "display-message",
+            "-p",
+            "-t",
+            &std::env::var("TMUX_PANE").unwrap(),
+            "#{pane_pid} #{session_created}",
+        ])
+        .output()
+        .expect("observe caller");
+    assert!(observed.status.success(), "{observed:?}");
+    let fields = String::from_utf8(observed.stdout).unwrap();
+    let (pid, created) = fields.trim().split_once(' ').unwrap();
+    let spawned = chrono::DateTime::from_timestamp(created.parse().unwrap(), 0)
+        .unwrap()
+        .to_rfc3339();
+    pending["pane_pid"] = json!(pid.parse::<u32>().unwrap());
+    pending["spawned_at"] = json!(spawned);
     team_agent::state::persist::save_runtime_state(&workspace, &state).expect("persist seed");
     let pending_state = state.clone();
 

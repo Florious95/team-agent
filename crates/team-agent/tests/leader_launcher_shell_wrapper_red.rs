@@ -94,10 +94,13 @@ fn managed_leader_shell_line_includes_claude_unset_block() {
         "CLAUDE_CODE_EXECPATH".to_string(),
         "CLAUDECODE".to_string(),
     ];
-    let env: BTreeMap<String, String> = [(
-        "TEAM_AGENT_LEADER_PROVIDER".to_string(),
-        "claude".to_string(),
-    )]
+    let env: BTreeMap<String, String> = [
+        (
+            "TEAM_AGENT_LEADER_PROVIDER".to_string(),
+            "claude".to_string(),
+        ),
+        ("LANG".to_string(), "C".to_string()),
+    ]
     .into_iter()
     .collect();
     let line = leader_shell_wrapper_command(
@@ -117,7 +120,8 @@ fn managed_leader_shell_line_includes_claude_unset_block() {
     }
     // Unset must come BEFORE env exports.
     let first_unset_pos = line.find("unset CLAUDE_CODE_SESSION_ID").unwrap();
-    let first_env_pos = line.find("TEAM_AGENT_LEADER_PROVIDER=").unwrap();
+    assert!(!line.contains("TEAM_AGENT_LEADER_PROVIDER="));
+    let first_env_pos = line.find("LANG=").unwrap();
     assert!(
         first_unset_pos < first_env_pos,
         "unset must precede env exports; got line: {line}"
@@ -140,7 +144,10 @@ fn managed_leader_shell_line_emits_exit_marker_and_inert_sh_tail() {
         &["CLAUDECODE".to_string()],
         "claude",
     );
-    assert!(line.starts_with("cd "), "section 1: cd cwd; got {line}");
+    assert!(
+        line.contains("unset _ta_k && cd /var/work &&"),
+        "clear inherited identity before entering cwd; got {line}"
+    );
     assert!(
         line.contains("unset CLAUDECODE &&"),
         "section 2: unset; got {line}"

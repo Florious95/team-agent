@@ -1,10 +1,5 @@
 //! ---
-//! purpose: red oracle for BUG-ANALYSIS-ROLE-CREATION-FAILURE (视频制作 incident)
-//! contract:
-//!   - a Leader provider process must never inherit a stale Team Agent caller
-//!     tuple (`TEAM_AGENT_CALLER_*`) or worker identity overlay from the tmux
-//!     server / launching shell; the fail-closed caller gate itself must stay
-//!   - RT-1..RT-4 are RED at baseline 36c890b4; RT-5 and RT-8 are GREEN guards
+//! Managed and exec launches isolate framework identity, including stale server state.
 //!
 //! boundary:
 //!   - every tmux server is test-owned (unique socket, RAII kill-server)
@@ -21,10 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::layout::worker_env::{
-    caller_provider_resolution_from_values, CallerProviderResolution, CALLER_ENDPOINT_ENV,
-    CALLER_PANE_ENV, CALLER_PROVIDER_ENV,
-};
+const CALLER_ENDPOINT_ENV: &str = "TEAM_AGENT_CALLER_TMUX_ENDPOINT";
+const CALLER_PANE_ENV: &str = "TEAM_AGENT_CALLER_PANE_ID";
+const CALLER_PROVIDER_ENV: &str = "TEAM_AGENT_CALLER_PROVIDER";
 use crate::leader::{
     LeaderIdentity, LeaderLaunchSocket, LeaderSessionUuidSource, LeaderStartMode, LeaderStartPlan,
 };
@@ -46,13 +40,22 @@ const NON_ASCII_WORKSPACE_NAME: &str = "视频制作";
 
 /// Keys a Leader process must never inherit: the caller triple (decisive for the
 /// incident) plus the worker-only identity overlays (latent sender misattribution).
-const MUST_SCRUB: [&str; 6] = [
+const MUST_SCRUB: [&str; 15] = [
     CALLER_PROVIDER_ENV,
     CALLER_PANE_ENV,
     CALLER_ENDPOINT_ENV,
     "TEAM_AGENT_ID",
     "TEAM_AGENT_AGENT_ID",
     "TEAM_AGENT_OWNER_TEAM_ID",
+    "TEAM_AGENT_AUTH_MODE",
+    "TEAM_AGENT_WORKSPACE",
+    "TEAM_AGENT_LEADER_BYPASS",
+    "TEAM_AGENT_LEADER_PROVIDER",
+    "TEAM_AGENT_LEADER_PANE_ID",
+    "TEAM_AGENT_LEADER_SESSION_UUID",
+    "TEAM_AGENT_MCP_LEADER_UUID",
+    "TEAM_AGENT_MACHINE_FINGERPRINT",
+    "TEAM_AGENT_TEAM_ID",
 ];
 
 const ALL_PROVIDERS: [Provider; 8] = [
@@ -218,24 +221,12 @@ fn recorded_leader_spawn(plan: &LeaderStartPlan, existed: bool) -> (Vec<String>,
     (argv, command)
 }
 
-/// Keys that are NOT unset in the wrapper before the provider argv starts.
-fn missing_unsets(command: &str, provider_sentinel: &str) -> Vec<&'static str> {
-    let provider_at = command.find(provider_sentinel).unwrap_or(usize::MAX);
-    MUST_SCRUB
-        .iter()
-        .copied()
-        .filter(|key| match command.find(&format!(" unset {key} ")) {
-            Some(at) => at > provider_at,
-            None => true,
-        })
-        .collect()
-}
 
 fn reassigned(command: &str) -> Vec<&'static str> {
     MUST_SCRUB
         .iter()
         .copied()
-        .filter(|key| command.contains(&format!(" {key}=")))
+        .filter(|key| command.contains(&format!("{key}=")))
         .collect()
 }
 
@@ -244,13 +235,9 @@ fn reassigned(command: &str) -> Vec<&'static str> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn rt1_leader_spawn_argv_unsets_caller_tuple_and_worker_identity_for_every_provider() {
+fn rt1_managed_command_does_not_assign_identity_for_any_provider() {
     let workspace = PathBuf::from("/private/tmp/rce-rt1").join(NON_ASCII_WORKSPACE_NAME);
-    let mut log = String::from(
-        "RT-1 contract: managed Leader spawn (first + into) must `unset` every key in MUST_SCRUB\n\
-         before the provider argv, for every provider.\n",
-    );
-    log.push_str(&format!("MUST_SCRUB = {MUST_SCRUB:?}\n\n"));
+    let mut log = String::new();
     let mut failures = Vec::new();
     for provider in ALL_PROVIDERS {
         for existed in [false, true] {
@@ -262,20 +249,24 @@ fn rt1_leader_spawn_argv_unsets_caller_tuple_and_worker_identity_for_every_provi
                 super::leader_env_for_identity(provider, &identity_for(&workspace)),
             );
             let (argv, command) = recorded_leader_spawn(&plan, existed);
-            let missing = missing_unsets(&command, &sentinel);
+            let assigned = reassigned(&command);
             let mode = if existed { "spawn_into" } else { "spawn_first" };
             log.push_str(&format!(
-                "--- provider={provider:?} mode={mode}\nargv[..len-1]={:?}\nwrapper={command}\nexpected_unset={MUST_SCRUB:?}\nactual_missing={missing:?}\n\n",
+                "--- provider={provider:?} mode={mode}\nargv[..len-1]={:?}\nwrapper={command}\nassigned={assigned:?}\n\n",
                 &argv[..argv.len().saturating_sub(1)]
             ));
-            if !missing.is_empty() {
-                failures.push(format!("{provider:?}/{mode}: missing unset {missing:?}"));
+            if !assigned.is_empty() {
+                failures.push(format!("{provider:?}/{mode}: assigned {assigned:?}"));
             }
         }
     }
     log.push_str(&format!("RESULT: {} failing combinations\n{}\n", failures.len(), failures.join("\n")));
     transcript("RT-1", &log);
-    assert!(failures.is_empty(), "RT-1 FAILED (expected: none missing; actual):\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "RT-1 FAILED (expected: none assigned; actual):\n{}",
+        failures.join("\n")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -295,36 +286,17 @@ fn rt2_incident_pi_leader_first_spawn_scrubs_before_identity_and_never_reexports
     let sentinel = "rce-provider-sentinel-pi";
     let plan = managed_plan(Provider::Pi, &workspace, vec![sentinel.into()], leader_env);
     let (argv, command) = recorded_leader_spawn(&plan, false);
-    let missing = missing_unsets(&command, sentinel);
     let reexported = reassigned(&command);
-    let identity_export_at = command.find(" TEAM_AGENT_LEADER_PROVIDER=pi ");
-    let late_unsets: Vec<&str> = MUST_SCRUB
-        .iter()
-        .copied()
-        .filter(|key| {
-            let at = command.find(&format!(" unset {key} "));
-            matches!((at, identity_export_at), (Some(u), Some(e)) if u > e)
-        })
-        .collect();
-    let log = format!(
-        "RT-2 incident replay (argv level)\nworkspace={}\nstale tuple injected into leader env map: {:?}\n\
-         precondition leader_env_for_identity(Pi) carries no MUST_SCRUB key: {}\n\
-         tmux argv[..len-1]={:?}\nwrapper={command}\n\n\
-         expected: all MUST_SCRUB unset before provider; none re-exported; unsets precede TEAM_AGENT_LEADER_PROVIDER export\n\
-         actual_missing_unset={missing:?}\nactual_reexported={reexported:?}\nactual_unset_after_identity_export={late_unsets:?}\n",
-        workspace.display(),
-        stale_env(),
-        !clean_leader_env_has_caller,
-        &argv[..argv.len().saturating_sub(1)],
-    );
-    transcript("RT-2", &log);
-    assert!(!clean_leader_env_has_caller, "RT-2 PRECONDITION: leader_env_for_identity must not carry caller/worker keys");
-    assert!(command.contains(&format!("cd '{}'", workspace.display())) || command.contains(&format!("cd {}", workspace.display())),
-        "RT-2 PRECONDITION: wrapper must cd into the non-ASCII workspace verbatim");
+    transcript("RT-2", &format!("argv={argv:?}; reexported={reexported:?}"));
     assert!(
-        missing.is_empty() && reexported.is_empty() && late_unsets.is_empty(),
-        "RT-2 FAILED: missing_unset={missing:?} reexported={reexported:?} late_unsets={late_unsets:?}"
+        !clean_leader_env_has_caller,
+        "clean leader plan must not carry framework identity"
     );
+    assert!(
+        command.contains(&format!("cd '{}'", workspace.display()))
+            || command.contains(&format!("cd {}", workspace.display()))
+    );
+    assert!(reexported.is_empty(), "reexported={reexported:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -386,16 +358,22 @@ fn rt3_exec_provider_leader_child_env_drops_inherited_caller_tuple() {
             .filter(|line| MUST_SCRUB.iter().any(|key| line.starts_with(&format!("{key}="))))
             .map(str::to_string)
             .collect();
-        let leader_marker = env_text.contains(&format!("TEAM_AGENT_LEADER_PROVIDER={wire}"));
+        assert!(
+            out.is_file() && !env_text.is_empty(),
+            "child did not record its environment"
+        );
         log.push_str(&format!(
             "--- provider={wire} child_status={:?}\nchild_stdout={}\nchild_stderr={}\n\
-             precondition child env carries TEAM_AGENT_LEADER_PROVIDER={wire}: {leader_marker}\n\
+             expected no identity exports\n\
              expected leaked=[]\nactual leaked={leaked:?}\n\n",
             output.status,
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         ));
-        assert!(output.status.success() && leader_marker, "RT-3 PRECONDITION failed for {wire}; see transcript");
+        assert!(
+            output.status.success(),
+            "RT-3 PRECONDITION failed for {wire}; see transcript"
+        );
         if !leaked.is_empty() {
             failures.push(format!("{wire}: {leaked:?}"));
         }
@@ -538,79 +516,13 @@ fn rt4_physical_leader_pane_env_has_no_stale_caller_tuple_from_server_global_env
 }
 
 // ---------------------------------------------------------------------------
-// RT-5 (GREEN guard): the fail-closed caller gate must stay fail-closed.
-// ---------------------------------------------------------------------------
-
 #[test]
-fn rt5_guard_incident_caller_tuple_remains_invalid_never_downgraded() {
-    let current_endpoint = "/private/tmp/tmux-501/ta-9cdfefa9385e";
-    let incident = caller_provider_resolution_from_values(
-        Some(STALE_CALLER_PROVIDER),
-        Some(STALE_CALLER_PANE),
-        Some(STALE_CALLER_ENDPOINT),
-        Some("pi"),
-        None,
-        Some("%0"),
-        Some(current_endpoint),
-        Some(current_endpoint),
-    );
-    // Same tuple but matching pane/endpoint: provider conflict alone must still refuse.
-    let provider_conflict = caller_provider_resolution_from_values(
-        Some(STALE_CALLER_PROVIDER),
-        Some("%0"),
-        Some(current_endpoint),
-        Some("pi"),
-        None,
-        Some("%0"),
-        Some(current_endpoint),
-        Some(current_endpoint),
-    );
-    let log = format!(
-        "RT-5 guard (pure resolution)\ncaller tuple: provider={STALE_CALLER_PROVIDER} pane={STALE_CALLER_PANE} endpoint={STALE_CALLER_ENDPOINT}\n\
-         explicit TEAM_AGENT_LEADER_PROVIDER=pi current pane=%0 current endpoint={current_endpoint}\n\
-         expected incident=Invalid actual={incident:?}\nexpected provider_conflict=Invalid actual={provider_conflict:?}\n"
-    );
-    transcript("RT-5", &log);
-    assert_eq!(incident, CallerProviderResolution::Invalid, "RT-5: incident tuple must stay Invalid");
-    assert_eq!(provider_conflict, CallerProviderResolution::Invalid, "RT-5: provider conflict must stay Invalid");
-}
-
-// ---------------------------------------------------------------------------
-// RT-8 (GREEN guard): non-ASCII workspace is not a cause.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn rt8_guard_non_ascii_workspace_survives_leader_launch_and_clean_tuple_is_absent() {
-    let incident_bytes = DOUBLE_ENCODED_WORKSPACE.chars()
-        .map(|c| u8::try_from(c as u32).unwrap()).collect();
-    assert_eq!(
-        String::from_utf8(incident_bytes).unwrap(),
-        format!("/private/tmp/rce-incident/{NON_ASCII_WORKSPACE_NAME}"),
-        "the synthetic fixture must preserve the incident's Latin-1/UTF-8 corruption",
-    );
-    // (a) A clean caller context in a non-ASCII workspace is Absent, never Invalid.
-    let endpoint = "/private/tmp/tmux-501/ta-9cdfefa9385e";
-    let clean = caller_provider_resolution_from_values(
-        None, None, None, Some("pi"), None, Some("%0"), Some(endpoint), Some(endpoint),
-    );
-    // (b) Physical: server global env carries the incident's double-encoded
-    // TEAM_AGENT_WORKSPACE; the Leader pane must still see the exact UTF-8 path.
+fn non_ascii_launch_workspace_does_not_require_an_environment_variable() {
     let (_guard, leader) = physical_leader(
         "rt8",
         Provider::Pi,
         &[("TEAM_AGENT_WORKSPACE", DOUBLE_ENCODED_WORKSPACE)],
     );
-    let expected_ws = leader.workspace.to_string_lossy().into_owned();
-    let actual_ws = leader.pane_env.get("TEAM_AGENT_WORKSPACE").cloned().unwrap_or_default();
-    let log = format!(
-        "RT-8 guard\n(a) expected clean resolution=Absent actual={clean:?}\n\
-         (b) server global env:\n{}\npane_start_command={}\n\
-         expected TEAM_AGENT_WORKSPACE={expected_ws}\nactual   TEAM_AGENT_WORKSPACE={actual_ws}\n\
-         expected pwd={expected_ws}\nactual   pwd={}\n",
-        leader.server_global_env, leader.start_command, leader.pane_pwd,
-    );
-    transcript("RT-8", &log);
-    assert_eq!(clean, CallerProviderResolution::Absent, "RT-8(a)");
-    assert_eq!(actual_ws, expected_ws, "RT-8(b): Leader TEAM_AGENT_WORKSPACE must be the exact UTF-8 path");
-    assert_eq!(leader.pane_pwd, expected_ws, "RT-8(b): Leader cwd must be the exact UTF-8 path");
+    assert_eq!(Path::new(&leader.pane_pwd), leader.workspace);
+    assert!(!leader.pane_env.contains_key("TEAM_AGENT_WORKSPACE"));
 }

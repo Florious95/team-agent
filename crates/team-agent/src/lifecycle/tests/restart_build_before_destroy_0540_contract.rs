@@ -131,6 +131,7 @@ fn server_exited_during_replacement_spawn_does_not_cascade_session_disappeared_a
 #[serial(env)]
 fn scoped_shutdown_after_restart_refreshes_owner_and_preserves_sibling() {
     let case = RestartCase::new("restart-shutdown-owner", worker_ids(2), ProviderShape::Fake);
+    let _caller = hermetic_guard::offline_caller(&case.env, "%new-1", "codex");
     let transport = BuildBeforeDestroyTransport::recording(worker_ids(2));
     for pane in transport.state.lock().unwrap().panes.values_mut() {
         pane.current_path = Some(case.workspace.clone());
@@ -142,7 +143,7 @@ fn scoped_shutdown_after_restart_refreshes_owner_and_preserves_sibling() {
     // Host and worker tmux servers may allocate the same pane ID. The host
     // receiver must not protect the replacement worker on this transport.
     state["leader_receiver"] = json!({
-        "pane_id": "%new-1", "tmux_socket": "/tmp/s4-host-only.sock"
+        "pane_id": "%new-1", "tmux_socket": "/tmp/tmux.sock"
     });
     state["team_owner"] = json!({"pane_id": "%new-1"});
     state["teams"][TEAM]["leader_receiver"] = state["leader_receiver"].clone();

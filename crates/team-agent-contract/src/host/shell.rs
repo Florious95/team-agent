@@ -31,22 +31,6 @@ pub fn launch_script(
     plan: &LaunchPlan,
     inherited_identity_keys: &BTreeSet<String>,
 ) -> Result<Vec<u8>, HostError> {
-    launch_script_with_worker(plan, inherited_identity_keys, None)
-}
-
-pub(crate) struct WorkerContext<'a> {
-    pub workspace: &'a std::path::Path,
-    pub team: &'a str,
-    pub seat: &'a str,
-    pub provider: &'a str,
-    pub endpoint: &'a std::path::Path,
-}
-
-pub(crate) fn launch_script_with_worker(
-    plan: &LaunchPlan,
-    inherited_identity_keys: &BTreeSet<String>,
-    worker: Option<&WorkerContext<'_>>,
-) -> Result<Vec<u8>, HostError> {
     plan.environment
         .validate()
         .map_err(|_| HostError::new("launch environment", HostErrorKind::Invalid))?;
@@ -63,13 +47,21 @@ pub(crate) fn launch_script_with_worker(
         ));
     }
     // A borrowed tmux server can contain identity keys absent from the caller.
-    // Enumerate only TEAM_AGENT_ names inside the child; opaque auth/proxy values
-    // never leave this pipeline or enter a host receipt. No eval or value export.
-    script.extend_from_slice(br#"[ -x /usr/bin/env ] && [ -x /usr/bin/sed ] || exit 126
-TEAM_AGENT_HOST_NAMES=$(/usr/bin/env | /usr/bin/sed -n 's/^\(TEAM_AGENT_[A-Za-z0-9_]*\)=.*/\1/p') || exit 126
-for TEAM_AGENT_HOST_KEY in $TEAM_AGENT_HOST_NAMES; do unset "$TEAM_AGENT_HOST_KEY" || exit 126; done
+    // Unset names in the child only. No borrowed server or session is modified.
+    let pi = if plan.launcher.command == "pi" {
+        "PI_SESSION_FILE|PI_SESSION_ID|PI_MODEL"
+    } else {
+        "PI_*"
+    };
+    script.extend_from_slice(format!(r#"[ -x /usr/bin/env ] && [ -x /usr/bin/sed ] || exit 126
+TEAM_AGENT_HOST_NAMES=$(/usr/bin/env | /usr/bin/sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p') || exit 126
+for TEAM_AGENT_HOST_KEY in $TEAM_AGENT_HOST_NAMES; do
+    case "$TEAM_AGENT_HOST_KEY" in
+        TEAM_AGENT_*|CLAUDECODE|CLAUDE_EFFORT|CLAUDE_CODE_*|CODEX_THREAD_ID|{pi}) unset "$TEAM_AGENT_HOST_KEY" || exit 126;;
+    esac
+done
 unset TEAM_AGENT_HOST_NAMES TEAM_AGENT_HOST_KEY
-"#);
+"#).as_bytes());
     // Clear inherited framework identities first; only the explicit captured overlay wins.
     for key in plan.environment.remove.union(inherited_identity_keys) {
         script.extend_from_slice(b"unset ");
@@ -77,30 +69,16 @@ unset TEAM_AGENT_HOST_NAMES TEAM_AGENT_HOST_KEY
         script.push(b'\n');
     }
     for (key, value) in &plan.environment.set {
+        if super::command::framework_identity(key) {
+            continue;
+        }
         script.extend_from_slice(b"export ");
         script.extend_from_slice(key.as_bytes());
         script.push(b'=');
         script.extend(quote(value)?);
         script.push(b'\n');
     }
-    if let Some(worker) = worker {
-        // Only a host-verified workspace binding may mint a new caller tuple.
-        // TMUX_PANE is supplied by the newly created pane, never the launcher.
-        script.extend_from_slice(b"test -n \"${TMUX_PANE:-}\" || exit 126\n");
-        for (key, value) in [
-            ("TEAM_AGENT_WORKSPACE", worker.workspace.as_os_str()),
-            ("TEAM_AGENT_TEAM_ID", OsStr::new(worker.team)),
-            ("TEAM_AGENT_OWNER_TEAM_ID", OsStr::new(worker.team)),
-            ("TEAM_AGENT_ID", OsStr::new(worker.seat)),
-            ("TEAM_AGENT_CALLER_PROVIDER", OsStr::new(worker.provider)),
-            ("TEAM_AGENT_CALLER_TMUX_ENDPOINT", worker.endpoint.as_os_str()),
-        ] {
-            script.extend_from_slice(format!("export {key}=").as_bytes());
-            script.extend(quote(value)?);
-            script.push(b'\n');
-        }
-        script.extend_from_slice(b"export TEAM_AGENT_CALLER_PANE_ID=\"$TMUX_PANE\"\n");
-    }
+
     // Exec the public command by bare name, exactly as the user's shell would:
     // `sh` resolves it through PATH, so wrappers on PATH run and keep their name.
     plan.launcher
@@ -125,7 +103,7 @@ mod tests {
     use crate::contract::types::Digest;
 
     #[test]
-    fn workspace_worker_gets_fresh_caller_identity_not_inherited_identity() {
+    fn worker_launch_keeps_the_actual_terminal_without_exporting_an_identity() {
         let plan = LaunchPlan {
             executable: "/usr/bin/env".into(),
             launcher: LaunchEntrypoint {
@@ -138,12 +116,11 @@ mod tests {
             carriers: CarrierReport { model: CarrierUse::NotRequested, prompt: CarrierUse::NotRequested,
                 mcp: CarrierUse::NotRequested, bypass: CarrierUse::NotRequested, effort: CarrierUse::NotRequested },
         };
-        let worker = WorkerContext {
-            workspace: std::path::Path::new("/owned workspace"), team: "parent", seat: "manager",
-            provider: "codex", endpoint: std::path::Path::new("/tmp/owned.sock"),
-        };
-        for context in [None, Some(&worker)] {
-            let script = launch_script_with_worker(&plan, &Default::default(), context).unwrap();
+        for inherited in [
+            BTreeSet::new(),
+            BTreeSet::from(["TEAM_AGENT_OWNER_TEAM_ID".to_string()]),
+        ] {
+            let script = launch_script(&plan, &inherited).unwrap();
             let result = std::process::Command::new("/bin/sh")
                 .arg("-c").arg(String::from_utf8(script).unwrap()).env_clear()
                 .env("TMUX_PANE", "%7").env("TMUX", "/tmp/owned.sock,1,0")
@@ -153,15 +130,9 @@ mod tests {
             assert!(result.status.success());
             let output = String::from_utf8(result.stdout).unwrap();
             assert!(!output.contains("foreign") && !output.contains("%99") && !output.contains("TEAM_AGENT_UNRELATED"));
-            if context.is_some() {
-                for expected in ["TEAM_AGENT_WORKSPACE=/owned workspace", "TEAM_AGENT_TEAM_ID=parent",
-                    "TEAM_AGENT_OWNER_TEAM_ID=parent", "TEAM_AGENT_ID=manager", "TEAM_AGENT_CALLER_PROVIDER=codex",
-                    "TEAM_AGENT_CALLER_PANE_ID=%7", "TEAM_AGENT_CALLER_TMUX_ENDPOINT=/tmp/owned.sock"] {
-                    assert!(output.lines().any(|line| line == expected), "{expected}: {output}");
-                }
-            } else {
-                assert!(!output.contains("TEAM_AGENT_"));
-            }
+            assert!(!output.contains("TEAM_AGENT_"));
+            assert!(output.lines().any(|l| l == "TMUX_PANE=%7"));
+            assert!(output.lines().any(|l| l == "TMUX=/tmp/owned.sock,1,0"));
         }
     }
 }

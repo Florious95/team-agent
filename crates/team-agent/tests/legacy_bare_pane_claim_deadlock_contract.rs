@@ -28,24 +28,13 @@ fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 use serial_test::serial;
 
 const TEAM: &str = "current";
 const WORKER: &str = "fetcher";
-const CALLER_PANE: &str = "%0";
-const OLD_SOCKET: &str = "/private/tmp/tmux-501/ta-old";
-const NEW_SOCKET: &str = "/private/tmp/tmux-501/ta-new";
 const TEAM_SESSION: &str = "team-video-workflow";
-const LEADER_SESSION: &str = "team-agent-leader-claude_code-workspace-deadlock-probe";
-const LIVE_LEADER_PID: u32 = 14663;
-const DEAD_WORKER_PID: u32 = 47641;
-
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_team-agent")
-}
 
 #[test]
 #[serial(env)]
@@ -65,7 +54,7 @@ fn red1_stale_legacy_bare_worker_pane_must_not_block_claim_leader() {
         &case.workspace,
         &output,
         &value,
-        "RED1: stale legacy worker pane_id=%0 with dead pane_pid and no tuple proof must not block claim-leader; the lease guard must use endpoint/session/window/pane/pid tuple evidence, not bare pane_id",
+        "RED1: stale legacy worker matching the caller's pane ID with dead pane_pid and no tuple proof must not block claim-leader; the lease guard must use endpoint/session/window/pane/pid tuple evidence, not bare pane_id",
     );
     assert!(
         output.status.success() && value.get("ok").and_then(Value::as_bool) == Some(true),
@@ -107,7 +96,9 @@ fn red2_live_worker_tuple_still_refuses_self_promotion() {
             .get("action")
             .and_then(Value::as_str)
             .is_some_and(|action| action.contains("not a worker pane")
-                || action.contains(&format!("registered as active worker {WORKER}; use the actual leader pane"))),
+                || action.contains(&format!(
+                    "registered as active worker {WORKER}; use the actual leader pane"
+                ))),
         "RED2: refusal must tell the operator not to claim from a worker pane; value={value}"
     );
 }
@@ -225,7 +216,10 @@ fn red3_refused_dirty_topology_next_actions_are_executable_deadlock_exits() {
 fn red1_takeover_inherits_stale_legacy_bare_worker_fix() {
     let case = LegacyPaneCase::new("red1-stale-takeover", PaneShape::StaleLegacyWorker);
     let before = tree_bytes(&case.workspace.join(".team"));
-    assert!(!before.is_empty(), "FIXTURE: the stale legacy worker state must exist");
+    assert!(
+        !before.is_empty(),
+        "FIXTURE: the stale legacy worker state must exist"
+    );
     let output = case.run_ta(&[
         "takeover",
         "--workspace",
@@ -241,8 +235,15 @@ fn red1_takeover_inherits_stale_legacy_bare_worker_fix() {
         Some(2),
         "RED1/takeover: the retired takeover verb must be a usage refusal (exit 2); value={value}"
     );
-    assert_eq!(value.get("ok"), Some(&Value::Bool(false)), "RED1/takeover: value={value}");
-    let error = value.get("error").and_then(Value::as_str).unwrap_or_default();
+    assert_eq!(
+        value.get("ok"),
+        Some(&Value::Bool(false)),
+        "RED1/takeover: value={value}"
+    );
+    let error = value
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     assert!(
         error.contains("takeover is retired")
             && error.contains("claim-leader")
@@ -338,34 +339,25 @@ enum PaneShape {
 
 struct LegacyPaneCase {
     workspace: PathBuf,
-    fake_bin: PathBuf,
-    shape: PaneShape,
+    env: hermetic_guard::HermeticTestEnv,
 }
 
 impl LegacyPaneCase {
     fn new(tag: &str, shape: PaneShape) -> Self {
-        let workspace = tmp_dir(tag);
-        std::fs::create_dir_all(workspace.join("home")).expect("create isolated home");
-        let fake_bin = fake_tmux_bin(&workspace, shape);
-        seed_dirty_state(&workspace, shape);
-        write_minimal_team_spec(&workspace);
-        Self {
-            workspace,
-            fake_bin,
-            shape,
+        let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader(tag);
+        let workspace = env.root().to_path_buf();
+        if matches!(shape, PaneShape::LiveWorkerTuple) {
+            let mut tmux = Command::new(hermetic_guard::fixture_tmux_binary());
+            env.configure_command(&mut tmux);
+            let out = tmux
+                .args(["rename-session", TEAM_SESSION, ";", "rename-window", WORKER])
+                .output()
+                .expect("name live worker");
+            assert!(out.status.success(), "{out:?}");
         }
-    }
-
-    /// 0afe88c5 (lease.rs absolute-endpoint rule): a claim stamps the caller's
-    /// observed pane on its absolute `$TMUX` endpoint. The stale-legacy caller
-    /// is the leader pane on NEW_SOCKET; the live-worker caller is the worker
-    /// pane on the worker's recorded endpoint (team `tmux_endpoint`).
-    fn caller_tmux(&self) -> String {
-        let socket = match self.shape {
-            PaneShape::StaleLegacyWorker => NEW_SOCKET,
-            PaneShape::LiveWorkerTuple => OLD_SOCKET,
-        };
-        format!("{socket},4242,0")
+        seed_dirty_state(&env, shape);
+        write_minimal_team_spec(&workspace);
+        Self { workspace, env }
     }
 
     fn workspace_str(&self) -> &str {
@@ -375,101 +367,96 @@ impl LegacyPaneCase {
     }
 
     fn run_ta(&self, args: &[&str]) -> Output {
-        self.run_ta_vec(
-            &args
-                .iter()
-                .map(|arg| (*arg).to_string())
-                .collect::<Vec<_>>(),
-        )
+        self.env.run_cli(&self.workspace, args)
     }
 
     fn run_ta_vec(&self, args: &[String]) -> Output {
-        let mut command = Command::new(bin());
-        command
-            .args(args)
-            .current_dir(&self.workspace)
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.fake_bin.display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
-            .env("TMUX", self.caller_tmux())
-            .env("TMUX_PANE", CALLER_PANE)
-            .env("TEAM_AGENT_LEADER_PROVIDER", "codex")
-            .env("TEAM_AGENT_MACHINE_FINGERPRINT", "machine-deadlock-red")
-            .env("HOME", self.workspace.join("home"))
-            .env("USER", "te-red");
-        for key in [
-            "TEAM_AGENT_LEADER_PANE_ID",
-            "TEAM_AGENT_LEADER_SESSION_UUID",
-            "TEAM_AGENT_ID",
-            "TEAM_AGENT_AGENT_ID",
-            "TEAM_AGENT_TEAM_ID",
-            "TEAM_AGENT_WORKSPACE",
-            "TEAM_AGENT_OWNER_TEAM_ID",
-        ] {
-            command.env_remove(key);
-        }
-        command.output().expect("run team-agent test binary")
+        self.run_ta(&args.iter().map(String::as_str).collect::<Vec<_>>())
     }
 }
 
-impl Drop for LegacyPaneCase {
-    fn drop(&mut self) {
-        if std::env::var("TEAM_AGENT_KEEP_TEST_TMP").as_deref() != Ok("1") {
-            let _ = std::fs::remove_dir_all(&self.workspace);
+fn seed_dirty_state(env: &hermetic_guard::HermeticTestEnv, shape: PaneShape) {
+    let workspace = env.root();
+    let mut tmux = Command::new(hermetic_guard::fixture_tmux_binary());
+    env.configure_command(&mut tmux);
+    let out = tmux
+        .args([
+            "display-message",
+            "-p",
+            "#{socket_path}\t#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_name}",
+        ])
+        .output()
+        .expect("inspect fixture pane");
+    assert!(out.status.success(), "{out:?}");
+    let line = String::from_utf8(out.stdout).expect("pane metadata");
+    let [socket, pane, pid, session, window]: [&str; 5] = line
+        .trim_end()
+        .split('\t')
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("pane tuple");
+    let pid = pid.parse::<u32>().expect("pane pid");
+    let birth =
+        team_agent_contract::host::process::process_birth_identity(pid).expect("live carrier");
+    let stale_socket = hermetic_guard::short_tmux_socket("legacy-dead");
+    let stale_socket = stale_socket.to_str().expect("dead endpoint");
+    let mut child = Command::new("true").spawn().expect("short-lived carrier");
+    let expired = child.id();
+    child.wait().expect("reap expired carrier");
+    let (worker_socket, pane_pid, status, leader_socket, leader_pid) = match shape {
+        PaneShape::StaleLegacyWorker => (stale_socket, expired, "stopped", socket, pid),
+        PaneShape::LiveWorkerTuple => {
+            assert_eq!((session, window), (TEAM_SESSION, WORKER));
+            (socket, pid, "running", stale_socket, expired)
         }
-    }
-}
-
-fn seed_dirty_state(workspace: &Path, shape: PaneShape) {
-    let (window, pane_pid, status) = match shape {
-        PaneShape::StaleLegacyWorker => (WORKER, DEAD_WORKER_PID, "stopped"),
-        PaneShape::LiveWorkerTuple => (WORKER, DEAD_WORKER_PID, "running"),
     };
-    let worker = json!({
+    let mut worker = json!({
         "id": WORKER,
         "name": WORKER,
         "provider": "fake",
-        "window": window,
-        "pane_id": CALLER_PANE,
+        "window": WORKER,
+        "pane_id": pane,
         "pane_pid": pane_pid,
         "status": status
     });
-    let receiver = json!({
+    let mut receiver = json!({
         "mode": "direct_tmux",
         "status": "attached",
         "provider": "codex",
-        "pane_id": CALLER_PANE,
-        "pane_pid": LIVE_LEADER_PID,
-        "session_name": LEADER_SESSION,
-        "window_name": "claude_code",
-        "tmux_socket": NEW_SOCKET,
+        "pane_id": pane,
+        "pane_pid": leader_pid,
+        "session_name": session,
+        "window_name": window,
+        "tmux_socket": leader_socket,
         "leader_session_uuid": "legacy-deadlock-leader",
         "owner_epoch": 7,
         "claimed_via": "claim-leader"
     });
-    let owner = json!({
-        "pane_id": CALLER_PANE,
+    let mut owner = json!({
+        "pane_id": pane,
         "provider": "codex",
-        "pane_pid": LIVE_LEADER_PID,
-        "tmux_socket": NEW_SOCKET,
+        "pane_pid": leader_pid,
+        "tmux_socket": leader_socket,
         "leader_session_uuid": "legacy-deadlock-leader",
         "machine_fingerprint": "machine-deadlock-red",
         "owner_epoch": 7,
         "claimed_via": "claim-leader"
     });
+    match shape {
+        PaneShape::StaleLegacyWorker => {
+            receiver["pane_birth_identity"] = json!(birth);
+            owner["pane_birth_identity"] = json!(birth);
+        }
+        PaneShape::LiveWorkerTuple => worker["pane_birth_identity"] = json!(birth),
+    }
     team_agent::state::persist::save_runtime_state(
         workspace,
         &json!({
             "active_team_key": TEAM,
             "session_name": TEAM_SESSION,
             "team_dir": workspace.to_string_lossy().to_string(),
-            "tmux_endpoint": OLD_SOCKET,
-            "tmux_socket": NEW_SOCKET,
+            "tmux_endpoint": worker_socket,
+            "tmux_socket": leader_socket,
             "agents": {
                 WORKER: worker.clone()
             },
@@ -479,8 +466,8 @@ fn seed_dirty_state(workspace: &Path, shape: PaneShape) {
                 TEAM: {
                     "session_name": TEAM_SESSION,
                     "team_dir": workspace.to_string_lossy().to_string(),
-                    "tmux_endpoint": OLD_SOCKET,
-                    "tmux_socket": NEW_SOCKET,
+                    "tmux_endpoint": worker_socket,
+                    "tmux_socket": leader_socket,
                     "agents": {
                         WORKER: worker
                     },
@@ -571,89 +558,6 @@ tasks: []
         .expect("write runtime team.spec.yaml");
 }
 
-fn fake_tmux_bin(workspace: &Path, shape: PaneShape) -> PathBuf {
-    let bin_dir = workspace.join("fake-bin");
-    std::fs::create_dir_all(&bin_dir).expect("create fake bin dir");
-    let tmux = bin_dir.join("tmux");
-    let line = match shape {
-        PaneShape::StaleLegacyWorker => pane_line(
-            CALLER_PANE,
-            LEADER_SESSION,
-            "claude_code",
-            "codex",
-            workspace,
-            LIVE_LEADER_PID,
-        ),
-        PaneShape::LiveWorkerTuple => pane_line(
-            CALLER_PANE,
-            TEAM_SESSION,
-            WORKER,
-            "codex",
-            workspace,
-            DEAD_WORKER_PID,
-        ),
-    };
-    let old_endpoint_dead = matches!(shape, PaneShape::StaleLegacyWorker);
-    let script = format!(
-        r#"#!/bin/sh
-case " $* " in
-  *" -S {old_socket} "*)
-    if [ "{old_endpoint_dead}" = "true" ]; then
-      echo "no server running on {old_socket}" >&2
-      exit 1
-    fi
-    ;;
-esac
-case " $* " in
-  *" list-panes "*)
-    printf '%s' '{line}'
-    exit 0
-    ;;
-  *" display-message "*)
-    printf '%s\n' '{pid}'
-    exit 0
-    ;;
-  *" has-session "*)
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-"#,
-        line = shell_single_quoted_payload(&line),
-        pid = LIVE_LEADER_PID,
-        old_socket = OLD_SOCKET,
-        old_endpoint_dead = if old_endpoint_dead { "true" } else { "false" }
-    );
-    std::fs::write(&tmux, script).expect("write fake tmux");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake tmux");
-    }
-    bin_dir
-}
-
-fn pane_line(
-    pane: &str,
-    session: &str,
-    window: &str,
-    command: &str,
-    cwd: &Path,
-    pid: u32,
-) -> String {
-    format!(
-        "{pane}\t{session}\t0\t{window}\t0\t/dev/ttys0513\t{command}\t1\t{}\t1\t0\t{pid}\n",
-        cwd.display()
-    )
-}
-
-fn shell_single_quoted_payload(text: &str) -> String {
-    text.replace('\'', "'\\''")
-}
-
 fn json_output(output: &Output, label: &str) -> Value {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let start = stdout.find('{').unwrap_or_else(|| {
@@ -674,20 +578,4 @@ fn json_output(output: &Output, label: &str) -> Value {
 
 fn events(workspace: &Path) -> String {
     std::fs::read_to_string(workspace.join(".team/logs/events.jsonl")).unwrap_or_default()
-}
-
-fn tmp_dir(tag: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let root = std::env::var_os("TEAM_AGENT_TEST_TMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    std::fs::create_dir_all(&root).expect("create TEAM_AGENT_TEST_TMP root");
-    let dir = root.join(format!(
-        "ta-0513-{tag}-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp workspace");
-    std::fs::canonicalize(dir).expect("canonicalize temp workspace")
 }

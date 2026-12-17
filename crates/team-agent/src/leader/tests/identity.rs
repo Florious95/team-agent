@@ -29,7 +29,7 @@ fn leader_identity_context_derives_when_no_override_no_state() {
 
 // leader_start_plan(__init__.py:82-145)。强化:钉具体 mode + plan 内容,而非 provider 回声。
 // 确定性环境:在 TMUX 内 → exec_provider;不在 TMUX(且 tmux 可用)→ new_tmux_session,
-// session_name==leader_session_name(Fake,ws),leader_env 携带 5 个 TEAM_AGENT_* 导出键。
+// Managed startup binds a new leader without exporting that identity.
 // 注:`detached` 在 leader_start_plan 返回值里恒为 false(__init__.py:174 "detached": False);
 //     非 tty 的 `-d` 插入发生在 start_leader 调用者层(:74-78),不在本 plan 边界 → 不在此断言 detached。
 // unimplemented → RED。
@@ -76,7 +76,6 @@ fn leader_start_plan_pins_mode_and_leader_env() {
     );
     // plan 边界 detached 恒 false(`-d` 插入在 start_leader 层,非此处)。
     assert!(!plan.detached, "leader_start_plan 返回值 detached 恒 false");
-    // leader_env 携带 5 个 TEAM_AGENT_* 导出键(_leader_provider_env)。
     for key in [
         "TEAM_AGENT_LEADER_PROVIDER",
         "TEAM_AGENT_LEADER_SESSION_UUID",
@@ -85,16 +84,10 @@ fn leader_start_plan_pins_mode_and_leader_env() {
         "TEAM_AGENT_TEAM_ID",
     ] {
         assert!(
-            plan.leader_env.contains_key(key),
-            "leader_env 缺导出键 {key}"
+            !plan.leader_env.contains_key(key),
+            "leader_env exports {key}"
         );
     }
-    assert_eq!(
-        plan.leader_env
-            .get("TEAM_AGENT_LEADER_PROVIDER")
-            .map(String::as_str),
-        Some("fake")
-    );
 }
 
 #[test]
@@ -313,7 +306,7 @@ fn leader_env_preserves_native_path_for_managed_shell_wrapper() {
     );
     assert!(command.contains("PATH='/tmp/native leader/bin:/usr/bin:/bin'"));
     assert!(command.find("PATH=").unwrap() < command.find(" pi --name leader").unwrap());
-    assert_eq!(env.get("TEAM_AGENT_TEAM_ID").map(String::as_str), Some(identity.team_id.as_str()));
+    assert!(!env.contains_key("TEAM_AGENT_TEAM_ID"));
     let _unset = EnvGuard::apply(&[("PATH", None)]);
     assert!(!leader_env_for_identity(Provider::Pi, &identity).contains_key("PATH"));
 }
@@ -362,11 +355,9 @@ fn p2_leader_state_uuid_source_is_derived_not_env() {
     assert_eq!(id.leader_session_uuid.as_str(), "STATEUUID123");
 }
 
-// P1 — operator override env var is TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE (the
-// _OVERRIDE suffix), per leader/__init__.py:197 — NOT the injected child-env var.
 #[test]
 #[serial_test::serial(env)]
-fn p2_leader_override_reads_override_suffixed_env_var() {
+fn leader_uuid_override_cannot_displace_runtime_identity() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let _e = EnvGuard::apply(&[
         (
@@ -379,9 +370,9 @@ fn p2_leader_override_reads_override_suffixed_env_var() {
     let id = leader_identity_context(&ws, None, None).unwrap();
     assert_eq!(
         id.leader_session_uuid_source,
-        LeaderSessionUuidSource::Override
+        LeaderSessionUuidSource::Derived
     );
-    assert_eq!(id.leader_session_uuid.as_str(), "OVERRIDE_X");
+    assert_ne!(id.leader_session_uuid.as_str(), "OVERRIDE_X");
 }
 
 // P1 — derived inputs read state: machine_fingerprint = state team_owner record first

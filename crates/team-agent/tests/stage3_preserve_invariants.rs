@@ -23,6 +23,9 @@
 #![cfg(unix)]
 #![allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+#[path = "support/hermetic.rs"]
+mod terminal;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt;
@@ -424,19 +427,26 @@ impl Team {
         std::fs::set_permissions(stub.join("pi"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let tmux = tmux_binary();
         let caller_socket = root.join("c.sock");
-        let created = Command::new(&tmux)
-            .args(["-u", "-S"])
-            .arg(&caller_socket)
-            .args(["-f", "/dev/null", "new-session", "-d", "-s", "fixture-caller", "-c"])
-            .arg(&home)
-            .args(["-P", "-F", "#{pane_id}", "exec sleep 86400"])
-            .env("HOME", &home)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .output()
-            .unwrap();
-        assert!(created.status.success(), "fixture caller failed: {}", text(&created));
-        let caller_pane = String::from_utf8(created.stdout).unwrap().trim().to_string();
+        let caller_pane = terminal::HermeticTestEnv::start_driver(
+            Command::new(&tmux)
+                .args(["-u", "-S"])
+                .arg(&caller_socket)
+                .args([
+                    "-f",
+                    "/dev/null",
+                    "new-session",
+                    "-d",
+                    "-s",
+                    "fixture-caller",
+                    "-c",
+                ])
+                .arg(&home)
+                .env("HOME", &home)
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE"),
+            &root.join("caller.sock"),
+            env!("CARGO_BIN_EXE_team-agent"),
+        );
         let path_env = format!("{}:{}:/usr/bin:/bin", stub.display(), tmux.parent().unwrap().display());
         Self {
             _serial: serial,
@@ -451,19 +461,17 @@ impl Team {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        let mut command = terminal::HermeticTestEnv::driver_client(
+            &self.root.join("caller.sock"),
+            args,
+            &self.root,
+        );
         command
-            .args(args)
-            .arg("--workspace")
-            .arg(&self.root)
-            .current_dir(&self.root)
-            .env_clear()
             .env("HOME", &self.home)
             .env("PATH", &self.path_env)
             .env("TERM", "xterm-256color")
             .env("TMUX", format!("{},0,0", self.caller_socket.display()))
-            .env("TMUX_PANE", &self.caller_pane)
-            .env("TEAM_AGENT_LEADER_PROVIDER", "fake");
+            .env("TMUX_PANE", &self.caller_pane);
         command
     }
 
@@ -584,14 +592,8 @@ impl Team {
 impl Drop for Team {
     fn drop(&mut self) {
         let socket = self.team_socket();
-        let _ = Command::new(env!("CARGO_BIN_EXE_team-agent"))
-            .args(["stop", "--json", "--workspace"])
-            .arg(&self.root)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("PATH", &self.path_env)
-            .env("TMUX", format!("{},0,0", self.caller_socket.display()))
-            .env("TMUX_PANE", &self.caller_pane)
+        let _ = self
+            .command(&["stop", "--json"])
             .stdin(Stdio::null())
             .output();
         if let Some(socket) = socket {

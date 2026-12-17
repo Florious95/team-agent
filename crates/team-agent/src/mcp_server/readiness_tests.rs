@@ -23,12 +23,17 @@ impl Case {
         let config = crate::model::paths::worker_mcp_config_path(&ws, "owner", "worker");
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();
         let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
-        std::fs::write(&config, serde_json::to_vec(&json!({
-            "mcpServers": {"team_orchestrator": {
-                "command": executable,
-                "env": {"TEAM_AGENT_WORKSPACE": ws, "TEAM_AGENT_ID": "worker", "TEAM_AGENT_OWNER_TEAM_ID": "owner"}
-            }}
-        })).unwrap()).unwrap();
+        std::fs::write(
+            &config,
+            serde_json::to_vec(&json!({
+                "mcpServers": {"team_orchestrator": {
+                    "command": executable,
+                    "args": ["mcp-server", "--workspace", ws]
+                }}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         // Existing managed configurations are 0644, unlike private receipts.
         std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
         let carrier = crate::platform::process::current_parent_pid().unwrap();
@@ -274,14 +279,10 @@ fn config_scope_and_authorized_executable_cannot_be_substituted() {
     case.publish();
     let path = crate::model::paths::worker_mcp_config_path(&case.ws, "owner", "worker");
     let original: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    for field in [
-        "TEAM_AGENT_ID",
-        "TEAM_AGENT_OWNER_TEAM_ID",
-        "TEAM_AGENT_WORKSPACE",
-    ] {
-        let mut value = original.clone();
-        value["mcpServers"]["team_orchestrator"]["env"][field] = json!("foreign");
-        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    for (index, value) in [(0, "other"), (1, "--other"), (2, "/")] {
+        let mut config = original.clone();
+        config["mcpServers"]["team_orchestrator"]["args"][index] = json!(value);
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
         assert!(case.admission().is_err());
     }
     let mut value = original;

@@ -1,3 +1,5 @@
+// real-machine isolation: each private tmux server starts with env_clear,
+// private HOME and a fixture PATH; TEAM_AGENT_WORKSPACE cannot escape this root.
 //! Multi-leader auto-isolation RED suite (GraphEngineering incident, 2026-11-25).
 //!
 //! Incident: two Pi leaders in ONE workspace on one tmux socket. The second leader got
@@ -44,8 +46,8 @@
 //! - An outer tmux server plays the user's terminals. Each leader is launched with the
 //!   public `team-agent <provider>` from its own outer window, so the launcher has a real
 //!   tty.
-//! - The provider stubs (`pi`, `claude`, `codex`) record argv and env and then sleep. A
-//!   leader's recorded env is replayed as its "tool shell" for CLI calls.
+//! - The provider stubs record argv and accept local commands as real pane descendants.
+//!   Only Codex applies a native shell-environment policy before invoking its tools.
 //! - Workers are the built-in fake provider.
 //! - No real model, credential or host tmux server is touched.
 #![cfg(unix)]
@@ -56,10 +58,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+
 use std::time::{Duration, Instant};
 
 type Env = BTreeMap<String, String>;
@@ -93,9 +96,6 @@ fn which(name: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("{name} must be installed for this hermetic suite"))
 }
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
 
 fn wait_until(what: &str, limit: Duration, mut probe: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
@@ -140,6 +140,9 @@ impl Out {
 #[derive(Clone, Debug)]
 struct Leader {
     provider: String,
+    dir: PathBuf,
+    team: String,
+    uuid: String,
     pid: u32,
     pane: String,
     socket: String,
@@ -148,11 +151,16 @@ struct Leader {
 }
 
 impl Leader {
+    fn submit(&self, request: Value) {
+        let next = self.dir.join("next");
+        fs::write(&next, request.to_string()).unwrap();
+        fs::rename(next, self.dir.join("request")).unwrap();
+    }
     fn team(&self) -> String {
-        self.env.get("TEAM_AGENT_TEAM_ID").cloned().unwrap_or_default()
+        self.team.clone()
     }
     fn uuid(&self) -> String {
-        self.env.get("TEAM_AGENT_LEADER_SESSION_UUID").cloned().unwrap_or_default()
+        self.uuid.clone()
     }
     fn arg_after(&self, flag: &str) -> Option<String> {
         self.argv.iter().position(|a| a == flag).and_then(|i| self.argv.get(i + 1)).cloned()
@@ -177,6 +185,7 @@ struct Rig {
     outer: PathBuf,
     tmux: PathBuf,
     windows: AtomicUsize,
+    clients: std::sync::Mutex<Vec<std::process::Child>>,
 }
 
 impl Drop for Rig {
@@ -189,6 +198,10 @@ impl Drop for Rig {
             let _ = Command::new(&self.tmux).arg("-S").arg(&socket).arg("kill-server").output();
         }
         let _ = Command::new(&self.tmux).arg("-S").arg(&self.outer).arg("kill-server").output();
+        for child in self.clients.get_mut().unwrap() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         if std::env::var("TEAM_AGENT_KEEP_TEST_TMP").as_deref() != Ok("1") {
             // Processes that lost their tmux server may still flush a last write into the
             // root; retry until the tree is really gone (bounded).
@@ -230,8 +243,31 @@ esac
 d="@LOG@/@NAME@-$$"
 mkdir -p "$d"
 for a in "$@"; do printf '%s\0' "$a"; done > "$d/argv"
+pwd -P > "$d/cwd"
 env > "$d/env.tmp" && mv "$d/env.tmp" "$d/env"
-exec sleep 600
+exec "@PYTHON@" -I -c '
+import json, os, socket, subprocess, sys, time
+from pathlib import Path
+d = Path(sys.argv[1])
+request = d / "request"
+while True:
+    if not request.exists():
+        time.sleep(0.05)
+        continue
+    spec = json.loads(request.read_text())
+    request.unlink()
+    env = spec.get("policy") or dict(os.environ)
+    env.update(spec.get("extra", {}))
+    if "rpc" in spec:
+        with socket.socket(socket.AF_UNIX) as stream:
+            stream.connect(spec["rpc"])
+            subprocess.run(spec["argv"], stdin=stream, stdout=stream, env=env)
+    else:
+        with (d / "out").open("wb") as stdout, (d / "err").open("wb") as stderr:
+            result = subprocess.run(spec["argv"], stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=env)
+        (d / "tmp").write_text(str(result.returncode))
+        (d / "tmp").rename(d / "done")
+' "$d"
 "#;
 
 impl Rig {
@@ -254,17 +290,20 @@ impl Rig {
             outer: root.join("outer.sock"),
             tmux: which("tmux"),
             windows: AtomicUsize::new(0),
+            clients: Default::default(),
             root,
         };
         for (name, version) in [("pi", "1.6.0"), ("claude", "2.1.0 (Claude Code)"), ("codex", "codex-cli 0.80.0")] {
             let script = STUB
                 .replace("@VERSION@", version)
+                .replace("@PYTHON@", which("python3").to_str().unwrap())
                 .replace("@LOG@", rig.log.to_str().unwrap())
                 .replace("@NAME@", name);
             let path = rig.stub.join(name);
             fs::write(&path, script).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        std::os::unix::fs::symlink(ta_binary(), rig.stub.join("team-agent")).unwrap();
         rig
     }
 
@@ -314,49 +353,74 @@ impl Rig {
         for (k, v) in extra_env {
             env.insert((*k).into(), (*v).into());
         }
-        let assignments = env.iter().map(|(k, v)| format!("{k}={}", shell_quote(v))).collect::<Vec<_>>().join(" ");
-        let (terminal, option) = if external {
-            (r#"TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" "#, " --external-leader")
-        } else {
-            ("", "")
-        };
-        let command = format!(
-            "env -i {terminal}{assignments} {} {provider}{option}; echo LAUNCHER_EXIT=$?; exec sleep 600",
-            shell_quote(ta_binary().to_str().unwrap())
-        );
         let n = self.windows.fetch_add(1, Ordering::SeqCst);
         let window = format!("L{n}");
-        // The outer "user terminal" server is hermetic too: it never inherits the test
-        // runner's HOME, TMUX_TMPDIR, TMUX or TEAM_AGENT_* identity.
-        let mut cmd = Command::new(&self.tmux);
-        cmd.env_clear()
-            .env("HOME", &self.home)
-            .env("TMUX_TMPDIR", &self.tmux_tmpdir)
-            .env("PATH", env.get("PATH").cloned().unwrap_or_default())
-            .env("LANG", "en_US.UTF-8")
-            .env("TERM", "xterm-256color");
-        cmd.arg("-S").arg(&self.outer);
-        if n == 0 {
-            cmd.args(["-f", "/dev/null", "new-session", "-d", "-s", "user", "-n", &window, "-x", "200", "-y", "50", "-c"]);
+        if external {
+            let out = Command::new(&self.tmux)
+                .env_clear()
+                .envs(&env)
+                .arg("-S")
+                .arg(&self.outer)
+                .args([
+                    "-f",
+                    "/dev/null",
+                    "new-session",
+                    "-d",
+                    "-s",
+                    "user",
+                    "-n",
+                    &window,
+                    "-x",
+                    "200",
+                    "-y",
+                    "50",
+                    "-c",
+                ])
+                .arg(workspace)
+                .args(["team-agent", provider, "--external-leader"])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "outer terminal {window} failed: {out:?}"
+            );
         } else {
-            cmd.args(["new-window", "-d", "-t", "user", "-n", &window, "-c"]);
+            // A fresh pty outside tmux; the launcher creates its own managed session.
+            let child = Command::new(which("python3"))
+                .args([
+                    "-I",
+                    "-c",
+                    "import pty,sys; pty.spawn(sys.argv[1:])",
+                    "team-agent",
+                    provider,
+                ])
+                .current_dir(workspace)
+                .env_clear()
+                .envs(&env)
+                .stdin(Stdio::piped())
+                .stdout(fs::File::create(self.log.join(&window)).unwrap())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            self.clients.lock().unwrap().push(child);
         }
-        let out = cmd.arg(workspace).arg(&command).output().unwrap();
-        assert!(out.status.success(), "outer terminal {window} failed: {out:?}");
         let workspace_text = workspace.display().to_string();
         let mut found: Option<PathBuf> = None;
         let up = wait_until(&format!("{provider} leader {window} up"), LEADER_UP, || {
-            found = self.provider_dirs(provider).difference(&before).find(|dir| {
-                fs::read_to_string(dir.join("env"))
-                    .is_ok_and(|env| env.lines().any(|l| l == format!("TEAM_AGENT_WORKSPACE={workspace_text}")))
-            }).cloned();
+            found = self
+                .provider_dirs(provider)
+                .difference(&before)
+                .find(|dir| {
+                    dir.join("env").is_file()
+                        && fs::read_to_string(dir.join("cwd"))
+                            .is_ok_and(|path| path.trim() == workspace_text)
+                })
+                .cloned();
             found.is_some()
         });
         if !up {
-            let screen = Command::new(&self.tmux).arg("-S").arg(&self.outer)
-                .args(["capture-pane", "-p", "-J", "-S", "-80", "-t", &format!("user:{window}")]).output().unwrap();
-            panic!("{provider} leader in outer window {window} never reached its provider; terminal:\n{}",
-                String::from_utf8_lossy(&screen.stdout));
+            let log = fs::read_to_string(self.log.join(&window)).unwrap_or_default();
+            panic!("{provider} leader in {window} never reached its provider: {log}");
         }
         let dir = found.unwrap();
         let pid = dir.file_name().unwrap().to_str().unwrap().rsplit('-').next().unwrap().parse().unwrap();
@@ -367,19 +431,49 @@ impl Rig {
         let pane = env.get("TMUX_PANE").cloned().unwrap_or_default();
         let socket = env.get("TMUX").and_then(|t| t.split(',').next()).unwrap_or_default().to_string();
         assert!(!pane.is_empty() && !socket.is_empty(), "leader provider must run inside a tmux pane: {env:?}");
-        let leader = Leader { provider: provider.into(), pid, pane, socket, env, argv };
-        // Settle on the leader's own claim (its team row naming its pane) so every case
-        // starts from the launched topology, not from the launch race. This is not an
-        // assertion: a claim that never lands still fails the case's own checks.
         let state_path = workspace.join(".team/runtime/state.json");
-        let owner_pointer = format!("/teams/{}/team_owner/pane_id", leader.team());
-        wait_until(&format!("{provider} leader {window} claim settled"), CLAIM_SETTLE, || {
-            fs::read_to_string(&state_path)
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .is_some_and(|state| state.pointer(&owner_pointer).and_then(Value::as_str) == Some(leader.pane.as_str()))
-        });
-        leader
+        let mut binding = None;
+        wait_until(
+            &format!("{provider} leader {window} claim settled"),
+            CLAIM_SETTLE,
+            || {
+                let state: Value = fs::read(&state_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_slice(&s).ok())
+                    .unwrap_or_default();
+                binding =
+                    state["teams"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .find_map(|(team, node)| {
+                            let owner = &node["team_owner"];
+                            if owner["pane_id"] != pane
+                                || node["leader_receiver"]["tmux_socket"] != socket
+                            {
+                                return None;
+                            }
+                            Some((
+                                team.clone(),
+                                owner["leader_session_uuid"].as_str()?.to_owned(),
+                            ))
+                        });
+                binding.is_some()
+            },
+        );
+        let (team, uuid) =
+            binding.unwrap_or_else(|| panic!("no live owner for {provider} {socket}:{pane}"));
+        Leader {
+            provider: provider.into(),
+            pid,
+            pane,
+            socket,
+            env,
+            argv,
+            dir,
+            team,
+            uuid,
+        }
     }
 
     fn dual_pi(&self) -> (Leader, Leader) {
@@ -422,15 +516,32 @@ impl Rig {
 
     /// Run a CLI command from inside `leader`'s tool shell (its provider's env, cwd = workspace).
     fn as_leader(&self, leader: &Leader, args: &[&str]) -> Out {
-        self.ta_in(&self.ws, &leader.env, args)
+        self.as_leader_with(leader, &[], args)
     }
 
     fn as_leader_with(&self, leader: &Leader, extra: &[(&str, &str)], args: &[&str]) -> Out {
-        let mut env = leader.env.clone();
-        for (k, v) in extra {
-            env.insert((*k).into(), (*v).into());
+        let done = leader.dir.join("done");
+        let _ = fs::remove_file(&done);
+        let argv: Vec<String> = std::iter::once("team-agent")
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect();
+        let extra: BTreeMap<_, _> = extra.iter().copied().collect();
+        let mut request = json!({"argv":argv,"extra":extra});
+        if leader.provider == "codex" {
+            request["policy"] = json!(codex_tool_env(leader));
         }
-        self.ta_in(&self.ws, &env, args)
+        leader.submit(request);
+        assert!(
+            wait_until("native shell reply", CLI_LIMIT, || done.is_file()),
+            "timeout: {args:?}"
+        );
+        Out {
+            argv,
+            code: fs::read_to_string(done).unwrap().parse().unwrap(),
+            stdout: fs::read_to_string(leader.dir.join("out")).unwrap(),
+            stderr: fs::read_to_string(leader.dir.join("err")).unwrap(),
+        }
     }
 
     /// Run a CLI command from a plain external shell (no tmux, no Team Agent identity).
@@ -630,7 +741,10 @@ fn assert_live_receipt(receipt: &Value, pane: &str, what: &str) {
 #[track_caller]
 fn assert_own_team_key(leader: &Leader, what: &str) -> String {
     let team = leader.team();
-    assert!(!team.is_empty(), "{what}: launcher must bake TEAM_AGENT_TEAM_ID into the leader env: {:?}", leader.env);
+    assert!(
+        !team.is_empty(),
+        "{what}: no team owns the launching terminal"
+    );
     team
 }
 
@@ -641,7 +755,7 @@ fn assert_auto_leader_team(l1: &Leader, l2: &Leader) -> String {
     let t2 = l2.team();
     assert_ne!(t2, "current",
         "D1: a second CLI-launched leader while `current` has a live owner must get its own team before its provider \
-         spawns; it was baked with TEAM_AGENT_TEAM_ID={t2:?} (GraphEngineering: both leaders bound to `current`)");
+         spawns; both leaders bound to {t2:?}");
     let suffix = t2.strip_prefix("leader-").unwrap_or_else(|| panic!("D1: auto team must be `leader-<uuid_prefix>`, got {t2:?}"));
     assert!(suffix.len() >= 4 && suffix.chars().all(|c| c.is_ascii_hexdigit()),
         "D1: auto team must be `leader-<hex uuid prefix>`, got {t2:?}");
@@ -664,53 +778,66 @@ fn pi_extension_definition(leader: &Leader) -> (PathBuf, Value) {
 
 /// A minimal newline-delimited JSON-RPC client for `team-agent mcp-server`.
 struct Mcp {
-    child: Child,
-    rx: mpsc::Receiver<Value>,
+    writer: UnixStream,
+    reader: BufReader<UnixStream>,
     next: u64,
 }
 
 impl Mcp {
-    fn spawn(definition: &Value, base_env: &Env, cwd: &Path) -> Self {
-        let mut env = base_env.clone();
-        for (k, v) in definition["env"].as_object().into_iter().flatten() {
-            env.insert(k.clone(), v.as_str().unwrap_or_default().to_string());
+    fn spawn(definition: &Value, leader: &Leader, cwd: &Path) -> Self {
+        let rpc = cwd.join(format!("{}.sock", leader.pid));
+        let listener = UnixListener::bind(&rpc).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut argv = vec![definition["command"].clone()];
+        argv.extend(definition["args"].as_array().unwrap().iter().cloned());
+        let mut request = json!({"argv":argv,"rpc":rpc});
+        if definition["env"].is_object() {
+            request["extra"] = definition["env"].clone();
         }
-        let args: Vec<String> = definition["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
-        let mut child = Command::new(definition["command"].as_str().unwrap())
-            .args(&args).current_dir(cwd).env_clear().envs(&env)
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-            .spawn().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                    if tx.send(value).is_err() {
-                        break;
-                    }
-                }
-            }
-        });
-        let mut mcp = Self { child, rx, next: 1 };
+        leader.submit(request);
+        let mut connected = None;
+        assert!(wait_until("MCP child connected", SETTLE, || {
+            connected = listener.accept().ok();
+            connected.is_some()
+        }));
+        fs::remove_file(rpc).unwrap();
+        let writer = connected.unwrap().0;
+        writer.set_nonblocking(false).unwrap();
+        writer
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        let reader = BufReader::new(writer.try_clone().unwrap());
+        let mut mcp = Self {
+            writer,
+            reader,
+            next: 1,
+        };
         mcp.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mlai-red", "version": "0"}}));
         mcp.notify("notifications/initialized");
         mcp
     }
     fn notify(&mut self, method: &str) {
-        let stdin = self.child.stdin.as_mut().unwrap();
+        let stdin = &mut self.writer;
         writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "method": method})).unwrap();
         stdin.flush().unwrap();
     }
     fn call(&mut self, method: &str, params: Value) -> Value {
         let id = self.next;
         self.next += 1;
-        let stdin = self.child.stdin.as_mut().unwrap();
-        writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).unwrap();
-        stdin.flush().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(60);
+        writeln!(
+            &mut self.writer,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+        )
+        .unwrap();
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let frame = self.rx.recv_timeout(left).unwrap_or_else(|_| panic!("mcp {method} timed out"));
+            let mut line = String::new();
+            assert_ne!(
+                self.reader.read_line(&mut line).unwrap(),
+                0,
+                "MCP ended at {method}"
+            );
+            let frame: Value = serde_json::from_str(&line).unwrap();
             if frame["id"] == json!(id) {
                 return frame;
             }
@@ -722,14 +849,6 @@ impl Mcp {
         let text = frame.pointer("/result/content/0/text").and_then(Value::as_str)
             .unwrap_or_else(|| panic!("mcp {name}: no text result: {frame}"));
         serde_json::from_str(text).unwrap_or_else(|_| json!({"raw": text, "frame": frame}))
-    }
-}
-
-impl Drop for Mcp {
-    fn drop(&mut self) {
-        drop(self.child.stdin.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -997,7 +1116,7 @@ fn managed_leader_bare_mcp_send_matches_scoped_cli_with_a_same_named_current_wor
     let control = ok(&rig.plain(&["send", "--detail", "worker", "CLI-599", "--team", &team, "--json"]), "scoped send");
     assert_live_receipt(&control, &own.id, "scoped CLI");
     let (_, definition) = pi_extension_definition(&named);
-    let mut mcp = Mcp::spawn(&definition, &named.env, &rig.ws);
+    let mut mcp = Mcp::spawn(&definition, &named, &rig.ws);
     let status = mcp.tool("get_team_status", json!({}));
     assert_eq!(status["team_key"], team, "{status}");
     assert_eq!(status["teams"][&team]["agents"]["worker"]["pane_id"], own.id);
@@ -1023,12 +1142,19 @@ fn r06_each_pi_leader_mcp_binding_is_scoped_to_its_own_team() {
     for (leader, peer, own_agent, peer_agent) in [(&l1, &l2, "worker", "bravo"), (&l2, &l1, "bravo", "worker")] {
         let team = assert_own_team_key(leader, "R06");
         let (path, definition) = pi_extension_definition(leader);
-        assert!(path.to_string_lossy().contains(&format!("/.team/runtime/pi/{team}/leader/")),
-            "K2: {} loads a per-team extension: {}", leader.pane, path.display());
-        assert_eq!(definition.pointer("/env/TEAM_AGENT_OWNER_TEAM_ID").and_then(Value::as_str), Some(team.as_str()),
-            "K2: the bound MCP server env names the leader's own team: {definition}");
+        assert!(
+            path.to_string_lossy()
+                .contains(&format!("/.team/runtime/pi/{team}/leader/")),
+            "K2: {} loads a per-team extension: {}",
+            leader.pane,
+            path.display()
+        );
+        assert!(
+            !definition["env"].to_string().contains("TEAM_AGENT_"),
+            "MCP config leaked identity: {definition}"
+        );
         let pane = rig.wait_worker_ready(&leader.socket, &team, own_agent);
-        let mut mcp = Mcp::spawn(&definition, &leader.env, &rig.ws);
+        let mut mcp = Mcp::spawn(&definition, leader, &rig.ws);
         let status = mcp.tool("get_team_status", json!({}));
         let roster: BTreeSet<String> = status["agents"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
         assert_eq!(roster, BTreeSet::from([own_agent.to_string()]), "D4: MCP get_team_status of {team}: {status}");
@@ -1056,16 +1182,16 @@ fn r07_poisoned_terminal_and_tmux_global_env_cannot_pull_the_second_leader_into_
         assert!(out.status.success(), "fixture: poison tmux global env: {out:?}");
     }
     let l2 = rig.launch("pi", &poison);
-    let t2 = assert_auto_leader_team(&l1, &l2);
+    assert_auto_leader_team(&l1, &l2);
     for (k, v) in [("PI_SESSION_FILE", POISON_SESSION_FILE), ("PI_SESSION_ID", POISON_SESSION_ID), ("PI_MODEL", POISON_MODEL)] {
         assert_ne!(l2.env.get(k).map(String::as_str), Some(v), "K2: inherited {k} must be scrubbed from the leader provider env");
     }
-    if let Some(owner) = l2.env.get("TEAM_AGENT_OWNER_TEAM_ID") {
-        assert_eq!(owner, &t2, "K2: a foreign TEAM_AGENT_OWNER_TEAM_ID must not survive into L2");
-    }
+    assert!(!l2.env.contains_key("TEAM_AGENT_OWNER_TEAM_ID"));
     let (_, definition) = pi_extension_definition(&l2);
-    assert_eq!(definition.pointer("/env/TEAM_AGENT_OWNER_TEAM_ID").and_then(Value::as_str), Some(t2.as_str()),
-        "K2: L2's MCP binding names L2's team despite the poisoned env: {definition}");
+    assert!(
+        !definition["env"].to_string().contains("TEAM_AGENT_"),
+        "MCP config leaked identity: {definition}"
+    );
 }
 
 #[test]
@@ -1293,7 +1419,7 @@ fn r19_claude_cli_leader_gets_a_per_launch_team_mcp_config_and_no_shared_config_
         .unwrap_or_else(|| panic!("K2: a claude leader needs a per-launch --mcp-config: {:?}", l2.argv));
     let servers = mcp_config_servers(&raw);
     let bound = servers.as_object().into_iter().flatten().any(|(_, s)| {
-        s["env"]["TEAM_AGENT_OWNER_TEAM_ID"].as_str() == Some(t2.as_str())
+        !s["env"].to_string().contains("TEAM_AGENT_")
             && s["args"].as_array().is_some_and(|a| a.iter().any(|x| x == "mcp-server"))
     });
     assert!(bound, "K2: the per-launch config binds team {t2} to `team-agent mcp-server`: {servers}");
@@ -1309,11 +1435,26 @@ fn r20_codex_cli_leader_gets_a_per_launch_team_mcp_override_and_no_global_config
     let l1 = rig.launch("pi", &[]);
     let l2 = rig.launch("codex", &[]);
     let t2 = assert_auto_leader_team(&l1, &l2);
-    let overrides: Vec<&String> = l2.argv.windows(2).filter(|w| w[0] == "-c").map(|w| &w[1]).collect();
-    assert!(overrides.iter().any(|o| o.starts_with("mcp_servers.")), "K2: codex needs a per-launch mcp_servers override: {:?}", l2.argv);
-    let joined = overrides.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n");
-    assert!(joined.contains("TEAM_AGENT_OWNER_TEAM_ID") && joined.contains(&t2),
-        "K2: the override binds TEAM_AGENT_OWNER_TEAM_ID={t2}: {joined}");
+    let overrides: Vec<&String> = l2
+        .argv
+        .windows(2)
+        .filter(|w| w[0] == "-c")
+        .map(|w| &w[1])
+        .collect();
+    assert!(
+        overrides.iter().any(|o| o.starts_with("mcp_servers.")),
+        "K2: codex needs a per-launch mcp_servers override: {:?}",
+        l2.argv
+    );
+    let joined = overrides
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined.contains("mcp-server") && !joined.contains("TEAM_AGENT_OWNER_TEAM_ID"),
+        "K2: {t2} override must launch MCP without identity: {joined}"
+    );
     let config = rig.home.join(".codex/config.toml");
     assert!(!fs::read_to_string(&config).unwrap_or_default().contains("TEAM_AGENT_OWNER_TEAM_ID"),
         "K2: ~/.codex/config.toml must not carry a shared team binding");
@@ -1362,7 +1503,7 @@ print(json.dumps({k:v for k,v in env.items() if not only or matches(k, only)}))
 
 fn check_codex_native_shell(external: bool) {
     let rig = Rig::new(if external { "cx-ext" } else { "cx-own" });
-    std::os::unix::fs::symlink(ta_binary(), rig.stub.join("team-agent")).unwrap();
+
     let dirs = ["TMPDIR", "TEAM_AGENT_AGENDA_RUNTIME_DIR", "PI_CODING_AGENT_DIR",
         "PI_CODING_AGENT_SESSION_DIR", "CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_LOG_DIR"];
     let locations = dirs.map(|key| {
@@ -1385,7 +1526,18 @@ fn check_codex_native_shell(external: bool) {
     let leader = rig.launch_cli(&rig.ws, "codex", &extra, external);
     let env = codex_tool_env(&leader);
     assert_eq!(leader.team(), "current");
-    assert_eq!(leader.env["TEAM_AGENT_LEADER_PROVIDER"], "codex");
+    for key in [
+        "TEAM_AGENT_TEAM_ID",
+        "TEAM_AGENT_WORKSPACE",
+        "TEAM_AGENT_LEADER_PROVIDER",
+        "TEAM_AGENT_LEADER_SESSION_UUID",
+        "TEAM_AGENT_MACHINE_FINGERPRINT",
+    ] {
+        assert!(
+            !leader.env.contains_key(key) && !env.contains_key(key),
+            "Codex identity leak: {key}"
+        );
+    }
     assert_eq!(leader.socket == rig.outer.to_str().unwrap(), external);
     assert!(!leader.argv.iter().any(|arg| arg.contains("must-not-be-forwarded")
         || arg.contains("credential-sentinel") || arg == "--dangerously-bypass-approvals-and-sandbox"));
@@ -1393,10 +1545,21 @@ fn check_codex_native_shell(external: bool) {
     for (key, _) in excluded {
         assert!(!env.contains_key(key), "unrelated {key} reached the tool shell");
     }
-    let missing: Vec<_> = dirs.into_iter().chain(["HOME", "TMUX_TMPDIR", "TMUX", "TMUX_PANE", "TEAM_AGENT_TEAM_ID",
-        "TEAM_AGENT_WORKSPACE", "TEAM_AGENT_LEADER_PROVIDER", "TEAM_AGENT_LEADER_SESSION_UUID",
-        "TEAM_AGENT_MACHINE_FINGERPRINT", "CODEX_PROXY_ENV"])
-        .filter(|&key| !leader.env.get(key).is_some_and(|value| !value.is_empty() && env.get(key) == Some(value)))
+    let missing: Vec<_> = dirs
+        .into_iter()
+        .chain([
+            "HOME",
+            "TMUX_TMPDIR",
+            "TMUX",
+            "TMUX_PANE",
+            "CODEX_PROXY_ENV",
+        ])
+        .filter(|&key| {
+            !leader
+                .env
+                .get(key)
+                .is_some_and(|value| !value.is_empty() && env.get(key) == Some(value))
+        })
         .collect();
     assert!(missing.is_empty(), "Codex native shell lost {missing:?} (external={external})");
     let resolved = Command::new("/bin/sh").env_clear().envs(&env)
@@ -1404,7 +1567,7 @@ fn check_codex_native_shell(external: bool) {
     let expected: Vec<_> = ["team-agent", "pi", "codex"].map(|name| rig.stub.join(name)).into();
     let actual: Vec<_> = String::from_utf8(resolved.stdout).unwrap().lines().map(PathBuf::from).collect();
     assert_eq!(actual, expected, "native tool shell must keep the public PATH wrappers first");
-    let shell = Leader { env, ..leader };
+    let shell = leader;
     let out = rig.start_fake(&shell, "echo", None);
     assert_eq!(ok(&out, "start from Codex shell")["scope"]["team"], "current");
     ok(&rig.as_leader(&shell, &["stop", "--json"]), "stop from Codex shell");

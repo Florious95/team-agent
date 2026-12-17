@@ -40,7 +40,7 @@ def wait(probe, description, seconds=180):
     raise TimeoutError(description)
 
 
-def test_codex_leader(provider=None, managed=False, require_borderless=False):
+def test_codex_leader(provider=None, managed=False, require_borderless=False, polluted=False):
     if provider is None:
         from unittest import SkipTest
         raise SkipTest("requires --live and a provider")
@@ -64,6 +64,12 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False):
     if require_borderless:
         env.update(TERM="dumb", NO_COLOR="1", COLORTERM="")
     outer = str(root / "cli")
+    if polluted:
+        env.update(TEAM_AGENT_CALLER_PROVIDER="claude", TEAM_AGENT_CALLER_PANE_ID="%1",
+                   TEAM_AGENT_CALLER_TMUX_ENDPOINT=outer, TEAM_AGENT_ID="opus-dev",
+                   TEAM_AGENT_AGENT_ID="opus-dev", TEAM_AGENT_OWNER_TEAM_ID="old-team",
+                   TEAM_AGENT_WORKSPACE="/old-workspace", TEAM_AGENT_AUTH_MODE="subscription",
+                   TEAM_AGENT_LEADER_BYPASS="0")
     state = root / ".team/runtime/state.json"
     endpoints = {outer}
 
@@ -163,15 +169,26 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False):
         require(data["ok"], f"{name} failed: {data.get('blockers') or data.get('error')}")
         return data
 
+    client = None
     try:
         print(call("team-agent", "--version"), call("codex", "--version"), provider, flush=True)
         require("--external-leader" in call("team-agent", "codex", "--help"), "missing launcher mode")
-        launcher = ["env", "-u", "TMUX", "-u", "TMUX_PANE", "team-agent", "codex"] if managed else [
-            "team-agent", "codex", "--external-leader"]
-        call(*endpoint(outer), "-f", "/dev/null", "new-session", "-d", "-s", "probe",
-             "-x", "360", "-y", "56", "-c", str(root), *launcher, "--", "--no-daemon",
-             "--no-alt-screen", "-m", "gpt-6.3-astra", "-c", "check_for_update_on_startup=false",
-             "-c", 'projects={"' + str(root) + '"={trust_level="trusted"}}')
+        launcher = ["team-agent", "codex"]
+        if not managed:
+            launcher.append("--external-leader")
+        launcher += ["--", "--no-daemon", "--no-alt-screen", "-m", "gpt-6.3-astra", "-c",
+                     "check_for_update_on_startup=false", "-c",
+                     'projects={"' + str(root) + '"={trust_level="trusted"}}']
+        if managed:
+            # Use a real pty outside tmux, not a tmux pane with its context removed.
+            driver = "import pty,sys; pty.spawn([sys.executable,'-c',*sys.argv[1:]])"
+            start = ("import os,sys,termios;termios.tcsetwinsize(0,(56,360));"
+                     "os.execvp(sys.argv[1],sys.argv[1:])")
+            client = subprocess.Popen([sys.executable, "-I", "-c", driver, start, *launcher],
+                                      env=env, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        else:
+            call(*endpoint(outer), "-f", "/dev/null", "new-session", "-d", "-s", "probe",
+                 "-x", "360", "-y", "56", "-c", str(root), *launcher)
         receiver = wait(lambda: team().get("leader_receiver"), "Codex leader binding", 60)
         leader = endpoint(receiver["tmux_socket"])
         require(receiver["provider"] == "codex" and receiver["status"] == "attached"
@@ -180,13 +197,17 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False):
              and any((state.parent / "mcp-handshakes").glob("*.json")), "Codex leader MCP", 90)
         # Observe the real tool shell BEFORE launching anything. No repaired env,
         # claim-leader, copied caller tuple or shell-policy override in this run.
-        keys = ["TMUX_PANE", "TEAM_AGENT_TEAM_ID", "TEAM_AGENT_LEADER_PROVIDER",
-                "TEAM_AGENT_WORKSPACE", "TEAM_AGENT_AGENDA_RUNTIME_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME"]
+        keys = ["TMUX_PANE", "TEAM_AGENT_AGENDA_RUNTIME_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME"]
+        blocked = ["TEAM_AGENT_" + name for name in (
+            "TEAM_ID", "LEADER_PROVIDER", "LEADER_SESSION_UUID", "WORKSPACE", "OWNER_TEAM_ID",
+            "CALLER_PROVIDER", "CALLER_PANE_ID", "CALLER_TMUX_ENDPOINT", "ID", "AGENT_ID",
+            "AUTH_MODE", "LEADER_BYPASS", "MACHINE_FINGERPRINT")]
+        probes = ['"$' + key + '"' for key in keys] + ['"${' + key + '+present}"' for key in blocked]
         context = action("(command -v team-agent; command -v pi; command -v codex; printf '%s\\n' "
-                         + " ".join('"$' + key + '"' for key in keys) + ") > context", "context").splitlines()
+                         + " ".join(probes) + ") > context", "context").splitlines()
         expected = [shutil.which(name, path=env["PATH"]) for name in ("team-agent", "pi", "codex")]
-        expected.extend(["%0", "current", "codex", str(root), *(env[key] for key in keys[4:])])
-        lost = [name for name, value, actual in zip(["team-agent", "pi", "codex", *keys], expected, context)
+        expected.extend(["%0", *(env[key] for key in keys[1:]), *([""] * len(blocked))])
+        lost = [name for name, value, actual in zip(["team-agent", "pi", "codex", *keys, *blocked], expected, context)
                 if value != actual]
         if lost or len(context) != len(expected):
             submit("/exit")
@@ -195,8 +216,7 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False):
 
         settings = ("pi --model openai-codex/gpt-6.3-astra --effort high --bypass true"
                     if provider == "pi" else "codex --model gpt-6.3-astra")
-        terminal = "TERM=dumb NO_COLOR=1 COLORTERM='' " if require_borderless else ""
-        receipt(terminal + "team-agent start echo --provider " + settings
+        receipt("team-agent start echo --provider " + settings
                 + " --role 'Wait for a task. Reply only via send_message to leader.'", "start.json")
         agent = team()["agents"]["echo"]
         worker = endpoint(agent.get("tmux_socket") or team()["tmux_socket"])
@@ -251,6 +271,9 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False):
                 endpoint(str(path))
         for path in endpoints:
             call("tmux", "-S", path, "kill-server", check=False)
+        if client is not None:
+            client.terminate()
+            client.wait(timeout=10)
         def released():
             opened = subprocess.run(["lsof", "-t", "+D", str(root)], cwd="/", env=env,
                                     capture_output=True, timeout=10)
@@ -273,9 +296,10 @@ if __name__ == "__main__":
     parser.add_argument("--live", action="store_true", required=True)
     parser.add_argument("--provider", choices=["pi", "codex"], required=True)
     parser.add_argument("--managed", action="store_true")
+    parser.add_argument("--polluted", action="store_true", help="seed the private tmux server with a retired seat")
     parser.add_argument("--require-borderless", action="store_true")
     args = parser.parse_args()
     if sys.platform != "darwin" or (args.require_borderless and args.provider != "codex"):
         parser.error("requires macOS; --require-borderless applies only to Codex workers")
-    test_codex_leader(args.provider, args.managed, args.require_borderless)
+    test_codex_leader(args.provider, args.managed, args.require_borderless, args.polluted)
     print("PASS: private resources removed")

@@ -81,7 +81,10 @@ pub fn launch(
     // CP-1: bind the spawn backend to the per-team socket (derived from the run workspace, the same
     // path the daemon/CLI derive from) so spawn + later has_session/inject/kill all hit one server.
     let team_dir = spec_path.parent().unwrap_or_else(|| Path::new("."));
-    let transport = crate::tmux_backend::TmuxBackend::for_workspace(&team_workspace(team_dir));
+    let transport = crate::tmux_backend::TmuxBackend::for_workspace(
+        &crate::model::paths::team_workspace(team_dir)
+            .unwrap_or_else(|_| team_dir.parent().unwrap_or(team_dir).to_path_buf()),
+    );
     launch_with_transport(
         spec_path,
         dry_run,
@@ -107,7 +110,8 @@ pub(crate) fn launch_with_transport(
     transport: &dyn Transport,
 ) -> Result<LaunchReport, LifecycleError> {
     let team_dir = spec_path.parent().unwrap_or_else(|| Path::new("."));
-    let workspace = team_workspace(team_dir);
+    let workspace = crate::model::paths::team_workspace(team_dir)
+        .unwrap_or_else(|_| team_dir.parent().unwrap_or(team_dir).to_path_buf());
     launch_with_transport_in_workspace(
         &workspace,
         spec_path,
@@ -297,10 +301,7 @@ use state_projection::{
 
 mod leader_context;
 pub(super) use leader_context::*;
-pub(crate) use leader_context::{
-    active_leader_pane_state_across_transports,
-    validate_active_leader_pane_env_with_workspaces, LeaderPaneEnvState,
-};
+
 
 mod agent_state;
 pub(super) use agent_state::*;
@@ -335,11 +336,8 @@ pub(crate) fn run_pi_catalog_preflight(
 mod worker_env;
 pub(super) use worker_env::*;
 pub(crate) use worker_env::{
-    apply_copilot_instructions_overlay,
-    apply_mcp_auto_approval_env,
-    apply_profile_launch_env, auth_mode_env_value,
-    fill_spawn_placeholders_full, inherited_env_with_team_overrides, persist_command_plan_state,
-    spawn_timestamp,
+    apply_copilot_instructions_overlay, apply_profile_launch_env, auth_mode_env_value,
+    fill_spawn_placeholders_full, persist_command_plan_state, spawn_timestamp,
 };
 
 mod identity;
@@ -421,9 +419,8 @@ pub(crate) use spec_state::{
     effective_runtime_config_for_worker_spawn, effective_runtime_config_for_worker_spawn_json,
 };
 use spec_state::{
-    env_nonempty, has_positive_caller_leader_env, initial_runtime_state, override_spec_runtime_str,
-    seed_launched_owner_from_env, spec_agent_values,
-    spec_routes, spec_session_name, spec_tasks_json, team_workspace, yaml_value_to_json,
+    initial_runtime_state, override_spec_runtime_str, spec_agent_values,
+    spec_routes, spec_session_name, spec_tasks_json, yaml_value_to_json,
 };
 pub(crate) use spec_state::{
     override_spec_session_name, override_spec_workspace, spec_agent_id_set, write_spec_atomic,

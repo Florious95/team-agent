@@ -38,12 +38,21 @@ fn launch_writes_worker_owner_team_id_from_runtime_spec_key_not_stale_active_tea
         .unwrap_or_else(|| {
             panic!("bravo worker must be persisted under teams.bravo; state={state}")
         });
-    let owner = worker_mcp_owner_team_id(Path::new(mcp_config));
+    assert_eq!(state["teams"]["bravo"]["team_key"], "bravo");
     assert_eq!(
-        owner.as_deref(),
-        Some("bravo"),
-        "worker MCP env must use the launched runtime team key, not stale active_team_key=alpha; state={state}"
+        state["teams"]["bravo"]["agents"]["worker_a"]["agent_id"],
+        "worker_a"
     );
+    assert!(state["teams"]["alpha"]["agents"].get("worker_a").is_none());
+    assert!(Path::new(mcp_config).ends_with("mcp/bravo/worker_a.json"));
+    let config: Value = serde_json::from_slice(&std::fs::read(mcp_config).unwrap()).unwrap();
+    let server = &config["mcpServers"]["team_orchestrator"];
+    assert!(server["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|arg| arg == "mcp-server"));
+    assert!(server["env"].get("TEAM_AGENT_OWNER_TEAM_ID").is_none());
 }
 
 
@@ -218,18 +227,3 @@ impl Drop for EnvGuard {
         }
     }
 }
-
-fn worker_mcp_owner_team_id(path: &Path) -> Option<String> {
-    let value: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    value
-        .pointer("/mcpServers/team_orchestrator/env/TEAM_AGENT_OWNER_TEAM_ID")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-}
-
-
-
-
-
-
-

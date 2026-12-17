@@ -22,10 +22,13 @@
 mod hermetic_guard;
 #[path = "support/memory_fixture.rs"]
 mod memory_fixture;
+#[path = "support/mcp_sim_harness.rs"]
+#[allow(dead_code)]
+mod sim;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -106,6 +109,7 @@ fn probe_binary() -> (PathBuf, bool) {
 }
 
 struct Server {
+    pane: sim::McpPane,
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
@@ -114,23 +118,19 @@ struct Server {
 
 impl Server {
     fn spawn(env: &HermeticTestEnv, binary: &Path, ws: &Path) -> Self {
-        let mut child = Command::new(binary)
-            .arg("mcp-server")
-            .arg("--workspace")
-            .arg(ws)
-            .current_dir(ws)
-            .env("HOME", env.home())
-            .env("TEAM_AGENT_ID", memory_fixture::SENDER)
-            .env("TEAM_AGENT_AGENT_ID", memory_fixture::SENDER)
-            .env("TEAM_AGENT_OWNER_TEAM_ID", memory_fixture::ACTIVE_TEAM)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn team-agent mcp-server");
+        let pane = sim::McpPane::new(
+            ws,
+            memory_fixture::ACTIVE_TEAM,
+            memory_fixture::SENDER,
+            binary,
+            env.home(),
+            &std::env::temp_dir(),
+        );
+        let mut child = pane.connect();
         let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().expect("stdout"));
         Self {
+            pane,
             child,
             stdin,
             stdout,
@@ -177,18 +177,23 @@ impl Server {
     }
 
     fn status(&mut self) {
-        let _ = self.tool("get_team_status", json!({}));
+        let body = self.tool("get_team_status", json!({}));
+        assert_eq!(body["ok"], true, "team status must succeed: {body}");
     }
 
     fn mem(&self) -> Mem {
         std::thread::sleep(Duration::from_millis(300));
-        sample(self.child.id()).expect("platform sampler")
+        sample(self.pane.server_pid()).expect("platform sampler")
     }
 
     fn close_and_wait(&mut self) -> Duration {
         drop(self.stdin.take());
         let started = Instant::now();
-        while self.child.try_wait().expect("try_wait").is_none() {
+        loop {
+            if let Some(status) = self.child.try_wait().expect("try_wait") {
+                assert!(status.success(), "MCP server exited with {status}");
+                break;
+            }
             if started.elapsed() > EOF_EXIT_MAX * 5 {
                 break;
             }
@@ -198,8 +203,8 @@ impl Server {
     }
 }
 
-/// The test owns and reaps its child directly (no pid-number cleanup that could
-/// hit a reused pid): close stdin, then kill only if still running.
+/// The relay exits with the server's status after stdin EOF. Reap the
+/// relay directly; the private pane owns and reaps the actual MCP server.
 impl Drop for Server {
     fn drop(&mut self) {
         drop(self.stdin.take());
@@ -223,8 +228,11 @@ struct Run {
 fn run_sequence(env: &HermeticTestEnv, state_target: usize) -> Run {
     let (binary, _) = probe_binary();
     let ws = env.workspace("resident-memory");
-    let state_bytes = memory_fixture::seed_runtime_state(&ws, state_target);
+    memory_fixture::seed_runtime_state(&ws, state_target);
     let mut server = Server::spawn(env, &binary, &ws);
+    let state_bytes = std::fs::metadata(ws.join(".team/runtime/state.json"))
+        .unwrap()
+        .len() as usize;
 
     server.rpc("initialize", json!({"protocolVersion": "2024-11-05"}));
     server.rpc("tools/list", json!({}));

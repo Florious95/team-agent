@@ -29,19 +29,12 @@ use team_agent::state::persist::{load_runtime_state, save_runtime_state};
 
 const TEAM: &str = "current";
 const WORKER: &str = "worker";
-const CALLER_PANE: &str = "%0";
-const SPAWNED_WORKER_PANE: &str = "%31";
-const OLD_SOCKET: &str = "/private/tmp/tmux-501/ta-0531-old";
 const TEAM_SESSION: &str = "team-0531-current";
-const LEADER_SESSION: &str = "leader-0531-recovery";
-const LIVE_LEADER_PID: u32 = 53_100;
-const OLD_WORKER_PID: u32 = 53_108;
 
 #[test]
 #[serial(env)]
 fn claim_uses_current_tmux_endpoint_as_observed_candidate() {
-    let case = Recovery0531Case::new("r1-observed-caller", ProviderShape::Fake)
-        .with_team_session_mode(TeamSessionMode::Missing);
+    let case = Recovery0531Case::new("r1-observed-caller");
     case.seed_stale_old_endpoint_state("fake");
     case.write_team_spec("fake", "fake");
 
@@ -63,7 +56,7 @@ fn claim_uses_current_tmux_endpoint_as_observed_candidate() {
         claim_json
             .pointer("/topology_convergence/new_tmux_endpoint")
             .and_then(Value::as_str),
-        Some(observed.as_str()),
+        Some(observed),
         "R1: claim must converge to the current $TMUX endpoint that actually hosts the caller pane; json={claim_json} state={state} tmux_log={}",
         case.tmux_log()
     );
@@ -77,14 +70,14 @@ fn claim_uses_current_tmux_endpoint_as_observed_candidate() {
     );
     assert_eq!(
         state.pointer("/tmux_endpoint").and_then(Value::as_str),
-        Some(observed.as_str()),
+        Some(observed),
         "R1: root tmux_endpoint must persist the observed caller endpoint; state={state}"
     );
     assert_eq!(
         state
             .pointer("/teams/current/leader_receiver/tmux_socket")
             .and_then(Value::as_str),
-        Some(observed.as_str()),
+        Some(observed),
         "R1: canonical nested leader_receiver must persist the observed caller endpoint; state={state}"
     );
     assert!(
@@ -96,15 +89,18 @@ fn claim_uses_current_tmux_endpoint_as_observed_candidate() {
 #[test]
 #[serial(env)]
 fn fake_no_spawn_restart_bypass_requires_explicit_test_gate() {
-    let case = Recovery0531Case::new("r2-fake-bypass", ProviderShape::Fake)
-        .with_team_session_mode(TeamSessionMode::PresentWithoutSpawn)
-        .without_test_env_for_child();
+    let case = Recovery0531Case::new("r2-fake-bypass").without_test_env_for_child();
+    case.create_team_session();
     case.seed_converged_state("fake");
     case.write_team_spec("fake", "fake");
     case.seed_healthy_coordinator();
 
     let restart = case.run_ta(&["restart", case.workspace_str(), "--team", TEAM, "--json"]);
     let events = restart_spawn_events(&case);
+    assert!(
+        events.iter().any(|event| event["agent_id"] == WORKER),
+        "R2: the production-like restart must reach the worker spawn, not a caller refusal; restart={}; events={events:?}", output_text(&restart)
+    );
     let fake_events = events
         .iter()
         .filter(|event| {
@@ -134,8 +130,7 @@ fn fake_no_spawn_restart_bypass_requires_explicit_test_gate() {
 #[test]
 #[serial(env)]
 fn human_status_detail_renders_session_missing_restart_hint() {
-    let case = Recovery0531Case::new("r3-human-status-hint", ProviderShape::Fake)
-        .with_team_session_mode(TeamSessionMode::Missing);
+    let case = Recovery0531Case::new("r3-human-status-hint");
     case.seed_stale_old_endpoint_state("fake");
     case.write_team_spec("fake", "fake");
 
@@ -156,9 +151,11 @@ fn human_status_detail_renders_session_missing_restart_hint() {
     let node = status_json
         .get("nodes")
         .and_then(Value::as_array)
-        .and_then(|nodes| nodes.iter().find(|node| {
-            node.get("name").and_then(Value::as_str) == Some(WORKER)
-        }))
+        .and_then(|nodes| {
+            nodes
+                .iter()
+                .find(|node| node.get("name").and_then(Value::as_str) == Some(WORKER))
+        })
         .expect("R3 brief status worker");
     assert_eq!(
         node.get("runtime_status").and_then(Value::as_str),
@@ -183,8 +180,14 @@ fn human_status_detail_renders_session_missing_restart_hint() {
     // executable, team-scoped repair for the unhealthy team.
     let links = diagnose_json["links"].as_array().expect("doctor v1 links");
     let seats = links.iter().find(|link| link["id"] == "L3").expect("L3");
-    assert_ne!(seats["status"], "FAIL", "R3: a stopped worker is not a seat fault; diagnose={diagnose_json}");
-    let argv = diagnose_json["next_action"]["argv"].as_array().cloned().unwrap_or_default();
+    assert_ne!(
+        seats["status"], "FAIL",
+        "R3: a stopped worker is not a seat fault; diagnose={diagnose_json}"
+    );
+    let argv = diagnose_json["next_action"]["argv"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert!(
         diagnose_json["ok"] == false
             && argv.first().is_some_and(|arg| arg == "team-agent")
@@ -200,8 +203,8 @@ fn human_status_detail_renders_session_missing_restart_hint() {
 fn restart_after_convergence_uses_physical_spawn_on_selected_endpoint() {
     // A real-CLI legacy worker (Copilot), not the fake provider: the physical
     // spawn path must be exercised, never the fake no-spawn harness.
-    let case = Recovery0531Case::new("r4-physical-spawn", ProviderShape::Copilot)
-        .with_team_session_mode(TeamSessionMode::SpawnTracked);
+    let case = Recovery0531Case::new("r4-physical-spawn");
+    case.install_copilot();
     case.seed_converged_state("copilot");
     case.write_team_spec("copilot", "gpt-5");
     case.seed_healthy_coordinator();
@@ -250,7 +253,7 @@ fn restart_after_convergence_uses_physical_spawn_on_selected_endpoint() {
     );
     assert_eq!(
         spawn_event.get("tmux_endpoint").and_then(Value::as_str),
-        Some(case.new_socket().as_str()),
+        Some(case.new_socket()),
         "R4: spawn metadata must name the selected converged endpoint; event={spawn_event}"
     );
     assert!(
@@ -266,7 +269,7 @@ fn restart_after_convergence_uses_physical_spawn_on_selected_endpoint() {
         !case
             .tmux_log()
             .lines()
-            .any(|line| line.starts_with(&format!("{OLD_SOCKET}\t"))
+            .any(|line| line.starts_with(&format!("{}\t", case.old_socket))
                 && (line.contains(" new-session ") || line.contains(" new-window "))
                 && line.contains(TEAM_SESSION)),
         "R4: restart must not create the team session on the stale old socket; tmux_log={}",
@@ -275,49 +278,101 @@ fn restart_after_convergence_uses_physical_spawn_on_selected_endpoint() {
     assert_attach_commands_use_new_endpoint(&restart_json, &case);
 }
 
-#[derive(Clone, Copy)]
-enum ProviderShape {
-    Fake,
-    Copilot,
-}
-
-#[derive(Clone, Copy)]
-enum TeamSessionMode {
-    Missing,
-    PresentWithoutSpawn,
-    SpawnTracked,
-}
-
 struct Recovery0531Case {
+    coordinator: hermetic_guard::proc_guard::FixtureGroup,
     env: hermetic_guard::HermeticTestEnv,
     workspace: PathBuf,
     fake_bin: PathBuf,
-    team_session_mode: TeamSessionMode,
-    provider_shape: ProviderShape,
+    old_socket: String,
+    receiver: Value,
     inherit_test_env: bool,
 }
 
 impl Recovery0531Case {
-    fn new(tag: &str, provider_shape: ProviderShape) -> Self {
-        let env = hermetic_guard::HermeticTestEnv::enter(tag);
-        let workspace = env.workspace(tag);
+    fn new(tag: &str) -> Self {
+        let env = hermetic_guard::HermeticTestEnv::for_subprocess_with_leader(tag);
+        let workspace = env.root().to_path_buf();
         fs::create_dir_all(workspace.join(".team/runtime")).expect("create runtime dir");
-        fs::create_dir_all(workspace.join("home")).expect("create home dir");
         let fake_bin = workspace.join("fake-bin");
         fs::create_dir_all(&fake_bin).expect("create fake-bin dir");
-        Self {
+        let mut tmux = Command::new(hermetic_guard::fixture_tmux_binary());
+        env.configure_command(&mut tmux);
+        let out = tmux
+            .args([
+                "display-message",
+                "-p",
+                "#{socket_path}\t#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_name}",
+            ])
+            .output()
+            .expect("inspect fixture pane");
+        assert!(out.status.success(), "{out:?}");
+        let line = String::from_utf8(out.stdout).expect("pane metadata");
+        let [socket, pane, pid, session, window]: [&str; 5] = line
+            .trim_end()
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("pane tuple");
+        let pid = pid.parse::<u32>().expect("pane pid");
+        let birth = team_agent_contract::host::process::process_birth_identity(pid)
+            .expect("live pane carrier");
+        let receiver = json!({
+            "mode":"direct_tmux", "status":"attached", "provider":"codex",
+            "pane_id":pane, "pane_pid":pid, "pane_birth_identity":birth,
+            "session_name":session, "window_name":window, "tmux_socket":socket,
+            "owner_epoch":7, "claimed_via":"claim-leader", "leader_session_uuid":"recovery-leader"
+        });
+        let case = Self {
+            coordinator: hermetic_guard::spawn_owned_coordinator(&workspace),
+            old_socket: hermetic_guard::short_tmux_socket(tag)
+                .to_str()
+                .unwrap()
+                .to_owned(),
             env,
             workspace,
             fake_bin,
-            team_session_mode: TeamSessionMode::Missing,
-            provider_shape,
+            receiver,
             inherit_test_env: true,
-        }
+        };
+        case.trace_tmux();
+        case
     }
 
-    fn with_team_session_mode(mut self, mode: TeamSessionMode) -> Self {
-        self.team_session_mode = mode;
-        self
+    fn create_team_session(&self) {
+        let mut tmux = Command::new(hermetic_guard::fixture_tmux_binary());
+        self.env.configure_command(&mut tmux);
+        let out = tmux
+            .args([
+                "new-session",
+                "-d",
+                "-s",
+                TEAM_SESSION,
+                "-n",
+                WORKER,
+                "sleep",
+                "90",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    fn install_copilot(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.fake_bin.join("copilot");
+        fs::write(
+            &path,
+            format!(
+                r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "1.0.0"; exit 0; fi
+printf '%s\n' '{}'
+exec sleep 90
+"#,
+                shell_single_quoted_payload(team_agent::provider::COPILOT_READY_MARKER)
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn without_test_env_for_child(mut self) -> Self {
@@ -329,25 +384,22 @@ impl Recovery0531Case {
         self.workspace.to_str().expect("workspace path is utf8")
     }
 
-    fn new_socket(&self) -> String {
-        self.workspace
-            .join("ta-0531-new.sock")
-            .to_string_lossy()
-            .to_string()
+    fn new_socket(&self) -> &str {
+        self.receiver["tmux_socket"].as_str().unwrap()
     }
 
     fn seed_stale_old_endpoint_state(&self, provider: &str) {
-        self.seed_state(provider, OLD_SOCKET, None);
+        self.seed_state(provider, &self.old_socket, None);
     }
 
     fn seed_converged_state(&self, provider: &str) {
         self.seed_state(
             provider,
-            &self.new_socket(),
+            self.new_socket(),
             Some(json!({
                 "status": "converged",
                 "reason": "old_team_session_absent_on_live_endpoint",
-                "old_tmux_endpoint": OLD_SOCKET,
+                "old_tmux_endpoint": self.old_socket,
                 "new_tmux_endpoint": self.new_socket(),
                 "candidate_source": "observed_target_endpoint",
                 "persisted": true
@@ -369,19 +421,17 @@ impl Recovery0531Case {
             "pane_id": "",
             "process_started": false
         });
-        let receiver = json!({
-            "mode": "direct_tmux",
-            "status": "attached",
-            "provider": "codex",
-            "pane_id": CALLER_PANE,
-            "pane_pid": LIVE_LEADER_PID,
-            "session_name": LEADER_SESSION,
-            "window_name": "leader",
-            "tmux_socket": endpoint,
-            "leader_session_uuid": "0531-recovery-leader",
-            "owner_epoch": 7,
-            "claimed_via": "claim-leader"
-        });
+        let mut receiver = self.receiver.clone();
+        if convergence.is_none() {
+            let mut former = Command::new("true").spawn().unwrap();
+            receiver["pane_pid"] = json!(former.id());
+            former.wait().unwrap();
+            receiver
+                .as_object_mut()
+                .unwrap()
+                .remove("pane_birth_identity");
+            receiver["tmux_socket"] = json!(endpoint);
+        }
         let mut state = json!({
             "active_team_key": TEAM,
             "team_key": TEAM,
@@ -520,7 +570,7 @@ tasks: []
         let _identity = self
             .env
             .with_env("TEAM_AGENT_TEST_CALLER_BINARY_IDENTITY", &identity);
-        let pid = team_agent::coordinator::Pid::new(std::process::id());
+        let pid = team_agent::coordinator::Pid::new(self.coordinator.id());
         team_agent::coordinator::write_coordinator_metadata(
             &workspace,
             pid,
@@ -535,37 +585,16 @@ tasks: []
     }
 
     fn run_ta(&self, args: &[&str]) -> Output {
-        self.write_fake_tmux();
         let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
-        command
-            .args(args)
-            .current_dir(&self.workspace)
-            .env("HOME", self.env.home())
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.fake_bin.display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
-            .env("TMUX", format!("{},12345,0", self.new_socket()))
-            .env("TMUX_PANE", CALLER_PANE)
-            .env("TEAM_AGENT_LEADER_PROVIDER", "codex")
-            .env("TEAM_AGENT_MACHINE_FINGERPRINT", "machine-0531-red");
-        for key in [
-            "TEAM_AGENT_LEADER_PANE_ID",
-            "TEAM_AGENT_LEADER_SESSION_UUID",
-            "TEAM_AGENT_LEADER_SESSION_UUID_OVERRIDE",
-            "TEAM_AGENT_WORKSPACE",
-            "TEAM_AGENT_TEAM_ID",
-            "TEAM_AGENT_OWNER_TEAM_ID",
-            "TEAM_AGENT_ACTIVE_TEAM",
-            "TEAM_AGENT_ID",
-            "TEAM_AGENT_AGENT_ID",
-        ] {
-            command.env_remove(key);
-        }
+        self.env.configure_command(&mut command);
+        command.args(args).current_dir(&self.workspace).env(
+            "PATH",
+            format!(
+                "{}:{}",
+                self.fake_bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
         if !self.inherit_test_env {
             for key in [
                 "TEAM_AGENT_TEST_TMP",
@@ -586,140 +615,31 @@ tasks: []
         output
     }
 
-    fn write_fake_tmux(&self) {
-        let tmux = self.fake_bin.join("tmux");
-        let new_socket = self.new_socket();
-        let log_path = self.tmux_log_path();
-        let caller_line = pane_line(
-            CALLER_PANE,
-            LEADER_SESSION,
-            "leader",
-            "codex",
-            &self.workspace,
-            LIVE_LEADER_PID,
-        );
-        let worker_line = pane_line(
-            SPAWNED_WORKER_PANE,
-            TEAM_SESSION,
-            WORKER,
-            provider_command(self.provider_shape),
-            &self.workspace,
-            OLD_WORKER_PID,
-        );
-        let team_session_mode = match self.team_session_mode {
-            TeamSessionMode::Missing => "missing",
-            TeamSessionMode::PresentWithoutSpawn => "present",
-            TeamSessionMode::SpawnTracked => "spawn_tracked",
-        };
-        let script = format!(
-            r#"#!/bin/sh
-endpoint="default"
-target=""
+    fn trace_tmux(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.fake_bin.join("tmux");
+        fs::write(
+            &path,
+            format!(
+                r#"#!/bin/sh
+endpoint=default
 previous=""
 for arg in "$@"; do
-  # The second -S in capture-pane -S - is a scrollback offset, not the socket.
-  case "$endpoint:$previous" in
-    default:-S|default:-L) endpoint="$arg" ;;
-  esac
-  if [ "$previous" = "-t" ]; then
-    target="$arg"
+  if [ "$previous" = "-S" ] || [ "$previous" = "-L" ]; then
+    endpoint="$arg"
+    break
   fi
   previous="$arg"
 done
-printf '%s	%s\n' "$endpoint" "$*" >> '{log_path}'
-spawned=false
-if grep -q " new-session .*{team_session}" '{log_path}' 2>/dev/null || grep -q " new-window .*{team_session}" '{log_path}' 2>/dev/null; then
-  spawned=true
-fi
-is_new=false
-case "$endpoint" in
-  "{new_socket}") is_new=true ;;
-esac
-is_old=false
-case "$endpoint" in
-  "{old_socket}") is_old=true ;;
-esac
-case " $* " in
-  *" list-panes "*)
-    if [ "$is_new" = "true" ]; then
-      printf '%s' '{caller_line}'
-      if [ "$spawned" = "true" ]; then
-        printf '%s' '{worker_line}'
-      fi
-    fi
-    exit 0
-    ;;
-  *" list-sessions "*)
-    if [ "$is_old" = "true" ]; then
-      echo "no server running on old endpoint" >&2
-      exit 1
-    fi
-    if [ "$is_new" = "true" ]; then
-      printf '%s\n' '{leader_session}: 1 windows'
-      if [ "{team_session_mode}" = "present" ] || [ "$spawned" = "true" ]; then
-        printf '%s\n' '{team_session}: 1 windows'
-      fi
-      exit 0
-    fi
-    exit 1
-    ;;
-  *" list-windows "*)
-    if [ "{team_session_mode}" = "present" ] || [ "$spawned" = "true" ]; then
-      printf '%s\n' '0: {worker}'
-      exit 0
-    fi
-    exit 1
-    ;;
-  *" has-session "*)
-    if [ "$is_old" = "true" ]; then
-      exit 1
-    fi
-    if [ "{team_session_mode}" = "present" ] || [ "$spawned" = "true" ]; then
-      exit 0
-    fi
-    exit 1
-    ;;
-  *" new-session "*|*" new-window "*)
-    printf '%s\n' '{spawned_worker_pane}'
-    exit 0
-    ;;
-  *" capture-pane "*)
-    if [ "$is_new" = "true" ] && [ "$spawned" = "true" ] && [ "$target" = "{spawned_worker_pane}" ]; then
-      printf '%s\n' '{copilot_ready}'
-    fi
-    exit 0
-    ;;
-  *" display-message "*)
-    case "$target" in
-      %*) printf '%s\n' "$target"; exit 0 ;;
-      *"{worker}"*) printf '%s\n' '{spawned_worker_pane}'; exit 0 ;;
-      *) printf '%s\n' '{caller_pane}'; exit 0 ;;
-    esac
-    ;;
-  *)
-    exit 0
-    ;;
-esac
+printf '%s\t%s\n' "$endpoint" "$*" >> '{}'
+exec '{}' "$@"
 "#,
-            log_path = shell_single_quoted_payload(&log_path.to_string_lossy()),
-            new_socket = new_socket,
-            old_socket = OLD_SOCKET,
-            caller_line = shell_single_quoted_payload(&caller_line),
-            worker_line = shell_single_quoted_payload(&worker_line),
-            copilot_ready = shell_single_quoted_payload(team_agent::provider::COPILOT_READY_MARKER),
-            leader_session = LEADER_SESSION,
-            team_session = TEAM_SESSION,
-            team_session_mode = team_session_mode,
-            worker = WORKER,
-            spawned_worker_pane = SPAWNED_WORKER_PANE,
-            caller_pane = CALLER_PANE,
-        );
-        fs::write(&tmux, script).expect("write fake tmux");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).expect("chmod fake tmux");
-        }
+                shell_single_quoted_payload(&self.tmux_log_path().to_string_lossy()),
+                hermetic_guard::fixture_tmux_binary().display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn read_state(&self) -> Value {
@@ -756,13 +676,6 @@ fn assert_terminal_worker_registration(state: &Value, label: &str) {
     );
 }
 
-fn provider_command(provider: ProviderShape) -> &'static str {
-    match provider {
-        ProviderShape::Fake => "fake",
-        ProviderShape::Copilot => "copilot",
-    }
-}
-
 fn role_doc(id: &str, provider: &str, model: &str) -> String {
     format!(
         "---\nname: {id}\nrole: Worker {id}\nprovider: {provider}\nmodel: {model}\nauth_mode: subscription\ndangerously_skip_permissions: false\ntools:\n  - mcp_team\n---\n\nWorker {id}.\n"
@@ -774,20 +687,6 @@ fn cli_binary_path() -> String {
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_BIN_EXE_team-agent")))
         .to_string_lossy()
         .to_string()
-}
-
-fn pane_line(
-    pane: &str,
-    session: &str,
-    window: &str,
-    command: &str,
-    cwd: &Path,
-    pid: u32,
-) -> String {
-    format!(
-        "{pane}\t{session}\t0\t{window}\t0\t/dev/ttys0531\t{command}\t1\t{}\t1\t0\t{pid}\n",
-        cwd.display()
-    )
 }
 
 fn restart_spawn_events(case: &Recovery0531Case) -> Vec<Value> {
@@ -810,12 +709,15 @@ fn assert_attach_commands_use_new_endpoint(value: &Value, case: &Recovery0531Cas
         .filter_map(Value::as_str)
         .collect::<Vec<_>>();
     assert!(
-        commands.iter().any(|command| command.contains(&case.new_socket())),
+        commands.iter().any(|command| command.contains(case.new_socket())),
         "R4: attach_commands must point at the converged new endpoint; commands={commands:?}; json={value}"
     );
     assert!(
-        commands.iter().all(|command| !command.contains(OLD_SOCKET)),
-        "R4: attach_commands must not point at OLD_SOCKET={OLD_SOCKET}; commands={commands:?}; json={value}"
+        commands
+            .iter()
+            .all(|command| !command.contains(&case.old_socket)),
+        "R4: attach_commands must not point at {}; commands={commands:?}; json={value}",
+        case.old_socket
     );
 }
 

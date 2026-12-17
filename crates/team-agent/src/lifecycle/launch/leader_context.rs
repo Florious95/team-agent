@@ -1,28 +1,4 @@
-//! ---
-//! purpose: leader pane 环境变量的校验，以及 quick-start 场景下 owner 与 provider 的归因
-//! contract:
-//!   provides:
-//!     - name: validate_active_leader_pane_env
-//!       what: TEAM_AGENT_LEADER_PANE_ID 指向死或不存在的 pane 时 fail-fast
-//!     - name: active_leader_pane_state_across_transports
-//!       what: 跨多个 tmux socket 汇总某 pane 的存活判定
-//!     - name: seed_unbound_launched_owner
-//!       what: 无 caller pane 时种入一份 unbound owner 与 receiver
-//!     - name: attributed_provider_for_pane_across_tmux_sockets
-//!       what: 跨所有 tmux socket 找到该 pane 并归因它的 provider
-//!   depends:
-//!     - crate::tmux_backend
-//!     - crate::transport::Transport
-//!     - crate::state::ownership
-//!     - crate::event_log::EventLog
-//!     - crate::leader
-//!     - crate::compiler
-//! boundary:
-//!   - 只在显式判定为 dead 或 absent 时拦截，Unknown 一律放行
-//!   - 归因不出 provider 时留空，绝不默认成某个 provider
-//!   - 只校验与归因，不 spawn、不改 pane
-//! maturity: wired
-//! ---
+//! Leader context and unbound owner projection.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -41,80 +17,7 @@ use super::*;
 
 
 
-/// ---
-/// purpose: 校验 leader pane 环境变量的实体实现
-/// params:
-///   workspaces: 写格式告警事件的候选 workspace 列表，可为空
-/// returns: 环境变量未设或为空、pane 格式不合法、判定为 live 或 unknown 时都通过
-/// errors: pane 明确 dead 或 absent 时返回 RequirementUnmet
-/// contract_id: lifecycle.leader_context.validate_leader_pane_env
-/// ---
-pub(crate) fn validate_active_leader_pane_env_with_workspaces(
-    transport: &dyn Transport,
-    workspaces: &[&Path],
-) -> Result<(), LifecycleError> {
-    let pane_id_raw = match std::env::var("TEAM_AGENT_LEADER_PANE_ID") {
-        Ok(v) if !v.is_empty() => v,
-        _ => return Ok(()),
-    };
-    let pane = crate::transport::PaneId::new(&pane_id_raw);
-    if !is_tmux_pane_id_format(&pane) {
-        write_invalid_leader_pane_env_warning(workspaces, &pane_id_raw);
-        return Ok(());
-    }
-    let failure = match leader_pane_env_state_for_validation(transport, &pane) {
-        LeaderPaneEnvState::Dead => Some("dead"),
-        LeaderPaneEnvState::Absent => Some("absent"),
-        LeaderPaneEnvState::Live | LeaderPaneEnvState::Unknown => None,
-    };
-    let Some(reason) = failure else {
-        return Ok(());
-    };
-    Err(LifecycleError::RequirementUnmet(format!(
-        "TEAM_AGENT_LEADER_PANE_ID points at a {reason} pane: {pane_id_raw}\n\
-         action: unset TEAM_AGENT_LEADER_PANE_ID, or set it to a live tmux pane id\n\
-         log: TEAM_AGENT_LEADER_PANE_ID={pane_id_raw}"
-    )))
-}
 
-/// ---
-/// purpose: pane id 格式不合法时写一条告警事件
-/// params:
-///   workspaces: 逐个去重后尝试写事件
-/// returns: 所有 workspace 都没写成时退回 stderr 打印
-/// ---
-pub(super) fn write_invalid_leader_pane_env_warning(workspaces: &[&Path], pane_id_raw: &str) {
-    let message = "invalid pane id format, skipping validation";
-    let mut wrote = false;
-    let mut errors = Vec::new();
-    let mut seen = BTreeSet::new();
-    for workspace in workspaces {
-        let key = workspace.to_string_lossy().to_string();
-        if !seen.insert(key.clone()) {
-            continue;
-        }
-        match crate::event_log::EventLog::new(workspace).write(
-            "leader_pane_env.validation_warning",
-            serde_json::json!({
-                "env": "TEAM_AGENT_LEADER_PANE_ID",
-                "value": pane_id_raw,
-                "warning": message,
-            }),
-        ) {
-            Ok(_) => wrote = true,
-            Err(err) => errors.push(format!("{key}: {err}")),
-        }
-    }
-    if !wrote {
-        eprintln!("TEAM_AGENT_LEADER_PANE_ID={pane_id_raw}: {message}");
-        if !errors.is_empty() {
-            eprintln!(
-                "TEAM_AGENT_LEADER_PANE_ID warning event write failed: {}",
-                errors.join("; ")
-            );
-        }
-    }
-}
 
 /// ---
 /// purpose: TEAM.md 里写了 owner_team_id 时告知它被忽略
@@ -149,107 +52,6 @@ pub(super) fn warn_ignored_owner_team_id(
         }),
     ) {
         eprintln!("Warning: spec.field_ignored event write failed: {err}");
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LeaderPaneEnvState {
-    Live,
-    Dead,
-    Absent,
-    Unknown,
-}
-
-/// ---
-/// purpose: 定出校验用的 pane 状态
-/// returns: 格式不合法返回 Unknown；transport 探真实 socket 时跨 socket 判定，否则只问该 transport
-/// ---
-pub(super) fn leader_pane_env_state_for_validation(
-    transport: &dyn Transport,
-    pane: &crate::transport::PaneId,
-) -> LeaderPaneEnvState {
-    if !is_tmux_pane_id_format(pane) {
-        return LeaderPaneEnvState::Unknown;
-    }
-    if transport.probes_real_tmux_socket_roots() {
-        return active_leader_pane_state_across_tmux_sockets(pane);
-    }
-    active_leader_pane_state(transport, pane)
-}
-
-/// ---
-/// purpose: 判断字符串是否是 tmux pane id 形状
-/// returns: 以百分号起头且其后全为数字时为 true
-/// ---
-pub(super) fn is_tmux_pane_id_format(pane: &crate::transport::PaneId) -> bool {
-    let pane = pane.as_str();
-    pane.len() > 1 && pane.starts_with('%') && pane[1..].chars().all(|ch| ch.is_ascii_digit())
-}
-
-/// ---
-/// purpose: 枚举本机所有 tmux socket，跨 server 判定该 pane 的状态
-/// returns: 汇总后的状态
-/// ---
-pub(super) fn active_leader_pane_state_across_tmux_sockets(
-    pane: &crate::transport::PaneId,
-) -> LeaderPaneEnvState {
-    let endpoints = crate::tmux_backend::tmux_socket_endpoints();
-    let transports = endpoints
-        .iter()
-        .map(|endpoint| crate::tmux_backend::TmuxBackend::for_tmux_endpoint(endpoint))
-        .collect::<Vec<_>>();
-    active_leader_pane_state_across_transports(
-        transports
-            .iter()
-            .map(|transport| transport as &dyn Transport),
-        pane,
-    )
-}
-
-/// ---
-/// purpose: 在多个 transport 上汇总某 pane 的状态
-/// returns: 任一为 Live 即 Live；否则有 Dead 报 Dead，有 Absent 报 Absent，全 Unknown 报 Unknown
-/// ---
-pub(crate) fn active_leader_pane_state_across_transports<'a>(
-    transports: impl IntoIterator<Item = &'a dyn Transport>,
-    pane: &crate::transport::PaneId,
-) -> LeaderPaneEnvState {
-    let mut found_absent = false;
-    let mut found_dead = false;
-    for transport in transports {
-        match active_leader_pane_state(transport, pane) {
-            LeaderPaneEnvState::Live => return LeaderPaneEnvState::Live,
-            LeaderPaneEnvState::Dead => found_dead = true,
-            LeaderPaneEnvState::Absent => found_absent = true,
-            LeaderPaneEnvState::Unknown => {}
-        }
-    }
-    if found_dead {
-        LeaderPaneEnvState::Dead
-    } else if found_absent {
-        LeaderPaneEnvState::Absent
-    } else {
-        LeaderPaneEnvState::Unknown
-    }
-}
-
-/// ---
-/// purpose: 在单个 transport 上判定 pane 状态
-/// returns: has_pane 给出确定答案时直接用，否则退到 liveness；两者都判不出时为 Unknown
-/// ---
-pub(super) fn active_leader_pane_state(
-    transport: &dyn Transport,
-    pane: &crate::transport::PaneId,
-) -> LeaderPaneEnvState {
-    match transport.has_pane(pane) {
-        Ok(Some(true)) => return LeaderPaneEnvState::Live,
-        Ok(Some(false)) => return LeaderPaneEnvState::Absent,
-        Ok(None) | Err(_) => {}
-    }
-    match transport.liveness(pane) {
-        Ok(crate::transport::PaneLiveness::Live) => LeaderPaneEnvState::Live,
-        Ok(crate::transport::PaneLiveness::Dead) => LeaderPaneEnvState::Dead,
-        Ok(crate::transport::PaneLiveness::Unknown) | Err(_) => LeaderPaneEnvState::Unknown,
     }
 }
 
@@ -330,26 +132,16 @@ pub(super) fn unbound_launched_owner(
 
 /// ---
 /// purpose: 归因 unbound owner 的 provider
-/// returns: 先用 state 里已写的 provider，其次按 owner 的 pane 跨 socket 归因；都失败为 None
+/// returns: 未绑定时只沿用已记录的提供方，不以窗格号跨端点猜测。
 /// ---
 pub(super) fn unbound_launched_provider(launched: &serde_json::Value) -> Option<String> {
-    if let Some(provider) = launched
+    launched
         .get("team_owner")
         .and_then(|owner| owner.get("provider"))
         .and_then(serde_json::Value::as_str)
         .filter(|provider| !provider.is_empty())
         .and_then(parse_provider)
         .and_then(provider_wire_string)
-    {
-        return Some(provider);
-    }
-    let pane = launched
-        .get("team_owner")
-        .and_then(|owner| owner.get("pane_id"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|pane| !pane.is_empty())?;
-    let target = PaneId::new(pane);
-    attributed_provider_for_pane_across_tmux_sockets(&target).and_then(provider_wire_string)
 }
 
 /// ---
@@ -360,23 +152,6 @@ pub(super) fn provider_wire_string(provider: Provider) -> Option<String> {
     serde_json::to_value(provider)
         .ok()
         .and_then(|value| value.as_str().map(str::to_string))
-}
-
-/// ---
-/// purpose: 跨本机所有 tmux socket 找到该 pane 并归因它的 provider
-/// returns: 找到且能归因时给出 provider，否则 None
-/// ---
-pub(super) fn attributed_provider_for_pane_across_tmux_sockets(pane: &PaneId) -> Option<Provider> {
-    crate::tmux_backend::tmux_socket_endpoints()
-        .into_iter()
-        .filter_map(|endpoint| {
-            crate::tmux_backend::TmuxBackend::for_tmux_endpoint(&endpoint)
-                .list_targets()
-                .ok()
-        })
-        .flatten()
-        .find(|info| info.pane_id == *pane)
-        .and_then(|info| crate::leader::attribute_pane_provider(&info))
 }
 
 /// ---

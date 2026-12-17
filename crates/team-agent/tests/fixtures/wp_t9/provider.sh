@@ -14,13 +14,16 @@ case "$name:$*" in
   "copilot:mcp list"*) exit 0;;
   pi:--list-models*) printf '%s\n' 'provider model context max-out thinking images' 'anthropic claude-sonnet-4-6 200k 32k yes yes'; exit 0;;
 esac
-dest="$dir/$name.${TEAM_AGENT_ID:-leader}"
+role=worker
+[ ! -f "$dir/../leader.sh" ] || role=leader
+case " $* " in *" --name copy "*) role=copy;; esac
+dest="$dir/$name.$role"
 { printf '%s\0' "$PWD" "${HOME-}" "${TEAM_AGENT_ID-<unset>}" "${TEAM_AGENT_AGENT_ID-<unset>}" "${TEAM_AGENT_OWNER_TEAM_ID-<unset>}" "${TEAM_AGENT_WORKSPACE-<unset>}" "${TEAM_AGENT_LEADER_PROVIDER-<unset>}" "${TEAM_AGENT_LEADER_SESSION_UUID-<unset>}" "${CLAUDECODE-<unset>}" "${PI_SESSION_ID-<unset>}" "${COPILOT_CUSTOM_INSTRUCTIONS_DIRS-<unset>}" "${COPILOT_DISABLE_TERMINAL_TITLE-<unset>}" "${KIRO_CHAT_UI-<unset>}" "${GROK_API_KEY-<unset>}" "${XAI_API_KEY-<unset>}"; for arg do printf '%s\0' "$arg"; done; } > "$dest.$$"
 case "$name" in grok|kiro-cli)
   for f in "$PWD"/.grok/config.toml "$PWD"/.kiro/agents/*.json; do [ ! -f "$f" ] || cp "$f" "$dest.config"; done;;
 esac
 mv "$dest.$$" "$dest"
-[ "${TEAM_AGENT_LEADER_SESSION_UUID-}" = "" ] || exit 0
+[ "$role" != leader ] || exit 0
 case "$name" in
  claude) printf '%s\n' 'Claude Code' '❯';;
  copilot) printf '%s\n' '❯' ' / commands · ? help';;

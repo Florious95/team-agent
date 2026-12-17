@@ -47,11 +47,7 @@ pub(super) struct SpawnedAgentWindow {
     pub spawn_cwd: std::path::PathBuf,
     /// Actual configuration generated for this spawn, not inferred from old state.
     pub mcp_config_path: Option<std::path::PathBuf>,
-    /// Issue 2 (Round 3b gate review §6): the resolved `owner_team_id` used
-    /// for this spawn's MCP env / command. Callers (`mark_agent_respawned`,
-    /// `mark_agent_started`) must persist this back into the agent row so
-    /// future restarts read it directly (priority #2 in the resolution
-    /// cascade) instead of relying on top-level `active_team_key`.
+    /// Persist the selected team on the seat, independent of the root projection.
     pub owner_team_id: Option<String>,
 }
 
@@ -275,7 +271,7 @@ fn same_role_cohort_error(
 ///   into_existing_session: 目标 session 已存在时开新窗口，否则新建 session
 ///   layout_placement: 有布局位置时按布局开窗或分格
 ///   spawn_cwd_override: 覆盖工作目录
-///   owner_team_id_override: 显式指定写进 worker 环境的 owner team，缺省时退回席位行与顶层活跃键
+///   owner_team_id_override: 选中团队的规范键，缺省时退回席位行与顶层活跃键
 /// returns: spawn 结果、时间戳、命令计划、profile 启动参数、布局位置与实际使用的 owner team
 /// errors: 命令拼装、profile 准备或 transport spawn 失败时返回 LifecycleError
 /// ---
@@ -292,13 +288,7 @@ pub(super) fn spawn_agent_window(
     layout_placement: Option<&crate::lifecycle::launch::LayoutPlacement>,
     spawn_cwd_override: Option<&Path>,
     tmux_endpoint_source: Option<&str>,
-    // Issue 2 (Round 3b gate review §6): explicit owner_team_id override.
-    // When `Some`, callers (restart/rebuild.rs, restart/agent.rs) thread the
-    // resolved `selected.team_key` through here so the worker's MCP env /
-    // command argv carries `TEAM_AGENT_OWNER_TEAM_ID=<selected team>` —
-    // even when the persisted agent row OR the top-level `active_team_key`
-    // is stale. When `None`, falls back to the legacy resolution
-    // (agent row → active_team_key) for back-compat with non-restart callers.
+    // Pin the selected team before resolving the seat's configuration.
     owner_team_id_override: Option<&str>,
 ) -> Result<SpawnedAgentWindow, LifecycleError> {
     // Refuse retired workers before any MCP file, profile or pane side effect.
@@ -332,15 +322,9 @@ pub(super) fn spawn_agent_window(
     // Contract C / F6.4: thread compiled role/tools/MCP context through restart as well —
     // a restarted worker must come back up with the SAME callable MCP capability + role
     // prompt as a fresh launch, else `report_result` becomes unreachable after every restart.
-    let detected_safety;
-    let safety = if let Some(safety) = safety {
-        safety
-    } else {
-        detected_safety = crate::lifecycle::launch::effective_runtime_config_for_worker_spawn_json(
-            agent, provider,
-        )?;
-        &detected_safety
-    };
+    if safety.is_none() {
+        crate::lifecycle::launch::effective_runtime_config_for_worker_spawn_json(agent, provider)?;
+    }
     let command_agent = crate::lifecycle::worker_command_context::WorkerCommandAgent::from_json(
         agent,
         Some(agent_id.as_str()),
@@ -352,10 +336,7 @@ pub(super) fn spawn_agent_window(
     //   1. caller's explicit override (restart paths pass `selected.team_key`)
     //   2. agent row's persisted `owner_team_id` (set by prior launch/restart)
     //   3. top-level `active_team_key` (legacy fallback for add-agent etc.)
-    // The override breaks the dependency on top-level state mutation: even if
-    // top-level `active_team_key` is stale (e.g. `ta-probe-ws`), a restart that
-    // resolved `selected.team_key=prerelease-040-round3b` propagates THAT team
-    // into the worker's MCP env.
+    // The worker's team is recorded on its seat, not in the process environment.
     let state_for_team =
         crate::state::persist::load_runtime_state(workspace).unwrap_or(serde_json::json!({}));
     let team_id = owner_team_id_override
@@ -495,14 +476,15 @@ pub(super) fn spawn_agent_window(
     let window = layout_placement
         .map(|placement| placement.layout_window.clone())
         .unwrap_or_else(|| WindowName::new(agent_id.as_str()));
-    let mut env = crate::lifecycle::launch::inherited_env_with_team_overrides(
+    let mut env = crate::layout::worker_env::worker_spawn_env(
+        std::env::vars(),
         workspace,
         agent_id.as_str(),
         team_id.as_deref(),
         Some(crate::lifecycle::launch::auth_mode_env_value(auth_mode)),
     );
     crate::lifecycle::launch::apply_profile_launch_env(&mut env, &profile_launch);
-    crate::lifecycle::launch::apply_mcp_auto_approval_env(&mut env, safety);
+
     if provider == crate::provider::Provider::Copilot {
         crate::lifecycle::launch::apply_copilot_instructions_overlay(
             workspace,
@@ -517,7 +499,7 @@ pub(super) fn spawn_agent_window(
     // 0.4.x provider effort MVP step 9: scrub CLAUDE_EFFORT for Claude
     // worker spawn so a parent shell env cannot silently override the
     // framework's effort decision.
-    let env_unset = crate::layout::worker_env::isolate_worker_spawn_env(
+    let mut env_unset = crate::layout::worker_env::isolate_worker_spawn_env(
         provider,
         &mut env,
         crate::lifecycle::launch::extend_worker_env_unset_for_effort(
@@ -536,14 +518,11 @@ pub(super) fn spawn_agent_window(
     {
         // A fork keeps the whole parent history: a new seat never stops on
         // Claude's stale-resume "summary or full session" modal.
-        env.insert(
-            "CLAUDE_CODE_RESUME_THRESHOLD_MINUTES".to_string(),
-            "1000000000".to_string(),
-        );
+        const THRESHOLD: &str = "CLAUDE_CODE_RESUME_THRESHOLD_MINUTES";
+        env_unset.retain(|key| key != THRESHOLD);
+        env.insert(THRESHOLD.into(), "1000000000".into());
     }
-    // Keep the launcher-known typed provider independent from inherited
-    // LEADER_* identity. The tmux wrapper binds pane/socket at invocation time.
-    crate::layout::worker_env::inject_current_caller_provider(&mut env, provider);
+
     crate::provider::argv_route::apply(provider, &mut plan.argv)
         .map_err(|error| LifecycleError::Provider(error.to_string()))?;
 

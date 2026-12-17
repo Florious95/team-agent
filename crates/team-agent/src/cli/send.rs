@@ -36,13 +36,17 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing) ->
     if content.is_empty() { return Err(CliError::Usage("empty_message: send requires a nonempty message".into())); }
     let (workspace, team) = alias.as_ref().map_or((&args.workspace, args.team.as_deref()),
         |entry| (&entry.workspace, Some(entry.team_key.as_str())));
+    let authority = match args.sender.seat_team() {
+        Some(team) => crate::station::send::Authority::Seat { sender: args.sender.as_str(), team },
+        None => crate::station::send::Authority::Operator { sender: args.sender.display_name() },
+    };
     let outcome = crate::station::send::execute_with_framing(crate::station::send::Request {
         workspace, team, to: &logical_to, content: &content,
         task_id: args.task.as_deref(), message_id: args.message_id.as_deref(),
         presentation: &args.presentation,
         mailbox: args.presentation.sink != crate::messaging::presentation::PresentationSink::Leader,
         envelope: None,
-    }, crate::station::send::Authority::Operator { sender: args.sender.display_name() }, framing);
+    }, authority, framing);
     let value = match outcome {
         Ok(value) if value["status"] == "refused" => return refused_outcome(args, workspace, team, value),
         Ok(value) => value,

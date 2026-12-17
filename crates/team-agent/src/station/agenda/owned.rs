@@ -53,7 +53,8 @@ mod unix {
 
     fn spawn(store: &Store, verb: &str) -> Result<Child, String> {
         let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        cmd.env_remove("TMUX").env_remove("TMUX_PANE").env_remove("TEAM_AGENT_ID");
+        cmd.env_remove("TMUX").env_remove("TMUX_PANE");
+    crate::layout::worker_env::scrub_command(&mut cmd);
         cmd.arg(verb).arg("--workspace").arg(&store.workspace).arg("--team").arg(&store.team)
             .current_dir(&store.workspace).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         if verb == "submit-owner" {

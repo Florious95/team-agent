@@ -31,8 +31,7 @@ use super::types::{
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TeamOrchestratorTools — the three typed MCP handlers.
-// Identity/scope anchored on spawn-time env (TEAM_AGENT_ID / TEAM_AGENT_OWNER_TEAM_ID);
-// handlers validate that identity before delegating to the current station APIs.
+// The server captures the launch once; each call rechecks the same generation.
 // ═══════════════════════════════════════════════════════════════════════════
 
 /// `TeamOrchestratorTools` (`tools.py:72-82`). Worker scope and sender identity
@@ -41,41 +40,40 @@ use super::types::{
 pub struct TeamOrchestratorTools {
     /// Resolved (`workspace.resolve()`) workspace root.
     workspace: PathBuf,
-    /// `TEAM_AGENT_ID` — the sender identity required for sends and reports.
     agent_id: Option<AgentId>,
-    /// `TEAM_AGENT_OWNER_TEAM_ID` — the scope anchor (`None` → legacy single-team).
     owner_team_id: Option<TeamKey>,
-    /// Present only in a managed leader's per-launch MCP declaration.
-    leader_uuid: Option<String>,
+    pub(super) binding: Option<crate::state::caller::Binding>,
     /// Display identity captured at startup, never a routing or authorization input.
     team_label: Option<String>,
 }
 
 impl TeamOrchestratorTools {
-    /// `__init__(workspace)` (`tools.py:79-82`): resolve workspace, read identity/scope
-    /// from `TEAM_AGENT_ID` / `TEAM_AGENT_OWNER_TEAM_ID` env (`_text` empties → None).
     pub fn new(workspace: &Path) -> Self {
-        Self::for_call(workspace).capture_label()
+        Self::for_call(workspace)
     }
 
     pub(super) fn for_call(workspace: &Path) -> Self {
-        let agent_id = std::env::var("TEAM_AGENT_ID")
+        let binding = crate::state::caller::resolve(workspace)
             .ok()
-            .and_then(|s| non_empty_string(&s).map(ToString::to_string))
-            .map(AgentId::new);
-        let owner_team_id = std::env::var("TEAM_AGENT_OWNER_TEAM_ID")
-            .ok()
-            .and_then(|s| non_empty_string(&s).map(ToString::to_string))
-            .map(TeamKey::new);
-        let mut tools = Self::bind(workspace, agent_id, owner_team_id);
-        if tools.agent_id.as_ref().is_some_and(|id| id.as_str() == "leader") {
-            tools.leader_uuid = std::env::var("TEAM_AGENT_MCP_LEADER_UUID").ok().filter(|s| !s.is_empty());
-        }
+            .and_then(|caller| caller.tool_binding());
+        Self::from_binding(workspace, binding)
+    }
+
+    pub(super) fn from_binding(
+        workspace: &Path,
+        binding: Option<crate::state::caller::Binding>,
+    ) -> Self {
+        let mut tools = Self::bind(
+            workspace,
+            binding.as_ref().map(|b| AgentId::new(&b.agent)),
+            binding.as_ref().map(|b| TeamKey::new(&b.team)),
+        );
+        // A verified launch already supplies the canonical team key.
+        tools.team_label = binding.as_ref().map(|bound| bound.team.clone());
+        tools.binding = binding;
         tools
     }
 
-    /// Test/explicit-injection constructor: bind identity/scope directly instead of
-    /// reading env (so contracts can exercise scoped behavior deterministically).
     pub fn with_identity(
         workspace: &Path,
         agent_id: Option<AgentId>,
@@ -89,7 +87,7 @@ impl TeamOrchestratorTools {
             workspace: std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf()),
             agent_id,
             owner_team_id,
-            leader_uuid: None,
+            binding: None,
             team_label: None,
         }
     }
@@ -171,7 +169,7 @@ impl TeamOrchestratorTools {
         let mut error = ToolError::new(
             ToolErrorReason::McpScopeRefused,
             format!(
-                "identity_mismatch: {tool} agent_id must match framework-injected TEAM_AGENT_ID"
+                "identity_mismatch: {tool} agent_id must match the verified server identity"
             ),
             "IdentityError",
         );
@@ -230,7 +228,7 @@ impl TeamOrchestratorTools {
         let sender = self.require_captured_identity("send_message")?.as_str();
         // Keep explicit qualified leader addresses, but resolve bare names in
         // the captured team. An old unbound server still uses legacy addressing.
-        let owner_team = if sender == "leader" && self.leader_uuid.is_none() { None } else { self.canonical_owner_team_key()? };
+        let owner_team = if sender == "leader" && self.binding.is_none() { None } else { self.canonical_owner_team_key()? };
         // Source metadata must not turn the leader's native addressing into a
         // seat scope or prevent sends when its launch team is no longer present.
         let leader_source = self.owner_team_id.as_ref().filter(|_| sender == "leader")
@@ -267,52 +265,59 @@ impl TeamOrchestratorTools {
         tool: &str,
         args: &Value,
     ) -> Result<(), ToolError> {
-        if let Some(nested) = args.get("task").or_else(|| args.get("envelope")) {
+        for nested in [args.get("task"), args.get("envelope")]
+            .into_iter()
+            .flatten()
+        {
             self.validate_rpc_scope_args(tool, nested)?;
         }
-        let requested_team = requested_team_arg(args);
         let requested_scope = requested_scope_arg(args);
-        let workspace_override = args.get("workspace").is_some();
-        let scope_widens = requested_scope
-            .as_deref()
-            .is_some_and(|scope| !scope.eq_ignore_ascii_case("team"));
-        // The handler resolves its captured scope before performing any work.
-        // With no request overrides there is nothing additional to compare.
-        if requested_team.is_none() && !workspace_override && !scope_widens {
+        let mut teams = [
+            "team",
+            "team_id",
+            "owner_team_id",
+            "owner_team",
+            "target_team",
+        ]
+        .into_iter()
+        .filter_map(|key| args.get(key))
+        .map(|value| value.as_str().unwrap_or_default())
+        .peekable();
+        if args.get("workspace").is_some()
+            || args.get("scope").is_some_and(|scope| {
+                !scope
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("team"))
+            })
+        {
+            return Err(self.rpc_scope_refused(tool, teams.next(), requested_scope.as_deref()));
+        }
+        if teams.peek().is_none() {
             return Ok(());
         }
-        let owner_team = if tool == "send_message" && self.agent_id.as_ref().is_some_and(|id| id.as_str() == "leader") {
-            None
-        } else {
-            self.canonical_owner_team_key()?
-        };
-        let team_widens = match (owner_team.as_ref(), requested_team.as_deref()) {
-            (_, None) => false,
-            (Some(owner), Some(requested)) => {
-                // swallow batch 4 C6: an unreadable state cannot verify the requested
-                // team — fail closed (structured transient refusal), never compare
-                // against an empty substitute.
-                let state = match load_runtime_state(&self.workspace) {
-                    Ok(state) => state,
-                    Err(error) => return Err(self.scope_unverifiable(&error.to_string())),
-                };
-                let requested_canonical =
-                    crate::state::projection::resolve_owner_team_id(&state, requested)
-                        .canonical_key()
-                        .unwrap_or(requested)
-                        .to_string();
-                requested_canonical != owner.as_str()
+        if tool == "send_message"
+            && self
+                .agent_id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == "leader")
+        {
+            return Err(self.rpc_scope_refused(tool, teams.next(), requested_scope.as_deref()));
+        }
+        let owner = self.canonical_owner_team_key()?;
+        let state = crate::direct_delivery::snapshot(&self.workspace)
+            .map_err(|error| self.scope_unverifiable(&error))?;
+        for requested in teams {
+            let resolved = crate::state::projection::resolve_owner_team_id(&state, requested);
+            if requested.is_empty()
+                || owner.as_ref().map(TeamKey::as_str)
+                    != Some(resolved.canonical_key().unwrap_or(requested))
+            {
+                return Err(self.rpc_scope_refused(
+                    tool,
+                    Some(requested),
+                    requested_scope.as_deref(),
+                ));
             }
-            (None, Some(_)) => true,
-        };
-        if workspace_override || scope_widens || team_widens {
-            return Err(self.rpc_scope_refused(
-                tool,
-                requested_team.as_deref(),
-                requested_scope
-                    .as_deref()
-                    .or_else(|| workspace_override.then_some("workspace")),
-            ));
         }
         Ok(())
     }
@@ -476,7 +481,7 @@ impl TeamOrchestratorTools {
         if let Some(owner) = &self.owner_team_id {
             self.team_label = read_team_label(&self.workspace, owner.as_str())
                 // A managed leader knows its allocated team even before registration.
-                .or_else(|| self.leader_uuid.as_ref().map(|_| owner.as_str().to_owned()));
+                .or_else(|| self.binding.as_ref().map(|_| owner.as_str().to_owned()));
         }
         self
     }
@@ -484,18 +489,19 @@ impl TeamOrchestratorTools {
     pub(crate) fn captured_team(&self) -> Option<&str> { self.team_label.as_deref() }
 
     fn canonical_owner_team_key(&self) -> Result<Option<TeamKey>, ToolError> {
-        // Single worker MCP owner resolver: TEAM_AGENT_OWNER_TEAM_ID must resolve
-        // through state::projection::resolve_owner_team_id to the runtime team key.
-        // Unresolved/ambiguous owner scope emits mcp.scope_refused; never fallback
-        // to active/top-level/sibling teams in a multi-team state.
-        if let Some(expected) = &self.leader_uuid {
-            let owner = self.owner_team_id.as_ref().ok_or_else(|| self.scope_refused("managed leader team missing"))?;
+        if let Some(expected) = &self.binding {
             let state = crate::direct_delivery::snapshot(&self.workspace).map_err(|e| self.scope_unverifiable(&e))?;
-            let receiver = &state["teams"][owner.as_str()]["leader_receiver"];
-            if receiver["leader_session_uuid"].as_str() != Some(expected.as_str()) || receiver["status"] != "attached" {
-                return Err(self.scope_refused("managed leader binding changed"));
+            if expected.agent == "leader" && state["teams"].is_object() && state["teams"].get(&expected.team).is_none() {
+                return Err(self.scope_refused("managed leader team missing"));
             }
-            return Ok(Some(owner.clone()));
+            if !expected.is_current(&self.workspace, &state) {
+                return Err(self.scope_refused(if expected.agent == "leader" {
+                    "managed leader binding changed"
+                } else {
+                    "member binding changed"
+                }));
+            }
+            return Ok(Some(TeamKey::new(&expected.team)));
         }
         let state = crate::direct_delivery::owner_scope_snapshot(&self.workspace,
             self.owner_team_id.as_ref().map(TeamKey::as_str))
@@ -511,7 +517,7 @@ impl TeamOrchestratorTools {
                 .is_some_and(|teams| !teams.is_empty())
             {
                 return Err(
-                    self.scope_refused("TEAM_AGENT_OWNER_TEAM_ID is required for multi-team MCP")
+                    self.scope_refused("verified owner team is required for multi-team MCP")
                 );
             }
             return Ok(None);
@@ -743,23 +749,6 @@ fn read_team_label(workspace: &Path, owner: &str) -> Option<String> {
     let label = json.deserialize_map(Root(owner)).ok()?;
     json.end().ok()?;
     label
-}
-
-fn requested_team_arg(args: &Value) -> Option<String> {
-    [
-        "team",
-        "team_id",
-        "owner_team_id",
-        "owner_team",
-        "target_team",
-    ]
-    .iter()
-    .find_map(|key| {
-        args.get(*key)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-    })
-    .map(ToString::to_string)
 }
 
 fn requested_scope_arg(args: &Value) -> Option<String> {

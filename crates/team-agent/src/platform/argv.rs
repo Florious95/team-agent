@@ -1,46 +1,5 @@
-//!
-//! Process argv / environ probe.
-//!
-//! ## Batch 4 real implementation (leader msg_0689a63a9e40)
-//!
-//! Batch 4 promotes this module from a Batch 0 signature-only
-//! scaffold to a **byte-preserving migration** of the process ancestry
-//! + argv/env probes used by:
-//!
-//! - `lifecycle/launch.rs::process_ancestry_argv` +
-//!   `process_argv_tokens` + `process_parent_pid` — the
-//!   `dangerous_auto_approve` inheritance chain (0.5.0 caller-identity
-//!   钉输入 is exactly this test surface).
-//! - `leader/provider_attribution.rs::process_command_line` +
-//!   `process_environment` — leader provider attribution.
-//!
-//! ## Platform matrix
-//!
-//! - **Linux**: `/proc/<pid>/cmdline` (NUL-separated argv) and
-//!   `/proc/<pid>/environ` (NUL-separated KEY=VALUE).
-//! - **macOS**: `sysctl(KERN_PROCARGS2)` for argv; environ not
-//!   currently probed (matches the pre-batch behavior).
-//! - **non-Linux non-macOS Unix**: `ps -p <pid> -o command=` for argv.
-//! - **Windows**: `NtQueryInformationProcess` + PEB is intrusive; for
-//!   Batch 4 we return `None` for both `argv_tokens` and
-//!   `environ_text` (design §Batch 4 Verification anchor: "unknown
-//!   argv must never infer elevated approval; keep worker permission
-//!   at provider default or require explicit user consent"). This is
-//!   the honest "we don't know" branch — callers already treat
-//!   `None` as "no elevation inherited", so Windows leaders default
-//!   to safe (non-dangerous) approval mode.
-//!
-//! ## CR C-3 anchor
-//!
-//! The `Option::None` return on Windows deliberately keeps worker
-//! permission at provider default. Design §Batch 4 Verification: "the
-//! safe direction is to avoid elevation, not to assume bypass" —
-//! `detect_dangerous_approval` in `lifecycle/launch.rs` already
-//! iterates `process_ancestry_argv(...)` and defaults to
-//! `disabled_dangerous_approval()` when it finds no matching flag,
-//! so a Windows probe returning `None` on every step lands on the
-//! same disabled default. **This is intentional**: leaking a
-//! bypass via unknown argv would be a MUST-NOT-13 假绿 failure.
+//! Read native process arguments and ancestry. Unknown arguments never imply
+//! elevated approval, including on platforms without an argv probe.
 
 ///
 /// Return the argv tokens for `pid`, or `None` if unavailable on
@@ -68,26 +27,6 @@ pub fn argv_tokens(pid: u32) -> Option<Vec<String>> {
         argv_tokens_ps_fallback(pid)
     }
     #[cfg(windows)]
-    {
-        let _ = pid;
-        None
-    }
-}
-
-///
-/// Return the environ text (NUL-joined) for `pid`, or `None`.
-///
-/// - Linux: `/proc/<pid>/environ` verbatim (migration of
-///   `leader/provider_attribution.rs:113-115`).
-/// - Other platforms: `None` (matches the pre-batch
-///   `#[cfg(not(target_os="linux"))]` stub in
-///   `leader/provider_attribution.rs:135-139`).
-pub fn environ_text(pid: u32) -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        environ_text_linux(pid)
-    }
-    #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;
         None
@@ -140,11 +79,6 @@ fn argv_tokens_linux(pid: u32) -> Option<Vec<String>> {
         .map(str::to_string)
         .collect::<Vec<_>>();
     (!argv_tokens.is_empty()).then_some(argv_tokens)
-}
-
-#[cfg(target_os = "linux")]
-fn environ_text_linux(pid: u32) -> Option<String> {
-    String::from_utf8(std::fs::read(format!("/proc/{pid}/environ")).ok()?).ok()
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -340,24 +274,5 @@ mod tests {
             "parent_pid must resolve own pid on both unix and windows"
         );
         assert!(ppid.unwrap() > 0);
-    }
-
-    #[test]
-    fn environ_text_linux_only_returns_something_for_own_pid() {
-        // The environ probe is Linux-only by design (matches
-        // `leader/provider_attribution.rs:113-115`). Other platforms
-        // honestly return None; callers already treat that as
-        // "no env-based attribution".
-        let my = std::process::id();
-        let env = environ_text(my);
-        #[cfg(target_os = "linux")]
-        {
-            let env = env.expect("linux must return Some environ");
-            assert!(env.contains('='));
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            assert!(env.is_none());
-        }
     }
 }

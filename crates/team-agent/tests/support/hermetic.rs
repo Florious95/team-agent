@@ -258,6 +258,62 @@ pub struct EnvOverride {
     previous: Option<String>,
 }
 
+// OfflineTransport models the attach/readback phases. The earlier native
+// observation is a separate call; give it the same pane and the test PID.
+pub fn offline_caller(hermetic: &HermeticTestEnv, pane: &str, command: &str) -> [EnvOverride; 3] {
+    let tmux = hermetic.root().join("tmux");
+    let fields = [
+        pane,
+        "parent",
+        "0",
+        "caller",
+        "0",
+        "/dev/pts/1",
+        command,
+        "1",
+        hermetic.root().to_str().expect("fixture path"),
+        "0",
+        "0",
+        &std::process::id().to_string(),
+        "",
+    ]
+    .join("__TA_FIELD__");
+    std::fs::write(
+        &tmux,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *' list-panes '*) echo '{fields}';; *) exit 1;; esac\n"
+        ),
+    )
+    .expect("offline caller fixture");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700))
+            .expect("offline caller fixture");
+        let observed = std::process::Command::new(&tmux)
+            .arg("list-panes")
+            .output()
+            .expect("offline caller fixture");
+        assert!(observed.status.success());
+        assert_eq!(
+            String::from_utf8(observed.stdout)
+                .expect("offline caller fixture")
+                .trim(),
+            fields
+        );
+    }
+    let path = std::env::var_os("PATH").expect("offline caller fixture");
+    let path = std::env::join_paths(
+        std::iter::once(hermetic.root().to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .expect("offline caller fixture");
+    [
+        hermetic.with_env("PATH", path.to_str().expect("offline caller fixture")),
+        hermetic.with_env("TMUX", "/tmp/tmux.sock,1,0"),
+        hermetic.with_env("TMUX_PANE", pane),
+    ]
+}
+
 impl HermeticTestEnv {
     fn isolated(tag: &str) -> Self {
         let base = std::env::var_os("TEAM_AGENT_TEST_TMP")
@@ -302,13 +358,82 @@ impl HermeticTestEnv {
         env
     }
 
-    /// Explicit positive fixture: a real, ledger-owned caller pane, not a
-    /// production admission bypass or a model/business acceptance witness.
+    /// A terminal-positive library test must itself run under a real pane.
+    /// The parent verifies a single matching case actually ran in the child.
+    pub fn rerun_in_terminal() -> bool {
+        if Self::test_terminal().is_some() {
+            return false;
+        }
+        let test = std::thread::current();
+        let case = test.name().expect("named libtest case");
+        let env = Self::isolated("terminal");
+        let socket = env.tmux_root.path().join("ta43-owned-libtest.sock");
+        std::fs::write(socket.with_extension("case"), case).expect("bind case");
+        let mut command = Command::new(fixture_tmux_binary());
+        command
+            .env_clear()
+            .env("HOME", &env.home)
+            .env("TMUX_TMPDIR", env.tmux_root.path())
+            .env("SHELL", "/bin/sh");
+        for key in [
+            "PATH",
+            "TMPDIR",
+            "USER",
+            "LANG",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+        ] {
+            if let Some(v) = std::env::var_os(key) {
+                command.env(key, v);
+            }
+        }
+        let result = command.arg("-S").arg(&socket)
+            .args(["-f", "/dev/null", "new-session", "-d", "-s", "caller", "-c"])
+            .arg(std::env::current_dir().expect("test cwd"))
+            .args(["/bin/sh", "-c", r#""$1" --exact "$2" --include-ignored --nocapture > "$3/out" 2>&1; echo $? > "$3/status.tmp"; mv "$3/status.tmp" "$3/status""#, "run"])
+            .arg(std::env::current_exe().expect("test binary"))
+            .arg(case).arg(env.root()).output().expect("spawn fixture terminal");
+        assert!(result.status.success(), "{result:?}");
+        env.register_owned_tmux_socket(&socket);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(240);
+        let status = env.root().join("status");
+        while !status.exists() {
+            assert!(std::time::Instant::now() < until, "{case} did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let log = std::fs::read_to_string(env.root().join("out")).expect("libtest output");
+        assert!(
+            std::fs::read_to_string(status).expect("test exit").trim() == "0"
+                && log.contains("test result: ok. 1 passed;"),
+            "{case}: {log}"
+        );
+        drop(env);
+        assert!(!socket.exists(), "owned fixture socket leaked after {case}");
+        true
+    }
+
+    fn test_terminal() -> Option<(String, String)> {
+        let tmux = std::env::var("TMUX").ok()?;
+        let socket = Path::new(tmux.split(',').next()?);
+        if socket.file_name()? != "ta43-owned-libtest.sock"
+            || std::fs::read_to_string(socket.with_extension("case")).ok()?
+                != std::thread::current().name()?
+        {
+            return None;
+        }
+        Some((tmux, std::env::var("TMUX_PANE").ok()?))
+    }
+
     /// In-process callers must hold the existing serial(env) test lock.
     pub fn enter_with_leader(tag: &str) -> Self {
+        let terminal = Self::test_terminal();
         let mut env = Self::enter(tag);
         env.assert_no_real_tmux();
-        env.spawn_fixture_caller();
+        if let Some((tmux, pane)) = terminal {
+            env.fixture_caller = vec![("TMUX", tmux), ("TMUX_PANE", pane)];
+        } else {
+            env.spawn_fixture_caller();
+        }
         for (key, value) in &env.fixture_caller {
             unsafe { std::env::set_var(key, value); }
         }
@@ -323,6 +448,78 @@ impl HermeticTestEnv {
         env
     }
 
+    // Subprocess tests must run the CLI beneath the owned pane, not copy its
+    // coordinates. A private local socket carries stdio and arguments in
+    // memory; concurrent starts still execute concurrently under one leader.
+    pub const PANE_DRIVER: &'static str = r#"
+import json, os, socket, socketserver, subprocess, sys
+os.umask(0o077)
+class Driver(socketserver.BaseRequestHandler):
+    def handle(self):
+        conn = self.request
+        _, fds, _, _ = socket.recv_fds(conn, 1, 3)
+        try:
+            cwd, argv, env = json.load(conn.makefile('rb'))
+            rc = subprocess.call(sys.argv[2:] + argv, cwd=cwd, env=env, stdin=fds[0], stdout=fds[1], stderr=fds[2])
+            conn.sendall(str(rc).encode())
+        finally:
+            for fd in fds: os.close(fd)
+with socketserver.ThreadingUnixStreamServer(sys.argv[1].replace('{pane}', os.environ['TMUX_PANE']), Driver) as server:
+    server.serve_forever()
+"#;
+
+    pub const PANE_CLIENT: &'static str = r#"
+import json, os, socket, sys
+with socket.socket(socket.AF_UNIX) as conn:
+    conn.connect(sys.argv[1])
+    socket.send_fds(conn, [b'!'], [0, 1, 2])
+    argv = json.loads(os.environ.pop('PANE_TEST_ARGV', '[]')) + sys.argv[2:]
+    cwd = os.environ.pop('PANE_TEST_CWD', os.getcwd())
+    conn.sendall(json.dumps([cwd, argv, dict(os.environ)]).encode())
+    conn.shutdown(socket.SHUT_WR)
+    sys.exit(int(conn.makefile('rb').read()))
+"#;
+
+    /// Run a fixed CLI under this test's existing, independently managed tmux
+    /// session. Only the pane child, not the relay, is the CLI under test.
+    pub fn start_driver(command: &mut Command, channel: &Path, binary: &str) -> String {
+        let out = command
+            .args([
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "python3",
+                "-I",
+                "-c",
+                Self::PANE_DRIVER,
+            ])
+            .arg(channel)
+            .arg(binary)
+            .output()
+            .expect("start terminal driver");
+        assert!(out.status.success(), "{out:?}");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !channel.exists() {
+            assert!(std::time::Instant::now() < until, "owned caller not ready");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    pub fn driver_client(channel: &Path, args: &[&str], workspace: &Path) -> Command {
+        // Shutdown must inventory the real command, not a second copy in the relay.
+        let mut argv = args.to_vec();
+        argv.extend(["--workspace", workspace.to_str().unwrap()]);
+        let mut command = Command::new("python3");
+        command
+            .args(["-I", "-c", Self::PANE_CLIENT])
+            .arg(channel)
+            .current_dir(workspace)
+            .env_clear()
+            .env("PANE_TEST_ARGV", serde_json::to_string(&argv).unwrap());
+        command
+    }
+
     fn spawn_fixture_caller(&mut self) {
         let socket = self.tmux_root.path().join("ta43-caller.sock");
         assert!(!socket.exists(), "fixture caller endpoint already exists");
@@ -330,23 +527,120 @@ impl HermeticTestEnv {
         self.caller_tmux = Some(tmux.clone());
         let output = Command::new(tmux)
             .args(["-u", "-S"]).arg(&socket).args(["-f", "/dev/null", "new-session", "-d", "-s", "fixture-caller", "-c"])
-            .arg(&self.root).args(["-P", "-F", "#{pane_id}", "exec sleep 110"])
+            .arg(&self.root)
+            .args([
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "python3",
+                "-I",
+                "-c",
+                Self::PANE_DRIVER,
+            ])
+            .arg(self.tmux_root.path().join("cli.sock"))
             .env("HOME", &self.home).env_remove("TMUX").env_remove("TMUX_PANE")
             .output().expect("create owned fixture caller");
         assert!(output.status.success(), "fixture caller failed: {output:?}");
         self.register_owned_tmux_socket(&socket);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !self.tmux_root.path().join("cli.sock").exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fixture pane driver did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let pane = String::from_utf8(output.stdout).expect("fixture pane UTF8").trim().to_string();
         assert!(pane.strip_prefix('%').is_some_and(|digits| !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())));
         let endpoint = socket.to_str().expect("fixture endpoint UTF8").to_string();
-        // This models an explicit external fake Leader, not an inherited
-        // Team Agent caller tuple bound to the worker transport's endpoint.
-        self.fixture_caller = vec![
-            ("TMUX", format!("{endpoint},0,0")), ("TMUX_PANE", pane),
-            ("TEAM_AGENT_LEADER_PROVIDER", "fake".into()),
-        ];
+        // A terminal fixture only supplies native terminal coordinates.
+        self.fixture_caller = vec![("TMUX", format!("{endpoint},0,0")), ("TMUX_PANE", pane)];
+    }
+
+    /// Persist the independently observed carrier of the test terminal in a
+    /// worker row, as the real launch path does before handing it control.
+    pub fn bind_worker(&self, row: &mut Value) {
+        let endpoint = self.fixture_caller[0].1.split(',').next().unwrap();
+        let pane = &self.fixture_caller[1].1;
+        let out = Command::new(fixture_tmux_binary())
+            .args([
+                "-S",
+                endpoint,
+                "display-message",
+                "-p",
+                "-t",
+                pane,
+                "#{pane_pid}",
+            ])
+            .output()
+            .expect("inspect owned caller");
+        assert!(out.status.success(), "{out:?}");
+        let pid = String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        row["native_endpoint"] = endpoint.into();
+        row["pane_id"] = pane.as_str().into();
+        row["pane_pid"] = pid.into();
+        row["pane_birth_identity"] =
+            team_agent_contract::host::process::process_birth_identity(pid)
+                .expect("live worker carrier")
+                .into();
+        if row["provider"].is_null() {
+            row["provider"] = "fake".into();
+        }
+    }
+
+    pub fn worker_command(&self, binary: &str, workspace: &Path) -> Command {
+        let mut command = Command::new(binary);
+        self.configure_command(&mut command);
+        command
+            .env_clear()
+            .current_dir(workspace)
+            .env("HOME", workspace);
+        for key in ["PATH", "TMPDIR", "USER", "LANG"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        for (key, value) in &self.fixture_caller {
+            command.env(key, value);
+        }
+        command
     }
 
     pub fn configure_command(&self, command: &mut Command) {
+        if self.caller_tmux.is_some()
+            && Path::new(command.get_program())
+                .file_name()
+                .is_some_and(|s| s == "team-agent")
+        {
+            let mut client = Command::new("python3");
+            client
+                .args(["-I", "-c", Self::PANE_CLIENT])
+                .arg(self.tmux_root.path().join("cli.sock"));
+            if command.get_args().len() == 0 {
+                client.arg(command.get_program());
+            } else {
+                let argv: Vec<_> = std::iter::once(command.get_program())
+                    .chain(command.get_args())
+                    .map(|arg| arg.to_str().unwrap())
+                    .collect();
+                client.env("PANE_TEST_ARGV", serde_json::to_string(&argv).unwrap());
+            }
+            if let Some(cwd) = command.get_current_dir() {
+                client.current_dir(cwd);
+            }
+            for (key, value) in command.get_envs() {
+                if let Some(value) = value {
+                    client.env(key, value);
+                } else {
+                    client.env_remove(key);
+                }
+            }
+            *command = client;
+        }
         self.tmux_root.configure(command);
         command.env("HOME", &self.home);
         for key in CALLER_IDENTITY_ENVS {

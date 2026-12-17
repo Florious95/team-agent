@@ -7,7 +7,7 @@
 //! D1-D3 (codex argv golden) and D7 (codex `/fast` toggle) retired with the legacy
 //! Codex worker runtime.
 //!
-//! D4: worker shell env TEAM_AGENT_ID=<worker self> (overrides parent)  — providers.py:131
+//! D4: worker shells must neither inherit nor export framework identity.
 //! D5: fresh launch spawn cwd == workspace (tmux cwd + state.spawn_cwd) — providers.py:145 / launch/core.py:253
 //! D6: compiled system prompt first section is identity                 — prompt.py:39
 //! D8: launch session_name fallback = team-{name}, not a constant       — launch/core.py:56
@@ -33,12 +33,13 @@ use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStag
 const ANCESTRY_KEY: &str = "TEAM_AGENT_TEST_PROCESS_ANCESTRY_ARGV_JSON";
 const NEUTRAL_ANCESTRY: &str = "[\"/bin/zsh\"]";
 
-/// D4: providers.py:131 — the worker shell env must export TEAM_AGENT_ID=<the worker itself>,
-/// overriding any TEAM_AGENT_ID inherited from the launching process (e.g. an add-agent issued
-/// from another worker's MCP server, whose environ carries the CALLER's TEAM_AGENT_ID).
+/// D4: a worker must never inherit the identity of the calling tool server.
 #[test]
 #[serial(env)]
-fn d4_worker_shell_env_sets_team_agent_id_to_worker_self() {
+fn d4_worker_shell_env_drops_inherited_and_generated_worker_identity() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("behavioral-d4-shell-env");
     let _guard = EnvGuard::set(&[
         (ANCESTRY_KEY, NEUTRAL_ANCESTRY),
@@ -52,25 +53,9 @@ fn d4_worker_shell_env_sets_team_agent_id_to_worker_self() {
     quick_start_with_transport_in_workspace(&ws, &team_dir, None, true, Some("d4team"), &transport)
         .expect("quick-start should spawn the worker");
     let spawn = transport.single_spawn();
-    let mut failures = Vec::new();
-    match spawn.env.get("TEAM_AGENT_ID").map(String::as_str) {
-        Some("worker_a") => {}
-        other => failures.push(format!(
-            "D4: worker spawn env must set TEAM_AGENT_ID=worker_a (Python providers.py:131), overriding the inherited caller value; got {other:?}"
-        )),
+    for key in ["TEAM_AGENT_ID", "TEAM_AGENT_AGENT_ID"] {
+        assert!(!spawn.env.contains_key(key), "worker spawn exported {key}");
     }
-    match spawn.env.get("TEAM_AGENT_AGENT_ID").map(String::as_str) {
-        Some("worker_a") => {}
-        other => failures.push(format!(
-            "D4: TEAM_AGENT_AGENT_ID=worker_a must stay alongside TEAM_AGENT_ID (#229 compat); got {other:?}"
-        )),
-    }
-    assert!(
-        failures.is_empty(),
-        "D4 worker shell env contract failed:\n{}\nenv_keys={:?}",
-        failures.join("\n"),
-        spawn.env.keys().collect::<Vec<_>>()
-    );
 }
 
 /// D5: providers.py:145 + launch/core.py:253 — fresh launch runs the worker with cwd=WORKSPACE
@@ -80,6 +65,9 @@ fn d4_worker_shell_env_sets_team_agent_id_to_worker_self() {
 #[test]
 #[serial(env)]
 fn d5_fresh_launch_spawn_cwd_and_state_use_workspace() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("behavioral-d5-spawn-cwd");
     let _ancestry = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_dir("d5-spawn-cwd");
@@ -122,6 +110,9 @@ fn d5_fresh_launch_spawn_cwd_and_state_use_workspace() {
 #[test]
 #[serial(env)]
 fn d6_compiled_system_prompt_first_section_is_identity() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("behavioral-d6-prompt");
     let _ancestry = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_dir("d6-prompt-order");
@@ -242,7 +233,7 @@ fn d9_profile_env_unset_reaches_worker_shell_line() {
     let shell_line = recorded
         .iter()
         .flatten()
-        .find(|arg| arg.starts_with("cd ") && arg.contains(" exec "))
+        .find(|arg| arg.contains("cd ") && arg.contains(" exec "))
         .cloned()
         .unwrap_or_else(|| {
             panic!("no worker `cd … exec …` shell line recorded; tmux calls={recorded:?}")
@@ -276,6 +267,9 @@ or by sourcing the env file `{}` before exec (Python providers.py:142-145); shel
 #[test]
 #[serial(env)]
 fn gemini_compatible_api_refuses_unforwarded_credentials() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("gemini-relay-refusal");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     for key in ["API_KEY", "GEMINI_API_KEY"] {

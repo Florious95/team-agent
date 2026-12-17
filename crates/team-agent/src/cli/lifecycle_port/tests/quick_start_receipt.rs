@@ -198,6 +198,9 @@ fn pending_tool_load_success_output_explains_bound_send_without_doctor() {
 #[test]
 #[serial_test::serial(env)]
 fn existing_runtime_producer_scopes_send_team() {
+    if crate::cli::hermetic_test_support::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = crate::cli::hermetic_test_support::HermeticTestEnv::enter_with_leader(
         "quick-start-value-existing-runtime",
     );

@@ -38,7 +38,7 @@ fn assert_mcp_tool_success(call: &McpToolCall, context: &str) {
 
 
 #[test]
-fn mcp_harness_uses_same_binary_env_jsonrpc_trace_and_no_cli_fallback() {
+fn mcp_harness_uses_same_binary_jsonrpc_trace_and_no_cli_fallback() {
     let harness = McpSimHarness::new();
     let mut worker_a = harness.spawn_mcp_client("worker_a", "teamA");
     let call = worker_a.call_tool(
@@ -63,19 +63,11 @@ fn mcp_harness_uses_same_binary_env_jsonrpc_trace_and_no_cli_fallback() {
         ],
         "I-1: MCP simulation entrypoint must be `team-agent mcp-server --workspace <workspace>`; spawn={spawn:?}"
     );
-    assert_eq!(
-        spawn.env["TEAM_AGENT_ID"], "worker_a",
-        "I-7: sender identity is spawn-time env"
+    assert!(
+        !spawn.env.keys().any(|key| key.starts_with("TEAM_AGENT_")),
+        "I-7: tools must use the actual seat, not an environment claim"
     );
-    assert_eq!(
-        spawn.env["TEAM_AGENT_OWNER_TEAM_ID"], "teamA",
-        "I-7: owner team scope is spawn-time env"
-    );
-    assert_eq!(
-        spawn.env["TEAM_AGENT_WORKSPACE"],
-        harness.workspace_display(),
-        "I-1/I-7: workspace env must match the --workspace argument"
-    );
+    assert_mcp_tool_success(&call, "real worker's first send");
     assert!(
         spawn
             .args
@@ -150,16 +142,112 @@ fn mcp_stdio_case_matrix_does_not_replace_subscription_cases() {
 }
 
 #[test]
+fn copied_environment_does_not_grant_an_unrelated_process_a_live_workers_inbox() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let harness = McpSimHarness::new();
+    let ws = harness.workspace_path();
+    let state = harness.state_value();
+    let seat = &state["teams"]["teamA"]["agents"]["worker_a"];
+    let mut server = Command::new(env!("CARGO_BIN_EXE_team-agent"))
+        .current_dir(ws)
+        .args(["mcp-server", "--workspace", "."])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", ws)
+        .env("TEAM_AGENT_ID", "worker_a")
+        .env("TEAM_AGENT_AGENT_ID", "worker_a")
+        .env("TEAM_AGENT_WORKSPACE", ws)
+        .env("TEAM_AGENT_OWNER_TEAM_ID", "teamA")
+        .env("TEAM_AGENT_CALLER_PROVIDER", "fake")
+        .env(
+            "TEAM_AGENT_CALLER_PANE_ID",
+            seat["pane_id"].as_str().unwrap(),
+        )
+        .env(
+            "TEAM_AGENT_CALLER_TMUX_ENDPOINT",
+            state["tmux_socket"].as_str().unwrap(),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":"send_message","arguments":{"to":"leader","mailbox":true,"content":"COPIED_ENV"}}});
+    writeln!(server.stdin.take().unwrap(), "{request}").unwrap();
+    let output = server.wait_with_output().unwrap();
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    assert!(!ws.join(".team/inbox").exists());
+}
+
+#[test]
+fn long_lived_worker_service_cannot_send_after_its_seat_is_replaced() {
+    let harness = McpSimHarness::new();
+    let mut client = harness.spawn_mcp_client("worker_a", "teamA");
+    assert_mcp_tool_success(
+        &client.call_tool("get_team_status", json!({})),
+        "initial owner",
+    );
+    let path = harness.workspace_path().join(".team/runtime/state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for key in ["pane_id", "pane_pid"] {
+        let replacement = state["teams"]["teamA"]["agents"]["worker_b"][key].clone();
+        state["teams"]["teamA"]["agents"]["worker_a"][key] = replacement.clone();
+        if state["agents"]["worker_a"].is_object() {
+            state["agents"]["worker_a"][key] = replacement;
+        }
+    }
+    let snapshot = path.with_extension("replacement");
+    std::fs::write(&snapshot, serde_json::to_vec(&state).unwrap()).unwrap();
+    std::fs::rename(snapshot, path).unwrap();
+    let reply = client.call_tool(
+        "send_message",
+        json!({"to":"leader","mailbox":true,"content":"STALE_SERVICE"}),
+    );
+    assert!(
+        reply.is_error,
+        "superseded tool server retained authority: {}",
+        reply.body
+    );
+    assert!(!harness.workspace_path().join(".team/inbox").exists());
+}
+
+#[test]
 fn missing_identity_labels_status_refusals_but_blocks_reports() {
     let harness = McpSimHarness::new();
-    let mut client = harness.spawn_mcp_client("", "teamA");
-    let status = client.call_tool("get_team_status", json!({"team_id": "teamB"}));
+    // This pane exists but has no registered member or attached leader.
+    let mut client = harness.spawn_mcp_client("team_b_leader", "");
+    let unbound = client.call_tool("get_team_status", json!({"team_id": "teamB"}));
+    assert!(unbound.is_error, "{}", unbound.body);
+    assert_eq!(unbound.body["reason"], "mcp.scope_refused");
+    assert_eq!(unbound.body["exc_type"], "McpScopeRefused");
+    assert_eq!(
+        unbound.body["hint"],
+        "verified owner team is required for multi-team MCP"
+    );
+
+    // An explicit scope override is audited even without a captured owner.
+    let status = client.call_tool(
+        "get_team_status",
+        json!({"team_id": "teamB", "scope": "workspace"}),
+    );
     assert!(status.is_error, "{}", status.body);
     assert_eq!(status.body["reason"], "mcp.scope_refused");
     assert_eq!(status.body["agent_id"], "unknown");
     let events = EventLog::new(harness.workspace_path()).tail(32).unwrap();
-    assert!(events.iter().any(|event| event["event"] == "mcp.scope_refused"
-        && event["tool"] == "get_team_status" && event["agent_id"] == "unknown"));
+    assert!(events
+        .iter()
+        .any(|event| event["event"] == "mcp.scope_refused"
+            && event["reason"] == "scope_refused"
+            && event["message"] == unbound.body["hint"]));
+    assert!(events
+        .iter()
+        .any(|event| event["event"] == "mcp.scope_refused"
+            && event["reason"] == "rpc_scope_override"
+            && event["tool"] == "get_team_status"
+            && event["requested_team"] == "teamB"
+            && event["agent_id"] == "unknown"));
 
     let report = client.call_tool("report_result", json!({"summary": "no identity"}));
     assert!(report.is_error, "{}", report.body);

@@ -27,6 +27,9 @@ use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStag
 #[test]
 #[serial(env)]
 fn compatible_api_profile_quick_start_spawns_claude_with_profile_env_and_state_metadata() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("claude-profile-quick-start");
     assert_s0_profile_launch_shape();
 
@@ -88,6 +91,9 @@ fn compatible_api_profile_quick_start_spawns_claude_with_profile_env_and_state_m
 #[test]
 #[serial(env)]
 fn subscription_profile_keeps_default_claude_config_dir_for_logged_in_quota() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let env = hermetic_guard::HermeticTestEnv::enter_with_leader("subscription-config");
     let ws = env.workspace("subscription");
     super::launch_spawn::seed_healthy_coordinator(&ws);

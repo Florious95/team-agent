@@ -57,6 +57,9 @@ fn body_after_core<'a>(prompt: &'a str, id: &str, mode: CommunicationMode) -> Op
 #[test]
 #[serial_test::serial(env)]
 fn t06_each_official_mode_selects_one_runtime_contract_in_real_spawn_prompt() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("communication-mode-official");
     let root = fixture("official", None);
     super::launch_spawn::seed_healthy_coordinator(&root);
@@ -114,6 +117,9 @@ fn t06_each_official_mode_selects_one_runtime_contract_in_real_spawn_prompt() {
 #[test]
 #[serial_test::serial(env)]
 fn t06_selected_templates_project_the_two_signed_communication_boundaries() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("communication-mode-semantics");
     let root = fixture("semantics", None);
     super::launch_spawn::seed_healthy_coordinator(&root);
@@ -167,6 +173,9 @@ fn t06_selected_templates_project_the_two_signed_communication_boundaries() {
 #[test]
 #[serial_test::serial(env)]
 fn t07_final_spawn_prompt_does_not_leak_leader_centric_obligations_into_orchestrated() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("communication-mode-negative-boundary");
     let root = fixture("negative-boundary", None);
     super::launch_spawn::seed_healthy_coordinator(&root);

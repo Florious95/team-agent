@@ -52,7 +52,10 @@ fn fixture(ids: &[&str]) -> (Sandbox, Intent) {
 #[serial_test::serial(env)]
 fn batch_start_does_not_adopt_an_unrelated_owner_change_as_recovery() {
     let (root, intent) = fixture(&["one", "two"]);
-    install(root.path(), &[("one", "stopped", false), ("two", "stopped", false)]);
+    let _carrier = install(
+        root.path(),
+        &[("one", "stopped", false), ("two", "stopped", false)],
+    );
     let path = crate::state::persist::runtime_state_path(root.path());
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let mut child = std::process::Command::new("true").spawn().unwrap();
@@ -186,7 +189,10 @@ fn legacy_start_receipt_preserves_the_committed_carrier_across_own_claim() {
 #[serial_test::serial(env)]
 fn s6_successful_start_refreshes_only_its_own_planned_writes() {
     let (root, intent) = fixture(&["one", "two"]);
-    install(root.path(), &[("one", "stopped", false), ("two", "stopped", false)]);
+    let _carrier = install(
+        root.path(),
+        &[("one", "stopped", false), ("two", "stopped", false)],
+    );
     let mut plan = plan_with_observer(intent, |_, _, _| Ok(Observation::StoppedVerified)).unwrap();
     let spec = crate::model::paths::runtime_spec_path(root.path(), "fixture");
     remember(&mut plan, &spec).unwrap();
@@ -212,7 +218,10 @@ fn s6_successful_start_refreshes_only_its_own_planned_writes() {
 fn s6_successful_start_keeps_other_role_and_team_file_fences() {
     for changed in ["agents/two.md", "TEAM.md"] {
         let (root, intent) = fixture(&["one", "two"]);
-        install(root.path(), &[("one", "stopped", false), ("two", "stopped", false)]);
+        let _carrier = install(
+            root.path(),
+            &[("one", "stopped", false), ("two", "stopped", false)],
+        );
         let plan = plan_with_observer(intent, |_, _, _| Ok(Observation::StoppedVerified)).unwrap();
         let mut executed = Vec::new();
         let result = execute_plan(plan, &mut |step| {
@@ -231,7 +240,10 @@ fn s6_successful_start_keeps_other_role_and_team_file_fences() {
 #[serial_test::serial(env)]
 fn s6_failed_start_never_refreshes_its_written_role() {
     let (root, intent) = fixture(&["one", "two"]);
-    install(root.path(), &[("one", "stopped", false), ("two", "stopped", false)]);
+    let _carrier = install(
+        root.path(),
+        &[("one", "stopped", false), ("two", "stopped", false)],
+    );
     let plan = plan_with_observer(intent, |_, _, _| Ok(Observation::StoppedVerified)).unwrap();
     let mut executed = Vec::new();
     let result = execute_plan(plan, &mut |step| {
@@ -247,8 +259,13 @@ fn s6_failed_start_never_refreshes_its_written_role() {
 fn write_role(root: &Path, id: &str) {
     std::fs::write(root.join("agents").join(format!("{id}.md")),format!("---\nname: {id}\nprovider: pi\nmodel: openai-codex/gpt-6-luna\neffort: max\ndangerously_skip_permissions: true\n---\nFixture\n")).unwrap();
 }
-fn install(root: &Path, ids: &[(&str, &str, bool)]) {
-    let agents:serde_json::Map<String,Value>=ids.iter().map(|(id,status,explicit)|((*id).into(),json!({"provider":"pi","status":status,"explicit_stop":explicit,"pane_pid":std::process::id(),"pane_id":format!("%{id}"),"window":id}))).collect();
+fn install(root: &Path, ids: &[(&str, &str, bool)]) -> crate::hermetic::proc_guard::FixtureGroup {
+    // A live observed worker is not the process performing the plan.
+    let carrier = crate::hermetic::proc_guard::FixtureGroup::presence(
+        root,
+        std::time::Duration::from_secs(90),
+    );
+    let agents:serde_json::Map<String,Value>=ids.iter().map(|(id,status,explicit)|((*id).into(),json!({"provider":"pi","status":status,"explicit_stop":explicit,"pane_pid":carrier.id(),"pane_id":format!("%{id}"),"window":id}))).collect();
     let entry = json!({"team_key":"fixture","team_dir":root,"status":"alive","session_name":"team-fixture","agents":agents,"tasks":{}});
     let mut raw = entry.clone();
     raw["active_team_key"] = json!("fixture");
@@ -263,6 +280,7 @@ fn install(root: &Path, ids: &[(&str, &str, bool)]) {
         yaml::dumps(&crate::compiler::compile_team(root).unwrap()),
     )
     .unwrap();
+    carrier
 }
 fn actions(plan: &Plan) -> Vec<(&str, Option<&str>)> {
     plan.steps.iter().map(|s| (s.name(), s.agent())).collect()
@@ -270,7 +288,7 @@ fn actions(plan: &Plan) -> Vec<(&str, Option<&str>)> {
 #[test]
 fn unverified_configuration_change_advises_scoped_stop_not_status_loop() {
     let (root, mut intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "running", false)]);
+    let _carrier = install(root.path(), &[("one", "running", false)]);
     intent.subject = Subject::Agent(AgentId::new("one"));
     intent.session = SessionPolicy::Fresh;
     let state = crate::state::persist::runtime_state_path(root.path());
@@ -294,7 +312,7 @@ fn unverified_configuration_change_advises_scoped_stop_not_status_loop() {
 #[test]
 fn bare_and_agent_start_share_the_scoped_stop_advice_for_unverified_seats() {
     let (root, _) = fixture(&["one"]);
-    install(root.path(), &[("one", "running", false)]);
+    let _carrier = install(root.path(), &[("one", "running", false)]);
     let path = crate::state::persist::runtime_state_path(root.path());
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     state["agents"]["one"]["pane_pid"] = Value::Null;
@@ -326,7 +344,10 @@ fn team_start_skips_bad_native_preflight_but_explicit_target_still_refuses() {
     let (root, intent) = fixture(&["healthy", "invalid"]);
     std::fs::write(root.path().join("agents/invalid.md"),
         "---\nprovider: codex\nmodel: native-model\nprofile: codex-default\n---\nInvalid native profile\n").unwrap();
-    install(root.path(), &[("healthy", "stopped", false), ("invalid", "stopped", false)]);
+    let _carrier = install(
+        root.path(),
+        &[("healthy", "stopped", false), ("invalid", "stopped", false)],
+    );
     let state = crate::state::persist::runtime_state_path(root.path());
     let mut raw: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
     raw["teams"]["fixture"]["agents"]["invalid"]["provider"] = json!("codex_tui");
@@ -353,7 +374,7 @@ fn absent_source_is_one_original_create_not_restart_or_probe() {
 #[serial_test::serial(env)]
 fn startup_spec_red_stopped_team_uses_start_without_restart_or_planning_writes() -> crate::TestResult {
     let (root, intent) = fixture(&["one", "two"]);
-    install(
+    let _carrier = install(
         root.path(),
         &[("one", "stopped", false), ("two", "stopped", false)],
     );
@@ -389,7 +410,7 @@ fn startup_spec_red_stopped_team_uses_start_without_restart_or_planning_writes()
 #[serial_test::serial(env)]
 fn startup_spec_red_live_team_recovers_metadata_without_process_restart() -> crate::TestResult {
     let (root, intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "running", false)]);
+    let _carrier = install(root.path(), &[("one", "running", false)]);
     let spec = crate::model::paths::runtime_spec_path(root.path(), "fixture");
     std::fs::remove_file(&spec).unwrap();
     let state = crate::state::persist::runtime_state_path(root.path());
@@ -417,7 +438,7 @@ fn startup_spec_repair_executes_only_metadata_and_preserves_seat_identity() {
     intent.subject = Subject::Agent("one".into());
     // The launched seat has no verified session; preserve would refuse before any repair.
     intent.session = SessionPolicy::Auto;
-    install(root.path(), &[("one", "stopped", true)]);
+    let _carrier = install(root.path(), &[("one", "stopped", true)]);
     let spec = crate::model::paths::runtime_spec_path(root.path(), "fixture");
     std::fs::remove_file(&spec).unwrap();
     let state = crate::state::persist::runtime_state_path(root.path());
@@ -449,7 +470,7 @@ fn startup_spec_repair_executes_only_metadata_and_preserves_seat_identity() {
 #[serial_test::serial(env)]
 fn startup_spec_repair_rechecks_source_under_lock_and_unknown_stays_blocked() {
     let (root, intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "stopped", false)]);
+    let _carrier = install(root.path(), &[("one", "stopped", false)]);
     let spec = crate::model::paths::runtime_spec_path(root.path(), "fixture");
     std::fs::remove_file(&spec).unwrap();
     assert!(plan_with_observer(intent.clone(), |_, _, _| Ok(Observation::Unknown)).is_err());
@@ -479,7 +500,7 @@ fn startup_spec_repair_rechecks_source_under_lock_and_unknown_stays_blocked() {
 #[serial_test::serial(env)]
 fn startup_spec_missing_restart_still_preserves_explicit_stop() {
     let (root, mut intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "stopped", true)]);
+    let _carrier = install(root.path(), &[("one", "stopped", true)]);
     let spec = crate::model::paths::runtime_spec_path(root.path(), "fixture");
     std::fs::remove_file(&spec).unwrap();
     intent.verb = Verb::Restart;
@@ -495,7 +516,7 @@ fn startup_spec_missing_restart_still_preserves_explicit_stop() {
 #[serial_test::serial(env)]
 fn stopped_team_starts_both_and_mixed_start_leaves_live_peer_untouched() {
     let (root, intent) = fixture(&["one", "two"]);
-    install(
+    let _carrier = install(
         root.path(),
         &[("one", "stopped", false), ("two", "stopped", false)],
     );
@@ -506,7 +527,7 @@ fn stopped_team_starts_both_and_mixed_start_leaves_live_peer_untouched() {
         [("start_agent", Some("one")), ("start_agent", Some("two"))]
     );
     assert_eq!(plan.scope.team.as_deref(), Some("fixture"));
-    install(
+    let _carrier = install(
         root.path(),
         &[("one", "running", false), ("two", "stopped", false)],
     );
@@ -525,7 +546,7 @@ fn stopped_team_starts_both_and_mixed_start_leaves_live_peer_untouched() {
 #[serial_test::serial(env)]
 fn verified_all_live_is_noop_but_known_drift_and_unknown_refuse() {
     let (root, intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "running", false)]);
+    let _carrier = install(root.path(), &[("one", "running", false)]);
     assert!(
         plan_with_observer(intent.clone(), |_, _, _| Ok(Observation::Live))
             .unwrap()
@@ -548,7 +569,7 @@ fn verified_all_live_is_noop_but_known_drift_and_unknown_refuse() {
 #[serial_test::serial(env)]
 fn new_restart_preserves_held_seats_and_shutdown_branch_starts_only_eligible() {
     let (root, mut intent) = fixture(&["one", "two"]);
-    install(
+    let _carrier = install(
         root.path(),
         &[("one", "stopped", true), ("two", "stopped", false)],
     );
@@ -579,7 +600,7 @@ fn new_restart_preserves_held_seats_and_shutdown_branch_starts_only_eligible() {
 fn no_eligible_restart_preserves_scoped_held_and_stopped_skip_reasons() {
     for explicit in [false, true] {
         let (root, mut intent) = fixture(&["one"]);
-        install(root.path(), &[("one", "stopped", explicit)]);
+        let _carrier = install(root.path(), &[("one", "stopped", explicit)]);
         intent.verb = Verb::Restart;
         let blocked =
             plan_with_observer(intent, |_, _, _| Ok(Observation::StoppedVerified)).unwrap();
@@ -602,7 +623,7 @@ fn no_eligible_restart_preserves_scoped_held_and_stopped_skip_reasons() {
 #[serial_test::serial(env)]
 fn role_only_add_preserves_source_and_absent_creation_uses_defaults() {
     let (root, mut intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "stopped", false)]);
+    let _carrier = install(root.path(), &[("one", "stopped", false)]);
     write_role(root.path(), "two");
     intent.subject = Subject::Agent(AgentId::new("two"));
     let plan = plan_with_observer(intent.clone(), |_, _, _| panic!("unregistered probe")).unwrap();
@@ -632,7 +653,7 @@ fn role_only_add_preserves_source_and_absent_creation_uses_defaults() {
 #[serial_test::serial(env)]
 fn issue391_start_readmits_a_removed_seat_from_its_left_behind_role_file() {
     let (root, mut intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "stopped", false)]);
+    let _carrier = install(root.path(), &[("one", "stopped", false)]);
     // remove-agent keeps the user's role file and leaves a retired tombstone.
     write_role(root.path(), "two");
     let state = crate::state::persist::runtime_state_path(root.path());
@@ -672,7 +693,7 @@ fn issue391_start_readmits_a_removed_seat_from_its_left_behind_role_file() {
 #[serial_test::serial(env)]
 fn spec_only_state_only_and_missing_spec_do_not_fallback_to_creation() {
     let (root, mut intent) = fixture(&["one", "two"]);
-    install(root.path(), &[("one", "stopped", false)]);
+    let _carrier = install(root.path(), &[("one", "stopped", false)]);
     assert!(
         plan_with_observer(intent.clone(), |_, _, _| Ok(Observation::StoppedVerified)).is_err()
     );
@@ -691,7 +712,7 @@ fn spec_only_state_only_and_missing_spec_do_not_fallback_to_creation() {
 #[serial_test::serial(env)]
 fn runtime_files_and_source_are_unchanged_by_dry_planning() {
     let (root, intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "stopped", false)]);
+    let _carrier = install(root.path(), &[("one", "stopped", false)]);
     let state = crate::state::persist::runtime_state_path(root.path());
     let before = std::fs::read(&state).unwrap();
     let plan = plan_with_observer(intent, |_, _, _| Ok(Observation::StoppedVerified)).unwrap();
@@ -757,7 +778,7 @@ fn genuine_bootstrap_uses_original_predicate_but_history_is_not_fresh() {
 #[serial_test::serial(env)]
 fn preserve_rejects_known_missing_backing_before_stop_auto_uses_existing_decision() {
     let (root, _) = fixture(&["one"]);
-    install(root.path(), &[("one", "running", false)]);
+    let _carrier = install(root.path(), &[("one", "running", false)]);
     let selected =
         resolve_active_team_readonly(root.path(), Some("fixture"), SelectorMode::RuntimeOnly)
             .unwrap();
@@ -786,14 +807,14 @@ fn preserve_rejects_known_missing_backing_before_stop_auto_uses_existing_decisio
 #[serial_test::serial(env)]
 fn native_stop_recheck_accepts_dead_carrier_observations_but_fences_identity_and_intent() {
     let (root, mut intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "running", false)]);
+    let _carrier = install(root.path(), &[("one", "running", false)]);
     intent.verb = Verb::Stop;
     intent.subject = Subject::Agent("one".into());
     let state = crate::state::persist::runtime_state_path(root.path());
     let mut raw: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
     let original = json!({"provider":"claude_tui", "contract_instance":"instance-original",
         "generation":1, "owner_team_id":"fixture", "spawn_epoch":1,
-        "status":"running", "pane_pid":std::process::id(), "pane_id":"%0", "window":"worker",
+        "status":"running", "pane_pid":raw["agents"]["one"]["pane_pid"], "pane_id":"%0", "window":"worker",
         "session_id":"observed-session", "spawned_at":"original-observation", "explicit_stop":false});
     let mut publish = |row: &Value| {
         raw["agents"]["one"] = row.clone();
@@ -834,7 +855,7 @@ fn live_and_reconciling_restart_rechecks_accept_their_verified_stop() {
         let (root, mut intent) = fixture(&["one"]);
         intent.verb = Verb::Restart;
         intent.subject = Subject::Agent("one".into());
-        install(root.path(), &[("one", "running", false)]);
+        let _carrier = install(root.path(), &[("one", "running", false)]);
         let plan = plan_with_observer(intent, |_, _, _| Ok(observation)).unwrap();
         let step = plan.steps.iter().find(|step| matches!(step, Step::StartAgent(_))).unwrap();
         let path = crate::state::persist::runtime_state_path(root.path());
@@ -857,7 +878,7 @@ fn live_and_reconciling_restart_rechecks_accept_their_verified_stop() {
 #[serial_test::serial(env)]
 fn changed_role_and_socket_refuse_in_the_real_readonly_recheck() {
     let (root, intent) = fixture(&["one"]);
-    install(root.path(), &[("one", "stopped", false)]);
+    let _carrier = install(root.path(), &[("one", "stopped", false)]);
     let plan = plan_with_observer(intent, |_, _, _| Ok(Observation::StoppedVerified)).unwrap();
     let path = root.path().join("agents/one.md");
     let original = std::fs::read(&path).unwrap();
@@ -885,7 +906,7 @@ fn creation_rejects_an_added_role_before_the_original_create_handler() {
 #[serial_test::serial(env)]
 fn stopped_text_without_physical_identity_is_unknown_and_standalone_source_keeps_its_workspace() {
     let (root, _) = fixture(&["one"]);
-    install(root.path(), &[("one", "stopped", false)]);
+    let _carrier = install(root.path(), &[("one", "stopped", false)]);
     let selected =
         resolve_active_team_readonly(root.path(), Some("fixture"), SelectorMode::RuntimeOnly)
             .unwrap();
@@ -936,7 +957,7 @@ fn shell_supervised_claude_is_live_for_both_team_start_spellings() {
     let (root, _) = fixture(&["one"]);
     std::fs::write(root.path().join("agents/one.md"),
         "---\nprovider: claude\nmodel: claude-opus-4.6\n---\nFixture\n").unwrap();
-    install(root.path(), &[("one", "running", false)]);
+    let _carrier = install(root.path(), &[("one", "running", false)]);
     let sleep = Command::new("which").arg("sleep").output().unwrap();
     assert!(sleep.status.success());
     std::os::unix::fs::symlink(String::from_utf8(sleep.stdout).unwrap().trim(), root.path().join("claude")).unwrap();
@@ -1162,7 +1183,7 @@ fn native_kernel_exit_can_recover_ready_but_mismatched_liveness_never_noops() {
 #[serial_test::serial(env)]
 fn preserve_context_preflight_and_corrupt_metadata_refuse_before_stop() {
     let (root, _) = fixture(&["one"]);
-    install(root.path(), &[("one", "running", false)]);
+    let _carrier = install(root.path(), &[("one", "running", false)]);
     let selected =
         resolve_active_team_readonly(root.path(), Some("fixture"), SelectorMode::RuntimeOnly)
             .unwrap();
@@ -1216,7 +1237,7 @@ fn preserve_context_preflight_and_corrupt_metadata_refuse_before_stop() {
 #[serial_test::serial(env)]
 fn pinned_child_scope_never_inherits_parent_runtime_and_spec_only_never_creates() {
     let (parent, _) = fixture(&["one"]);
-    install(parent.path(), &[("one", "running", false)]);
+    let _carrier = install(parent.path(), &[("one", "running", false)]);
     let child = parent.path().join("child");
     std::fs::create_dir(&child).unwrap();
     std::fs::create_dir(child.join("agents")).unwrap();

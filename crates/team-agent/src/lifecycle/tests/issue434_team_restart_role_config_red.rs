@@ -72,6 +72,9 @@ fn rows(ws: &Path) -> Vec<(String, Value)> {
 #[test]
 #[serial(env)]
 fn team_restart_persists_role_file_edited_on_disk_into_claude_seat_row() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let env = hermetic_guard::HermeticTestEnv::enter_with_leader("i434-claude-team-restart");
     let ws = env.workspace("i434");
     super::launch_spawn::seed_healthy_coordinator(&ws);

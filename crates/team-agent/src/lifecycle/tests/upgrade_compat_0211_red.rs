@@ -311,12 +311,11 @@ fn upgrade_rust_mcp_config_uses_current_binary_and_runtime_key() {
         "restarted worker MCP command must use the current Rust candidate binary path; current_exe={current_exe} mcp_config={mcp_text}"
     );
     assert!(
-        command_line.contains("TEAM_AGENT_OWNER_TEAM_ID=upgrade-key")
-            && mcp_config
-                .pointer("/mcpServers/team_orchestrator/env/TEAM_AGENT_OWNER_TEAM_ID")
-                .and_then(Value::as_str)
-                == Some("upgrade-key"),
-        "spawn env and MCP config must both use runtime team key upgrade-key; command_line={command_line:?} mcp_config={mcp_text}"
+        !command_line.contains("TEAM_AGENT_OWNER_TEAM_ID=")
+            && !mcp_config["mcpServers"]["team_orchestrator"]["env"]
+                .to_string()
+                .contains("TEAM_AGENT_"),
+        "restarted worker must not transmit identity via argv or MCP environment"
     );
     assert!(
         spawn.argv.iter().any(|arg| arg == "copilot")

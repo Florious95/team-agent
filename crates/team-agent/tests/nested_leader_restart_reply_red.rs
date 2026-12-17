@@ -60,13 +60,15 @@
 #![allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+#[path = "support/hermetic.rs"]
+mod terminal;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use terminal::HermeticTestEnv;
 
 const MODEL: &str = "claude-haiku-5-5";
 /// Field receipt fragments of the failed restart and of the dead-end recovery.
@@ -134,16 +136,15 @@ for pass in 1 2 3; do
 done
 [ -n "$3" ] || rm -rf "$1""#;
 
-/// A long-lived `claude` stand-in. On start it records its own environment (NUL-separated,
-/// written atomically) under `<root>/envdump/<agent id>.env`, then becomes `sleep` with argv0
-/// `claude`.
+/// Run CLI and MCP as descendants of the actual worker pane.
 fn stub_claude(dump_dir: &Path) -> String {
     format!(
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
-id="${{TEAM_AGENT_AGENT_ID:-${{TEAM_AGENT_ID:-unknown}}}}"
-/usr/bin/perl -e 'open(my $f, ">", $ARGV[0]) or exit 0; for my $k (sort keys %ENV) {{ print $f "$k=$ENV{{$k}}\0" }} close $f; rename $ARGV[0], $ARGV[1]' "{dump}/$id.env.tmp.$$" "{dump}/$id.env"
-exec /usr/bin/perl -e 'exec {{"/bin/sleep"}} "claude", "600"'
+id=$(tmux display-message -p -t "$TMUX_PANE" '#{{window_name}}') || exit 1
+test -n "$id" || exit 1
+rm -f "{dump}/$id.sock"
+exec python3 -I "{dump}/driver.py" "{dump}/$id.sock"
 "#,
         dump = dump_dir.display()
     )
@@ -190,6 +191,7 @@ impl Fixture {
             )
             .unwrap();
         }
+        std::fs::write(root.join("envdump/driver.py"), HermeticTestEnv::PANE_DRIVER).unwrap();
         std::fs::write(stub.join("claude"), stub_claude(&root.join("envdump"))).unwrap();
         for provider in ["pi", "codex", "claude"] {
             std::fs::set_permissions(stub.join(provider), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -212,20 +214,27 @@ impl Fixture {
             .spawn()
             .unwrap();
         let caller_socket = root.join("c.sock");
-        let created = Command::new(&tmux)
-            .args(["-u", "-S"])
-            .arg(&caller_socket)
-            .args(["-f", "/dev/null", "new-session", "-d", "-s", "fixture-root-leader", "-c"])
-            .arg(&home)
-            .args(["-P", "-F", "#{pane_id}", "exec sleep 600"])
-            .env("HOME", &home)
-            .env("TMUX_TMPDIR", &tmux_tmpdir)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .output()
-            .unwrap();
-        assert!(created.status.success(), "fixture caller failed: {}", text(&created));
-        let caller_pane = String::from_utf8(created.stdout).unwrap().trim().to_string();
+        let caller_pane = HermeticTestEnv::start_driver(
+            Command::new(&tmux)
+                .args(["-u", "-S"])
+                .arg(&caller_socket)
+                .args([
+                    "-f",
+                    "/dev/null",
+                    "new-session",
+                    "-d",
+                    "-s",
+                    "fixture-root-leader",
+                    "-c",
+                ])
+                .arg(&home)
+                .env("HOME", &home)
+                .env("TMUX_TMPDIR", &tmux_tmpdir)
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE"),
+            &root.join("caller.sock"),
+            Self::bin(),
+        );
         let path_env = format!("{}:{}:/usr/bin:/bin", stub.display(), tmux.parent().unwrap().display());
         Self { reaper: Some(reaper), _serial: serial, root, home, tmux_tmpdir, tag, tmux, caller_socket, caller_pane, path_env }
     }
@@ -245,66 +254,42 @@ impl Fixture {
         env!("CARGO_BIN_EXE_team-agent")
     }
 
-    /// The root leader: the fixture caller pane, identified by the caller tuple every seat
-    /// inherits.
+    /// A live root terminal, with no identity overlays.
     fn as_root(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(Self::bin());
+        let mut command =
+            HermeticTestEnv::driver_client(&self.root.join("caller.sock"), args, &self.root);
         command
-            .args(args)
-            .arg("--workspace")
-            .arg(&self.root)
-            .current_dir(&self.root)
-            .env_clear()
             .env("HOME", &self.home)
             .env("PATH", &self.path_env)
             .env("TERM", "xterm-256color")
             .env("TMUX_TMPDIR", &self.tmux_tmpdir)
             .env("TMUX", format!("{},0,0", self.caller_socket.display()))
-            .env("TMUX_PANE", &self.caller_pane)
-            .env("TEAM_AGENT_CALLER_PROVIDER", "claude")
-            .env("TEAM_AGENT_CALLER_PANE_ID", &self.caller_pane)
-            .env("TEAM_AGENT_CALLER_TMUX_ENDPOINT", &self.caller_socket);
+            .env("TMUX_PANE", &self.caller_pane);
         command
     }
 
     fn dump_path(&self, seat: &str) -> PathBuf {
-        self.root.join("envdump").join(format!("{seat}.env"))
+        self.root.join("envdump").join(format!("{seat}.sock"))
     }
 
-    /// The environment the seat's own provider process received, exactly as recorded.
-    fn seat_env(&self, seat: &str) -> BTreeMap<String, String> {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let path = self.dump_path(seat);
-        while !path.exists() {
-            assert!(Instant::now() < deadline, "seat {seat} never started its provider process (no {})", path.display());
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let raw = std::fs::read(&path).unwrap();
-        let env: BTreeMap<String, String> = raw
-            .split(|b| *b == 0)
-            .filter(|chunk| !chunk.is_empty())
-            .filter_map(|chunk| {
-                let entry = String::from_utf8_lossy(chunk).to_string();
-                let (key, value) = entry.split_once('=')?;
-                Some((key.to_string(), value.to_string()))
-            })
-            .collect();
-        // Hermeticity: replaying must never reach the real HOME or the real tmux tmpdir.
-        assert_eq!(
-            env.get("HOME").map(String::as_str),
-            Some(self.home.to_str().unwrap()),
-            "fixture precondition: seat {seat} must inherit the hermetic HOME; env={env:?}"
-        );
-        env
-    }
-
-    /// The seat runs the binary from its own terminal (its provider's environment, cwd = the
-    /// workspace, `--workspace .`), as the incident seat did.
-    fn as_seat(&self, seat: &str, args: &[&str]) -> Command {
-        let env = self.seat_env(seat);
-        let mut command = Command::new(Self::bin());
-        command.args(args).args(["--workspace", "."]).current_dir(&self.root).env_clear().envs(env);
+    fn seat_command(&self, seat: &str, argv: &[&str]) -> Command {
+        // A relay with the CLI's argv looks like an extra running seat to shutdown.
+        // Transfer the invocation privately; the child inherits the actual pane.
+        let client = HermeticTestEnv::PANE_CLIENT.replace("dict(os.environ)", "None");
+        let mut command = Command::new("python3");
         command
+            .args(["-I", "-c", &client])
+            .arg(self.dump_path(seat))
+            .env("PANE_TEST_ARGV", serde_json::to_string(argv).unwrap())
+            .current_dir(&self.root);
+        command
+    }
+
+    fn as_seat(&self, seat: &str, args: &[&str]) -> Command {
+        self.seat_command(
+            seat,
+            &[&[Self::bin()][..], args, &["--workspace", "."]].concat(),
+        )
     }
 
     fn run(&self, command: Command, label: &str) -> Res {
@@ -479,39 +464,32 @@ impl Fixture {
         assert!(res.ok(), "fixture: root leader must start n1 in {t1}: {}", res.body);
         self.wait_seat(&t1, "n1");
         let socket = self.team_node(&t1)["tmux_socket"].as_str().unwrap_or_else(|| panic!("fixture: {t1} records no tmux_socket: {}", self.team_node(&t1))).to_string();
-        let out = Command::new(&self.tmux)
-            .arg("-S")
-            .arg(&socket)
-            .args(["new-session", "-d", "-s", "fixture-colocated-leader", "-P", "-F", "#{pane_id}"])
-            .arg(self.root.join("stub/claude"))
-            .env("HOME", &self.home)
-            .env("TMUX_TMPDIR", &self.tmux_tmpdir)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "fixture: colocated leader pane failed: {}", text(&out));
-        (socket, String::from_utf8_lossy(&out.stdout).trim().to_string())
+        let pane = HermeticTestEnv::start_driver(
+            Command::new(&self.tmux)
+                .arg("-S")
+                .arg(&socket)
+                .args(["new-session", "-d", "-s", "fixture-colocated-leader"])
+                .env("HOME", &self.home)
+                .env("TMUX_TMPDIR", &self.tmux_tmpdir)
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE"),
+            &self.root.join("colocated.sock"),
+            Self::bin(),
+        );
+        (socket, pane)
     }
 
     /// The colocated root leader runs the binary from its own pane.
     fn colocated_run(&self, socket: &str, pane: &str, args: &[&str]) -> Res {
-        let mut command = Command::new(Self::bin());
+        let mut command =
+            HermeticTestEnv::driver_client(&self.root.join("colocated.sock"), args, &self.root);
         command
-            .args(args)
-            .arg("--workspace")
-            .arg(&self.root)
-            .current_dir(&self.root)
-            .env_clear()
             .env("HOME", &self.home)
             .env("PATH", &self.path_env)
             .env("TERM", "xterm-256color")
             .env("TMUX_TMPDIR", &self.tmux_tmpdir)
             .env("TMUX", format!("{socket},0,0"))
-            .env("TMUX_PANE", pane)
-            .env("TEAM_AGENT_CALLER_PROVIDER", "claude")
-            .env("TEAM_AGENT_CALLER_PANE_ID", pane)
-            .env("TEAM_AGENT_CALLER_TMUX_ENDPOINT", socket);
+            .env("TMUX_PANE", pane);
         self.run(command, &format!("colocated root leader {args:?}"))
     }
 
@@ -547,13 +525,23 @@ impl Fixture {
         (link, res)
     }
 
-    /// Worker `seat` of `team` opens its own per-seat MCP server, with its recorded environment.
+    /// Open the seat's per-seat server beneath that provider, with its own environment.
     fn worker_mcp(&self, team: &str, seat: &str) -> Mcp {
         let path = self.root.join(".team/runtime/mcp").join(team).join(format!("{seat}.json"));
         let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("fixture: {team}/{seat} has no per-seat MCP config {}: {e}", path.display()));
         let config: Value = serde_json::from_slice(&raw).unwrap();
         let definition = config.pointer("/mcpServers/team_orchestrator").cloned().unwrap_or_else(|| panic!("fixture: no team_orchestrator server in {config}"));
-        Mcp::spawn(&definition, &self.seat_env(seat), &self.root)
+        let mut argv = vec![definition["command"].as_str().unwrap()];
+        argv.extend(
+            definition["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap()),
+        );
+        let command = self.seat_command(seat, &argv);
+        assert!(definition["env"].get("TEAM_AGENT_ID").is_none());
+        Mcp::spawn(command)
     }
 
     /// Worker `seat` replies to `leader` through its MCP `send_message`; returns the receipt.
@@ -585,17 +573,8 @@ struct Mcp {
 }
 
 impl Mcp {
-    fn spawn(definition: &Value, base_env: &BTreeMap<String, String>, cwd: &Path) -> Self {
-        let mut env = base_env.clone();
-        for (k, v) in definition["env"].as_object().into_iter().flatten() {
-            env.insert(k.clone(), v.as_str().unwrap_or_default().to_string());
-        }
-        let args: Vec<String> = definition["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
-        let mut child = Command::new(definition["command"].as_str().unwrap())
-            .args(&args)
-            .current_dir(cwd)
-            .env_clear()
-            .envs(&env)
+    fn spawn(mut command: Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

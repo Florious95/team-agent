@@ -16,26 +16,18 @@
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
-#[allow(dead_code)]
-fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
+use hermetic_guard::HermeticTestEnv;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 use serial_test::serial;
 
 const TEAM: &str = "current";
 const WORKER: &str = "fetcher";
-const CALLER_PANE: &str = "%0";
 const STALE_OWNER_PANE: &str = "%9";
-const LIVE_LEADER_PID: u32 = 14_663;
 const STALE_OWNER_PID: u32 = 47_641;
-
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_team-agent")
-}
 
 #[test]
 #[serial(env)]
@@ -153,49 +145,64 @@ fn red3_restart_refused_dirty_topology_does_not_boot_coordinator() {
     );
     let log = case.tmux_log();
     assert!(
+        log.contains("list-panes"),
+        "expected a real topology probe: {log}"
+    );
+    assert!(
         !log.lines().any(|line| {
             line.contains(case.team_session())
                 && (line.contains(" new-session ") || line.contains(" new-window "))
         }),
-        "RED3: refused restart must not create a team session on old or new endpoint; fake tmux log={log}"
+        "RED3: refused restart must not create a team session on old or new endpoint; tmux log={log}"
     );
 }
 
 struct PersistenceCase {
     workspace: PathBuf,
-    fake_bin: PathBuf,
+    caller: HermeticTestEnv,
+    tmux_bin: PathBuf,
     new_socket: String,
     team_session: String,
 }
 
 impl PersistenceCase {
     fn new(tag: &str) -> Self {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let run_id = N.fetch_add(1, Ordering::Relaxed);
-        let workspace = tmp_dir(tag, run_id);
-        std::fs::create_dir_all(workspace.join("home")).expect("create isolated home");
-        let old_socket = workspace.join("old.sock").display().to_string();
-        let new_socket = workspace.join("new.sock").display().to_string();
-        let team_session = format!("team-0516-persist-{run_id}");
-        let leader_session = format!("leader-0516-persist-{run_id}");
-        let fake_bin = fake_tmux_bin(
-            &workspace,
-            &old_socket,
-            &new_socket,
-            &team_session,
-            &leader_session,
-        );
+        let caller = HermeticTestEnv::for_subprocess_with_leader(tag);
+        let workspace = caller.workspace("persist");
+        let mut tmux = Command::new(hermetic_guard::fixture_tmux_binary());
+        caller.configure_command(&mut tmux);
+        let info = tmux
+            .args([
+                "display-message",
+                "-p",
+                "#{socket_path} #{pane_id} #{pane_pid}",
+            ])
+            .output()
+            .unwrap();
+        assert!(info.status.success(), "query live caller: {info:?}");
+        let info = String::from_utf8(info.stdout).unwrap();
+        let (address, pid) = info.trim().rsplit_once(' ').unwrap();
+        let (socket, pane) = address.rsplit_once(' ').unwrap();
+        let pid = pid.parse().unwrap();
+        let new_socket = socket.to_owned();
+        let old_socket = hermetic_guard::short_tmux_socket("old")
+            .display()
+            .to_string();
+        let team_session = format!("team-0516-persist-{}", std::process::id());
+        let tmux_bin = logging_tmux_bin(&workspace);
         seed_split_state(
             &workspace,
             &old_socket,
             &new_socket,
             &team_session,
-            &leader_session,
+            pane,
+            pid,
         );
         write_minimal_team_spec(&workspace, &team_session);
         Self {
             workspace,
-            fake_bin,
+            caller,
+            tmux_bin,
             new_socket,
             team_session,
         }
@@ -237,48 +244,17 @@ impl PersistenceCase {
     }
 
     fn tmux_log_path(&self) -> PathBuf {
-        self.workspace.join("fake-tmux.log")
+        self.workspace.join("tmux.log")
     }
 
     fn run_ta(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(bin());
-        command
-            .args(args)
-            .current_dir(&self.workspace)
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.fake_bin.display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
-            .env("TMUX", format!("{},12345,0", self.new_socket))
-            .env("TMUX_PANE", CALLER_PANE)
-            .env("TEAM_AGENT_LEADER_PROVIDER", "codex")
-            .env("TEAM_AGENT_MACHINE_FINGERPRINT", "machine-persistence-red")
-            .env("HOME", self.workspace.join("home"))
-            .env("USER", "te-red");
-        for key in [
-            "TEAM_AGENT_LEADER_PANE_ID",
-            "TEAM_AGENT_LEADER_SESSION_UUID",
-            "TEAM_AGENT_ID",
-            "TEAM_AGENT_AGENT_ID",
-            "TEAM_AGENT_TEAM_ID",
-            "TEAM_AGENT_WORKSPACE",
-            "TEAM_AGENT_OWNER_TEAM_ID",
-        ] {
-            command.env_remove(key);
-        }
-        command.output().expect("run team-agent test binary")
-    }
-}
-
-impl Drop for PersistenceCase {
-    fn drop(&mut self) {
-        if std::env::var("TEAM_AGENT_KEEP_TEST_TMP").as_deref() != Ok("1") {
-            let _ = std::fs::remove_dir_all(&self.workspace);
-        }
+        let path = format!(
+            "{}:{}",
+            self.tmux_bin.display(),
+            std::env::var("PATH").unwrap()
+        );
+        self.caller
+            .run_cli_env(&self.workspace, args, &[("PATH", &path)])
     }
 }
 
@@ -287,7 +263,8 @@ fn seed_split_state(
     old_socket: &str,
     new_socket: &str,
     team_session: &str,
-    leader_session: &str,
+    pane: &str,
+    pid: u32,
 ) {
     let worker = json!({
         "id": WORKER,
@@ -302,7 +279,7 @@ fn seed_split_state(
         "provider": "codex",
         "pane_id": STALE_OWNER_PANE,
         "pane_pid": STALE_OWNER_PID,
-        "session_name": leader_session,
+        "session_name": "fixture-caller",
         "window_name": "claude_code",
         "tmux_socket": new_socket,
         "leader_session_uuid": "endpoint-persistence-leader",
@@ -310,9 +287,10 @@ fn seed_split_state(
         "claimed_via": "claim-leader"
     });
     let owner = json!({
-        "pane_id": CALLER_PANE,
+        "pane_id": pane,
         "provider": "codex",
-        "pane_pid": LIVE_LEADER_PID,
+        "pane_pid": pid,
+        "pane_birth_identity": team_agent_contract::host::process::process_birth_identity(pid).unwrap(),
         "tmux_socket": new_socket,
         "leader_session_uuid": "endpoint-persistence-leader",
         "machine_fingerprint": "machine-persistence-red",
@@ -529,83 +507,26 @@ tasks: []
         .expect("write runtime team.spec.yaml");
 }
 
-fn fake_tmux_bin(
-    workspace: &Path,
-    old_socket: &str,
-    new_socket: &str,
-    team_session: &str,
-    leader_session: &str,
-) -> PathBuf {
-    let bin_dir = workspace.join("fake-bin");
-    std::fs::create_dir_all(&bin_dir).expect("create fake bin dir");
-    let tmux = bin_dir.join("tmux");
-    let log_path = workspace.join("fake-tmux.log");
-    let new_line = pane_line(
-        CALLER_PANE,
-        leader_session,
-        "claude_code",
-        workspace,
-        LIVE_LEADER_PID,
-    );
-    let script = format!(
-        r#"#!/bin/sh
-endpoint="default"
-previous=""
-for arg in "$@"; do
-  if [ "$previous" = "-S" ]; then
-    endpoint="$arg"
-  fi
-  previous="$arg"
-done
-printf '%s\t%s\n' "$endpoint" "$*" >> '{log_path}'
-case "$endpoint" in
-  "{old_socket}")
-    echo "no server running on {old_socket}" >&2
-    exit 1
-    ;;
-  "{new_socket}"|*)
-    case " $* " in
-      *" list-panes "*) printf '%s' '{new_line}'; exit 0 ;;
-      *" list-sessions "*) printf '%s\n' '{leader_session}: 1 windows'; exit 0 ;;
-      *" display-message "*) printf '%s\n' '{leader_pid}'; exit 0 ;;
-      *" has-session "*)
-        case " $* " in
-          *" {team_session}"*) exit 1 ;;
-          *) exit 0 ;;
-        esac ;;
-      *" new-session "*|*" new-window "*) exit 0 ;;
-      *) exit 0 ;;
-    esac
-    ;;
-esac
+fn logging_tmux_bin(workspace: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = workspace.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let tmux = bin.join("tmux");
+    let real = hermetic_guard::fixture_tmux_binary();
+    std::fs::write(
+        &tmux,
+        format!(
+            r#"#!/bin/sh
+printf ' %s \n' "$*" >> '{}'
+exec '{}' "$@"
 "#,
-        log_path = shell_single_quoted_payload(&log_path.to_string_lossy()),
-        old_socket = old_socket,
-        new_socket = new_socket,
-        new_line = shell_single_quoted_payload(&new_line),
-        team_session = team_session,
-        leader_session = leader_session,
-        leader_pid = LIVE_LEADER_PID,
-    );
-    std::fs::write(&tmux, script).expect("write fake tmux");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake tmux");
-    }
-    bin_dir
-}
-
-fn pane_line(pane: &str, session: &str, window: &str, cwd: &Path, pid: u32) -> String {
-    format!(
-        "{pane}\t{session}\t0\t{window}\t0\t/dev/ttys0516\tcodex\t1\t{}\t1\t0\t{pid}\n",
-        cwd.display()
+            workspace.join("tmux.log").display(),
+            real.display()
+        ),
     )
-}
-
-fn shell_single_quoted_payload(text: &str) -> String {
-    text.replace('\'', "'\\''")
+    .unwrap();
+    std::fs::set_permissions(tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
 }
 
 fn json_output(output: &Output, label: &str) -> Value {
@@ -628,18 +549,4 @@ fn json_output(output: &Output, label: &str) -> Value {
 
 fn events(workspace: &Path) -> String {
     std::fs::read_to_string(workspace.join(".team/logs/events.jsonl")).unwrap_or_default()
-}
-
-fn tmp_dir(tag: &str, run_id: u64) -> PathBuf {
-    let root = std::env::var_os("TEAM_AGENT_TEST_TMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    std::fs::create_dir_all(&root).expect("create TEAM_AGENT_TEST_TMP root");
-    let dir = root.join(format!(
-        "ta-0516-persistence-{tag}-{}-{run_id}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp workspace");
-    std::fs::canonicalize(dir).expect("canonicalize temp workspace")
 }

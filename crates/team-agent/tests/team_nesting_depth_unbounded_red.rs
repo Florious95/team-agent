@@ -1,3 +1,5 @@
+// real-machine isolation: each private tmux server starts with env_clear,
+// private HOME and a fixture PATH; TEAM_AGENT_WORKSPACE cannot escape this root.
 //! Team nesting depth is unbounded: frozen RED suite (stage1-test-opus).
 //!
 //! Field incident (GraphEngineering workspace, 2026-11-30T14:20Z..14:29Z, runtime 0.6.0/0.6.2).
@@ -27,9 +29,8 @@
 //!      creating seat and no ancestor's owner moves.
 //!   N2 the depth-3 team's creator manages it: adds a seat from a role file, sends to a member,
 //!      stops one member without touching the rest.
-//!   N3 an unbounded chain to depth 6. Every level is created from the previous seat's own
-//!      captured environment, records depth k and parent T(k-1), is owned by its creator, and each
-//!      seat's inherited caller tuple names its own pane and team. From depth 6 an ancestor team
+//!   N3 every level through depth 6 starts in the previous live seat. Verify the
+//!      recorded depth, parent and owner without inheriting any framework identity.
 //!      and the seat's own team still refuse it, and nothing is re-parented.
 //!   N4 a mid-level leader stops its own sub-team: the whole subtree below it goes down, the
 //!      ancestors and the calling seat stay up.
@@ -41,14 +42,9 @@
 //!      management verbs work at the depth the base already admits.
 //!   G2 GUARD (green on base): scoped owner binding. A member seat cannot add seats to the team
 //!      it belongs to or to an ancestor team; no owner, parent or depth changes.
-//!   G3 GUARD (green on base): caller tuple integrity. A seat environment with a half-stripped
-//!      caller tuple is refused before any team or pane exists.
+//!   G3 a real worker cannot borrow a live sibling pane.
 //!
-//! Fixture: hermetic TMUX_TMPDIR/HOME under /private/tmp, a stdin-lifeline reaper, bounded CLI
-//! calls, one fixture caller pane acting as the root leader, and `claude` seats from a long-lived
-//! PATH stub. The stub records its own process environment on start; every "seat runs a command
-//! from its own terminal" step replays the binary under exactly that recorded environment. No
-//! team-agent variable is set by hand, which is how the incident seat ran its commands.
+//! Commands originate inside long-lived private tmux terminals, not from replayed environments.
 #![cfg(unix)]
 #![allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -84,24 +80,6 @@ fn text(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
-fn run_bounded(mut command: Command, label: &str, limit: Duration) -> Output {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    let child = command.spawn().unwrap();
-    let pgid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    match rx.recv_timeout(limit) {
-        Ok(output) => output.unwrap(),
-        Err(_) => {
-            unsafe {
-                libc::killpg(pgid as libc::pid_t, libc::SIGKILL);
-            }
-            panic!("{label}: did not return within {limit:?}");
-        }
-    }
-}
 
 fn tmux_binary() -> PathBuf {
     std::env::var_os("CONTRACT_TMUX").map(PathBuf::from).unwrap_or_else(|| {
@@ -124,17 +102,22 @@ for pass in 1 2 3; do
 done
 [ -n "$3" ] || rm -rf "$1""#;
 
-/// A long-lived `claude` stand-in. On start it records its own environment (NUL-separated,
-/// written atomically) under `<root>/envdump/<agent id>.env`, then becomes `sleep` with argv0
-/// `claude`.
+/// The provider runs test requests inside its actual tmux pane.
 fn stub_claude(dump_dir: &Path) -> String {
     format!(
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
-id="${{TEAM_AGENT_AGENT_ID:-${{TEAM_AGENT_ID:-unknown}}}}"
+id="$TMUX_PANE"
+if [ "$1" = "--fixture-root" ]; then id=root; fi
 /usr/bin/perl -e 'open(my $f, ">", $ARGV[0]) or exit 0; for my $k (sort keys %ENV) {{ print $f "$k=$ENV{{$k}}\0" }} close $f; rename $ARGV[0], $ARGV[1]' "{dump}/$id.env.tmp.$$" "{dump}/$id.env"
 printf 'Claude Code\n> '
-exec /usr/bin/perl -e 'exec {{"/bin/sleep"}} "claude", "600"'
+exec /usr/bin/perl -e '
+$0 = "claude";
+my $queue = $ARGV[0];
+while (1) {{
+    if (rename "$queue.ready", "$queue.sh") {{ system("/bin/sh", "$queue.sh"); }}
+    select undef, undef, undef, 0.05;
+}}' "{dump}/$id"
 "#,
         dump = dump_dir.display()
     )
@@ -149,12 +132,11 @@ const LEADER_ONLY_ENV: &[(&str, &str)] = &[
 
 #[derive(Clone, Copy, PartialEq)]
 enum RootIdentity {
-    CallerTuple,
+    Clean,
     LeaderEnv,
 }
 
 struct Fixture {
-    root_identity: RootIdentity,
     reaper: Option<Child>,
     _serial: std::sync::MutexGuard<'static, ()>,
     root: PathBuf,
@@ -164,7 +146,6 @@ struct Fixture {
     tmux: PathBuf,
     caller_socket: PathBuf,
     caller_pane: String,
-    path_env: String,
 }
 
 /// One CLI result: exit code, parsed JSON (Null when stdout is not JSON) and the full text.
@@ -182,7 +163,7 @@ impl Res {
 
 impl Fixture {
     fn new(label: &str) -> Self {
-        Self::with_root(label, RootIdentity::CallerTuple)
+        Self::with_root(label, RootIdentity::Clean)
     }
 
     fn with_root(label: &str, root_identity: RootIdentity) -> Self {
@@ -221,22 +202,53 @@ impl Fixture {
             .spawn()
             .unwrap();
         let caller_socket = root.join("c.sock");
-        let created = Command::new(&tmux)
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_team-agent"), stub.join("team-agent"))
+            .unwrap();
+        let mut command = Command::new(&tmux);
+        command.env_clear();
+        if root_identity == RootIdentity::LeaderEnv {
+            command.envs(LEADER_ONLY_ENV.iter().copied());
+        }
+        let created = command
             .args(["-u", "-S"])
             .arg(&caller_socket)
             .args(["-f", "/dev/null", "new-session", "-d", "-s", "fixture-root-leader", "-c"])
-            .arg(&home)
-            .args(["-P", "-F", "#{pane_id}", "exec sleep 600"])
+            .arg(&root)
+            .args(["-P", "-F", "#{pane_id}", "exec claude --fixture-root"])
             .env("HOME", &home)
             .env("TMUX_TMPDIR", &tmux_tmpdir)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
+            .env("TMPDIR", &root)
+            .env("SHELL", "/bin/sh")
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}:/usr/bin:/bin",
+                    stub.display(),
+                    tmux.parent().unwrap().display()
+                ),
+            )
             .output()
             .unwrap();
-        assert!(created.status.success(), "fixture caller failed: {}", text(&created));
-        let caller_pane = String::from_utf8(created.stdout).unwrap().trim().to_string();
-        let path_env = format!("{}:{}:/usr/bin:/bin", stub.display(), tmux.parent().unwrap().display());
-        Self { root_identity, reaper: Some(reaper), _serial: serial, root, home, tmux_tmpdir, tag, tmux, caller_socket, caller_pane, path_env }
+        assert!(
+            created.status.success(),
+            "fixture caller failed: {}",
+            text(&created)
+        );
+        let caller_pane = String::from_utf8(created.stdout)
+            .unwrap()
+            .trim()
+            .to_string();
+        Self {
+            reaper: Some(reaper),
+            _serial: serial,
+            root,
+            home,
+            tmux_tmpdir,
+            tag,
+            tmux,
+            caller_socket,
+            caller_pane,
+        }
     }
 
     /// Team key for level `k` of this fixture.
@@ -244,56 +256,20 @@ impl Fixture {
         format!("tnd{}l{k}", self.tag)
     }
 
-    fn bin() -> &'static str {
-        env!("CARGO_BIN_EXE_team-agent")
-    }
-
-    /// The root leader: the fixture caller pane.
-    fn as_root(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(Self::bin());
-        command
-            .args(args)
-            .arg("--workspace")
-            .arg(&self.root)
-            .current_dir(&self.root)
-            .env_clear()
-            .env("HOME", &self.home)
-            // Keep replayed seat sends' input locks in this fixture after env_clear.
-            .env("TMPDIR", &self.root)
-            .env("PATH", &self.path_env)
-            .env("TERM", "xterm-256color")
-            .env("TMUX_TMPDIR", &self.tmux_tmpdir)
-            .env("TMUX", format!("{},0,0", self.caller_socket.display()))
-            .env("TMUX_PANE", &self.caller_pane);
-        match self.root_identity {
-            // The root leader identifies itself through the same caller tuple every seat
-            // inherits, so the workspace tmux server it creates carries no leader-only key
-            // (the real root leader's server was born from a clean launcher environment).
-            RootIdentity::CallerTuple => {
-                command
-                    .env("TEAM_AGENT_CALLER_PROVIDER", "claude")
-                    .env("TEAM_AGENT_CALLER_PANE_ID", &self.caller_pane)
-                    .env("TEAM_AGENT_CALLER_TMUX_ENDPOINT", &self.caller_socket);
-            }
-            // A leader process environment like the field root leader's (`team-agent pi`):
-            // leader-only identity keys that must never reach a worker.
-            RootIdentity::LeaderEnv => {
-                for (key, value) in LEADER_ONLY_ENV {
-                    command.env(key, value);
-                }
-            }
-        }
-        command
-    }
-
-    fn dump_path(&self, seat: &str) -> PathBuf {
-        self.root.join("envdump").join(format!("{seat}.env"))
+    fn queue(&self, seat: &str) -> PathBuf {
+        let pane = if seat == "root" {
+            "root".to_owned()
+        } else {
+            let level = seat.strip_prefix('n').unwrap().parse().unwrap();
+            self.seat_pane(&self.team(level), seat)
+        };
+        self.root.join("envdump").join(pane)
     }
 
     /// The environment the seat's own provider process received, exactly as recorded.
     fn seat_env(&self, seat: &str) -> BTreeMap<String, String> {
         let deadline = Instant::now() + Duration::from_secs(20);
-        let path = self.dump_path(seat);
+        let path = self.queue(seat).with_extension("env");
         while !path.exists() {
             assert!(Instant::now() < deadline, "seat {seat} never started its provider process (no {})", path.display());
             std::thread::sleep(Duration::from_millis(100));
@@ -308,7 +284,7 @@ impl Fixture {
                 Some((key.to_string(), value.to_string()))
             })
             .collect();
-        // Hermeticity: replaying must never reach the real HOME or the real tmux tmpdir.
+        // Hermeticity: the provider must never reach the real HOME or the real tmux tmpdir.
         assert_eq!(
             env.get("HOME").map(String::as_str),
             Some(self.home.to_str().unwrap()),
@@ -317,38 +293,53 @@ impl Fixture {
         env
     }
 
-    /// The seat runs the binary from its own terminal (its provider's environment, cwd = the
-    /// workspace, `--workspace .`), as the incident seat did.
-    fn as_seat_with(&self, seat: &str, args: &[&str], edit: impl FnOnce(&mut BTreeMap<String, String>)) -> Command {
-        let mut env = self.seat_env(seat);
-        edit(&mut env);
-        let mut command = Command::new(Self::bin());
-        command.args(args).args(["--workspace", "."]).current_dir(&self.root).env_clear().envs(env);
-        command
-    }
-
-    fn as_seat(&self, seat: &str, args: &[&str]) -> Command {
-        self.as_seat_with(seat, args, |_| {})
-    }
-
-    fn run(&self, command: Command, label: &str) -> Res {
-        let output = run_bounded(command, label, Duration::from_secs(90));
-        let body = text(&output);
-        assert!(
-            output.status.code().is_some() && output.status.code() != Some(101) && !body.contains("panicked at"),
-            "{label}: CLI crashed ({:?}): {body}",
-            output.status.code()
+    fn request(&self, seat: &str, command: &str) -> Res {
+        let path = self.queue(seat);
+        let code = path.with_extension("code");
+        let _ = std::fs::remove_file(&code);
+        let script = format!(
+            "{{ {command}; }} > {0}.out 2> {0}.err\necho $? > {0}.tmp\nmv {0}.tmp {0}.code\n",
+            path.display()
         );
-        let json = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
-        Res { code: output.status.code(), json, body }
+        std::fs::write(path.with_extension("new"), script).unwrap();
+        std::fs::rename(path.with_extension("new"), path.with_extension("ready")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !code.exists() {
+            assert!(Instant::now() < deadline, "no response: {seat} {command}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let code = std::fs::read_to_string(code)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let stdout = std::fs::read_to_string(path.with_extension("out")).unwrap();
+        let body = format!(
+            "{stdout}{}",
+            std::fs::read_to_string(path.with_extension("err")).unwrap()
+        );
+        assert!(
+            code != 101 && !body.contains("panicked at"),
+            "CLI crashed: {body}"
+        );
+        Res {
+            code: Some(code),
+            json: serde_json::from_str(&stdout).unwrap_or(Value::Null),
+            body,
+        }
     }
 
     fn root_run(&self, args: &[&str]) -> Res {
-        self.run(self.as_root(args), &format!("root leader {args:?}"))
+        self.seat_run("root", args)
     }
 
     fn seat_run(&self, seat: &str, args: &[&str]) -> Res {
-        self.run(self.as_seat(seat, args), &format!("seat {seat} {args:?}"))
+        let args = args
+            .iter()
+            .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.request(seat, &format!("team-agent {args} --workspace ."))
     }
 
     fn state(&self) -> Value {
@@ -411,7 +402,15 @@ impl Fixture {
         loop {
             let row = self.row(team, seat);
             let pane = row["pane_id"].as_str().map(str::to_string);
-            if row["status"] == "running" && pane.as_deref().is_some_and(|p| self.pane_alive(p)) && self.dump_path(seat).exists() {
+            if row["status"] == "running"
+                && pane.as_deref().is_some_and(|p| self.pane_alive(p))
+                && self
+                    .root
+                    .join("envdump")
+                    .join(pane.unwrap())
+                    .with_extension("env")
+                    .exists()
+            {
                 return;
             }
             assert!(Instant::now() < deadline, "{team}/{seat} never became a running seat with a live pane: row={row}");
@@ -605,10 +604,9 @@ fn n2_depth3_team_creator_manages_its_own_team() {
     assert!(fx.pane_alive(&n3_pane), "stopping helper leaves n3's pane alive");
 }
 
-/// N3: an unbounded chain to depth 6, each level created from the previous seat's captured
-/// environment. Orthogonal invariants hold at depth 6.
+/// N3: each level creates the next in its own terminal.
 #[test]
-fn n3_unbounded_chain_to_depth6_records_parentage_ownership_and_own_caller_tuple() {
+fn n3_unbounded_chain_to_depth6_records_parentage_ownership_without_environment_identity() {
     const DEPTH: usize = 6;
     let fx = Fixture::new("n3");
     fx.chain(DEPTH);
@@ -619,11 +617,20 @@ fn n3_unbounded_chain_to_depth6_records_parentage_ownership_and_own_caller_tuple
         let seat = format!("n{k}");
         let env = fx.seat_env(&seat);
         let pane = fx.seat_pane(&team, &seat);
-        assert_eq!(env.get("TEAM_AGENT_OWNER_TEAM_ID").map(String::as_str), Some(team.as_str()), "{seat} must inherit its own team as owner context: {env:?}");
-        assert_eq!(env.get("TEAM_AGENT_WORKSPACE").map(String::as_str), Some(fx.root.to_str().unwrap()), "{seat} must inherit this workspace: {env:?}");
-        assert_eq!(env.get("TMUX_PANE").map(String::as_str), Some(pane.as_str()), "{seat} runs in its own pane {pane}: {env:?}");
-        if let Some(caller) = env.get("TEAM_AGENT_CALLER_PANE_ID") {
-            assert_eq!(caller, &pane, "{seat}'s caller tuple must name its own pane, never its creator's: {env:?}");
+        assert_eq!(
+            env.get("TMUX_PANE").map(String::as_str),
+            Some(pane.as_str())
+        );
+        for key in [
+            "TEAM_AGENT_OWNER_TEAM_ID",
+            "TEAM_AGENT_WORKSPACE",
+            "TEAM_AGENT_AGENT_ID",
+            "TEAM_AGENT_ID",
+            "TEAM_AGENT_CALLER_PROVIDER",
+            "TEAM_AGENT_CALLER_PANE_ID",
+            "TEAM_AGENT_CALLER_TMUX_ENDPOINT",
+        ] {
+            assert!(!env.contains_key(key), "{seat} inherited {key}");
         }
     }
 
@@ -719,7 +726,7 @@ fn n6_seat_never_inherits_leader_only_identity_from_the_tmux_server() {
     let res = fx.start_level(2);
     assert!(
         res.ok() && !res.body.contains("invalid_caller_tuple"),
-        "seat n1 must start n2 in a sub-team with its own inherited caller tuple: {}",
+        "seat n1 must start n2 in a sub-team from its real pane: {}",
         res.body
     );
 }
@@ -764,26 +771,92 @@ fn g2_guard_member_seat_cannot_adopt_into_its_own_or_an_ancestor_team() {
     assert!(fx.pane_alive(&fx.seat_pane(&fx.team(1), "n1")) && fx.pane_alive(&fx.seat_pane(&fx.team(2), "n2")));
 }
 
-/// G3 GUARD: caller tuple integrity (green on base). The incident seat stripped part of its
-/// caller tuple; such a half tuple is refused before any team or pane exists.
+/// The server starts under the real worker and handles multiple requests.
 #[test]
-fn g3_guard_half_stripped_caller_tuple_is_refused_without_effects() {
+fn worker_cli_and_mcp_reply_to_their_own_leader_without_exported_identity() {
+    let fx = Fixture::new("rpc");
+    fx.start_level1();
+    let team = fx.team(1);
+    let sent = fx.root_run(&["send", "n1", "NATIVE_REQUEST", "--team", &team, "--json"]);
+    assert!(sent.ok(), "{}", sent.body);
+    let reply = fx.seat_run(
+        "n1",
+        &["send", "leader", "NATIVE_REPLY", "--team", &team, "--json"],
+    );
+    assert!(reply.ok(), "{}", reply.body);
+    let rpc = fx.request("n1", r#"team-agent mcp-server --workspace . <<'FRAMES'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_team_status","arguments":{}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send_message","arguments":{"to":"leader","content":"NOT_MY_NAME","agent_id":"other"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_team_status","arguments":{"team_id":"another"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send_message","arguments":{"to":"leader","content":"MCP_REPLY","mailbox":true}}}
+FRAMES
+:"#);
+    let responses: Vec<Value> = rpc
+        .body
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    assert_eq!(responses.len(), 5, "{}", rpc.body);
+    assert_eq!(
+        responses[0]["result"]["serverInfo"]["name"],
+        "team_orchestrator"
+    );
+    assert!(
+        responses[1]["result"].to_string().contains("n1"),
+        "{}",
+        rpc.body
+    );
+    for (i, response) in responses.iter().enumerate().skip(1) {
+        assert_eq!(response["id"], i + 1);
+        assert_eq!(
+            response["result"]["isError"],
+            matches!(i, 2 | 3),
+            "{response}"
+        );
+    }
+    let inbox = fx.root_run(&["inbox", "leader", "--team", &team, "--json"]);
+    let rows = inbox.json["messages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}", inbox.body));
+    for marker in ["NATIVE_REPLY", "MCP_REPLY"] {
+        assert_eq!(
+            rows.iter()
+                .filter(|m| m["sender"] == "n1" && m["content"] == marker)
+                .count(),
+            1,
+            "{}",
+            inbox.body
+        );
+    }
+    assert!(!inbox.body.contains("NOT_MY_NAME"));
+    let env = fx.seat_env("n1");
+    assert!(!env.contains_key("TEAM_AGENT_ID") && !env.contains_key("TEAM_AGENT_OWNER_TEAM_ID"));
+}
+
+/// G3: a real worker cannot act through another live seat's pane.
+#[test]
+fn g3_guard_member_cannot_borrow_another_seats_pane() {
     let fx = Fixture::new("g3");
     fx.chain(2);
-    let env = fx.seat_env("n2");
-    assert!(
-        env.contains_key("TEAM_AGENT_CALLER_PROVIDER") && env.contains_key("TEAM_AGENT_CALLER_PANE_ID"),
-        "fixture precondition: a seat inherits a caller tuple: {env:?}"
-    );
     let ghost = format!("tnd{}ghost", fx.tag);
     let before_panes = fx.live_panes();
-    let command = fx.as_seat_with("n2", &Fixture::start_args("investigator", &ghost), |env| {
-        for key in ["TEAM_AGENT_OWNER_TEAM_ID", "TEAM_AGENT_AGENT_ID", "TEAM_AGENT_CALLER_PANE_ID", "TEAM_AGENT_CALLER_TMUX_ENDPOINT"] {
-            env.remove(key);
-        }
-    });
-    let res = fx.run(command, "seat n2 with a half-stripped caller tuple");
-    assert!(!res.ok(), "a half-stripped caller tuple must be refused: {}", res.body);
-    assert!(fx.team_node(&ghost).is_null(), "refusal must not write teams.{ghost}");
-    assert_eq!(fx.live_panes(), before_panes, "refusal must not create panes");
+    let other = fx.seat_pane(&fx.team(1), "n1");
+    let res = fx.request("n2", &format!(
+        "export TMUX_PANE={other}; team-agent start investigator --team {ghost} --provider claude --model {MODEL} --bypass true --json --workspace ."
+    ));
+    assert!(
+        !res.ok() && res.body.contains("invalid_caller_tuple"),
+        "borrowed seat: {}",
+        res.body
+    );
+    assert!(
+        fx.team_node(&ghost).is_null(),
+        "refusal must not write teams.{ghost}"
+    );
+    assert_eq!(
+        fx.live_panes(),
+        before_panes,
+        "refusal must not create panes"
+    );
 }

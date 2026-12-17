@@ -142,7 +142,11 @@ impl LiveStart {
     fn start(&self, before: &Value, expected: u64) -> Value {
         assert!(before["teams"].get("child").is_none());
         fs::create_dir_all(self.state().parent().unwrap()).unwrap();
-        fs::write(self.state(), serde_json::to_vec(before).unwrap()).unwrap();
+        let mut state = before.clone();
+        let parent = &mut state["teams"][PARENT]["agents"]["subleader"];
+        *parent = json!({"status":"running", "provider":"fake", "owner_team_id":PARENT});
+        self.env.bind_worker(parent);
+        fs::write(self.state(), serde_json::to_vec(&state).unwrap()).unwrap();
         let roles = self.ws.join("roles");
         fs::create_dir_all(roles.join("agents")).unwrap();
         fs::write(
@@ -169,10 +173,7 @@ impl LiveStart {
                 ws,
                 "--json",
             ],
-            &[
-                ("TEAM_AGENT_OWNER_TEAM_ID", PARENT),
-                ("TEAM_AGENT_WORKSPACE", ws),
-            ],
+            &[],
         );
         let value: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
             panic!(

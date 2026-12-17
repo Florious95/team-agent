@@ -89,7 +89,7 @@ pub(crate) fn prepare_leader_start_with_nested_attach(
     let explicit_external_path = external_leader || attach_existing || attach_session.is_some();
     let state_external_path = workspace_state_uses_external_leader(workspace);
     let managed_reentry = !explicit_external_path && !state_external_path
-        && workspace_state_is_managed_provider_reentry(workspace);
+        && crate::state::caller::resolve(workspace).is_ok_and(|caller| caller.managed_team.is_some());
     let (ambient_authority, managed_client_attach_mode, managed_exec_provider) =
         if explicit_external_path || state_external_path {
             (ambient_pane_authority_preflight(workspace)?, None, false)
@@ -220,9 +220,12 @@ fn leader_start_plan_with_ambient_authority(
     if !state.is_object() {
         return Err(LeaderError::Start("runtime state must be a JSON object".into()));
     }
-    let bound = (managed_exec_provider && !independent)
-        .then(|| state.get("active_team_key").and_then(serde_json::Value::as_str)).flatten();
-    let mut identity = leader_identity_context(workspace, bound, Some(&state))?;
+    let bound = if managed_exec_provider && !independent {
+        Some(crate::state::caller::from_state(&state).ok()
+            .and_then(|caller| caller.managed_team)
+            .ok_or_else(|| LeaderError::Start(crate::state::caller::LOST.into()))?)
+    } else { None };
+    let mut identity = leader_identity_context(workspace, bound.as_deref(), Some(&state))?;
     if independent {
         let raw = &state;
         let teams = raw.get("teams").and_then(serde_json::Value::as_object);
@@ -305,14 +308,7 @@ fn leader_start_plan_with_ambient_authority(
         let config = adapter.mcp_config(crate::model::enums::AuthMode::Subscription)
             .map_err(|e| LeaderError::Start(e.to_string()))?;
         let team = identity.team_id.as_str();
-        let mut config = crate::lifecycle::launch::resolve_mcp_config(config, workspace, "leader", team);
-        let env = &mut config.raw["team_orchestrator"]["env"];
-        env["TEAM_AGENT_TEAM_ID"] = serde_json::json!(team);
-        env["TEAM_AGENT_OWNER_TEAM_ID"] = serde_json::json!(team);
-        env["TEAM_AGENT_ID"] = serde_json::json!("leader");
-        env["TEAM_AGENT_WORKSPACE"] = serde_json::json!(workspace);
-        env["TEAM_AGENT_MCP_LEADER_UUID"] = serde_json::json!(identity.leader_session_uuid.as_str());
-        Ok(config)
+        Ok(crate::lifecycle::launch::resolve_mcp_config(config, workspace, "leader", team))
     };
     let mut provider_argv = if provider == Provider::Pi && mode != LeaderStartMode::AttachExisting {
         let parsed = crate::lifecycle::launch::pi_mcp::parse_pi_leader_args(provider_args)
@@ -397,9 +393,7 @@ fn leader_start_plan_with_ambient_authority(
                 for field in ["command", "args"] {
                     overrides.extend(["-c".to_string(), format!("mcp_servers.team_orchestrator.{field}={}", server[field])]);
                 }
-                for (key, value) in server["env"].as_object().into_iter().flatten() {
-                    overrides.extend(["-c".into(), format!("mcp_servers.team_orchestrator.env.{key}={value}")]);
-                }
+
                 provider_argv.splice(1..1, overrides);
             } else {
                 // Claude accepts inline JSON as one argv item. Planning needn't
@@ -451,15 +445,9 @@ fn leader_start_plan_with_ambient_authority(
 
 pub(crate) fn leader_env_for_identity(
     provider: Provider,
-    identity: &LeaderIdentity,
+    _identity: &LeaderIdentity,
 ) -> BTreeMap<String, String> {
-    let mut leader_env = BTreeMap::from([
-        ("TEAM_AGENT_LEADER_PROVIDER".into(), provider_wire(provider).to_string()),
-        ("TEAM_AGENT_LEADER_SESSION_UUID".into(), identity.leader_session_uuid.as_str().to_string()),
-        ("TEAM_AGENT_MACHINE_FINGERPRINT".into(), identity.machine_fingerprint.clone()),
-        ("TEAM_AGENT_WORKSPACE".into(), identity.workspace_abspath.to_string_lossy().into_owned()),
-        ("TEAM_AGENT_TEAM_ID".into(), identity.team_id.as_str().to_string()),
-    ]);
+    let mut leader_env = BTreeMap::new();
     if provider == Provider::Codex {
         // A reused tmux server may have different provider and runtime roots.
         let roots = ["HOME", "TMPDIR", "TMUX_TMPDIR", "TEAM_AGENT_AGENDA_RUNTIME_DIR",
@@ -551,47 +539,6 @@ fn workspace_state_uses_external_leader(workspace: &Path) -> bool {
         .ok()
         .as_ref()
         .is_some_and(crate::state::projection::state_is_external_leader)
-}
-
-fn workspace_state_is_managed_provider_reentry(workspace: &Path) -> bool {
-    let Ok(state) = crate::state::persist::load_runtime_state_without_migrations(workspace) else {
-        return false;
-    };
-    if crate::state::projection::state_is_external_leader(&state) {
-        return false;
-    }
-    let Some(team_key) = state
-        .get("active_team_key")
-        .and_then(serde_json::Value::as_str)
-    else {
-        return false;
-    };
-    let Some(receiver) = state
-        .get("teams")
-        .and_then(serde_json::Value::as_object)
-        .and_then(|teams| teams.get(team_key))
-        .and_then(|team| team.get("leader_receiver"))
-    else {
-        return false;
-    };
-    let Some(pane) = std::env::var_os("TMUX_PANE") else {
-        return false;
-    };
-    let Some(tmux) = std::env::var_os("TMUX") else {
-        return false;
-    };
-    let tmux = tmux.to_string_lossy();
-    let endpoint = tmux.split(',').next().unwrap_or("").trim();
-    receiver.get("status").and_then(serde_json::Value::as_str) == Some("attached")
-        && receiver.get("pane_id").and_then(serde_json::Value::as_str) == pane.to_str()
-        && receiver
-            .get("tmux_socket")
-            .and_then(serde_json::Value::as_str)
-            == Some(endpoint)
-        && receiver
-            .get("session_name")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|session| session.starts_with(LEADER_SESSION_PREFIX))
 }
 
 #[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
@@ -1552,22 +1499,10 @@ fn cleanup_managed_leader_resources(
 /// the leader is the user's interactive provider, never CompatibleApi/
 /// OfficialApi which are worker-only auth modes today.
 fn leader_env_unset_for_provider(provider: Provider) -> Vec<String> {
-    use crate::layout::worker_env::{CALLER_ENDPOINT_ENV, CALLER_PANE_ENV, CALLER_PROVIDER_ENV};
     crate::lifecycle::profile_launch::provider_env_unsets(
         provider,
         crate::model::enums::AuthMode::Subscription,
-    )
-    .into_iter()
-    // A new leader must never inherit a worker's caller tuple or seat identity.
-    .chain([
-        CALLER_PROVIDER_ENV,
-        CALLER_PANE_ENV,
-        CALLER_ENDPOINT_ENV,
-        "TEAM_AGENT_ID",
-        "TEAM_AGENT_AGENT_ID",
-        "TEAM_AGENT_OWNER_TEAM_ID",
-    ].map(str::to_owned))
-    .collect()
+    ).into_iter().collect()
 }
 
 #[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
@@ -1791,6 +1726,7 @@ fn run_leader_argv(
     // structurally absent. Verified by the regression grep guard that the
     // env_remove call appears AFTER `command.envs(env)`.
     command.envs(env);
+    crate::layout::worker_env::scrub_command(&mut command);
     for key in &env_unset {
         command.env_remove(key);
     }
@@ -2238,7 +2174,8 @@ fn tmux_session_exists(workspace: &Path, session: &SessionName) -> Result<bool, 
 }
 
 fn merged_exec_env(leader_env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    let mut env: BTreeMap<String, String> = std::env::vars()
+        .filter(|(key, _)| !crate::layout::worker_env::framework_identity(key)).collect();
     env.extend(
         leader_env
             .iter()

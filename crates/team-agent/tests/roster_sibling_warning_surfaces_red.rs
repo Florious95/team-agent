@@ -6,10 +6,14 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/mcp_sim_harness.rs"]
+#[allow(dead_code)]
+mod sim;
+
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 const SID: &str = "11111111-2222-4333-8444-555555555555";
 
@@ -79,18 +83,15 @@ impl Workspace {
     }
     /// One JSON-RPC request to `team-agent mcp-server` as seat alpha of `team`; returns the `result`.
     fn mcp(&self, team: &str, method: &str, params: Value) -> Value {
-        let mut child = self
-            .command()
-            .env("TEAM_AGENT_ID", "alpha")
-            .env("TEAM_AGENT_OWNER_TEAM_ID", team)
-            .env("TEAM_AGENT_WORKSPACE", &self.0)
-            .args(["mcp-server", "--workspace"])
-            .arg(&self.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let pane = sim::McpPane::new(
+            &self.0,
+            team,
+            "alpha",
+            std::path::Path::new(env!("CARGO_BIN_EXE_team-agent")),
+            &self.0,
+            &std::env::temp_dir(),
+        );
+        let mut child = pane.connect();
         let mut input = child.stdin.take().unwrap();
         writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).unwrap();
         drop(input);

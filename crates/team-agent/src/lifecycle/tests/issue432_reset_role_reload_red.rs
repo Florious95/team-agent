@@ -65,6 +65,9 @@ fn rows(ws: &Path) -> Vec<(String, Value)> {
 #[test]
 #[serial(env)]
 fn reset_discard_session_respawns_claude_with_role_file_edited_on_disk() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let env = hermetic_guard::HermeticTestEnv::enter_with_leader("i432-claude-reset");
     let ws = env.workspace("i432");
     super::launch_spawn::seed_healthy_coordinator(&ws);

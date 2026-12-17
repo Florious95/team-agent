@@ -216,7 +216,7 @@ b4_force_paste_flag_rejected_not_in_source	1	1	P
 b4_minimum_bang_gate_is_promoted_from_declaration_to_executable_harness	1	1	P	
 b4_profile_invalid_json_fails_explicit_and_never_flattens_the_file	1	1	P	
 b4_scope_validation_fails_closed_when_state_unreadable	1	0	P	
-b7_dead_leader_pane_env_fails_fast_on_quick_start	1	1	P	
+b7_dead_leader_pane_env_does_not_displace_a_real_caller	1	1	P	src/lifecycle/tests/acceptance_b_batch_red.rs
 b7_unset_leader_pane_env_passes_through	1	1	P	
 b_car_adds_no_new_visible_team_agent_commands	1	1	P	
 backend_exposes_pipe_hint_constructor	1	1	P	
@@ -299,11 +299,11 @@ c5_grep_guard_no_side_effects_in_factory	1	1	P
 c5_send_without_target_reports_routing_ambiguous_not_target_not_in_team	0	0	P	
 c6_gate_ordering_batch_0_tests_present_and_grep_guards_present	1	1	P	
 c6_invalid_workspace_status_returns_shaped_error_without_polluting_invalid_path	1	0	P	
-caller_context_absent_empty_and_malformed_cases_are_distinct	1	1	P	
-caller_context_requires_exact_current_pane_and_endpoint	1	1	P	
-caller_identity_derived_env_override_golden	1	1	P	
+inherited_retired_worker_cannot_block_an_independent_terminal	1	1	P	tests/leader_caller_env_incident_red.rs
+actual_process_in_another_live_pane_cannot_borrow_a_terminal	1	1	P	tests/leader_caller_env_incident_red.rs
+caller_identity_uses_only_native_coordinates_and_local_scope	1	1	P	src/state/identity.rs
 caller_scope_does_not_depend_on_workers_or_receiver_metadata	1	1	P	
-caller_tuple_accepts_only_aliases_of_the_same_endpoint	1	1	P	
+same_socket_and_pane_are_required_even_when_uuid_matches	1	1	P	src/state/owner_gate.rs
 canary_retired_term_detector_distinguishes_both_sides	1	1	P	
 cancel_mode_is_noop_on_non_tmux_backends	1	1	P	
 cancel_mode_numeric_zero_is_input_ready_and_does_not_send_cancel	1	1	P	
@@ -652,7 +652,7 @@ d1_success_with_scalar_tests_normalized_to_not_run_warns	1	1	P
 d2_claim_leader_receiver_is_fifteen_golden_keys_in_order_no_extras	1	1	P	
 d3_bound_pane_receiver_first_reclaim_from_receiver_pane_is_already_bound	1	1	P	
 d4_precheck_epoch_zero_is_falsy_falls_through_to_receiver	1	1	P	
-d4_worker_shell_env_sets_team_agent_id_to_worker_self	1	1	P	
+d4_worker_shell_env_drops_inherited_and_generated_worker_identity	1	1	P	src/lifecycle/tests/behavioral_diff_264_red.rs
 d5_fresh_launch_spawn_cwd_and_state_use_workspace	1	1	P	
 d5_success_emits_rebind_applied_and_owner_epoch_advanced_not_claim_applied	1	1	P	
 d6_compiled_system_prompt_first_section_is_identity	1	1	P	
@@ -695,7 +695,7 @@ depth_ignores_domain_names_and_active_team_without_owner_context	1	1	P
 depth_independent_domain_teams_remain_roots_with_leader_named_workers	1	0	P	
 # retired 2026-11-30 outside the Stage 3 X list (must_survive 0; team nesting depth cap removed by user directive; see tests/team_nesting_depth_unbounded_red.rs)
 depth_real_nested_cli_persists_child_depth_and_refuses_grandchild	0	0	P	
-depth_uses_only_workspace_scoped_owner_context	1	1	P	
+depth_never_takes_an_owner_from_environment_even_in_the_same_workspace	1	1	P	src/lifecycle/launch/quick_start.rs
 dest_dir_all_is_none_not_single_dir	1	1	P	
 dest_dir_claude_resolves_to_dot_claude	1	1	P	
 dest_dir_codex_resolves_to_dot_codex	1	1	P	
@@ -1206,7 +1206,7 @@ inbox_human_output_sanitizes_controls_and_caps_each_line	1	1	P
 inbox_probe_distinguishes_checksum_failure_from_uncommitted_tail	1	1	P	
 inception_refuses_corrupt_state_without_panic_or_publication	1	1	P	
 incomplete_or_conflicting_owner_identity_never_inherits_a_socket	1	1	P	
-inject_current_caller_provider_overwrites_namespace_from_final_provider	1	1	P	
+rt1_managed_command_does_not_assign_identity_for_any_provider	1	1	P	src/leader/start_caller_env_scrub_red.rs
 inject_sends_no_escape_when_bracketed_paste_left_open	1	1	P	
 inject_stage_serde_kebab_case_byte_locked	1	1	P	
 inject_submits_message_in_normal_mode_positive_control	1	1	P	
@@ -1232,7 +1232,7 @@ invalid_scope_blocks_without_creating_workspace	1	1	P
 invalid_spec_a_matches_python_golden	1	1	P	
 io_error_converts_into_transport_error_via_from	1	1	P	
 is_overlay_window_matches_overview_namespace_only	1	1	P	
-isolate_worker_spawn_env_clears_context_from_outer_shell	1	1	P	
+neither_parent_nor_new_seat_identity_is_exported	1	1	P	tests/identity_env_contract.rs
 isolated_bad_registry_is_unknown	1	1	P	
 isolated_empty_team_is_unbound	1	1	P	
 isolated_missing_registry_is_index_missing	1	1	P	
@@ -1337,13 +1337,13 @@ leader_launcher_args_success_cases	1	1	P
 leader_launcher_session_new_requires_leader_prefix	1	1	P	
 leader_only_bootstrap_creates_first_worker_without_role_sources	1	1	P	
 leader_pane_env_absent_pane_fails_fast	0	0	X	src/lifecycle/tests/core.rs
-leader_pane_env_cross_socket_absent_when_reachable_servers_confirm_missing	1	1	P	
-leader_pane_env_cross_socket_all_probe_errors_stays_unknown	1	1	P	
-leader_pane_env_cross_socket_dead_rejects_without_live	1	1	P	
-leader_pane_env_cross_socket_live_wins	1	1	P	
+# Retired leader_pane_env_cross_socket_absent_when_reachable_servers_confirm_missing: obsolete identity-variable path; exercised through live pane and process binding instead.
+# Retired leader_pane_env_cross_socket_all_probe_errors_stays_unknown: obsolete identity-variable path; exercised through live pane and process binding instead.
+rt9_doctor_uses_the_real_receiver_on_a_different_socket	1	1	P	tests/leader_caller_env_doctor_foreign_socket_red.rs
+doctor_checks_the_live_return_path_not_the_retired_worker	1	1	P	tests/leader_caller_env_incident_red.rs
 leader_pane_env_dead_pane_fails_fast	0	0	X	src/lifecycle/tests/core.rs
 leader_pane_env_invalid_format_writes_warning_event	0	0	X	src/lifecycle/tests/core.rs
-leader_pane_env_invalid_format_writes_warning_to_all_candidate_workspaces	1	1	P	
+# Retired leader_pane_env_invalid_format_writes_warning_to_all_candidate_workspaces: obsolete identity-variable path; exercised through live pane and process binding instead.
 leader_pane_env_non_numeric_pane_id_is_unknown_not_absent	0	0	X	src/lifecycle/tests/core.rs
 leader_pane_env_unknown_when_unprovable_does_not_fail_fast	0	0	X	src/lifecycle/tests/core.rs
 leader_pane_env_unset_passes_without_probe	0	0	X	src/lifecycle/tests/core.rs
@@ -1543,10 +1543,10 @@ managed_topology_source_guard_keeps_external_leader_protections_path_aware	1	1	P
 matcher_uses_and_tokens_and_all_catalog_fields	1	1	P	
 matching_owner_inherits_only_its_identified_receiver_socket	1	1	P	
 mcp_admission_rejects_all_targets_before_any_effect	1	1	P	
-mcp_auto_approval_env_clears_when_leader_is_restricted	1	1	P	
+long_lived_worker_service_cannot_send_after_its_seat_is_replaced	1	1	P	tests/mcp_simulated_worker_source_red.rs
 mcp_auto_approval_env_marks_leader_bypass_namespace_only	0	0	P0B1	
 mcp_get_team_status_returns_scoped_rich_status_without_sibling_leak	1	1	P	
-mcp_harness_uses_same_binary_env_jsonrpc_trace_and_no_cli_fallback	1	1	P	
+mcp_harness_uses_same_binary_jsonrpc_trace_and_no_cli_fallback	1	1	P	tests/mcp_simulated_worker_source_red.rs
 mcp_physical_send_uses_captured_scope_not_stale_owner_control_plane	1	1	P	
 mcp_seat_send_cannot_widen_team_or_workspace_scope	1	1	P	
 mcp_send_canonicalize_owner_team_id_no_fallback	1	1	P	
@@ -1684,7 +1684,7 @@ no_recovery_arm_disguised_as_claim_or_attach	1	1	P
 no_rotation_below_threshold	1	1	P	
 no_runtime_path_writes_lifecycle_busy_grep_guard	1	1	P	
 no_subcommand_is_pure_root_help_exit0	1	1	P	
-node_form_copilot_is_attributed_from_process_argv	1	1	P	
+attributed_wrapper_command_uses_its_argv_not_a_pane_variable	1	1	P	src/leader/provider_attribution.rs
 node_running_non_provider_stays_none	1	1	P	
 non_allowlist_mcp_tool_is_not_auto_approved_and_is_reported	1	1	P	
 non_ascii_values_pass_through_literally	1	1	P	
@@ -1767,7 +1767,7 @@ p2_equal_and_split_values_have_identical_fields_without_losing_equals	1	1	P
 p2_leader_derived_inputs_read_state_record	1	1	P	
 p2_leader_detect_divergence_catches_owner_uuid_split	1	1	P	
 p2_leader_os_user_honors_username_then_empty	1	1	P	
-p2_leader_override_reads_override_suffixed_env_var	1	1	P	
+leader_uuid_override_cannot_displace_runtime_identity	1	1	P	src/leader/tests/identity.rs
 p2_leader_state_uuid_source_is_derived_not_env	1	1	P	
 p2_missing_explicit_workspace_never_falls_back_to_cwd_or_writes_logs	1	1	P	
 p2_pid_is_running_false_for_cross_user_pid	1	1	P	
@@ -1814,8 +1814,8 @@ packaging_dry_run_enters_the_same_serial_home_boundary_as_real_copy	1	1	P
 pane_available_recovery_does_not_touch_leader_rows	0	0	P	
 pane_binding_nonce_rotates_per_explicit_claim	1	1	P	
 pane_dead_observation_requires_native_boolean_receipt	1	1	P	
-pane_env_carries_id_owner_and_auth	1	1	P	
-pane_env_provider_wins_over_command	1	1	P	
+worker_cli_and_mcp_reply_to_their_own_leader_without_exported_identity	1	1	P	tests/team_nesting_depth_unbounded_red.rs
+stale_pane_environment_cannot_override_command	1	1	P	src/leader/provider_attribution.rs
 pane_field_variants_distinct	1	1	P	
 pane_id_falls_back_to_tmux_pane	1	1	P	
 pane_id_transparent_bytes_equal_raw_string	1	1	P	
@@ -1951,7 +1951,7 @@ preserve_rejects_known_missing_backing_before_stop_auto_uses_existing_decision	1
 previously_launched_uncaptured_seats_are_not_unstarted	1	1	P	
 primitives_acquire_and_release_on_host_platform	1	1	P	
 printed_examples_reach_actual_parser_without_help_shortcut	1	1	P	
-process_env_provider_wins_for_node_form	1	1	P	
+# Retired process_env_provider_wins_for_node_form: obsolete identity-variable path; exercised through live pane and process binding instead.
 process_liveness_wire_strings_are_exact_python	1	1	P	
 process_orphan_metadata_ignores_binary_identity_rotation	1	1	P	
 product_authority_paths_do_not_read_legacy_snapshot_without_diagnostic_marker	1	1	P	
@@ -1996,7 +1996,7 @@ provider_exit_receipt_overrides_live_wrapper_pid	1	1	P
 provider_exited_retains_owned_cleanup_before_start	1	1	P	
 # Generic CLI leader (2026-12-06): rename; an unattributed pane command (node) now binds the generic leader, so the case keeps only the refusal of an explicit provider value that names no provider.
 provider_independent_rejects_unknown_or_node_without_fallback	0	0	P	
-provider_independent_rejects_unknown_explicit_without_fallback	1	1	P	
+# Retired provider_independent_rejects_unknown_explicit_without_fallback: obsolete identity-variable path; exercised through live pane and process binding instead.
 provider_sdk_calls_is_zero_only_when_all_three_zero	1	1	P	
 provider_spawn_fields_have_one_canonical_shape	1	1	P	
 provider_window_names_are_lowercase_wire_strings	1	1	P	
@@ -2528,13 +2528,13 @@ runner_invokes_exact_argv_once_and_drains	1	1	P
 running_agent_state_persists_effective_policy_schema_and_single_helper_across_spawn_paths	0	0	P	tests/issue434_team_restart_role_config_red.rs
 running_start_refuses_plain_and_parameterized_calls_without_mutation	1	1	P	
 running_worker_state_must_only_be_written_for_windows_that_exist_after_launch	1	1	P	
-runtime_absent_keeps_explicit_and_direct_paths	1	1	P	
+independent_terminal_without_framework_environment	1	1	P	tests/leader_caller_env_incident_red.rs
 runtime_binding_endpoint_matches_caller_socket_without_redirecting_workers	1	1	P	
 runtime_binding_endpoint_rejects_foreign_socket_with_same_pane_identity	1	1	P	
 runtime_files_and_source_are_unchanged_by_dry_planning	1	1	P	
 runtime_freshness_provider_exit_requires_typed_positive_fact	1	1	P	
 runtime_freshness_rejects_foreign_legacy_and_unknown_watch_identity	1	1	P	
-runtime_invalid_caller_refuses_even_when_command_is_pi	1	1	P	
+stale_worker_identity_does_not_displace_a_live_pi_command	1	1	P	src/lifecycle/launch/quick_start.rs
 runtime_lock_serializes	1	1	P	
 runtime_missing_verified_pane_observation_refuses_and_cleans_seed	1	1	P	
 runtime_readiness_counts_mcp_config_and_task_prompt_delivery	1	1	P	
@@ -2543,9 +2543,9 @@ runtime_sessions_from_state_clean	1	1	P
 runtime_sessions_from_state_empty_state_is_clean	1	1	P	
 runtime_sessions_from_state_flags_leader_prefixed_worker_name	0	0	X	src/layout/runtime_sessions.rs
 runtime_sessions_from_state_flags_worker_equals_leader	1	1	P	
-runtime_socket_and_explicit_conflicts_refuse_without_command_fallback	1	1	P	
+receiver_socket_fallback_preserves_owner_precedence_without_bare_pane_matching	1	1	P	src/state/owner_gate.rs
 runtime_spec_and_launch_capture_are_not_substitutes_for_required_live_ui_check	1	1	P	
-runtime_valid_caller_binds_typed_pi_through_bash	1	1	P	
+# Retired runtime_valid_caller_binds_typed_pi_through_bash: obsolete identity-variable path; exercised through live pane and process binding instead.
 s011_stage_classes_require_result_route	1	1	P	
 s5_pi_stop_change_model_effort_restart_updates_frontmatter_spec_and_thinking_argv	1	1	P	
 s5_stop_change_model_effort_restart_updates_frontmatter_spec_and_native_argv	1	1	P	
@@ -2557,7 +2557,7 @@ same_pane_is_own	1	1	P
 same_pane_same_socket_entries_remain_attached_across_teams	1	1	P	
 same_physical_pane_with_new_uuid_is_still_owner	1	1	P	
 same_socket_and_pane_in_a_foreign_workspace_is_not_a_live_leader	1	1	P	
-same_uuid_no_pane_is_own_sticky_bind_when_pane_differs	1	1	P	
+same_uuid_without_matching_live_pane_is_not_authority	1	1	P	src/state/owner_gate.rs
 save_writes_atomically_and_caches	1	1	P	
 saved_roster_keeps_recovery_skipped_native_members_out_of_framework_peers	1	1	P	
 scan_expected_session_id_hit_returns_only_that_candidate	1	1	P	
@@ -2583,10 +2583,10 @@ seats_cannot_use_qualified_addresses_to_escape_workspace_or_team_scope	1	1	P
 second_acquire_blocks_until_first_releases	1	1	P	
 second_claim_strips_legacy_top_level_ownership_from_persisted_root	1	1	P	
 second_worker_on_present_session_returns_new_window	0	0	X	src/layout/manager.rs
-seed_absent_caller_keeps_direct_tmux_pane_without_unbinding	1	1	P	
-seed_absent_keeps_explicit_leader_provider	1	1	P	
-seed_invalid_caller_does_not_fall_back_to_direct_pane	1	1	P	
-seed_valid_caller_uses_typed_provider_and_same_scoped_endpoint	1	1	P	
+seed_takes_only_observed_caller_or_lookup_and_refuses_a_missing_pane	1	1	P	src/lifecycle/launch/spec_state.rs
+non_ascii_launch_workspace_does_not_require_an_environment_variable	1	1	P	src/leader/start_caller_env_scrub_red.rs
+# Retired seed_invalid_caller_does_not_fall_back_to_direct_pane: obsolete identity-variable path; exercised through live pane and process binding instead.
+seed_live_terminal_rejects_another_socket_and_ignores_a_stale_declaration	1	1	P	src/lifecycle/launch/spec_state.rs
 seed_writes_pending_receiver_not_attached	1	1	P	
 seeded_cas_conflict_preserves_same_owner_receiver_and_registry_through_bind_rollback	1	1	P	
 seeded_cleanup_clears_exact_seed_through_bind_repository_entry	1	1	P	
@@ -2886,7 +2886,7 @@ storage_failure_is_not_relabelled_as_missing_leader	1	1	P
 storage_probe_cleans_its_artifacts	1	1	P	
 # Generic CLI leader (2026-12-06): rename; an unattributed pane command (node) now binds the generic leader, so the case keeps only the refusal of an explicit provider value that names no provider.
 strict_provider_never_falls_back_from_unknown_explicit_or_command	0	0	P	
-strict_provider_never_falls_back_from_unknown_explicit	1	1	P	
+direct_and_generic_commands_ignore_untrusted_provider_variables	1	1	P	src/lifecycle/launch/quick_start.rs
 strict_role_options_reject_ambiguous_values	1	1	P	
 strip_if_canonical_present_falls_back_to_team_state_key	1	1	P	
 strip_if_canonical_present_preserves_legacy_only_state	1	1	P	
@@ -3127,10 +3127,10 @@ wleak_source_guard_keeps_send_status_semantics_honest	1	1	P
 wleak_stale_session_and_window_do_not_veto_an_explicit_live_pane	1	1	P	
 wleak_start_agent_rejects_stale_cached_foreign_pane	1	1	P	
 wleak_unreachable_selected_socket_never_falls_back_to_another_socket	1	1	P	
-worker_caller_context_is_rewritten_per_spawn_and_not_inherited	1	1	P	
-worker_caller_provider_is_generated_and_scoped_to_provider_invocation	1	1	P	
+copied_environment_does_not_grant_an_unrelated_process_a_live_workers_inbox	1	1	P	tests/mcp_simulated_worker_source_red.rs
+worker_commands_do_not_assign_a_caller_identity	1	1	P	src/tmux_backend/tests.rs
 worker_identity_is_bound_before_send_or_report_dispatch	1	1	P	
-worker_mcp_owner_team_scope_must_match_runtime_team_key_not_spec_name	1	1	P	
+worker_mcp_scope_uses_the_recorded_team_not_a_shell_assignment	1	1	P	src/lifecycle/tests/verify_rs031_window_consistency_red.rs
 worker_mcp_rpc_arguments_cannot_widen_team_scope_or_bypass_owner_gate	1	1	P	
 worker_mcp_send_ignores_or_refuses_scope_arg_and_cannot_self_route_to_sibling_team	1	1	P	
 worker_named_leader_is_not_a_leader_launcher_and_non_tmux_refuses	1	1	P	
@@ -3147,7 +3147,7 @@ worker_spawn_cwd_returns_workspace_when_spec_override_is_empty	0	0	X	src/layout/
 worker_spawn_cwd_returns_yaml_override_when_present	0	0	X	src/layout/worker_env.rs
 worker_spawn_env_drops_posix_invalid_keys	1	1	P	
 worker_spawn_env_inherits_parent_env_minus_strip_list	1	1	P	
-worker_spawn_env_injects_agent_workspace_and_team_keys	1	1	P	
+n3_unbounded_chain_to_depth6_records_parentage_ownership_without_environment_identity	1	1	P	tests/team_nesting_depth_unbounded_red.rs
 worker_spawn_env_strips_inherited_caller_context	1	1	P	
 worker_spawn_env_strips_leader_identity_keys	1	1	P	
 worker_spawn_inherits_parent_process_env_for_proxy_and_ca	1	1	P	

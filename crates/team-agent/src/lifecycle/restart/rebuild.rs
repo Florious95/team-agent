@@ -4254,6 +4254,8 @@ tasks:
                     "leader_receiver": {
                         "status": "attached",
                         "pane_id": pane,
+                        "pane_pid": std::process::id(),
+                        "pane_birth_identity": crate::lifecycle::carrier::birth_identity(std::process::id()),
                         "owner_epoch": 1,
                         "provider": provider,
                         "tmux_socket": endpoint,
@@ -4289,7 +4291,7 @@ tasks:
             current_command: Some(command.to_string()),
             current_path: Some(workspace.to_path_buf()),
             active,
-            pane_pid: Some(42),
+            pane_pid: Some(std::process::id()),
             leader_env,
         }
     }
@@ -4458,7 +4460,7 @@ tasks:
         );
         let mut collision = state.clone();
         collision["teams"]["alpha"]["agents"] = serde_json::json!({"worker": {
-            "pane_id":"%0", "pane_pid":42, "native_endpoint":endpoint,
+            "pane_id":"%0", "pane_pid":std::process::id(), "native_endpoint":endpoint,
             "status":"running", "provider":"pi"
         }});
         crate::state::persist::save_runtime_state(&workspace, &collision)?;

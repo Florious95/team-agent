@@ -177,11 +177,11 @@ fn argv_names_team(argv: &[String], workspace: &Path, team: Option<&str>) -> boo
         let Some(Ok(config)) = serde_json::Deserializer::from_str(raw).into_iter::<Value>().next()
             else { return false };
         config["mcpServers"].as_object().is_some_and(|servers| servers.values().any(|server| {
-            let env = &server["env"];
-            env["TEAM_AGENT_TEAM_ID"].as_str().is_some_and(matches_team)
-                && (env["TEAM_AGENT_WORKSPACE"].as_str().is_some_and(|path| Path::new(path) == workspace)
-                    || server["args"].as_array().is_some_and(|args| args.windows(2).any(|pair|
-                        pair[0] == "--workspace" && pair[1].as_str().is_some_and(|path| Path::new(path) == workspace))))
+            let Some(args) = server["args"].as_array() else { return false };
+            let args: Vec<_> = args.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+            args.first().is_some_and(|s| s == "mcp-server")
+                && (flags_match(&args) || (team.is_none()
+                    && crate::platform::argv::argv_names_workspace(&args, workspace)))
         }))
     })
 }

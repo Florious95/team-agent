@@ -3,20 +3,29 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, createReadStream, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Launch metadata is private to this extension, not an MCP registration option.
 const editorSubmitGeneration = teamMcpDefinition.editorSubmitGeneration;
 delete teamMcpDefinition.editorSubmitGeneration;
 
+// Receipt paths describe the installation, not authority to use its tools.
+const agent_id = basename(teamMcpReceiptRoot);
+const team_id = basename(dirname(teamMcpReceiptRoot));
+const workspace = teamMcpDefinition.args[2];
+
 // The sender atomically publishes a ready record only after storing the inbox
 // entry. Do not touch the editor or Pi's steer/follow-up queues, even if a run
 // starts between isIdle() and prompt preflight: omitting deliverAs fails closed.
 async function installLeaderDelivery(pi) {
-  const env = teamMcpDefinition.env;
-  const owner = process.env.TEAM_AGENT_LEADER_SESSION_UUID;
-  if (env.TEAM_AGENT_ID !== "leader" || !owner || typeof pi.sendUserMessage !== "function") return;
+  if (agent_id !== "leader" || typeof pi.sendUserMessage !== "function") return;
+  let owner;
+  try {
+    const state = JSON.parse(readFileSync(join(workspace, ".team/runtime/state.json"), "utf8"));
+    owner = state.teams?.[team_id]?.leader_receiver?.leader_session_uuid;
+  } catch { return; }
+  if (!owner) return;
   // The extension loader maps this public SDK to the running host, not the
   // next executable on PATH. Older hosts may not expose this module at all.
   let version;
@@ -110,10 +119,12 @@ async function installLeaderDelivery(pi) {
     abandon(item);
   }
   function activeReceiver() {
-    const state = JSON.parse(readFileSync(join(env.TEAM_AGENT_WORKSPACE, ".team/runtime/state.json"), "utf8"));
-    const receiver = (state.teams?.[env.TEAM_AGENT_OWNER_TEAM_ID] ?? state).leader_receiver;
+    const state = JSON.parse(readFileSync(join(workspace, ".team/runtime/state.json"), "utf8"));
+    const receiver = state.teams?.[team_id]?.leader_receiver;
     if (receiver?.leader_session_uuid === owner && receiver.status === "attached" &&
-        receiver.pane_id === process.env.TMUX_PANE && receiver.owner_epoch > 0) return receiver;
+        receiver.pane_id === process.env.TMUX_PANE && receiver.owner_epoch > 0 &&
+        receiver.tmux_socket && process.env.TMUX &&
+        realpathSync(receiver.tmux_socket) === realpathSync(process.env.TMUX.split(",")[0])) return receiver;
   }
   function advertise(delay = 200) {
     // claim_leader can publish its state just after session_start. Back off
@@ -209,9 +220,7 @@ export default function teamAgentMcp(pi) {
     api_shape: Object.fromEntries(["registerMcpServer", "unregisterMcpServer", "getCommands", "getAllTools", "getActiveTools"]
       .map((name) => [name, typeof pi[name]])),
     candidate: teamMcpDefinition.command, tools: wanted,
-    workspace: teamMcpDefinition.env.TEAM_AGENT_WORKSPACE,
-    agent_id: teamMcpDefinition.env.TEAM_AGENT_ID,
-    team_id: teamMcpDefinition.env.TEAM_AGENT_OWNER_TEAM_ID,
+    workspace, agent_id, team_id,
   };
 
   function publish(stage, extra = {}) {
@@ -319,9 +328,9 @@ export default function teamAgentMcp(pi) {
         publish("RegistrationSelected", { bridge_entry: bridge.entry });
       } else if (native) {
         backend = "native-api";
-        const { command, args, env, cwd } = teamMcpDefinition;
+        const { command, args, cwd } = teamMcpDefinition;
         pi.registerMcpServer(alias, {
-          command, args, env, ...(cwd ? { cwd } : {}),
+          command, args, ...(cwd ? { cwd } : {}),
           exposure: "hidden", toolExposure: Object.fromEntries(wanted.map((name) => [name, "direct"])),
         });
         nativeOwned = true;

@@ -447,16 +447,26 @@ fn timestamp(v: &mut Value, path: &str) {
 #[test]
 fn mcp_status_scope_and_readiness() {
     for server in ["mcp-tool-once", "mcp-server"] {
-        for (tag, owner, multi) in [
-            ("single", Some("alpha"), false),
-            ("alias", Some("first-name"), false),
-            ("multi", Some("alpha"), true),
-            ("wrong", Some("absent"), true),
-            ("missing", None, true),
+        for (tag, multi) in [
+            ("single", false),
+            ("alias", false),
+            ("multi", true),
+            ("wrong", true),
+            ("missing", true),
         ] {
             let f = Fixture::new();
-            f.seed(json!({"amber":seat("a","%1","pi")}), multi);
             let refused = tag == "wrong" || tag == "missing";
+            let pid = std::process::id();
+            let birth = team_agent_contract::host::process::process_birth_identity(pid).unwrap();
+            let mut amber = seat("a", "%1", "pi");
+            if tag != "missing" {
+                amber["pane_pid"] = json!(pid);
+                amber["pane_birth_identity"] = json!(birth);
+            }
+            if tag == "wrong" {
+                amber["owner_team_id"] = json!("absent");
+            }
+            f.seed(json!({"amber":amber}), multi);
             let audit = Path::new("ws/.team/logs/events.jsonl");
             let prefix = b"{\"event\":\"prior\"}\n";
             fs::create_dir_all(f.ws.join(".team/logs")).unwrap();
@@ -473,12 +483,20 @@ fn mcp_status_scope_and_readiness() {
             let before = f.inputs();
             let mut c = f.cmd(BIN);
             c.args([server, "--workspace"]).arg(&f.ws);
-            if let Some(id) = owner {
-                c.env("TEAM_AGENT_OWNER_TEAM_ID", id);
+            if tag == "alias" {
+                c.env("TEAM_AGENT_OWNER_TEAM_ID", "first-name");
             }
             let (rc, out, err) = f.run(c, RPC);
             let parsed: Value = serde_json::from_str(&out).unwrap();
             assert_eq!(parsed["id"], 17);
+            let out = if refused {
+                out
+            } else {
+                let carrier =
+                    format!(r#", \"pane_pid\": {pid}, \"pane_birth_identity\": \"{birth}\""#);
+                assert_eq!(out.matches(&carrier).count(), 1, "{out}");
+                out.replace(&carrier, "")
+            };
             golden(&format!("rpc_{tag}"), json!([rc, out, err]));
             let mut after = f.inputs();
             let (_, new) = after.get_mut(audit).expect("MCP audit removed");
@@ -517,7 +535,7 @@ fn mcp_status_scope_and_readiness() {
                     timestamp(&mut ev, "/ts");
                     assert_eq!(
                         ev,
-                        json!({"agent_id":null,"birth_identity":birth,"error":null,"event":kind,"owner_team_id":owner,"pid":pid,"ppid":std::process::id(),"reason":reason,"ts":"<RFC3339>","workspace":f.ws})
+                        json!({"agent_id":(!refused).then_some("amber"),"birth_identity":birth,"error":null,"event":kind,"owner_team_id":(!refused).then_some("alpha"),"pid":pid,"ppid":std::process::id(),"reason":reason,"ts":"<RFC3339>","workspace":f.ws})
                     );
                 }
             }

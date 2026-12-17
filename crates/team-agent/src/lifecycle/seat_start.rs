@@ -183,11 +183,9 @@ pub fn resolve(
             })
             .filter(|provider| known_provider(provider))
             .map(str::to_owned)
-            .or_else(|| {
-                std::env::var("TEAM_AGENT_LEADER_PROVIDER")
-                    .ok()
-                    .filter(|provider| known_provider(provider))
-            })
+            .or_else(|| crate::state::caller::resolve(&request.workspace).ok()
+                .filter(|caller| caller.terminal.is_some())
+                .map(|caller| crate::provider::wire::provider_wire(caller.launch_provider().0).to_string()))
             .unwrap_or_else(|| "pi".to_string());
         defaulted.push("provider");
         patch.provider = Some(provider);

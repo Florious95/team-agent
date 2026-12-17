@@ -74,7 +74,7 @@ check_c2_status() {
 }
 
 check_c3_launch() {
-  expect_one '^use super::spec_state::\{has_positive_caller_leader_env, spec_agent_values\};$' \
+  expect_one '^use super::spec_state::spec_agent_values;$' \
     crates/team-agent/src/lifecycle/launch/state_projection.rs &&
     expect_none '^use super::(state_projection|\*)' \
       crates/team-agent/src/lifecycle/launch/spec_state.rs &&

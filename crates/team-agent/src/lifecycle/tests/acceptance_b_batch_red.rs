@@ -12,8 +12,7 @@
 //! B-5: status must consume the existing coordinator_health + pending count and surface
 //!   a runtime block + hint when coordinator is down AND there is accepted backlog
 //!   (N38, no auto-recovery).
-//! B-7: TEAM_AGENT_LEADER_PANE_ID pointing at a dead/absent pane must fail-fast on the
-//!   active (quick-start) path with a clear error; unset must pass through.
+//! B-7: A dead leader declaration cannot obscure a real invoking terminal.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -65,6 +64,9 @@ gate — N35/MUST-17); found {hits} occurrence(s)"
 #[test]
 #[serial(env)]
 fn b2_quick_start_ready_has_attach_commands_and_socket_miss_is_observable() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("acceptance-b-b2-quick-start");
     let _g = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_ws("b2-attach");
@@ -132,12 +134,13 @@ fn b2_quick_start_ready_has_attach_commands_and_socket_miss_is_observable() {
 
 // ───────────────────────────── B-7 · leader pane env fail-fast ─────────────────────
 
-/// B-7 (N38 fail-fast): a TEAM_AGENT_LEADER_PANE_ID pointing at a dead/absent pane must
-/// make the active quick-start path fail with a clear error (naming the pane + an
-/// action), not bind silently. Unset must pass through.
 #[test]
 #[serial(env)]
-fn b7_dead_leader_pane_env_fails_fast_on_quick_start() {
+fn b7_dead_leader_pane_env_does_not_displace_a_real_caller() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
+    let _caller = hermetic_guard::HermeticTestEnv::enter_with_leader("b7-caller");
     let ws = tmp_ws("b7-deadpane");
     let team_dir = write_min_team(&ws, "b7team");
     seed_healthy_coordinator(&ws);
@@ -152,27 +155,16 @@ fn b7_dead_leader_pane_env_fails_fast_on_quick_start() {
         None,
         true,
         Some("b7team"),
-        &DeadPaneTransport,
+        &WindowedTransport::new("b7team", &["worker_a"]),
     );
-
-    let text = format!("{result:?}");
-    let mut failures = Vec::new();
-    if result.is_ok() {
-        failures.push(format!(
-            "B-7: a TEAM_AGENT_LEADER_PANE_ID pointing at a dead/absent pane (%9999) must \
-make quick-start fail-fast, not bind silently; got Ok: {text}"
-        ));
-    } else if !(text.contains("%9999") && (text.to_lowercase().contains("pane"))) {
-        failures.push(format!(
-            "B-7: the fail-fast error must name the offending pane id and be about the \
-leader pane (N38 three-line: error/action/log); got {text}"
-        ));
-    }
     assert!(
-        failures.is_empty(),
-        "B-7 dead-pane fail-fast contract failed:\n{}",
-        failures.join("\n")
+        matches!(result, Ok(QuickStartReport::Ready { .. })),
+        "{result:?}"
     );
+    let state = crate::state::persist::load_runtime_state(&ws).unwrap();
+    let actual = std::env::var("TMUX_PANE").unwrap();
+    assert_eq!(state["teams"]["b7team"]["team_owner"]["pane_id"], actual);
+    assert_ne!(actual, "%9999");
 }
 
 /// B-7 (no false-positive): with the env UNSET, quick-start must proceed normally.

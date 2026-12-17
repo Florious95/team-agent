@@ -40,6 +40,9 @@ impl ResultText {
         assert!(self.ok, "CLI refused: {}", self.text)
     }
 }
+#[path = "../../support/hermetic.rs"]
+mod terminal;
+
 impl Case {
     pub fn new() -> Self {
         let base = std::env::temp_dir().canonicalize().unwrap();
@@ -116,8 +119,24 @@ case "$socket" in '{}'/*) exec "$real" -u $flags -f /dev/null -S "$socket" "$@";
                 case.root.display()
             ),
         );
-        case.tm(&["new-session", "-d", "-s", "caller", "exec sleep 25"])
-            .expect();
+        let socket = case.root.join("cli");
+        case.tm(&[
+            "new-session",
+            "-d",
+            "-s",
+            "caller",
+            "python3",
+            "-I",
+            "-c",
+            terminal::HermeticTestEnv::PANE_DRIVER,
+            socket.to_str().unwrap(),
+        ])
+        .expect();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !socket.exists() {
+            assert!(std::time::Instant::now() < until, "owned caller not ready");
+            std::thread::sleep(Duration::from_millis(15));
+        }
         case
     }
     fn command(&self, program: &Path) -> Command {
@@ -182,10 +201,12 @@ case "$socket" in '{}'/*) exec "$real" -u $flags -f /dev/null -S "$socket" "$@";
         self.run(c)
     }
     pub fn cli(&self, args: &[&str]) -> ResultText {
-        let mut c = self.command(Path::new(BIN));
+        let mut c = self.command(Path::new("python3"));
+        c.args(["-I", "-c", terminal::HermeticTestEnv::PANE_CLIENT])
+            .arg(self.root.join("cli"))
+            .arg(BIN);
         c.env("TMUX", format!("{},0,0", self.caller.display()))
             .env("TMUX_PANE", "%0")
-            .env("TEAM_AGENT_LEADER_PROVIDER", "fake")
             .env("CLAUDECODE", "stale")
             .env("PI_SESSION_ID", "stale")
             .env("KIRO_CHAT_UI", "stale")
@@ -206,7 +227,6 @@ case "$socket" in '{}'/*) exec "$real" -u $flags -f /dev/null -S "$socket" "$@";
         let mut c = self.command(Path::new(BIN));
         c.env("TMUX", format!("{},0,0", self.caller.display()))
             .env("TMUX_PANE", "%0")
-            .env("TEAM_AGENT_LEADER_PROVIDER", "fake")
             .env("KIRO_CHAT_UI", "stale")
             .env("XAI_API_KEY", "stale")
             .env("GROK_API_KEY", "stale")

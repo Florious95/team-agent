@@ -439,7 +439,9 @@ fn report(tools: &TeamOrchestratorTools, summary: &str, task: Option<&str>) -> V
 #[test]
 fn red_m1_r1_cli_and_mcp_report_identical_disposition_when_leader_pane_is_gone() {
     let s = Station::new("r1");
-    s.write_state(&snapshot(&s, &[("alpha", team(&s, "alpha", None, &[("worker", None, "pi")]))]));
+    let mut alpha = team(&s, "alpha", None, &[("worker", None, "pi")]);
+    s.hermetic.bind_worker(&mut alpha["agents"]["worker"]);
+    s.write_state(&snapshot(&s, &[("alpha", alpha)]));
 
     let mcp = s
         .tools("worker", "alpha")
@@ -449,7 +451,7 @@ fn red_m1_r1_cli_and_mcp_report_identical_disposition_when_leader_pane_is_gone()
         .to_value();
     let cli = s.cli(
         &["send", "leader", "parity via cli", "--team", "alpha"],
-        &[("TEAM_AGENT_ID", "worker"), ("TEAM_AGENT_OWNER_TEAM_ID", "alpha")],
+        &[],
     );
     let cli_value = stdout_json(&cli);
     assert!(

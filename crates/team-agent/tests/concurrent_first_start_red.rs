@@ -142,7 +142,15 @@ exec '{real}' "$@"
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
                 .unwrap_or_default()
         };
-        assert!(wait_for(|| command() == "sleep", READY, POLL), "fixture leader pane never ran its command: {:?}", command());
+        assert!(
+            wait_for(
+                || command().to_ascii_lowercase().starts_with("python"),
+                READY,
+                POLL
+            ),
+            "fixture leader pane never ran its command: {:?}",
+            command()
+        );
     }
 
     fn start(&self, agent: &str, team: Option<&str>, session: NewTeamSession) -> TaResult {

@@ -14,13 +14,11 @@
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
-#[allow(dead_code)]
-fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
+use hermetic_guard::HermeticTestEnv;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -28,9 +26,7 @@ use serial_test::serial;
 const ACTIVE_TEAM: &str = "fleet";
 const SIBLING_TEAM: &str = "current";
 const WORKER: &str = "fetcher";
-const CALLER_PANE: &str = "%0";
 const STALE_OWNER_PANE: &str = "%9";
-const LIVE_LEADER_PID: u32 = 14_663;
 const STALE_OWNER_PID: u32 = 47_641;
 #[path = "support/human_catalog.rs"]
 mod human_catalog;
@@ -87,10 +83,16 @@ fn b1_bare_takeover_uses_active_fleet_not_stale_caller_env_and_reports_session_a
     let retired_json = json_output(&retired, "B1 retired bare takeover");
     assert!(
         !retired.status.success()
-            && retired_json["error"].as_str().is_some_and(|error| error.contains("retired") && error.contains("claim-leader")),
+            && retired_json["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("retired") && error.contains("claim-leader")),
         "B1: takeover must be a retired verb naming claim-leader; json={retired_json}"
     );
-    assert_eq!(case.read_state(), before_state, "B1: the retired takeover verb must not mutate state");
+    assert_eq!(
+        case.read_state(),
+        before_state,
+        "B1: the retired takeover verb must not mutate state"
+    );
 
     let takeover = case.run_ta(&[
         "claim-leader",
@@ -103,8 +105,16 @@ fn b1_bare_takeover_uses_active_fleet_not_stale_caller_env_and_reports_session_a
     let takeover_json = json_output(&takeover, "B1 bare claim-leader --confirm");
     assert_binding_ok(&takeover, &takeover_json, "B1 bare claim-leader --confirm");
 
-    assert_checked_paths_target(&takeover_json, ACTIVE_TEAM, "B1 bare claim-leader --confirm");
-    assert_team_session_ready(&takeover_json, Some(false), "B1 bare claim-leader --confirm");
+    assert_checked_paths_target(
+        &takeover_json,
+        ACTIVE_TEAM,
+        "B1 bare claim-leader --confirm",
+    );
+    assert_team_session_ready(
+        &takeover_json,
+        Some(false),
+        "B1 bare claim-leader --confirm",
+    );
     assert_convergence_event_target_and_readiness(&case, "claim-leader", ACTIVE_TEAM, Some(false));
     assert_root_and_team_converged(&case.read_state(), &case.new_socket, ACTIVE_TEAM);
     assert_eq!(
@@ -241,37 +251,37 @@ fn b4_minimum_bang_gate_is_promoted_from_declaration_to_executable_harness() {
 
 struct FleetClaimCase {
     workspace: PathBuf,
-    fake_bin: PathBuf,
+    caller: HermeticTestEnv,
     new_socket: String,
 }
 
 impl FleetClaimCase {
     fn new(tag: &str) -> Self {
-        let workspace = tmp_dir(&format!("claim-{tag}"));
-        let run_id = next_id();
-        let old_socket = format!("/private/tmp/tmux-501/ta-0544-old-{run_id}");
-        let new_socket = format!("/private/tmp/tmux-501/ta-0544-new-{run_id}");
-        let team_session = format!("team-0544-fleet-{run_id}");
-        let leader_session = format!("leader-0544-fleet-{run_id}");
-        std::fs::create_dir_all(workspace.join("home")).expect("create isolated home");
-        let fake_bin = fake_tmux_bin(
-            &workspace,
-            &old_socket,
-            &new_socket,
-            &team_session,
-            &leader_session,
-        );
+        let caller = HermeticTestEnv::for_subprocess_with_leader(tag);
+        let workspace = caller.workspace("claim");
+        let mut tmux = Command::new(hermetic_guard::fixture_tmux_binary());
+        caller.configure_command(&mut tmux);
+        let info = tmux
+            .args(["display-message", "-p", "#{socket_path}"])
+            .output()
+            .unwrap();
+        assert!(info.status.success(), "query live endpoint: {info:?}");
+        let new_socket = String::from_utf8(info.stdout).unwrap().trim().to_owned();
+        let old_socket = hermetic_guard::short_tmux_socket("old")
+            .display()
+            .to_string();
+        let team_session = format!("team-0544-fleet-{}", std::process::id());
         seed_fleet_state(
             &workspace,
             &old_socket,
             &new_socket,
             &team_session,
-            &leader_session,
+            "fixture-caller",
         );
         write_minimal_team_spec(&workspace, &team_session);
         Self {
             workspace,
-            fake_bin,
+            caller,
             new_socket,
         }
     }
@@ -302,44 +312,11 @@ impl FleetClaimCase {
     }
 
     fn run_ta(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(bin());
-        command
-            .args(args)
-            .current_dir(&self.workspace)
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.fake_bin.display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
-            .env("TMUX", format!("{},12345,0", self.new_socket))
-            .env("TMUX_PANE", CALLER_PANE)
-            .env("TEAM_AGENT_TEAM_ID", SIBLING_TEAM)
-            .env("TEAM_AGENT_LEADER_PROVIDER", "codex")
-            .env("TEAM_AGENT_MACHINE_FINGERPRINT", "machine-0544-b1")
-            .env("HOME", self.workspace.join("home"))
-            .env("USER", "te-red");
-        for key in [
-            "TEAM_AGENT_LEADER_PANE_ID",
-            "TEAM_AGENT_LEADER_SESSION_UUID",
-            "TEAM_AGENT_ID",
-            "TEAM_AGENT_AGENT_ID",
-            "TEAM_AGENT_WORKSPACE",
-            "TEAM_AGENT_OWNER_TEAM_ID",
-        ] {
-            command.env_remove(key);
-        }
-        command.output().expect("run team-agent test binary")
-    }
-}
-
-impl Drop for FleetClaimCase {
-    fn drop(&mut self) {
-        if std::env::var("TEAM_AGENT_KEEP_TEST_TMP").as_deref() != Ok("1") {
-            let _ = std::fs::remove_dir_all(&self.workspace);
-        }
+        self.caller.run_cli_env(
+            &self.workspace,
+            args,
+            &[("TEAM_AGENT_TEAM_ID", SIBLING_TEAM)],
+        )
     }
 }
 
@@ -514,86 +491,6 @@ tasks: []
         std::fs::write(runtime_spec_dir.join("team.spec.yaml"), &spec)
             .expect("write runtime team.spec.yaml");
     }
-}
-
-fn fake_tmux_bin(
-    workspace: &Path,
-    old_socket: &str,
-    new_socket: &str,
-    team_session: &str,
-    leader_session: &str,
-) -> PathBuf {
-    let bin_dir = workspace.join("fake-bin");
-    std::fs::create_dir_all(&bin_dir).expect("create fake bin dir");
-    let tmux = bin_dir.join("tmux");
-    let log_path = workspace.join("fake-tmux.log");
-    let new_line = pane_line(
-        CALLER_PANE,
-        leader_session,
-        "claude_code",
-        "codex",
-        workspace,
-        LIVE_LEADER_PID,
-    );
-    let script = format!(
-        r#"#!/bin/sh
-endpoint="default"
-previous=""
-target=""
-for arg in "$@"; do
-  if [ "$previous" = "-S" ]; then endpoint="$arg"; fi
-  if [ "$previous" = "-t" ]; then target="$arg"; fi
-  previous="$arg"
-done
-printf '%s\t%s\n' "$endpoint" "$*" >> '{log_path}'
-case "$endpoint" in
-  "{old_socket}")
-    echo "no server running on {old_socket}" >&2
-    exit 1
-    ;;
-  "{new_socket}"|"default")
-    case " $* " in
-      *" list-panes "*) printf '%s' '{new_line}'; exit 0 ;;
-      *" list-sessions "*) printf '%s\n' '{leader_session}: 1 windows'; exit 0 ;;
-      *" display-message "*) printf '%s\n' '{leader_pid}'; exit 0 ;;
-      *" has-session "*)
-        if [ "$target" = "{team_session}" ]; then exit 1; fi
-        exit 0
-        ;;
-      *) exit 0 ;;
-    esac
-    ;;
-  *)
-    echo "unknown endpoint $endpoint" >&2
-    exit 1
-    ;;
-esac
-"#,
-        log_path = shell_single_quoted_payload(&log_path.to_string_lossy()),
-        old_socket = old_socket,
-        new_socket = new_socket,
-        new_line = shell_single_quoted_payload(&new_line),
-        leader_session = leader_session,
-        leader_pid = LIVE_LEADER_PID,
-        team_session = team_session,
-    );
-    std::fs::write(&tmux, script).expect("write fake tmux");
-    set_executable(&tmux);
-    bin_dir
-}
-
-fn pane_line(
-    pane: &str,
-    session: &str,
-    window: &str,
-    command: &str,
-    cwd: &Path,
-    pid: u32,
-) -> String {
-    format!(
-        "{pane}\t{session}\t0\t{window}\t0\t/dev/ttys0544\t{command}\t1\t{}\t1\t0\t{pid}\n",
-        cwd.display()
-    )
 }
 
 fn assert_binding_ok(output: &Output, value: &Value, label: &str) {
@@ -807,34 +704,4 @@ fn repo_root() -> PathBuf {
         .and_then(Path::parent)
         .expect("team-agent crate should live under crates/team-agent")
         .to_path_buf()
-}
-
-fn shell_single_quoted_payload(text: &str) -> String {
-    text.replace('\'', "'\\''")
-}
-
-fn set_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .expect("chmod executable");
-}
-
-fn tmp_dir(tag: &str) -> PathBuf {
-    let root = std::env::var_os("TEAM_AGENT_TEST_TMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    std::fs::create_dir_all(&root).expect("create test tmp root");
-    let dir = root.join(format!(
-        "ta-0544-{tag}-{}-{}",
-        std::process::id(),
-        next_id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp workspace");
-    std::fs::canonicalize(dir).expect("canonicalize temp workspace")
-}
-
-fn next_id() -> u64 {
-    static N: AtomicU64 = AtomicU64::new(0);
-    N.fetch_add(1, Ordering::Relaxed)
 }

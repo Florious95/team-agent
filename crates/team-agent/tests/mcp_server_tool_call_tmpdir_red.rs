@@ -11,9 +11,11 @@
 mod hermetic_guard;
 #[path = "support/memory_fixture.rs"]
 mod memory_fixture;
+#[path = "support/mcp_sim_harness.rs"]
+#[allow(dead_code)]
+mod sim;
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
@@ -30,21 +32,15 @@ fn tool_calls_succeed_when_tmpdir_is_unusable() {
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_team-agent").into());
     let missing_tmp = env.root().join("missing-tmpdir");
 
-    let mut child = Command::new(&binary)
-        .arg("mcp-server")
-        .arg("--workspace")
-        .arg(&ws)
-        .current_dir(&ws)
-        .env("HOME", env.home())
-        .env("TMPDIR", &missing_tmp)
-        .env("TEAM_AGENT_ID", memory_fixture::SENDER)
-        .env("TEAM_AGENT_AGENT_ID", memory_fixture::SENDER)
-        .env("TEAM_AGENT_OWNER_TEAM_ID", memory_fixture::ACTIVE_TEAM)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn mcp-server");
+    let pane = sim::McpPane::new(
+        &ws,
+        memory_fixture::ACTIVE_TEAM,
+        memory_fixture::SENDER,
+        &binary,
+        env.home(),
+        &missing_tmp,
+    );
+    let mut child = pane.connect();
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
     let mut rpc = |id: u64, method: &str, params: Value| -> Value {
@@ -69,7 +65,8 @@ fn tool_calls_succeed_when_tmpdir_is_unusable() {
         json!({"name": "get_team_status", "arguments": {}}),
     );
     drop(stdin);
-    let _ = child.wait();
+    assert!(child.wait().unwrap().success());
+    assert!(!missing_tmp.exists());
 
     let mut failures = Vec::new();
     match send.get("result") {
@@ -86,6 +83,9 @@ fn tool_calls_succeed_when_tmpdir_is_unusable() {
                 failures.push(format!("send_message was not stored: {body}"));
             }
         }
+    }
+    if status["result"]["isError"] == true {
+        failures.push(format!("get_team_status returned a tool error: {status}"));
     }
     if status.get("result").is_none() {
         failures.push(format!(

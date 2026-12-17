@@ -33,7 +33,6 @@ use crate::lifecycle::lock::{acquire_seat_lifecycle_lock, LifecycleLockRequest};
 
 use super::*;
 
-
 /// ---
 /// purpose: 对给定 state 过 owner 门
 /// params:
@@ -52,19 +51,29 @@ pub(crate) fn ensure_owner_allowed_for_state(
         }
     }
 
-    let target_team = crate::state::projection::team_state_key(state);
-    if caller_is_target_role_in_team(&target_team, target_role) {
+    let target_team = state["active_team_key"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::state::projection::team_state_key(state));
+    let binding = crate::state::caller::from_state(state)
+        .map_err(|error| LifecycleError::OwnerRefused(error.into()))?;
+    if binding.member.as_ref().is_some_and(|seat| {
+        seat.team == target_team && target_role.is_some_and(|role| role.as_str() == seat.agent)
+    }) {
         return Ok(());
     }
-    let caller = crate::state::identity::caller_identity_from_env(
+    let mut caller = crate::state::identity::caller_identity_from_env(
         Some(state),
         &crate::state::identity::SystemEnv,
         Some(&target_team),
         None,
     )
     .map_err(|e| LifecycleError::StatePersist(e.to_string()))?;
-    let is_worker = std::env::var_os("TEAM_AGENT_ID").is_some()
-        || std::env::var_os("TEAM_AGENT_AGENT_ID").is_some();
+    let is_worker = binding.member.is_some();
+    if let Some((socket, pane)) = binding.terminal {
+        caller.tmux_socket = Some(socket);
+        caller.pane_id = pane.pane_id.as_str().to_string();
+    }
     if let Some(refusal) =
         crate::state::owner_gate::check_team_owner(state, &caller, is_worker, &NoopLiveness)
     {
@@ -75,41 +84,60 @@ pub(crate) fn ensure_owner_allowed_for_state(
 
 /// Ancestors receive stop authority only; start/restart and peer authority stay unchanged.
 pub(crate) fn ensure_stop_owner_allowed_for_state(
-    state: &serde_json::Value, target_role: Option<&AgentId>,
+    state: &serde_json::Value,
+    target_role: Option<&AgentId>,
 ) -> Result<(), LifecycleError> {
     let direct = ensure_owner_allowed_for_state(state, target_role);
-    if direct.is_ok() { return direct; }
-    let Some(endpoint) = std::env::var("TMUX").ok()
-        .and_then(|value| value.split(',').next().filter(|s| !s.is_empty()).map(str::to_owned))
-        else { return direct; };
+    if direct.is_ok() {
+        return direct;
+    }
+    let Ok(binding) = crate::state::caller::from_state(state) else {
+        return direct;
+    };
+    let Some((endpoint, info)) = binding.terminal else {
+        return direct;
+    };
     let team = crate::state::projection::team_state_key(state);
-    let caller = crate::state::identity::caller_identity_from_env(
-        Some(state), &crate::state::identity::SystemEnv, Some(&team), None,
-    ).map_err(|error| LifecycleError::StatePersist(error.to_string()))?;
+    let Ok(ancestors) = crate::state::owner_gate::team_ancestors(state, &team) else {
+        return direct;
+    };
+    if !binding
+        .leaders
+        .iter()
+        .any(|leader| ancestors.contains(&leader.team))
+    {
+        return direct;
+    }
+    let mut caller = crate::state::identity::caller_identity_from_env(
+        Some(state),
+        &crate::state::identity::SystemEnv,
+        Some(&team),
+        None,
+    )
+    .map_err(|error| LifecycleError::StatePersist(error.to_string()))?;
+    caller.pane_id = info.pane_id.as_str().to_string();
+    caller.tmux_socket = Some(endpoint.clone());
     struct LiveCaller(crate::tmux_backend::TmuxBackend);
     impl crate::state::owner_gate::PaneLivenessProbe for LiveCaller {
         fn liveness(&self, pane: &str) -> PaneLiveness {
-            self.0.liveness(&PaneId::new(pane)).unwrap_or(PaneLiveness::Unknown)
+            self.0
+                .liveness(&PaneId::new(pane))
+                .unwrap_or(PaneLiveness::Unknown)
         }
     }
-    let probe = LiveCaller(crate::tmux_backend::TmuxBackend::for_tmux_endpoint(&endpoint));
-    let observed_pane = std::env::var("TMUX_PANE").unwrap_or_default();
-    if crate::state::owner_gate::ancestor_owner_allowed(state, &team, &caller, &endpoint, &observed_pane, &probe) {
+    let probe = LiveCaller(crate::tmux_backend::TmuxBackend::for_tmux_endpoint(
+        &endpoint,
+    ));
+    if crate::state::owner_gate::ancestor_owner_allowed(
+        state,
+        &team,
+        &caller,
+        &endpoint,
+        info.pane_id.as_str(),
+        &probe,
+    ) {
         Ok(())
-    } else { direct }
-}
-
-/// ---
-/// purpose: 判断调用方是否就是目标席位本人
-/// returns: 环境里的席位 id 与团队 id 同时与目标相符时为 true
-/// ---
-pub(super) fn caller_is_target_role_in_team(
-    target_team: &str,
-    target_role: Option<&AgentId>,
-) -> bool {
-    let Some(target_role) = target_role else {
-        return false;
-    };
-    std::env::var("TEAM_AGENT_ID").ok().as_deref() == Some(target_role.as_str())
-        && std::env::var("TEAM_AGENT_TEAM_ID").ok().as_deref() == Some(target_team)
+    } else {
+        direct
+    }
 }

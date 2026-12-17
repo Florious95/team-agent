@@ -48,21 +48,13 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
-// 0.5.x Windows portability Batch 1: gate the sole Unix API surface
-// in this concrete tmux backend (FileTypeExt::is_socket + libc::geteuid
-// tmux-socket-root derivation). The rest of the file is Command::new
-// "tmux" shellouts that compile on Windows but return runtime errors
-// honestly (tmux binary absent → typed subprocess error).
-// Truth source: `.team/artifacts/0.5.x-windows-portability-survey-design.md` §Batch 1.
 use std::cell::Cell;
-#[cfg(unix)]
-use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::model::enums::PaneLiveness;
-use crate::provider::wire::{parse_provider, provider_wire};
+use crate::layout::worker_env::framework_identity;
 use crate::transport::{
     normalize_capture, tmux_capture_argv, tmux_query_argv, tmux_send_keys_argv, tmux_session_target, tmux_spawn_argv, BackendKind, CaptureRange, CapturedText, InjectStage, Key, PaneField, PaneId, PaneInfo, PaneMode, SessionName, SessionOwner, SpawnResult, Target, Transport, TransportError, WindowName,
 };
@@ -165,6 +157,7 @@ impl RealCommandRunner {
             ));
         };
         let mut command = std::process::Command::new(program);
+        crate::layout::worker_env::scrub_command(&mut command);
         #[cfg(unix)] {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
@@ -1094,7 +1087,7 @@ pub(crate) fn attach_commands_for_windows<'a>(
 /// purpose: 列出本机可能放 tmux socket 的根目录
 /// returns: Unix 上为默认根、TMUX_TMPDIR 与旧 TMPDIR 根(排序去重);Windows 上为空
 /// cfg: unix 读 geteuid 与环境；这些根仅用于发现，不能互相替代原生 -L 解析
-/// boundary: 只列约定目录,不验证目录存在、不列举里面的 socket(那是 tmux_socket_endpoints)
+/// boundary: 只列约定目录,不验证目录存在、不列举里面的 socket
 /// ---
 pub(crate) fn tmux_socket_roots() -> Vec<PathBuf> {
     // Batch 1: `/tmp/tmux-<uid>` root enumeration is Unix-only tmux
@@ -1118,48 +1111,6 @@ pub(crate) fn tmux_socket_roots() -> Vec<PathBuf> {
     {
         Vec::new()
     }
-}
-
-/// ---
-/// purpose: 枚举本机所有已存在的 tmux socket 路径
-/// returns: 各 socket 根下真正是 socket 文件的绝对路径,排序去重;Windows 上为空
-/// cfg: unix 才用 is_socket 过滤;not(unix) 直接跳过(该平台 socket 根为空)
-/// boundary: 只看文件类型,不连不握手——列出的 socket 可能属于已死的 server;不做任何删除
-/// ---
-pub(crate) fn tmux_socket_endpoints() -> Vec<String> {
-    let mut endpoints = Vec::new();
-    for root in tmux_socket_roots() {
-        let Ok(entries) = std::fs::read_dir(root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            // Batch 1: `FileTypeExt::is_socket` is Unix-only. Dead code
-            // on Windows because `tmux_socket_roots()` returns empty
-            // there (no /tmp/tmux-<uid> convention). We still cfg the
-            // method call so `cargo check --target x86_64-pc-windows-msvc`
-            // sees no `std::os::unix::fs::FileTypeExt` reference.
-            #[cfg(unix)]
-            {
-                if !file_type.is_socket() {
-                    continue;
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = file_type;
-                continue;
-            }
-            let path = entry.path();
-            let path = path.canonicalize().unwrap_or(path);
-            endpoints.push(path.to_string_lossy().to_string());
-        }
-    }
-    endpoints.sort();
-    endpoints.dedup();
-    endpoints
 }
 
 /// ---
@@ -1561,8 +1512,7 @@ fn shell_command_with_env_file(
 ) -> String {
     let unset_set: std::collections::BTreeSet<&str> =
         env_unset.iter().map(String::as_str).collect();
-    let caller_provider = caller_provider_for_invocation(env);
-    let mut parts = Vec::new();
+    let mut parts = vec![server_scrub(true, env_unset)];
     parts.push("cd".to_string());
     parts.push(shell_quote(&cwd.to_string_lossy()));
     parts.push("&&".to_string());
@@ -1584,45 +1534,29 @@ fn shell_command_with_env_file(
     // contains the very keys we want to scrub (e.g. CLAUDE_EFFORT carried
     // forward from the launching shell into the env map).
     for (key, value) in env {
-        if unset_set.contains(key.as_str())
-            || key.starts_with(crate::layout::worker_env::CALLER_CONTEXT_PREFIX)
-        {
+        if unset_set.contains(key.as_str()) || framework_identity(key) {
             continue;
         }
         parts.push(format!("{key}={}", shell_quote(value)));
     }
-    append_caller_context_assignments(&mut parts, caller_provider);
     parts.push("exec".to_string());
     parts.extend(argv.iter().map(|arg| shell_quote(arg)));
     parts.join(" ")
 }
 
-fn caller_provider_for_invocation(env: &BTreeMap<String, String>) -> Option<&'static str> {
-    env.get(crate::layout::worker_env::CALLER_PROVIDER_ENV)
-        .and_then(|value| parse_provider(value))
-        .map(provider_wire)
-}
-
-fn append_caller_context_assignments(parts: &mut Vec<String>, provider: Option<&str>) {
-    let Some(provider) = provider else {
-        return;
+// The server may have inherited names the launcher never saw. Unset them
+// in the pane shell, before running even the exit-marker helper.
+fn server_scrub(worker: bool, unset: &[String]) -> String {
+    let worker_keys = if !worker {
+        ""
+    } else if unset.iter().any(|key| key == "PI_CODING_AGENT") {
+        "|CLAUDE_CODE_*|PI_*"
+    } else {
+        "|CLAUDE_CODE_*|PI_SESSION_FILE|PI_SESSION_ID|PI_MODEL"
     };
-    parts.push(format!(
-        "{}={}",
-        crate::layout::worker_env::CALLER_PROVIDER_ENV,
-        shell_quote(provider)
-    ));
-    // These are expanded by the shell created inside the target pane. They are
-    // assignments on the provider command only, so the exit marker/inert tail
-    // cannot retain a usable caller context.
-    parts.push(format!(
-        "{}=\"${{TMUX_PANE-}}\"",
-        crate::layout::worker_env::CALLER_PANE_ENV
-    ));
-    parts.push(format!(
-        "{}=\"${{TMUX%%,*}}\"",
-        crate::layout::worker_env::CALLER_ENDPOINT_ENV
-    ));
+    format!(
+        r#"for _ta_k in $(command -p env | LC_ALL=C command -p sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do case "$_ta_k" in TEAM_AGENT_CALLER_*|TEAM_AGENT_LEADER_*|TEAM_AGENT_MACHINE_FINGERPRINT|TEAM_AGENT_ID|TEAM_AGENT_AGENT_ID|TEAM_AGENT_TEAM_ID|TEAM_AGENT_OWNER_TEAM_ID|TEAM_AGENT_WORKSPACE|TEAM_AGENT_MCP_LEADER_UUID|TEAM_AGENT_AUTH_MODE|TEAM_AGENT_MCP_AUTO_APPROVE*{worker_keys}) unset "$_ta_k" || exit 126;; esac; done && unset _ta_k &&"#
+    )
 }
 
 /// Public exit-marker text emitted by `leader_shell_wrapper_command`. Format:
@@ -1705,8 +1639,7 @@ pub fn worker_shell_wrapper_command(
 ) -> String {
     let unset_set: std::collections::BTreeSet<&str> =
         env_unset.iter().map(String::as_str).collect();
-    let caller_provider = caller_provider_for_invocation(env);
-    let mut parts = vec![format!(
+    let mut parts = vec![server_scrub(true, env_unset), format!(
         "{{ tmux -S \"${{TMUX%%,*}}\" set-option -p -t \"$TMUX_PANE\" {PROVIDER_EXIT_STATUS_OPTION} running >/dev/null 2>&1 || :; }} &&"
     )];
     parts.push("cd".to_string());
@@ -1718,14 +1651,11 @@ pub fn worker_shell_wrapper_command(
         parts.push("&&".to_string());
     }
     for (key, value) in env {
-        if unset_set.contains(key.as_str())
-            || key.starts_with(crate::layout::worker_env::CALLER_CONTEXT_PREFIX)
-        {
+        if unset_set.contains(key.as_str()) || framework_identity(key) {
             continue;
         }
         parts.push(format!("{key}={}", shell_quote(value)));
     }
-    append_caller_context_assignments(&mut parts, caller_provider);
     parts.extend(argv.iter().map(|arg| shell_quote(arg)));
     parts.push(";".to_string());
     parts.push("rc=$?;".to_string());
@@ -1782,8 +1712,7 @@ fn watched_leader_shell_wrapper(
 ) -> String {
     let unset_set: std::collections::BTreeSet<&str> =
         env_unset.iter().map(String::as_str).collect();
-    let mut parts = Vec::new();
-    // 1. cd
+    let mut parts = vec![server_scrub(false, env_unset)];
     parts.push("cd".to_string());
     parts.push(shell_quote(&cwd.to_string_lossy()));
     parts.push("&&".to_string());
@@ -1808,7 +1737,7 @@ fn watched_leader_shell_wrapper(
     // 0.4.x ordering fix: skip keys present in env_unset so KEY=val does not
     // re-introduce a just-unset variable from the inherited env map.
     for (key, value) in env {
-        if unset_set.contains(key.as_str()) {
+        if unset_set.contains(key.as_str()) || framework_identity(key) {
             continue;
         }
         parts.push(format!("{key}={}", shell_quote(value)));

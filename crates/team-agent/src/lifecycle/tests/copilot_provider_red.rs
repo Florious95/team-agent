@@ -61,6 +61,9 @@ const COPILOT_TMP_PREFIX: &str = "ta-rs-copilot";
 #[test]
 #[serial(env)]
 fn copilot_argv_golden_restricted_role() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-argv-restricted");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_ws("argv-restricted");
@@ -226,6 +229,9 @@ team_orchestrator or @<.team/runtime/mcp/team/worker_a.json>; got {value:?}"
 #[test]
 #[serial(env)]
 fn copilot_argv_dangerous_maps_to_allow_all() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-argv-dangerous");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_ws("argv-dangerous");
@@ -277,6 +283,9 @@ used for the dangerous tier; argv={argv:?}"
 #[test]
 #[serial(env)]
 fn copilot_agents_md_is_the_compiled_prompt_and_env_points_at_it() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-agents-md");
     let home = tmp_ws("fake-home");
     let _guard = EnvGuard::set(&[
@@ -381,6 +390,9 @@ output, opening with the exact three-sentence teammate core and one blank line; 
 #[test]
 #[serial(env)]
 fn copilot_prompt_omits_removed_permission_note() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-permission-note");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_ws("enforcement");
@@ -439,6 +451,9 @@ fn copilot_prompt_omits_removed_permission_note() {
 #[test]
 #[serial(env)]
 fn copilot_fork_is_supported_but_missing_backing_never_falls_back_fresh() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-fork-missing-backing");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_ws("fork");
@@ -599,6 +614,9 @@ leader's session); candidates={safety_lock:?}"
 #[test]
 #[serial(env)]
 fn copilot_p0_terminal_title_disabled_and_window_name_stable() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-terminal-title");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_ws("p0-title");
@@ -656,6 +674,9 @@ incident); got {:?}",
 #[test]
 #[serial(env)]
 fn copilot_mcp_residual_named_disabled_and_recorded() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-mcp-residual-named");
     let home = tmp_ws("mcp-home");
     let _guard = EnvGuard::set(&[
@@ -755,6 +776,9 @@ provider.copilot.mcp_residual_detected (user-visible, not silent); events tail={
 #[test]
 #[serial(env)]
 fn copilot_mcp_residual_scan_unavailable_degrades_honestly_no_false_positive() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-mcp-residual-unavailable");
     // Empty isolated HOME (no ~/.copilot config) and a PATH with NO copilot binary, so
     // the scan exercises the `Err(_)` / unavailable arm deterministically.
@@ -835,6 +859,9 @@ unavailable (honest 'I could not check')",
 #[test]
 #[serial(env)]
 fn copilot_mcp_config_uses_copilot_field_name() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-mcp-config");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_ws("mcp-schema");
@@ -882,18 +909,19 @@ fn assert_rules_t02_final_mcp(argv: &[String], ws: &Path, agent_id: &str, team: 
         server["args"],
         serde_json::json!(["mcp-server", "--workspace", ws])
     );
-    assert_eq!(
-        server["env"]["TEAM_AGENT_WORKSPACE"],
-        ws.to_string_lossy().as_ref()
+    assert!(
+        !server["env"].to_string().contains("TEAM_AGENT_"),
+        "{config}"
     );
-    assert_eq!(server["env"]["TEAM_AGENT_ID"], agent_id);
-    assert_eq!(server["env"]["TEAM_AGENT_OWNER_TEAM_ID"], team);
     eprintln!("T02 final MCP: agent={agent_id} team={team} argv={argv:?} config={config}");
 }
 
 #[test]
 #[serial(env)]
 fn rules_t02_final_mcp_across_fresh_start_restart_and_add() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let hermetic = enter_hermetic("rules-t02-final-mcp");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = hermetic.workspace("mcp");
@@ -982,6 +1010,9 @@ fn rules_t02_inline_server_map_preserves_unknown_and_non_object_values() {
 #[test]
 #[serial(env)]
 fn rules_t02_non_copilot_writer_keeps_canonical_schema() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let hermetic = enter_hermetic("rules-t02-canonical");
     let ws = hermetic.workspace("canonical");
     let config = team_agent::provider::get_adapter(Provider::ClaudeCode)
@@ -1004,6 +1035,9 @@ fn rules_t02_non_copilot_writer_keeps_canonical_schema() {
 #[test]
 #[serial(env)]
 fn sibling_mcp_configs_do_not_overwrite_same_named_seats() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let hermetic = enter_hermetic("sibling-mcp-configs");
     let ws = hermetic.workspace("sibling");
     let mut paths = Vec::new();
@@ -1030,6 +1064,9 @@ fn sibling_mcp_configs_do_not_overwrite_same_named_seats() {
 #[test]
 #[serial(env)]
 fn copilot_resume_argv_has_no_session_id_resume_conflict() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-resume-argv");
     let home = tmp_ws("resume-home");
     let _guard = EnvGuard::set(&[
@@ -1080,6 +1117,9 @@ fn copilot_resume_argv_has_no_session_id_resume_conflict() {
 #[test]
 #[serial(env)]
 fn copilot_subscription_model_argv_only_when_configured() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-subscription-model");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
 
@@ -1137,6 +1177,9 @@ fn copilot_subscription_model_argv_only_when_configured() {
 #[test]
 #[serial(env)]
 fn copilot_subscription_model_precedence_role_over_profile() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-subscription-precedence");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_ws("model-prec");
@@ -1175,6 +1218,9 @@ cross-provider reuse); argv={argv:?}"
 #[test]
 #[serial(env)]
 fn copilot_subscription_env_no_provider_or_token_injection() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-subscription-env");
     let _guard = EnvGuard::set(&[
         (ANCESTRY_KEY, NEUTRAL_ANCESTRY),
@@ -1229,6 +1275,9 @@ fn copilot_subscription_env_no_provider_or_token_injection() {
 #[test]
 #[serial(env)]
 fn copilot_byok_profile_exports_provider_env_and_requires_model() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-byok-profile");
     let _guard = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let mut failures = Vec::new();
@@ -1309,6 +1358,9 @@ required for BYOK'); got Ok"
 #[test]
 #[serial(env)]
 fn copilot_token_passthrough_emits_warning_event() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = enter_hermetic("copilot-token-passthrough");
     // Fake HOME so the residual MCP scan reads an empty copilot config (isolation:
     // otherwise it reads the real ~/.copilot and muddies this token-focused case).

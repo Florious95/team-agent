@@ -85,19 +85,12 @@ fn temp_root(label: &str) -> PathBuf {
     root
 }
 
-fn mcp_config(candidate: &Path, workspace: &Path, agent_id: &str) -> McpConfig {
+fn mcp_config(candidate: &Path, workspace: &Path, _agent_id: &str) -> McpConfig {
     McpConfig {
         raw: serde_json::json!({
             "team_orchestrator": {
                 "command": candidate,
-                "args": ["mcp-server"],
-                "env": {
-                    "TEAM_AGENT_WORKSPACE": workspace,
-                    "TEAM_AGENT_ID": agent_id,
-                    "TEAM_AGENT_AGENT_ID": agent_id,
-                    "TEAM_AGENT_OWNER_TEAM_ID": "team-a",
-                    "TEAM_AGENT_AUTH_MODE": "subscription"
-                }
+                "args": ["mcp-server", "--workspace", workspace]
             }
         }),
     }
@@ -223,9 +216,6 @@ fn pi_wrapper_is_atomic_body(hermetic: &HermeticTestEnv) {
         destination: &destination,
         candidate_executable: &candidate,
         mcp_config: &mcp_config(&candidate, &workspace, "worker-a"),
-        team_id: "team-a",
-        agent_id: "worker-a",
-        workspace: &workspace,
         include_tools: &["send_message", "report_result"],
     })
     .expect("atomic wrapper write");
@@ -241,8 +231,10 @@ fn pi_wrapper_is_atomic_body(hermetic: &HermeticTestEnv) {
 
     let source = std::fs::read_to_string(&written).expect("read wrapper");
     assert!(source.contains(candidate.to_string_lossy().as_ref()));
-    assert!(source.contains("TEAM_AGENT_ID") && source.contains("worker-a"));
-    assert!(source.contains("TEAM_AGENT_OWNER_TEAM_ID") && source.contains("team-a"));
+    assert!(!source.contains("TEAM_AGENT_ID") && !source.contains("TEAM_AGENT_OWNER_TEAM_ID"));
+    assert!(
+        source.contains("--workspace") && source.contains(workspace.to_string_lossy().as_ref())
+    );
     assert!(source.contains("pi.registerMcpServer(alias"));
     assert!(source.contains("pi.unregisterMcpServer(alias"));
     assert!(source.contains("toolExposure"));
@@ -263,9 +255,6 @@ fn pi_wrapper_is_atomic_body(hermetic: &HermeticTestEnv) {
         destination: &other_destination,
         candidate_executable: &candidate,
         mcp_config: &mcp_config(&candidate, &workspace, "worker-b"),
-        team_id: "team-a",
-        agent_id: "worker-b",
-        workspace: &workspace,
         include_tools: &["send_message", "report_result"],
     })
     .expect("write second seat wrapper");
@@ -305,9 +294,6 @@ fn pi_leader_wrapper_materializes_from_empty_unicode_wsl_workspace() {
         destination: &paths.wrapper,
         candidate_executable: &candidate,
         mcp_config: &mcp_config(&candidate, &workspace, "leader"),
-        team_id: "current",
-        agent_id: "leader",
-        workspace: &workspace,
         include_tools: &["send_message", "report_result", "get_team_status"],
     })
     .expect("materialize Pi leader wrapper from an empty Unicode workspace");
@@ -321,8 +307,10 @@ fn pi_leader_wrapper_materializes_from_empty_unicode_wsl_workspace() {
     let source = std::fs::read_to_string(&written).expect("read complete leader wrapper");
     validate_pi_wrapper_source(&source, &candidate)
         .expect("published leader wrapper must be complete and valid");
-    assert!(source.contains("TEAM_AGENT_ID") && source.contains("leader"));
-    assert!(source.contains("TEAM_AGENT_OWNER_TEAM_ID") && source.contains("current"));
+    assert!(!source.contains("TEAM_AGENT_ID") && !source.contains("TEAM_AGENT_OWNER_TEAM_ID"));
+    assert!(
+        source.contains("--workspace") && source.contains(workspace.to_string_lossy().as_ref())
+    );
     std::fs::remove_dir_all(root).expect("remove Unicode leader fixture");
 }
 
@@ -368,9 +356,6 @@ fn pi_wrapper_publish_needs_no_final_path_metadata_lookup() {
             destination: &paths.wrapper,
             candidate_executable: &candidate,
             mcp_config: &mcp_config(&candidate, &workspace, "leader"),
-            team_id: "current",
-            agent_id: "leader",
-            workspace: &workspace,
             include_tools: &["send_message", "report_result", "get_team_status"],
         },
         |temp, destination| {
@@ -428,9 +413,6 @@ fn pi_wrapper_import_failure_body(hermetic: &HermeticTestEnv) {
         destination: &destination,
         candidate_executable: &candidate,
         mcp_config: &mcp_config(&candidate, &workspace, "worker-a"),
-        team_id: "team-a",
-        agent_id: "worker-a",
-        workspace: &workspace,
         include_tools: &["send_message", "report_result"],
     })
     .expect("runtime wrapper leaves ambient config to direct Pi");

@@ -55,7 +55,7 @@ impl Fixture {
         let bin = root.join("test-bin");
         fs::create_dir_all(&bin).unwrap();
         let script = format!(
-            "#!/usr/bin/env bash\nset -eu\ncase \"${{1:-}}\" in\n --version) echo 'copilot-test-target 1.0.0'; exit 0 ;;\n --list-models) printf '{MODEL}\\n'; exit 0 ;;\nesac\nif [ -z \"${{TEAM_AGENT_AGENT_ID:-}}\" ] || [ -z \"${{TEAM_AGENT_WORKSPACE:-}}\" ]; then exit 0; fi\nfault=\"${{TEAM_AGENT_WORKSPACE}}/.h4-fault-${{TEAM_AGENT_AGENT_ID}}\"\nif [ -f \"$fault\" ]; then\n  mode=$(cat \"$fault\")\n  echo \"fault-injected: $mode for ${{TEAM_AGENT_AGENT_ID}}\" >&2\n  if [ \"$mode\" = kill-pane ]; then kill -9 \"$PPID\"; fi\n  exit 1\nfi\nexec -a copilot {} fake-worker --workspace \"${{TEAM_AGENT_WORKSPACE}}\" --agent-id \"${{TEAM_AGENT_AGENT_ID}}\"\n",
+            "#!/usr/bin/env bash\nset -eu\ncase \"${{1:-}}\" in\n --version) echo 'copilot-test-target 1.0.0'; exit 0 ;;\n --list-models) printf '{MODEL}\\n'; exit 0 ;;\nesac\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nfault=\"$PWD/.h4-fault-$seat\"\nif [ -f \"$fault\" ]; then\n  mode=$(cat \"$fault\")\n  echo \"fault-injected: $mode for $seat\" >&2\n  if [ \"$mode\" = kill-pane ]; then kill -9 \"$PPID\"; fi\n  exit 1\nfi\nexec -a copilot {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n",
             quote(&ta_binary())
         );
         let executable = bin.join("copilot");

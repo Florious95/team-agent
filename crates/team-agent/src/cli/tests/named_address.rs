@@ -161,7 +161,7 @@ fn named_send_args(
         workspace: ws.to_path_buf(),
         team: None,
         task: None,
-        sender: TrustedSender::leader(),
+        sender: TrustedSender::operator(),
         no_ack: false,
         no_wait: false,
         watch_result: false,

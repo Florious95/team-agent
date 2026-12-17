@@ -330,10 +330,9 @@ fn contract_c_provider_mcp_config_is_parameterized_not_placeholder() {
         !raw.contains("/tmp/ta-provider-ws") && !raw.contains("worker1") && !raw.contains("teamA"),
         "Contract C: provider MCP config must be parameterized by real workspace/agent/team, never placeholder-shaped; raw={raw}"
     );
+    assert!(!raw.contains("TEAM_AGENT_WORKSPACE") && !raw.contains("TEAM_AGENT_ID"));
     assert!(
-        raw.contains("TEAM_AGENT_WORKSPACE")
-            || raw.contains("--workspace")
-            || raw.contains("team-agent"),
+        raw.contains("mcp-server"),
         "Contract C: provider MCP config must point at a real Team Agent MCP server mechanism; raw={raw}"
     );
     assert_ne!(

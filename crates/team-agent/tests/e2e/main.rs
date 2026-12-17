@@ -230,8 +230,8 @@ mod framework_tests {
             let two_env = configured(&two);
             assert_ne!(one_env["TMUX"], two_env["TMUX"]);
             assert_ne!(one_env["HOME"], two_env["HOME"]);
-            assert_eq!(one_env["TEAM_AGENT_LEADER_PROVIDER"], "fake");
-            assert_eq!(two_env["TEAM_AGENT_LEADER_PROVIDER"], "fake");
+            assert!(!one_env.contains_key("TEAM_AGENT_LEADER_PROVIDER"));
+            assert!(!two_env.contains_key("TEAM_AGENT_LEADER_PROVIDER"));
             assert_eq!(keys.map(std::env::var_os), before);
             [one_env["TMUX"].split(',').next().unwrap().to_owned(),
              two_env["TMUX"].split(',').next().unwrap().to_owned()]

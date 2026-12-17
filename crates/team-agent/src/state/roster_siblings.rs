@@ -34,11 +34,10 @@ pub(crate) fn captured_siblings(workspace: &Path, state: &Value, team: &str, sou
 }
 
 pub(crate) fn captured_siblings_with_starter(workspace: &Path, state: &Value, team: &str, source: &Path,
-    starter: Option<&super::owner_gate::CallerIdentity>) -> Vec<Value> {
+    starter: Option<&super::caller::Caller>) -> Vec<Value> {
     let roster = realpath_like(&workspace.join(source));
     let mut registry = None;
-    let starter_owner = starter.map(|caller| json!({"pane_id":caller.pane_id,"leader_session_uuid":caller.leader_session_uuid}));
-    let owner = starter_owner.as_ref().or_else(|| read_owner_value(state, team));
+    let owner = read_owner_value(state, team);
     let same_field = |a: &Value, b: &Value, key: &str| a[key].as_str().is_some_and(|s| !s.is_empty() && b[key].as_str() == Some(s));
     fn socket(record: &Value) -> Option<&str> {
         ["tmux_socket", "tmux_endpoint"].into_iter().find_map(|k| record[k].as_str().filter(|s| !s.is_empty()))
@@ -50,7 +49,11 @@ pub(crate) fn captured_siblings_with_starter(workspace: &Path, state: &Value, te
                 .filter_map(|(id, row)| Some((id, row["session_id"].as_str().filter(|s| !s.is_empty())?))).collect();
             if agents.is_empty() { return None }
             let sibling = read_owner_value(state, &key);
-            let same = owner.zip(sibling).is_some_and(|(a,b)| same_field(a, b, "pane_id") || same_field(a, b, "leader_session_uuid"));
+            let same = match starter {
+                Some(caller) => caller.leaders.iter().any(|leader| leader.team == key)
+                    || caller.retained.as_ref() == Some(&key),
+                None => owner.zip(sibling).is_some_and(|(a,b)| same_field(a, b, "pane_id") || same_field(a, b, "leader_session_uuid")),
+            };
             let ownership = if same { "same_leader" } else if sibling.is_some_and(|sibling| registry.get_or_insert_with(||
                 crate::leader::registry::list_with_unreadable(Some(workspace), &mut Vec::new()))
                 .iter().any(|(entry, status, _)| *status == "LIVE" && match starter {

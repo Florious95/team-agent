@@ -103,7 +103,7 @@ flattens user files on load failure — MUST-NOT-9); before={} bytes, after={} b
 #[serial(b4_mcp)]
 fn b4_scope_validation_fails_closed_when_state_unreadable() {
     let harness = McpSimHarness::new();
-    let mut worker = harness.spawn_mcp_client("worker_b", "");
+    let mut worker = harness.spawn_mcp_client("", "");
     let state_path = harness.workspace_path().join(".team/runtime/state.json");
     let good_state = std::fs::read(&state_path).unwrap();
     std::fs::write(&state_path, "{ unreadable state").unwrap();
@@ -137,8 +137,8 @@ internal_runtime_error leak; body={}",
         json!({"to": "worker_a", "content": "b4 recovery probe"}),
     );
     let recovered_text = recovered.body.to_string();
-    if !recovered_text.contains("TEAM_AGENT_OWNER_TEAM_ID")
-        && !recovered_text.contains("scope_refused")
+    if !recovered_text.contains("scope_refused")
+        || recovered_text.contains("TEAM_AGENT_OWNER_TEAM_ID")
     {
         failures.push(format!(
             "C7: after state recovery the same call must reach the verifiable multi-team \

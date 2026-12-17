@@ -26,6 +26,14 @@ fn tp03_worker_result_route_is_inert_and_cannot_redirect_leader_delivery() {
         "leader": {"pane_id": leader.pane},
         "agents": {"worker-1": {"pane_id": other.pane, "tmux_socket": other.socket}}
     }}}));
+    mcp_sim_harness::bind_fixture_pane(
+        &leader.root,
+        "current",
+        "worker-1",
+        other.socket.as_ref(),
+        &other.pane,
+        Some(&other.root.join("received")),
+    );
     let mut worker = mcp_sim_harness::spawn_mcp_client(&leader.root, "worker-1", "current");
     let state_before = std::fs::read(leader.root.join(".team/runtime/state.json")).unwrap();
     for route in ["pipeline", "worker-1"] {
@@ -100,6 +108,14 @@ fn tp03_worker_result_route_is_inert_and_cannot_redirect_leader_delivery() {
 fn tp10_real_mcp_preserves_novel_business_status_byte_for_byte() {
     let _env = hermetic_guard::HermeticTestEnv::enter("result-route-mcp-tp10");
     let harness = DirectFixture::new();
+    mcp_sim_harness::bind_fixture_pane(
+        &harness.root,
+        "current",
+        "worker-1",
+        harness.socket.as_ref(),
+        &harness.pane,
+        Some(&harness.root.join("received")),
+    );
     let mut worker = mcp_sim_harness::spawn_mcp_client(&harness.root, "worker-1", "current");
     let novel_status = "novel/outcome";
 

@@ -10,7 +10,7 @@ use super::process::{
     capture_executable_inputs, capture_process, capture_public_command, fingerprint_file, cwd_matches, sample_process,
     verify_executable_inputs, ProcessState,
 };
-use super::shell::{launch_script_with_worker, quote, WorkerContext};
+use super::shell::{launch_script, quote};
 use super::transport::*;
 use super::{digest, digest_hex, HostError, HostErrorKind};
 use crate::contract::delivery::{PasteMode, PhysicalKey, StepOutcome};
@@ -884,17 +884,7 @@ impl<R: CommandRunner> TmuxHost<R> {
                 })?);
             }
         }
-        let worker = self.shared.as_ref().and_then(|shared| {
-            shared.caller.as_ref().map(|(workspace, team)| WorkerContext {
-                workspace,
-                team,
-                seat: resolved.request().identity.seat.as_str(),
-                // Public native name, never an internal adapter key (e.g. grok_build).
-                provider: &plan.launcher.command,
-                endpoint: &shared.endpoint,
-            })
-        });
-        let script = launch_script_with_worker(plan, &inherited_identity_keys, worker.as_ref())?;
+        let script = launch_script(plan, &inherited_identity_keys)?;
         if script.len() > self.limits.max_script_bytes {
             return Err(HostError::new(
                 "launch script limit",

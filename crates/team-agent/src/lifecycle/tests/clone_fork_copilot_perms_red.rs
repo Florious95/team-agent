@@ -492,6 +492,9 @@ exec sleep 3600
 #[test]
 #[serial_test::serial(env)]
 fn r8_copilot_fork_is_no_longer_capability_refused() {
+    if HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     run_process_isolated(R8_CHILD, R8_TEST, || {
         // R8 uses the LIBRARY entry `fork_agent_with_transport` (the same entry the old
         // refusal contract exercises), because the CLI `fork-agent` path reports
@@ -550,6 +553,9 @@ fn r8_copilot_fork_is_no_longer_capability_refused() {
 #[test]
 #[serial_test::serial(env)]
 fn r7_fork_effective_permissions_are_clamped_to_leader_guardrail() {
+    if HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     run_process_isolated(R7_CHILD, R7_TEST, || {
         // Claude source + success-path backing shim so the fork COMPLETES and a NEW
         // row exists to inspect — no vacuous pass on a refused fork. The source role
@@ -591,6 +597,9 @@ fn r7_fork_effective_permissions_are_clamped_to_leader_guardrail() {
 #[test]
 #[serial_test::serial(env)]
 fn r7b_fork_policy_under_restricted_leader_ancestry_is_disabled() {
+    if HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     run_process_isolated(R7B_CHILD, R7B_TEST, || {
         let case = Case::start_with_ancestry("cf-r7b", RESTRICTED_LEADER_ARGV);
         let fork = case.fork(NEW);

@@ -469,9 +469,9 @@ pub(super) fn roster_refusal(intent: &Intent, args: &[String]) -> Result<Option<
     let team = selected.as_ref().map(|s| s.team_key.as_str()).or(intent.team.as_deref()).unwrap_or("current");
     if crate::lifecycle::launch::surface_has_runtime_team(&raw, team) { return Ok(None) }
     let source = discover(&workspace, source.as_deref(), None)?;
-    let starter = checked(crate::state::identity::caller_identity_from_env(
-        Some(&raw), &crate::state::identity::SystemEnv, None, Some(&workspace),
-    ))?;
+    // A conflicting terminal belongs to the regular start preflight, not
+    // a recommendation to restart a sibling on the basis of a derived UUID.
+    let Ok(starter) = crate::state::caller::from_state(&raw) else { return Ok(None); };
     let siblings = crate::state::roster_siblings::captured_siblings_with_starter(&workspace, &raw, team, &source, Some(&starter));
     if siblings.is_empty() { return Ok(None) }
     // The planner must validate the roster and actually select team creation.

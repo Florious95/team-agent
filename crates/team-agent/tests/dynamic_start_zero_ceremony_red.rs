@@ -183,14 +183,27 @@ fn start_in_empty_directory_admits_worker_under_current_and_brings_up_pane() {
 
 #[test]
 fn start_without_trailing_args_defaults_role_from_calling_leader() {
-    // The fixture leader is TEAM_AGENT_LEADER_PROVIDER=fake.
+    // An unbranded external terminal uses the generic leader's provider.
     let ws = TestWorkspace::new("dynstart-default").with_owned_caller();
     assert_virgin(&ws);
-
-    let out = start(&ws, "worker-1", &[]);
+    let bin = ws.caller.as_ref().unwrap().root().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    executable(&bin.join("pi"), "#!/bin/sh\nexit 1\n");
+    executable(
+        &bin.join("claude"),
+        &format!(
+            r#"#!/bin/sh
+case "$1" in --version|-v) echo '2.1.309 (Claude Code)'; exit 0;; esac
+exec '{}' fake-worker --workspace "$PWD" --agent-id worker-1
+"#,
+            ta_binary().display()
+        ),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = run_ta_env(&ws, &["start", "worker-1", "--json"], &[("PATH", &path)]);
     own_sockets(&ws);
     ok(&out, "bare `start worker-1` in an empty directory");
-    assert_seat_up(&ws, "worker-1", "fake");
+    assert_seat_up(&ws, "worker-1", "claude");
     let spec = spec_agent(&ws, "worker-1");
     assert!(
         matches!(spec.get("dangerously_skip_permissions"), Some(Yaml::Bool(false))),
@@ -303,27 +316,30 @@ fn start_from_a_leader_opened_by_the_launcher_in_an_empty_directory() {
     let lab = caller.root().join("dynstart-lab");
     let bin = lab.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let leader_env = lab.join("leader.env");
+    let relay = lab.join("leader.sock");
+    fs::write(
+        lab.join("driver.py"),
+        hermetic::HermeticTestEnv::PANE_DRIVER,
+    )
+    .unwrap();
     // Fail closed: a default that resolves to Pi must never launch the host's real Pi.
     executable(&bin.join("pi"), "#!/bin/sh\nexit 1\n");
     executable(
         &bin.join("claude"),
         &format!(
             r#"#!/bin/sh
-if [ -n "${{TEAM_AGENT_AGENT_ID:-}}" ]; then
-  env > '{lab}/worker-'"$TEAM_AGENT_AGENT_ID"'.env'
-  exec '{ta}' fake-worker --workspace "$TEAM_AGENT_WORKSPACE" --agent-id "$TEAM_AGENT_AGENT_ID"
+if [ -n "${{TMUX_PANE:-}}" ] && [ "$(tmux display-message -p -t "$TMUX_PANE" '#{{window_name}}')" = worker-2 ]; then
+  touch '{lab}/worker-worker-2'
+  exec '{ta}' fake-worker --workspace "$PWD" --agent-id worker-2
 fi
 case "${{1:-}}" in
   --version|-v) echo '2.1.309 (Claude Code)'; exit 0 ;;
   mcp|config|doctor|auth|update|--help|-h) exit 0 ;;
 esac
-env >'{lab}/leader.env.tmp' && mv '{lab}/leader.env.tmp' '{env}'
-sleep 60 & wait $!
+exec python3 -I '{lab}/driver.py' '{lab}/leader.sock'
 "#,
             lab = lab.display(),
             ta = ta_binary().display(),
-            env = leader_env.display(),
         ),
     );
 
@@ -349,7 +365,7 @@ sleep 60 & wait $!
     // The provider can start before the launcher persists its owner identity.
     let launched = wait_for(
         || {
-            if !leader_env.is_file() {
+            if !relay.exists() {
                 return false;
             }
             let state: Value = match fs::read(ws.state_json_path()) {
@@ -382,15 +398,17 @@ sleep 60 & wait $!
     assert!(owner_before[0].is_string(), "launcher must incept a leader for `current`: {}", ws.read_state());
 
     let leader_run = |args: &[&str]| -> TaResult {
-        let mut command = Command::new(ta_binary());
-        command.args(args).current_dir(ws.path()).stdin(Stdio::null()).env_clear();
-        for line in fs::read_to_string(&leader_env).unwrap().lines() {
-            if let Some((key, value)) = line.split_once('=') {
-                if !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                    command.env(key, value);
-                }
-            }
-        }
+        let mut command = Command::new("python3");
+        // The managed provider is the carrier. Unlike fixture calls from outside
+        // a pane, commands here need the provider's own native coordinates.
+        let client = hermetic::HermeticTestEnv::PANE_CLIENT.replace("dict(os.environ)", "None");
+        command
+            .args(["-I", "-c", &client])
+            .arg(&relay)
+            .arg(ta_binary())
+            .args(args)
+            .current_dir(ws.path())
+            .stdin(Stdio::null());
         let out = command.output().unwrap();
         TaResult {
             argv: args.iter().map(|s| s.to_string()).collect(),
@@ -409,7 +427,10 @@ sleep 60 & wait $!
     own_sockets(&ws);
     ok(&out, "leader starts a bare dynamic seat");
     assert_seat_up(&ws, "worker-2", "claude");
-    assert!(lab.join("worker-worker-2.env").is_file(), "bare seat must launch through the leader's provider command");
+    assert!(
+        lab.join("worker-worker-2").is_file(),
+        "bare seat must launch through the leader's provider command"
+    );
 
     assert_eq!(owner(&ws), owner_before, "dynamic start must not displace the leader");
 }

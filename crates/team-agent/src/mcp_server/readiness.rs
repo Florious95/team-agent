@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use team_agent_contract::host::process::{
-    capture_process, fingerprint_file, process_birth_identity, sample_process, ProcessStamp,
+    capture_process, fingerprint_file, process_birth_identity, process_parent_birth, sample_process, ProcessStamp,
     ProcessState, MAX_NATIVE_PARENT_HOPS,
 };
 use team_agent_contract::host::{digest, digest_hex};
@@ -178,9 +178,9 @@ pub(crate) fn publish(
         if parent <= 1 {
             break;
         }
-        let birth = process_birth_identity(parent).map_err(|_| "mcp_handshake_ancestry")?;
+        let (next, birth) = process_parent_birth(parent).map_err(|_| "mcp_handshake_ancestry")?;
         ancestors.push(Ancestor { pid: parent, birth });
-        parent = crate::platform::argv::parent_pid(parent).unwrap_or(0);
+        parent = next;
     }
     if ancestors.is_empty() || sample_process(&server) != ProcessState::Alive {
         return Err("mcp_handshake_process");
@@ -400,17 +400,9 @@ fn validate_receipt(
     {
         return Err("mcp_handshake_image");
     }
-    let env = server_config
-        .get("env")
-        .ok_or("mcp_handshake_config_missing")?;
-    if env.get("TEAM_AGENT_ID").and_then(Value::as_str) != Some(agent_id)
-        || env.get("TEAM_AGENT_OWNER_TEAM_ID").and_then(Value::as_str) != Some(owner)
-        || env
-            .get("TEAM_AGENT_WORKSPACE")
-            .and_then(Value::as_str)
-            .and_then(|s| Path::new(s).canonicalize().ok())
-            .as_deref()
-            != Some(workspace)
+    let args = &server_config["args"];
+    if args[0] != "mcp-server" || args[1] != "--workspace"
+        || args[2].as_str().and_then(|s| Path::new(s).canonicalize().ok()).as_deref() != Some(workspace)
     {
         return Err("mcp_handshake_config_scope");
     }

@@ -156,6 +156,9 @@ fn unowned_running_ws() -> PathBuf {
 #[test]
 #[serial(env)]
 fn quick_start_compiles_real_spec_to_team_spec_yaml() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-compile-spec");
     let team = quick_start_team_dir(QS_VALID_ROLE);
     seed_healthy_coordinator(&crate::model::paths::team_workspace(&team).unwrap());
@@ -192,6 +195,9 @@ fn quick_start_compiles_real_spec_to_team_spec_yaml() {
 #[test]
 #[serial(env)]
 fn quick_start_without_team_id_uses_compiled_team_name_as_canonical_key() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-canonical-team");
     let team = quick_start_team_dir(QS_VALID_ROLE);
     let workspace = crate::model::paths::team_workspace(&team).unwrap();
@@ -215,6 +221,9 @@ fn quick_start_without_team_id_uses_compiled_team_name_as_canonical_key() {
 #[test]
 #[serial(env)]
 fn existing_runtime_producer_scopes_canonical_team() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-existing-producer");
     let team = quick_start_team_dir(QS_VALID_ROLE);
     seed_healthy_coordinator(&crate::model::paths::team_workspace(&team).unwrap());
@@ -327,6 +336,9 @@ fn existing_runtime_empty_top_level_agents_still_emits_bob() {
 #[test]
 #[serial(env)]
 fn quick_start_teamdir_under_dot_team_uses_project_workspace_for_status_and_collect() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-dot-team-workspace");
     // Physical fixture root: under a symlinked TMPDIR (macOS /var -> /private/var)
     // the raw temp path differs from the path the product reports (P3L-F9).
@@ -405,6 +417,9 @@ fn quick_start_teamdir_under_dot_team_uses_project_workspace_for_status_and_coll
 #[test]
 #[serial(env)]
 fn quick_start_default_workspace_compiled_spec_uses_project_root() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-default-workspace");
     let workspace = temp_ws();
     std::fs::create_dir_all(workspace.join("agents")).unwrap();
@@ -695,6 +710,9 @@ fn unowned_running_ws_all_stopped() -> PathBuf {
 #[test]
 #[serial(env)]
 fn spine_quick_start_seeds_state_under_team_workspace_not_team_dir() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-spine-workspace");
     let team = quick_start_team_dir(QS_VALID_ROLE); // <base>/teamdir
     seed_healthy_coordinator(&crate::model::paths::team_workspace(&team).unwrap());
@@ -1281,6 +1299,9 @@ pub(super) fn seed_healthy_coordinator(workspace: &std::path::Path) {
 #[cfg(unix)]
 #[serial(env)]
 fn issue337_owned_fixture_caller_admits_fresh_launch_without_guard_bypass() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let env = hermetic_guard::HermeticTestEnv::enter_with_leader("issue337-fixture-caller");
     let workspace = env.workspace("ws");
     let team = workspace.join("roles");
@@ -1296,10 +1317,7 @@ fn issue337_owned_fixture_caller_admits_fresh_launch_without_guard_bypass() {
     assert!(launch.leader_receiver_attached);
     assert_eq!(launch.started.len(), 1);
     assert_eq!(transport.spawn_records().len(), 1);
-    let socket = std::env::var("TMUX").unwrap().split(',').next().unwrap().to_string();
-    assert!(std::path::Path::new(&socket).exists());
-    drop(env);
-    assert!(!std::path::Path::new(&socket).exists());
+    // The parent libtest owns the terminal and verifies cleanup after this case exits.
 }
 
 fn seed_canonical_team_identity(workspace: &std::path::Path, team_key: &str) {
@@ -1316,6 +1334,9 @@ fn seed_canonical_team_identity(workspace: &std::path::Path, team_key: &str) {
 #[test]
 #[serial(env)]
 fn quick_start_with_transport_spawns_workers_not_dry_run() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-spawn-path");
     let team = quick_start_team_dir(QS_VALID_ROLE); // one agent: implementer / provider fake
     let workspace = team.parent().expect("team_workspace(team_dir) = parent"); // where start_coordinator runs
@@ -1371,6 +1392,9 @@ fn quick_start_with_transport_spawns_workers_not_dry_run() {
 #[test]
 #[serial(env)]
 fn quick_start_default_spawns_each_worker_into_its_own_window() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-adaptive-layout");
     let roles = (1..=4)
         .map(|i| {
@@ -1456,6 +1480,9 @@ fn quick_start_tmux_backend_uses_workspace_private_endpoint() {
 #[test]
 #[serial(env)]
 fn quick_start_persists_selected_tmux_endpoint_and_attach_commands() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-endpoint-attach");
     let team = quick_start_team_dir(QS_VALID_ROLE);
     let workspace = team.parent().expect("team_workspace(team_dir) = parent");
@@ -1518,6 +1545,9 @@ fn annotate_runtime_tmux_endpoint_persists_workspace_socket_as_full_path() {
 #[test]
 #[serial(env)]
 fn quick_start_preserves_managed_leader_topology_without_inventing_a_leader_window() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-managed-leader");
     let workspace = hermetic.root();
     let team = workspace.join("teamdir");
@@ -1547,24 +1577,7 @@ fn quick_start_preserves_managed_leader_topology_without_inventing_a_leader_wind
         }),
     )
     .expect("seed managed leader state");
-    // Claim observes native argv; macOS deliberately does not read foreign environ.
-    // Give this owned fake caller observable identity, not a runner-only hint.
-    let endpoint = crate::tmux_backend::socket_name_from_tmux_env().unwrap();
-    let pane = std::env::var("TMUX_PANE").unwrap();
-    let marked = std::process::Command::new(hermetic_guard::fixture_tmux_binary())
-        .args(["-S", &endpoint, "respawn-pane", "-k", "-t", &pane,
-            "exec bash -c 'exec -a fake sleep 86400'"])
-        .status().expect("start the owned fake caller");
-    assert!(marked.success());
-    let caller_transport = crate::transport_factory::leader_endpoint_transport(&endpoint);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !caller_transport.list_targets().unwrap().iter().any(|observed| {
-        observed.pane_id.as_str() == pane
-            && crate::leader::attribute_pane_provider(observed) == Some(crate::provider::Provider::Fake)
-    }) {
-        assert!(std::time::Instant::now() < deadline, "owned fake caller must become observable");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    // Claim from the actual live caller; respawning its pane would kill this process.
     let attached = crate::cli::leader_port::claim_leader(workspace, Some("teamdir"), false)
         .expect("bind the real owned caller through the public lease port");
     assert_eq!(attached.get("ok").and_then(serde_json::Value::as_bool), Some(true), "{attached:?}");
@@ -2753,6 +2766,9 @@ fn stop_agent_adaptive_kills_target_pane_not_shared_layout_window() {
 #[test]
 #[serial(env)]
 fn quick_start_seeds_tasks_key_from_compiled_spec() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-tasks-key");
     let team = quick_start_team_dir(QS_VALID_ROLE);
     seed_healthy_coordinator(&crate::model::paths::team_workspace(&team).unwrap());
@@ -2905,6 +2921,9 @@ fn quick_start_unbound_state_producer_seeds_spec_path_workspace_leader() {
 #[test]
 #[serial(env)]
 fn quick_start_running_agent_state_shape_after_spawn_is_golden() {
+    if hermetic_guard::HermeticTestEnv::rerun_in_terminal() {
+        return;
+    }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("launch-spawn-running-state");
     const FIXED_SPAWNED_AT: &str = "2026-06-04T00:00:00+00:00";
     let _clock_guard = EnvVarGuard::set("TEAM_AGENT_TEST_FIXED_SPAWNED_AT", FIXED_SPAWNED_AT);
