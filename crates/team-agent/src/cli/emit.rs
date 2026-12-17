@@ -2773,7 +2773,7 @@ mod tests {
         let argv = cli_argv(&[&ws.to_string_lossy()]);
         // Finish legacy key migration before checking for restart side effects.
         crate::state::persist::load_runtime_state(&ws)?;
-        let state = ws.join(".team/runtime/state.json");
+        let state = crate::state::persist::runtime_state_path(&ws);
         let before = std::fs::read(&state)?;
         // Only the command can disambiguate a verified leader's teams.
         let err = cmd_restart(&restart_args(&argv, &ws)?)
