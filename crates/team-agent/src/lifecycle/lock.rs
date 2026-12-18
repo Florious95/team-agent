@@ -268,6 +268,48 @@ pub(crate) fn team_creation_guard(
     Ok((!initialized()).then_some(guard))
 }
 
+pub(crate) struct PublicationProbe(std::fs::File);
+
+impl PublicationProbe {
+    pub(crate) fn open(workspace: &Path, key: &str, agent: &str) -> Option<Self> {
+        let path = seat_lifecycle_lock_path(&LifecycleLockRequest {
+            workspace,
+            team: Some(key),
+            agent_id: Some(&AgentId::new(agent)),
+            operation: "start-agent",
+        })
+        .ok()??;
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let lock = options.read(true).open(path).ok()?;
+        let launch: serde_json::Value = serde_json::from_reader(&lock).ok()?;
+        (launch["team"] == key
+            && launch["agent_id"] == agent
+            && matches!(
+                launch["operation"].as_str()?,
+                "start-agent"
+                    | "add-agent"
+                    | "unified-start"
+                    | "role-config"
+                    | "restart"
+                    | "reset-agent"
+            ))
+        .then_some(Self(lock))
+    }
+
+    pub(crate) fn publishing(&self) -> Option<bool> {
+        match self.0.try_lock_shared() {
+            Ok(()) => Some(false),
+            Err(std::fs::TryLockError::WouldBlock) => Some(true),
+            Err(_) => None,
+        }
+    }
+}
+
 fn seat_lifecycle_lock_path(request: &LifecycleLockRequest<'_>) -> Result<Option<PathBuf>, LifecycleError> {
     let file = match request.agent_id {
         Some(agent) => {

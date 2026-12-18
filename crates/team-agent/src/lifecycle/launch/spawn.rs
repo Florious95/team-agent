@@ -56,6 +56,7 @@ pub(super) fn spawn_agents(
     session_name: &SessionName,
     transport: &dyn Transport,
     receipts: &mut super::attempt::SpawnReceipts,
+    seat_locks: &mut Vec<crate::lifecycle::lock::LifecycleLockGuard>,
 ) -> Result<(Vec<StartedAgent>, Vec<AgentId>), LifecycleError> {
     // E5 解耦:team_dir(角色定义 + profiles 所在)≠ spec_path.parent()(spec 已迁出到 .team/runtime)。
     // 优先取 state.team_dir(角色目录),回落 spec_path.parent()(legacy 同目录布局)。
@@ -381,6 +382,15 @@ pub(super) fn spawn_agents(
         // One independent tmux window per worker; no GUI/display layout.
         let window = WindowName::new(agent_id_raw);
         let opens_session = started.is_empty() && contract_started.is_empty();
+        if provider != Provider::Pi {
+            use crate::lifecycle::lock::{acquire_seat_lifecycle_lock, LifecycleLockRequest};
+            seat_locks.push(acquire_seat_lifecycle_lock(LifecycleLockRequest {
+                workspace,
+                operation: "start-agent",
+                team: Some(&team),
+                agent_id: Some(&agent_id),
+            })?);
+        }
         let argv = transport.stage_worker(&plan.argv, plan.pi_editor_generation.as_deref());
         let transport_start = Instant::now();
         let spawn = if opens_session {

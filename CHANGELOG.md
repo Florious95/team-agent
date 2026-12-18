@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.7.4]
+
+- Fix the first MCP message from teammates that connect before their seat is recorded during team creation, addition or restart.
+
 ## [0.7.3]
 
 - Fix team creation and teammate messaging via CLI and MCP when tmux reuses the pane ID of a stopped teammate from a shut-down team.

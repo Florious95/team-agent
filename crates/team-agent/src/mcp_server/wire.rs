@@ -330,15 +330,38 @@ fn run_call(
     Ok(error_frame)
 }
 
+fn capture_tool_binding(workspace: &Path) -> Option<crate::state::caller::Binding> {
+    use crate::lifecycle::lock::PublicationProbe;
+    use crate::state::caller::{tool_origin, ToolOrigin};
+    use std::time::{Duration, Instant};
+
+    let worker = match tool_origin(workspace)? {
+        ToolOrigin::Bound(binding) => return Some(binding),
+        ToolOrigin::Pending(worker) => worker,
+    };
+    let probe = PublicationProbe::open(workspace, &worker.team, &worker.agent)?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        // Publication can finish between the initial snapshot and the probe.
+        // Always check once after release, but never wait for a future launch.
+        let publishing = probe.publishing()?;
+        let binding = worker.published(workspace).ok()?;
+        if binding.is_some() || !publishing || Instant::now() >= deadline {
+            return binding;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// Single request on stdin. No session lifecycle or independent handshake.
 pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
     let mut line = Vec::new();
     let mut stdin = std::io::stdin().lock();
     stdin.read_until(b'\n', &mut line)?;
     if line == b"\0\n" {
-        let tools = TeamOrchestratorTools::for_call(workspace);
+        let binding = capture_tool_binding(workspace);
         let mut out = std::io::stdout().lock();
-        serde_json::to_writer(&mut out, &tools.binding)?;
+        serde_json::to_writer(&mut out, &binding)?;
         out.write_all(b"\n")?;
         out.flush()?;
         return Ok(0);

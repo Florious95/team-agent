@@ -180,8 +180,16 @@ pub fn launch_with_transport_in_workspace(
             "launch.phase",
             super::restart::LifecyclePhase::SpawnAll,
         );
-        let (started, contract_started) =
-            spawn_agents(workspace, spec_path, &spec, &session_name, transport, &mut spawns.borrow_mut())?;
+        let mut seat_locks = Vec::new();
+        let (started, contract_started) = spawn_agents(
+            workspace,
+            spec_path,
+            &spec,
+            &session_name,
+            transport,
+            &mut spawns.borrow_mut(),
+            &mut seat_locks,
+        )?;
         let generation = persist_spawn_agent_state(
             workspace,
             spec_path,

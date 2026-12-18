@@ -445,6 +445,15 @@ pub(crate) fn start_agent_at_paths_with_session(
         .unwrap_or_else(|| window.clone());
     // Resolve the same team for launch and publication.
     let resolved_team_key = restart_projection_team_key(&state, team);
+    // Reuse the caller's lock, or cover the gap after an add reservation.
+    let _publication = crate::lifecycle::lock::acquire_seat_lifecycle_lock(
+        crate::lifecycle::lock::LifecycleLockRequest {
+            workspace,
+            operation: "start-agent",
+            team: Some(&resolved_team_key),
+            agent_id: Some(agent_id),
+        },
+    )?;
     let spawn = spawn_agent_window(
         workspace,
         &session_name,

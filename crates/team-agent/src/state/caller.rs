@@ -68,12 +68,25 @@ fn observe(socket: &str, pane: &str, chain: &[u32]) -> Result<PaneInfo, &'static
 }
 
 pub(crate) fn resolve(workspace: &Path) -> Result<Caller, &'static str> {
+    let (state, caller) = observed_workspace(workspace)?;
+    verify_scope(workspace, &state, caller)
+}
+
+fn observed_workspace(workspace: &Path) -> Result<(Value, Caller), &'static str> {
     let state = if super::persist::runtime_state_path(workspace).is_file() {
         crate::direct_delivery::snapshot(workspace).map_err(|_| CONFLICT)?
     } else {
         Value::Null
     };
-    let mut caller = from_state(&state)?;
+    let caller = from_state(&state)?;
+    Ok((state, caller))
+}
+
+fn verify_scope(
+    workspace: &Path,
+    state: &Value,
+    mut caller: Caller,
+) -> Result<Caller, &'static str> {
     if let Some((socket, info)) = &caller.terminal {
         // Session ownership is a fence, not a credential. A lost worker row
         // on our own server cannot turn its live process into an operator.
@@ -90,7 +103,7 @@ pub(crate) fn resolve(workspace: &Path) -> Result<Caller, &'static str> {
         }
     }
     for binding in caller.member.iter().chain(&caller.leaders) {
-        let team = state["teams"].get(&binding.team).unwrap_or(&state);
+        let team = state["teams"].get(&binding.team).unwrap_or(state);
         if team["workspace"]
             .as_str()
             .is_some_and(|path| !same_path(workspace, path))
@@ -99,6 +112,87 @@ pub(crate) fn resolve(workspace: &Path) -> Result<Caller, &'static str> {
         }
     }
     Ok(caller)
+}
+
+pub(crate) enum ToolOrigin {
+    Bound(Binding),
+    Pending(WorkerOrigin),
+}
+
+pub(crate) struct WorkerOrigin {
+    pub team: String,
+    pub agent: String,
+    socket: String,
+    pane: String,
+    pid: u32,
+    birth: String,
+}
+
+pub(crate) fn tool_origin(workspace: &Path) -> Option<ToolOrigin> {
+    let (state, caller) = observed_workspace(workspace).ok()?;
+    if caller.member.is_some() || !caller.leaders.is_empty() {
+        return verify_scope(workspace, &state, caller)
+            .ok()?
+            .tool_binding()
+            .map(ToolOrigin::Bound);
+    }
+    if !caller.retained.is_empty() || caller.displaced {
+        return None;
+    }
+    // The window locates a possible launch. It cannot authorize a tool call.
+    let (socket, pane) = caller.terminal?;
+    let mut teams = state["teams"].as_object()?.iter().filter(|(_, team)| {
+        team["session_name"] == pane.session.as_str()
+            && endpoint(team, &Value::Null).is_some_and(|path| same_endpoint(&socket, &path))
+            && team["workspace"]
+                .as_str()
+                .is_some_and(|path| same_path(workspace, path))
+    });
+    let (key, _) = teams.next()?;
+    if teams.next().is_some() {
+        return None;
+    }
+    let pid = pane.pane_pid?;
+    Some(ToolOrigin::Pending(WorkerOrigin {
+        team: key.clone(),
+        agent: pane.window_name?.as_str().to_owned(),
+        socket,
+        pane: pane.pane_id.as_str().to_owned(),
+        pid,
+        birth: carrier::birth_identity(pid)?,
+    }))
+}
+
+impl WorkerOrigin {
+    pub(crate) fn published(&self, workspace: &Path) -> Result<Option<Binding>, &'static str> {
+        let (state, current) = observed_workspace(workspace)?;
+        let (socket, live) = current.terminal.ok_or(CONFLICT)?;
+        if !same_endpoint(&self.socket, &socket)
+            || live.pane_id.as_str() != self.pane
+            || live.pane_pid != Some(self.pid)
+            || carrier::birth_identity(self.pid).as_ref() != Some(&self.birth)
+        {
+            return Err(CONFLICT);
+        }
+        let Some(binding) = current.member else {
+            return if current.leaders.is_empty() {
+                Ok(None)
+            } else {
+                Err(CONFLICT)
+            };
+        };
+        let team = &state["teams"][&self.team];
+        let row = &team["agents"][&self.agent];
+        if binding.team != self.team
+            || binding.agent != self.agent
+            || !same_path(workspace, team["workspace"].as_str().ok_or(CONFLICT)?)
+            || row["pane_birth_identity"] != self.birth
+            || row["status"] != "running"
+        {
+            return Err(CONFLICT);
+        }
+        Ok(Some(binding))
+    }
 }
 
 fn same_path(workspace: &Path, candidate: &str) -> bool {
