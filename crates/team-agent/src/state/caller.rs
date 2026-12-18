@@ -229,7 +229,16 @@ impl Caller {
     }
 
     fn match_team(&mut self, key: &str, team: &Value, chain: &[u32]) -> Result<(), &'static str> {
+        let shutdown = team["status"] == "shutdown";
         for (id, row) in team["agents"].as_object().into_iter().flatten() {
+            // The observed pane process is in the caller's chain. A stopped seat
+            // outside that chain can share its tmux address, not its binding.
+            if shutdown
+                && row["status"] == "stopped"
+                && carrier::pane_pid(row).is_some_and(|pid| pid > 1 && !chain.contains(&pid))
+            {
+                continue;
+            }
             if !self.matches(team, row, chain)? {
                 continue;
             }
@@ -278,7 +287,7 @@ impl Caller {
         let owner = &team["team_owner"];
         let client = &team["leader_client"];
         let launched = self.matches(team, client, chain)?;
-        let retained = team["status"] == "shutdown" && receiver.is_null();
+        let retained = shutdown && receiver.is_null();
         let record = if retained { owner } else { receiver };
         if !retained && receiver["status"] != "attached" || !self.matches(team, record, chain)? {
             self.displaced |= launched;

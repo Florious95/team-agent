@@ -834,6 +834,111 @@ FRAMES
     assert!(!env.contains_key("TEAM_AGENT_ID") && !env.contains_key("TEAM_AGENT_OWNER_TEAM_ID"));
 }
 
+// The live worker is launched by the normal CLI. Only the additional team
+// record is synthetic; use the actual worker's endpoint and pane number.
+fn add_pane_overlap(fx: &Fixture, team: &str, status: &str, pid: u32) {
+    let mut state = fx.state();
+    let active = &state["teams"][fx.team(1)];
+    let mut row = active["agents"]["n1"].clone();
+    row["owner_team_id"] = team.into();
+    row["status"] = status.into();
+    row["pane_pid"] = pid.into();
+    row.as_object_mut().unwrap().remove("pane_birth_identity");
+    state["teams"][team] = serde_json::json!({
+        "status": if status == "stopped" { "shutdown" } else { "alive" },
+        "tmux_socket": active["tmux_socket"],
+        "agents": { "n1": row }
+    });
+    std::fs::write(
+        team_agent::state::persist::runtime_state_path(&fx.root),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+}
+
+fn reused_pane() -> Fixture {
+    let fx = Fixture::new("reuse");
+    fx.start_level1();
+    let mut old = Command::new("/usr/bin/true").spawn().unwrap();
+    assert!(old.wait().unwrap().success());
+    assert_ne!(fx.row(&fx.team(1), "n1")["pane_pid"], old.id());
+    // Before and after the live row in team-key order.
+    for team in ["archive", "yesterday"] {
+        add_pane_overlap(&fx, team, "stopped", old.id());
+    }
+    fx
+}
+
+const REPLY_RPC: &str = r#"echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"to":"leader","content":"hello","mailbox":true}}}' | team-agent mcp-server --workspace ."#;
+const REPLY_CLI: &str = "team-agent send leader hello --mailbox --json";
+
+fn check_current_sender(fx: &Fixture, receipt: &Value) {
+    assert_eq!(receipt["status"], "stored", "{receipt}");
+    let inbox = team_agent::inbox_store::read(&fx.root, "leader", 10, Some(&fx.team(1))).unwrap();
+    let rows = inbox["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{inbox}");
+    assert_eq!(rows[0]["message_id"], receipt["message_id"]);
+    assert_eq!(rows[0]["team"], fx.team(1));
+    assert_eq!(rows[0]["sender"], "n1");
+    assert_eq!(rows[0]["content"], "hello");
+}
+
+#[test]
+fn reused_pane_first_mcp_call_binds_the_new_worker() {
+    let fx = reused_pane();
+    let call = fx.request("n1", REPLY_RPC);
+    assert_eq!(call.json["result"]["isError"], false, "{}", call.body);
+    let text = call.json["result"]["content"][0]["text"].as_str().unwrap();
+    check_current_sender(&fx, &serde_json::from_str(text).unwrap());
+}
+
+#[test]
+fn reused_pane_cli_send_stays_scoped_to_the_new_worker() {
+    let fx = reused_pane();
+    let sent = fx.request("n1", &format!("{REPLY_CLI} --team {}", fx.team(1)));
+    assert!(sent.ok(), "exit {:?}: {}", sent.code, sent.body);
+    check_current_sender(&fx, &sent.json);
+}
+
+fn assert_both_refused(fx: &Fixture, seat: &str, prefix: &str) {
+    let rpc = fx.request(seat, &format!("{prefix}{REPLY_RPC}"));
+    assert_eq!(rpc.json["result"]["isError"], true, "{}", rpc.body);
+    let reason: Value =
+        serde_json::from_str(rpc.json["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(reason["reason"], "mcp.scope_refused", "{reason}");
+    assert_eq!(reason["expected_agent_id"], "<missing>", "{reason}");
+    let cli = fx.request(seat, &format!("{prefix}{REPLY_CLI} --team {}", fx.team(1)));
+    assert_eq!(cli.code, Some(2), "{}", cli.body);
+    assert!(cli.body.contains("invalid_caller_tuple"), "{}", cli.body);
+    assert!(!fx.root.join(".team/inbox").exists());
+}
+
+#[test]
+fn reused_pane_live_conflicts_and_a_related_stopped_seat_still_refuse() {
+    let fx = Fixture::new("clash");
+    fx.start_level1();
+    let current = fx.row(&fx.team(1), "n1")["pane_pid"].as_u64().unwrap();
+    let pid = u32::try_from(current).unwrap();
+    add_pane_overlap(&fx, "other", "running", std::process::id());
+    assert_both_refused(&fx, "n1", "");
+    add_pane_overlap(&fx, "other", "running", pid);
+    assert_both_refused(&fx, "n1", "");
+    add_pane_overlap(&fx, "other", "stopped", pid);
+    assert_both_refused(&fx, "n1", "");
+}
+
+#[test]
+fn reused_pane_cannot_be_borrowed_by_an_unrelated_terminal() {
+    let fx = Fixture::new("borrow");
+    fx.start_level1();
+    let env = fx.seat_env("n1");
+    let prefix = format!(
+        "export TMUX='{}' TMUX_PANE='{}'; ",
+        env["TMUX"], env["TMUX_PANE"]
+    );
+    assert_both_refused(&fx, "root", &prefix);
+}
+
 /// G3: a real worker cannot act through another live seat's pane.
 #[test]
 fn g3_guard_member_cannot_borrow_another_seats_pane() {

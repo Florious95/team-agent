@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.7.3]
+
+- Fix team creation and teammate messaging via CLI and MCP when tmux reuses the pane ID of a stopped teammate from a shut-down team.
+
 ## [0.7.2]
 
 - Start a team directly from a verified tmux pane, including an external CLI or shell.
