@@ -180,8 +180,30 @@ pub fn launch_with_transport_in_workspace(
             "launch.phase",
             super::restart::LifecyclePhase::SpawnAll,
         );
-        let (started, contract_started) =
-            spawn_agents(workspace, spec_path, &spec, &session_name, transport, &mut spawns.borrow_mut())?;
+        let owner_team = identity::runtime_team_key_for_spec(spec_path, &spec, &session_name);
+        // Quick start retains its own receipt for NewTeamAttempt::rollback.
+        // A direct library launch has no outer cleanup owner.
+        let standalone = std::rc::Rc::strong_count(&spawns) == 1;
+        let mut receipts = spawns.borrow_mut();
+        let mut waiting = Vec::new();
+        let spawned = spawn_agents(
+            workspace,
+            spec_path,
+            &spec,
+            &session_name,
+            transport,
+            &mut receipts,
+            &mut waiting,
+        );
+        let abort = |error| {
+            if standalone {
+                for pane in receipts.panes.iter().rev() {
+                    let _ = transport.kill_pane(pane);
+                }
+            }
+            error
+        };
+        let (mut started, contract_started) = spawned.map_err(abort)?;
         let generation = persist_spawn_agent_state(
             workspace,
             spec_path,
@@ -189,25 +211,76 @@ pub fn launch_with_transport_in_workspace(
             &session_name,
             transport,
             &started,
-        )?;
-        let owner_team = identity::runtime_team_key_for_spec(spec_path, &spec, &session_name);
+        )
+        .map_err(abort)?;
         if !started.is_empty() {
-            transport
+            let released = transport
                 .set_session_owner_with_generation(
                     &session_name,
                     workspace,
                     &owner_team,
                     &generation,
                 )
-                .map_err(|error| LifecycleError::Transport(error.to_string()))?;
+                .and_then(|()| {
+                    for worker in &waiting {
+                        transport.publish_worker(&worker.channel)?;
+                    }
+                    Ok(())
+                });
+            if let Err(error) = released {
+                let error = abort(LifecycleError::Transport(error.to_string()));
+                if standalone {
+                    state_projection::reconcile_windows(workspace, &owner_team, &mut started, &[])?;
+                }
+                return Err(error);
+            }
+            for (worker, agent) in waiting.into_iter().zip(&started) {
+                let prompt_start = std::time::Instant::now();
+                crate::provider::get_adapter(worker.provider).handle_startup_prompts(
+                    transport,
+                    &Target::Pane(PaneId::new(&agent.target)),
+                    30,
+                    0.5,
+                );
+                super::restart::write_worker_spawn_timing_event(
+                    workspace,
+                    worker.worker_start.elapsed().as_millis() as u64,
+                    agent.agent_id.as_str(),
+                    &worker.raw_provider,
+                    StartMode::Fresh,
+                    if worker.opens_session {
+                        "new-session"
+                    } else {
+                        "new-window"
+                    },
+                    worker.command_plan_ms,
+                    worker.transport_spawn_ms,
+                    worker.pane_verify_ms,
+                    prompt_start.elapsed().as_millis() as u64,
+                    "launch",
+                );
+            }
+            let windows = transport.list_windows(&session_name).unwrap_or_default();
+            // An empty sample alone is inconclusive. A vanished session has no windows.
+            if !windows.is_empty() || matches!(transport.has_session(&session_name), Ok(false)) {
+                state_projection::reconcile_windows(
+                    workspace,
+                    &owner_team,
+                    &mut started,
+                    &windows,
+                )?;
+            }
         }
-        for generation in started
-            .iter()
-            .filter_map(|agent| agent.pi_editor_generation.as_deref())
+        // A direct launch reports the failed rows. NewTeamAttempt must instead
+        // roll back an empty team before the caller can report it as created.
+        if !standalone
+            && receipts.opened_session
+            && started.is_empty()
+            && contract_started.is_empty()
         {
-            transport
-                .publish_worker(generation)
-                .map_err(|error| LifecycleError::Transport(error.to_string()))?;
+            return Err(LifecycleError::RequirementUnmet(
+                "spawn_failed: tmux window not present after spawn".into(),
+            ));
         }
         (started, contract_started)
     };

@@ -51,7 +51,7 @@ def test_initial_terminal(root, leader, case):
                 TEAM_AGENT_AGENT_ID="opus-dev", TEAM_AGENT_OWNER_TEAM_ID="old-team",
                 TEAM_AGENT_WORKSPACE=str(root / "retired"), TEAM_AGENT_AUTH_MODE="subscription",
                 TEAM_AGENT_LEADER_BYPASS="0")
-    if case == "clean":
+    if case in ("clean", "reboot"):
         seed = {}
     elif case == "partial":
         seed = {"TEAM_AGENT_CALLER_PROVIDER": "claude"}
@@ -78,13 +78,31 @@ def test_initial_terminal(root, leader, case):
     scope = f"--team {team} --workspace ."
     version = json.loads((Path(__file__).resolve().parents[5] / "package.json").read_text())["version"]
     check(call("team-agent", "--version") == f"team-agent {version}", "PATH candidate mismatch")
-    try:
+
+    def fresh_server(name):
         call(*tmux, "-f", "/dev/null", "new-session", "-d", "-x", "260", "-y", "65",
-             "-s", "initial", "-c", str(root), "sleep 1800", launch=True)
+             "-s", name, "-c", str(root), "sleep 1800", launch=True)
         for n in range(1, 9):
             pane = call(*tmux, "new-window", "-d", "-P", "-F", "#{pane_id}", "sleep 1800")
             check(pane == f"%{n}", "private pane numbering")
             call(*tmux, "kill-pane", "-t", pane)
+
+    def crashed_history():
+        # Lead a team from %9, then lose the outer server without a stop.
+        fresh_server("before")
+        old = call(*tmux, "new-window", "-P", "-F", "#{pane_id}", "-c", str(root), "/bin/sh", "-c",
+                   "team-agent start old-seat --team old-team --workspace . --provider fake --model fake"
+                   " --json > old.json; exec sleep 1800")
+        check(old == "%9", "history pane numbering")
+        wait(lambda: json.loads((root / "old.json").read_text())["ok"], "history team not created")
+        record = json.loads((root / ".team/runtime/state.json").read_text())["teams"]["old-team"]
+        check(record["leader_receiver"]["pane_id"] == old, "history leader not bound to %9")
+        call(*tmux, "kill-server")
+        return record
+
+    try:
+        history = crashed_history() if case == "reboot" else None
+        fresh_server("initial")
         extra = [arg for k, v in seed.items() for arg in ("-e", f"{k}={v}")] if case == "upstream" else []
         launch = """env | awk -F= '/^TEAM_AGENT_/ {print $1}' > inherited; exec "$1" """
         pane = call(*tmux, "new-window", "-P", "-F", "#{pane_id}", "-c", str(root),
@@ -126,6 +144,10 @@ def test_initial_terminal(root, leader, case):
         stopped = card(f"Run once: team-agent stop {scope} --json > stop.json", "stop.json")
         check(stopped["ok"], "stop rejected")
         check(call(*tmux, "display-message", "-p", "-t", pane, "#{pane_dead}") == "0", "leader lost")
+        if history is not None:
+            after = json.loads((runtime / "state.json").read_text())["teams"]["old-team"]
+            check(all(after.get(k) == history.get(k) for k in ("status", "leader_receiver", "team_owner")),
+                  "crashed history changed")
         print("PASS:", leader, case, pane, "native start, send, reply, doctor and stop")
     finally:
         for endpoint in [socket, *tmp.glob("tmux-*/ta-*")]:
@@ -137,7 +159,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", required=True, action="store_true")
     parser.add_argument("--leader", choices=["agy", "claude", "codex", "pi"], default="agy")
-    parser.add_argument("--case", choices=["clean", "global", "upstream", "partial", "leader"], required=True)
+    parser.add_argument("--case", choices=["clean", "global", "upstream", "partial", "leader", "reboot"], required=True)
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="ta-initial-", dir="/tmp") as private:
         test_initial_terminal(Path(private).resolve(), options.leader, options.case)

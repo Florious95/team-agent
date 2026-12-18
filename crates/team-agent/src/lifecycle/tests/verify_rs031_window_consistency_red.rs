@@ -199,8 +199,9 @@ fn running_worker_state_must_only_be_written_for_windows_that_exist_after_launch
     let transport = RecordingTransport::new().with_windows(vec![WindowName::new("faker")]);
     let launch = launch_with_transport(&spec_path, false, true, true, &transport)
         .expect("launch should reach the real spawn/state path");
+    // A seat whose window vanished after release is reported spawn_failed, not started.
     assert_eq!(
-        launch.started.len(),
+        transport.with_state(|state| state.spawns),
         2,
         "fixture precondition: both spawn calls returned"
     );

@@ -14,6 +14,7 @@ use crate::event_log::EventLog;
 
 // ── REUSE: step 5 state persist / projection ────────────────────────────────
 use crate::direct_delivery::snapshot as load_runtime_state;
+use crate::state::caller::{Capture, CaptureFailure};
 
 // ── REUSE: step 11 messaging delegate surface ───────────────────────────────
 use crate::messaging::{self, MessageTarget, TrustedSender};
@@ -42,7 +43,7 @@ pub struct TeamOrchestratorTools {
     workspace: PathBuf,
     agent_id: Option<AgentId>,
     owner_team_id: Option<TeamKey>,
-    pub(super) binding: Option<crate::state::caller::Binding>,
+    pub(super) binding: Capture,
     /// Display identity captured at startup, never a routing or authorization input.
     team_label: Option<String>,
 }
@@ -53,23 +54,27 @@ impl TeamOrchestratorTools {
     }
 
     pub(super) fn for_call(workspace: &Path) -> Self {
-        let binding = crate::state::caller::resolve(workspace)
-            .ok()
-            .and_then(|caller| caller.tool_binding());
-        Self::from_binding(workspace, binding)
+        Self::from_binding(workspace, crate::state::caller::capture(workspace))
     }
 
-    pub(super) fn from_binding(
-        workspace: &Path,
-        binding: Option<crate::state::caller::Binding>,
-    ) -> Self {
+    pub(super) fn capture_hint(&self) -> Option<&'static str> {
+        Some(match self.binding.as_ref().err()? {
+            CaptureFailure::Conflict => "caller conflicts with a team record",
+            CaptureFailure::Missing => "no team record belongs to this process",
+            CaptureFailure::Ambiguous => "more than one team could own this process",
+            CaptureFailure::Unreadable => "runtime state could not be read",
+        })
+    }
+
+    pub(super) fn from_binding(workspace: &Path, binding: Capture) -> Self {
+        let bound = binding.as_ref().ok();
         let mut tools = Self::bind(
             workspace,
-            binding.as_ref().map(|b| AgentId::new(&b.agent)),
-            binding.as_ref().map(|b| TeamKey::new(&b.team)),
+            bound.map(|b| AgentId::new(&b.agent)),
+            bound.map(|b| TeamKey::new(&b.team)),
         );
         // A verified launch already supplies the canonical team key.
-        tools.team_label = binding.as_ref().map(|bound| bound.team.clone());
+        tools.team_label = bound.map(|bound| bound.team.clone());
         tools.binding = binding;
         tools
     }
@@ -87,7 +92,7 @@ impl TeamOrchestratorTools {
             workspace: std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf()),
             agent_id,
             owner_team_id,
-            binding: None,
+            binding: Err(CaptureFailure::Missing),
             team_label: None,
         }
     }
@@ -190,6 +195,9 @@ impl TeamOrchestratorTools {
             "provided_agent_id".to_string(),
             provided.map_or(Value::Null, |value| Value::String(value.to_string())),
         );
+        if let Some(hint) = self.capture_hint().filter(|_| expected == "<missing>") {
+            error.extra.insert("hint".into(), Value::from(hint));
+        }
         error
     }
 
@@ -228,7 +236,11 @@ impl TeamOrchestratorTools {
         let sender = self.require_captured_identity("send_message")?.as_str();
         // Keep explicit qualified leader addresses, but resolve bare names in
         // the captured team. An old unbound server still uses legacy addressing.
-        let owner_team = if sender == "leader" && self.binding.is_none() { None } else { self.canonical_owner_team_key()? };
+        let owner_team = if sender == "leader" && self.binding.is_err() {
+            None
+        } else {
+            self.canonical_owner_team_key()?
+        };
         // Source metadata must not turn the leader's native addressing into a
         // seat scope or prevent sends when its launch team is no longer present.
         let leader_source = self.owner_team_id.as_ref().filter(|_| sender == "leader")
@@ -481,7 +493,7 @@ impl TeamOrchestratorTools {
         if let Some(owner) = &self.owner_team_id {
             self.team_label = read_team_label(&self.workspace, owner.as_str())
                 // A managed leader knows its allocated team even before registration.
-                .or_else(|| self.binding.as_ref().map(|_| owner.as_str().to_owned()));
+                .or_else(|| self.binding.is_ok().then(|| owner.as_str().to_owned()));
         }
         self
     }
@@ -489,7 +501,7 @@ impl TeamOrchestratorTools {
     pub(crate) fn captured_team(&self) -> Option<&str> { self.team_label.as_deref() }
 
     fn canonical_owner_team_key(&self) -> Result<Option<TeamKey>, ToolError> {
-        if let Some(expected) = &self.binding {
+        if let Ok(expected) = &self.binding {
             let state = crate::direct_delivery::snapshot(&self.workspace).map_err(|e| self.scope_unverifiable(&e))?;
             if expected.agent == "leader" && state["teams"].is_object() && state["teams"].get(&expected.team).is_none() {
                 return Err(self.scope_refused("managed leader team missing"));

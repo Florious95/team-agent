@@ -38,8 +38,11 @@
 //! ---
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct SpawnedAgentWindow {
     pub spawn: crate::transport::SpawnResult,
+    channel: String,
+    provider: Provider,
     pub spawned_at: String,
     pub plan: crate::provider::CommandPlan,
     pub profile_launch: crate::provider::ProviderProfileLaunch,
@@ -363,17 +366,15 @@ pub(super) fn spawn_agent_window(
         agent_id.as_str(),
         team_id.as_deref().unwrap_or(""),
     );
-    let mcp_config_path = if provider == crate::provider::Provider::Pi {
-        None
-    } else {
-        Some(crate::lifecycle::launch::write_worker_mcp_config_for_provider(
-            workspace,
-            team_id.as_deref().unwrap_or("current"),
-            agent_id.as_str(),
-            &mcp_config,
-            Some(provider),
-        )?)
-    };
+    // Pi uses its extension for tool registration, but its handshake still
+    // needs the same per-seat config as a cold launch for image verification.
+    let mcp_config_path = crate::lifecycle::launch::write_worker_mcp_config_for_provider(
+        workspace,
+        team_id.as_deref().unwrap_or("current"),
+        agent_id.as_str(),
+        &mcp_config,
+        Some(provider),
+    )?;
     let profile_launch =
         crate::lifecycle::profile_launch::prepare_provider_profile_launch_from_json(
             workspace,
@@ -459,13 +460,11 @@ pub(super) fn spawn_agent_window(
         .map_err(|e| LifecycleError::Provider(e.to_string()))?
     };
     if !plan.managed_mcp_config && !profile_launch.managed_mcp_config {
-        if let Some(mcp_config_path) = mcp_config_path.as_ref() {
-            crate::lifecycle::launch::point_native_mcp_config_at_file(
-                &mut plan.argv,
-                provider,
-                mcp_config_path,
-            );
-        }
+        crate::lifecycle::launch::point_native_mcp_config_at_file(
+            &mut plan.argv,
+            provider,
+            &mcp_config_path,
+        );
     }
     crate::lifecycle::launch::fill_spawn_placeholders_full(
         &mut plan.argv,
@@ -576,7 +575,11 @@ pub(super) fn spawn_agent_window(
     // on plain spawn_split — split panes are display overlays, not the
     // primary worker process.
     let provider_label = crate::provider::wire::command_name(provider);
-    let argv = transport.stage_worker(&plan.argv, plan.pi_editor_generation.as_deref());
+    let channel = plan
+        .pi_editor_generation
+        .clone()
+        .unwrap_or_else(crate::provider::adapter::next_session_token);
+    let argv = transport.stage_worker(&plan.argv, Some(&channel));
     let result = if let Some(placement) = layout_placement {
         if placement.starts_window {
             if into_existing_session {
@@ -669,43 +672,222 @@ pub(super) fn spawn_agent_window(
             agent_id.as_str(),
         );
     }
-    let startup_prompt = adapter.handle_startup_prompts_outcome(
-        transport,
-        &crate::transport::Target::Pane(spawn.pane_id.clone()),
-        30,
-        0.5,
-    );
-    if let Some(error) = startup_prompt.capture_error.as_deref() {
-        if is_structural_startup_prompt_error(error) {
-            if let Err(rollback_error) = transport.kill_pane(&spawn.pane_id) {
-                return Err(LifecycleError::Transport(format!(
-                    "startup prompt structural failure for {}:{} pane {}: {}; failed to roll back spawned pane: {}",
-                    session_name.as_str(),
-                    window.as_str(),
-                    spawn.pane_id.as_str(),
-                    error,
-                    rollback_error
-                )));
-            }
-            return Err(LifecycleError::Transport(format!(
-                "startup prompt structural failure for {}:{} pane {}: {}",
-                session_name.as_str(),
-                window.as_str(),
-                spawn.pane_id.as_str(),
-                error
-            )));
-        }
-    }
     Ok(SpawnedAgentWindow {
         spawn,
+        channel,
+        provider,
         spawned_at,
         plan,
         profile_launch,
         layout_placement: layout_placement.cloned(),
         spawn_cwd: spawn_cwd.to_path_buf(),
-        mcp_config_path,
+        mcp_config_path: Some(mcp_config_path),
         owner_team_id: team_id,
     })
+}
+
+/// A provider needs its own published identity before startup. Keep the
+/// rollback receipts separate from the list of workers that pass readiness:
+/// a failed or discarded worker may already own both projections.
+pub(super) struct RestartBatch {
+    pub(super) original: serde_json::Value,
+    pub(super) deferred: bool,
+    published: Vec<PublishedSeat>,
+}
+
+struct PublishedSeat {
+    id: String,
+    instance: String,
+    previous: Option<crate::station::seat_store::SeatManifest>,
+}
+
+impl RestartBatch {
+    pub(super) fn new(original: serde_json::Value, deferred: bool) -> Self {
+        Self {
+            original,
+            deferred,
+            published: Vec::new(),
+        }
+    }
+
+    pub(super) fn publish(
+        &mut self,
+        workspace: &Path,
+        state: &mut serde_json::Value,
+        team: &str,
+        id: &str,
+        fresh: bool,
+        spawn: &SpawnedAgentWindow,
+    ) -> Result<(), LifecycleError> {
+        let previous = crate::station::projection::target(workspace, team, id)
+            .map_err(LifecycleError::StatePersist)?;
+        let ids = [id];
+        let saved = save_restart_projected_state_with_capture_backfill_skip(
+            workspace,
+            state,
+            team,
+            if fresh { &ids } else { &[] },
+            &ids,
+        );
+        // The manifest is published first, even if the runtime save fails.
+        // A rejected CAS returns the winner's row, which we must never undo.
+        let row = &state["agents"][id];
+        if row["pane_id"].as_str() != Some(spawn.spawn.pane_id.as_str())
+            || row["spawned_at"] != spawn.spawned_at
+        {
+            return Err(LifecycleError::StatePersist(format!(
+                "seat publication conflict for {team}/{id}"
+            )));
+        }
+        if let Some(instance) = row["station_instance_id"].as_str() {
+            self.published.push(PublishedSeat {
+                id: id.to_string(),
+                instance: instance.to_string(),
+                previous,
+            });
+        }
+        saved
+    }
+
+    pub(super) fn rollback(
+        &self,
+        workspace: &Path,
+        team_key: &str,
+        keep: &[RestartedAgent],
+    ) -> Result<bool, LifecycleError> {
+        use crate::state::repository::{StateRepository, StateWriteIntent};
+        let mut ids = Vec::new();
+        for seat in &self.published {
+            if keep.iter().any(|a| a.agent_id.as_str() == seat.id) {
+                continue;
+            }
+            seat.restore(workspace, team_key)
+                .map_err(LifecycleError::StatePersist)?;
+            ids.push(seat.id.as_str());
+        }
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        // One bounded write restores the complete rows and the exact optional
+        // generation. Never backfill captures from a rejected replacement.
+        StateRepository::new(workspace)
+            .commit(
+                StateWriteIntent::RestartTeam {
+                    team_key,
+                    topology_authority_agent_ids: &ids,
+                    skip_capture_backfill_agent_ids: &ids,
+                },
+                |current| {
+                    for &id in &ids {
+                        current["agents"][id] = self.original["agents"][id].clone();
+                    }
+                    if keep.is_empty() {
+                        if let Some(value) = self.original.get("generation") {
+                            current["generation"] = value.clone();
+                        } else if let Some(obj) = current.as_object_mut() {
+                            obj.remove("generation");
+                        }
+                    }
+                    sync_restart_team_projections(current, team_key);
+                },
+            )
+            .map_err(|e| LifecycleError::StatePersist(e.to_string()))?;
+        Ok(true)
+    }
+}
+
+impl PublishedSeat {
+    fn restore(&self, workspace: &Path, team: &str) -> Result<(), String> {
+        // Reuse the held lifecycle seat lock. Re-projecting the old row as a
+        // new spawn would mint another instance and advance its generation.
+        let conflict = || format!("seat changed during restart rollback: {team}/{}", self.id);
+        let Some(current) = crate::station::projection::target(workspace, team, &self.id)? else {
+            return self.previous.is_none().then_some(()).ok_or_else(conflict);
+        };
+        let store = crate::station::seat_store::SeatStore::new(workspace, current.scope)?;
+        let lock = store.lock()?;
+        let current = lock.read()?.ok_or_else(conflict)?;
+        if current.instance_id != self.instance {
+            if self
+                .previous
+                .as_ref()
+                .is_some_and(|old| old.instance_id == current.instance_id)
+            {
+                return Ok(());
+            }
+            return Err(conflict());
+        }
+        if let Some(previous) = &self.previous {
+            lock.publish(previous)
+        } else {
+            // A legacy seat may have had no manifest before this attempt.
+            std::fs::remove_file(store.path()).map_err(|e| e.to_string())
+        }
+    }
+}
+
+impl SpawnedAgentWindow {
+    /// A newer seat may have won the publication CAS. Never release a provider
+    /// unless both the runtime projection and the seat point at this attempt.
+    pub(super) fn release(
+        &self,
+        workspace: &Path,
+        team: &str,
+        id: &AgentId,
+        transport: &dyn crate::transport::Transport,
+    ) -> Result<(), LifecycleError> {
+        let published =
+            crate::state::projection::resolve_runtime_team_scope_readonly(workspace, Some(team))
+                .map_err(|e| LifecycleError::StatePersist(e.to_string()))?;
+        let row = &published.state["agents"][id.as_str()];
+        let seat = crate::station::projection::target(workspace, team, id.as_str())
+            .map_err(LifecycleError::StatePersist)?;
+        if row["pane_id"].as_str() != Some(self.spawn.pane_id.as_str())
+            || row["spawned_at"] != self.spawned_at
+            || row["explicit_stop"] == true
+            || !seat.is_some_and(|s| {
+                s.phase == "ready"
+                    && row["station_instance_id"] == s.instance_id
+                    && s.endpoint.as_ref().is_some_and(|e| {
+                        e["pane_id"] == row["pane_id"]
+                            && e["pane_pid"] == row["pane_pid"]
+                            && e["pane_birth_identity"] == row["pane_birth_identity"]
+                    })
+            })
+        {
+            return Err(LifecycleError::StatePersist(format!(
+                "seat publication conflict for {team}/{id}: spawned pane was not committed"
+            )));
+        }
+        transport
+            .publish_worker(&self.channel)
+            .map_err(|error| LifecycleError::Transport(error.to_string()))
+    }
+
+    pub(super) fn startup_prompts(
+        &self,
+        transport: &dyn crate::transport::Transport,
+    ) -> Result<u64, LifecycleError> {
+        let start = std::time::Instant::now();
+        let prompt = crate::provider::get_adapter(self.provider).handle_startup_prompts_outcome(
+            transport,
+            &crate::transport::Target::Pane(self.spawn.pane_id.clone()),
+            30,
+            0.5,
+        );
+        if let Some(error) = prompt
+            .capture_error
+            .filter(|e| is_structural_startup_prompt_error(e))
+        {
+            return Err(LifecycleError::Transport(format!(
+                "startup prompt structural failure for {}:{} pane {}: {error}",
+                self.spawn.session.as_str(),
+                self.spawn.window.as_str(),
+                self.spawn.pane_id.as_str(),
+            )));
+        }
+        Ok(start.elapsed().as_millis() as u64)
+    }
 }
 
 fn is_structural_startup_prompt_error(error: &str) -> bool {
@@ -2221,8 +2403,38 @@ pub(super) fn clear_agent_runtime_activity_observation(
 }
 
 #[cfg(test)]
-mod session_namespace_tests {
+pub(super) mod session_namespace_tests {
     use super::*;
+
+    /// A window as spawned for restart unit fixtures; it has no staged release gate.
+    pub(in crate::lifecycle::restart) fn ungated_window(
+        spawn: crate::transport::SpawnResult,
+        plan: crate::provider::CommandPlan,
+        spawn_cwd: std::path::PathBuf,
+    ) -> SpawnedAgentWindow {
+        SpawnedAgentWindow {
+            spawn,
+            channel: String::new(),
+            provider: Provider::Codex,
+            spawned_at: chrono::Utc::now().to_rfc3339(),
+            plan,
+            profile_launch: crate::provider::ProviderProfileLaunch::default(),
+            layout_placement: None,
+            spawn_cwd,
+            mcp_config_path: None,
+            owner_team_id: None,
+        }
+    }
+
+    #[test]
+    fn only_a_vanished_window_or_pane_makes_startup_prompts_fail() {
+        for structural in ["can't find pane: %3", "Window disappeared during prompt", "pane not owned by requested team"] {
+            assert!(is_structural_startup_prompt_error(structural), "{structural}");
+        }
+        for best_effort in ["capture timed out after 30s", "provider prompt handler panicked"] {
+            assert!(!is_structural_startup_prompt_error(best_effort), "{best_effort}");
+        }
+    }
     use crate::transport::test_support::OfflineTransport;
 
     fn dead_state() -> serde_json::Value {

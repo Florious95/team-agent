@@ -1091,7 +1091,15 @@ fn a09_public_clone_reaches_native_argv_without_inheriting_old_route() {
         &f.bin.join("tmux"),
         &format!(
             r#"#!/bin/sh
-case " $* " in *" -S ${{TMUX%%,*}} "*) exec '{}' "$@";; esac
+# The seat's provider waits for its one-shot release; emulate that channel with a file.
+case " $* " in
+*" wait-for -S team-agent-publish-"*) for last do :; done; : > '{gate}'"$last"; exit 0;;
+*" wait-for team-agent-publish-"*)
+    for last do :; done; i=0
+    while [ ! -e '{gate}'"$last" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+    [ -e '{gate}'"$last" ]; exit $?;;
+*" -S ${{TMUX%%,*}} "*) exec '{}' "$@";;
+esac
 if [ "$1" = -S ] || [ "$1" = -L ]; then shift 2; fi
 op=$1; shift
 case "$op" in
@@ -1107,7 +1115,7 @@ new-window|new-session|split-window)
     done
     printf '%s\n' "$op" >> '{}'
     printf '%%99__TA_FIELD__%s__TA_FIELD__1__TA_FIELD__%s__TA_FIELD__0__TA_FIELD__/dev/pts/99__TA_FIELD__copilot__TA_FIELD__1__TA_FIELD__{}__TA_FIELD__0__TA_FIELD__0__TA_FIELD__1__TA_FIELD__\n' "$session" "$window" > '{}'
-    /bin/sh -c "$last" >/dev/null 2>&1
+    /bin/sh -c "$last" >/dev/null 2>&1 &
     echo %99; exit 0;;
 list-panes) while IFS= read -r line; do printf '%s\n' "$line"; done < '{}';;
 display-message) for last do :; done; case "$last" in *pane_id*) echo %99;; *pane_dead*) echo 0;; *pane_width*) echo 120;; esac;;
@@ -1119,7 +1127,8 @@ esac
             calls.display(),
             f.ws.display(),
             identity.display(),
-            identity.display()
+            identity.display(),
+            gate = f.env.root().join("released-").display()
         ),
     );
     f.seed(true, json!({"copilot":["clone-route"]}));
@@ -1137,6 +1146,13 @@ esac
         "public clone fixture must complete: {cloned:?}"
     );
     assert_eq!(fs::read_to_string(calls).unwrap().lines().count(), 1);
+    let start = Instant::now();
+    // The released provider runs in its own pane; its redirect creates the file before writing it.
+    while fs::metadata(f.native_file()).map_or(true, |m| m.len() == 0)
+        && start.elapsed() < Duration::from_secs(10)
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let bytes = fs::read(f.native_file()).unwrap();
     let args = bytes
         .split(|b| *b == 0)

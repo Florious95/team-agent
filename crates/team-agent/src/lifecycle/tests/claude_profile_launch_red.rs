@@ -395,7 +395,8 @@ impl Transport for RecordingTransport {
     }
 
     fn has_session(&self, _session: &SessionName) -> Result<bool, TransportError> {
-        Ok(false)
+        // tmux keeps a session once a spawn has opened it.
+        Ok(!self.spawns.lock().unwrap().is_empty())
     }
 
     fn list_windows(&self, _session: &SessionName) -> Result<Vec<WindowName>, TransportError> {

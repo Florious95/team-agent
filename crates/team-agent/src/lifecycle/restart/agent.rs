@@ -555,23 +555,8 @@ pub(crate) fn start_agent_at_paths_with_session(
         &skip_capture_backfill,
         &[agent_id.as_str()],
     )?;
-    // A physical spawn is not a published seat. A newer manifest may have
-    // won the generation CAS; never advertise an unaddressable pane as ready.
-    let published = crate::state::projection::resolve_runtime_team_scope_readonly(workspace, Some(&team_key))
-        .map_err(|e| LifecycleError::StatePersist(e.to_string()))?;
-    let row = &published.state["agents"][agent_id.as_str()];
-    let seat = crate::station::projection::target(workspace, &team_key, agent_id.as_str())
-        .map_err(LifecycleError::StatePersist)?;
-    if row["pane_id"].as_str() != Some(spawn.spawn.pane_id.as_str()) || row["explicit_stop"] == true
-        || !seat.is_some_and(|s| s.phase == "ready" && row["station_instance_id"] == s.instance_id
-            && s.endpoint.as_ref().is_some_and(|e| e["pane_id"] == row["pane_id"])) {
-        return Err(LifecycleError::StatePersist(format!("seat publication conflict for {team_key}/{agent_id}: spawned pane was not committed")));
-    }
-    if let Some(generation) = spawn.plan.pi_editor_generation.as_deref() {
-        transport
-            .publish_worker(generation)
-            .map_err(|error| LifecycleError::Transport(error.to_string()))?;
-    }
+    spawn.release(workspace, &team_key, agent_id, transport)?;
+    spawn.startup_prompts(transport)?;
     write_start_agent_start_event(
         workspace,
         agent_id,
@@ -606,11 +591,29 @@ pub(crate) fn start_agent_at_paths_with_session(
     })();
     match spawned {
         Ok(outcome) => Ok(outcome),
-        Err(error) => Err(rollback_spawned_pane_keep_error(
-            transport,
-            &spawn.spawn.pane_id,
-            error,
-        )),
+        Err(error) => {
+            let error = rollback_spawned_pane_keep_error(transport, &spawn.spawn.pane_id, error);
+            let row = &mut state["agents"][agent_id.as_str()];
+            // Replace only our publication, never the winner of a conflicting CAS.
+            if row["pane_id"].as_str() == Some(spawn.spawn.pane_id.as_str())
+                && row["spawned_at"] == spawn.spawned_at
+                && row["station_instance_id"] != raw_agent["station_instance_id"]
+            {
+                let instance = row["station_instance_id"].take();
+                *row = raw_agent;
+                row["station_instance_id"] = instance;
+                save_restart_projected_state(
+                    workspace,
+                    &mut state,
+                    &resolved_team_key,
+                    &[agent_id.as_str()],
+                )
+                .map_err(|rollback| {
+                    LifecycleError::StatePersist(format!("{error}; rollback: {rollback}"))
+                })?;
+            }
+            Err(error)
+        }
     }
 }
 

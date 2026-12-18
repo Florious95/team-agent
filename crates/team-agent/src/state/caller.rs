@@ -67,12 +67,42 @@ fn observe(socket: &str, pane: &str, chain: &[u32]) -> Result<PaneInfo, &'static
         .ok_or(CONFLICT)
 }
 
-pub(crate) fn resolve(workspace: &Path) -> Result<Caller, &'static str> {
-    let state = if super::persist::runtime_state_path(workspace).is_file() {
-        crate::direct_delivery::snapshot(workspace).map_err(|_| CONFLICT)?
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum CaptureFailure {
+    Conflict,
+    Missing,
+    Ambiguous,
+    Unreadable,
+}
+
+pub(crate) type Capture = Result<Binding, CaptureFailure>;
+
+pub(crate) fn capture(workspace: &Path) -> Capture {
+    let state = read_state(workspace)?;
+    let caller = resolve_state(workspace, state).map_err(|_| CaptureFailure::Conflict)?;
+    let ambiguous = caller.leaders.len() > 1 && caller.managed_team.is_none();
+    caller.tool_binding().ok_or(if ambiguous {
+        CaptureFailure::Ambiguous
     } else {
-        Value::Null
-    };
+        CaptureFailure::Missing
+    })
+}
+
+pub(crate) fn resolve(workspace: &Path) -> Result<Caller, &'static str> {
+    resolve_state(workspace, read_state(workspace).map_err(|_| CONFLICT)?)
+}
+
+fn read_state(workspace: &Path) -> Result<Value, CaptureFailure> {
+    match super::persist::runtime_state_path(workspace).try_exists() {
+        Ok(false) => Ok(Value::Null),
+        Ok(true) => {
+            crate::direct_delivery::snapshot(workspace).map_err(|_| CaptureFailure::Unreadable)
+        }
+        Err(_) => Err(CaptureFailure::Unreadable),
+    }
+}
+
+fn resolve_state(workspace: &Path, state: Value) -> Result<Caller, &'static str> {
     let mut caller = from_state(&state)?;
     if let Some((socket, info)) = &caller.terminal {
         // Session ownership is a fence, not a credential. A lost worker row
@@ -174,41 +204,36 @@ impl Binding {
 
 impl Caller {
     fn matches(&mut self, team: &Value, row: &Value, chain: &[u32]) -> Result<bool, &'static str> {
-        let pid = carrier::pane_pid(row);
-        let ancestor = pid.is_some_and(|pid| chain.contains(&pid));
-        if self.rechecking {
-            // The endpoint, pane and nonce are pinned by the launch receipt.
-            // The kernel must still place us under this exact published lifetime.
-            return Ok(pid.is_some_and(|pid| {
-                ancestor && carrier::observe(row, pid).state == carrier::CarrierState::Possible
-            }));
+        // A pane address can outlive both its process and its tmux server.
+        // Discard unrelated lifetimes before consulting any binding metadata.
+        let Some(pid) = carrier::pane_pid(row).filter(|pid| chain.contains(pid)) else {
+            return Ok(false);
+        };
+        if let Some(recorded) = row.get("pane_birth_identity") {
+            let expected = recorded.as_str().ok_or(CONFLICT)?;
+            if carrier::birth_identity(pid).ok_or(CONFLICT)? != expected {
+                return Ok(false);
+            }
         }
-        let Some(pane) = row["pane_id"]
+        if self.rechecking {
+            // The launch receipt pins the endpoint, pane, nonce and generation.
+            return Ok(true);
+        }
+        let pane = row["pane_id"]
             .as_str()
             .or_else(|| row["native_pane"].as_str())
-        else {
-            return if ancestor { Err(CONFLICT) } else { Ok(false) };
-        };
-        if !ancestor
-            && self
-                .terminal
-                .as_ref()
-                .is_none_or(|(_, info)| info.pane_id.as_str() != pane)
-        {
-            return Ok(false);
-        }
-        let Some(socket) = endpoint(team, row) else {
-            return if ancestor { Err(CONFLICT) } else { Ok(false) };
-        };
-        if self.terminal.is_none() && ancestor {
+            .ok_or(CONFLICT)?;
+        let socket = endpoint(team, row).ok_or(CONFLICT)?;
+        if self.terminal.is_none() {
             let info = observe(&socket, pane, chain)?;
             self.terminal = Some((socket.clone(), info));
         }
-        let Some((endpoint, info)) = &self.terminal else {
-            return Ok(false);
-        };
-        if info.pane_id.as_str() != pane || !same_endpoint(endpoint, &socket) {
-            return if ancestor { Err(CONFLICT) } else { Ok(false) };
+        let (endpoint, info) = self.terminal.as_ref().ok_or(CONFLICT)?;
+        if info.pane_id.as_str() != pane
+            || !same_endpoint(endpoint, &socket)
+            || info.pane_pid != Some(pid)
+        {
+            return Err(CONFLICT);
         }
         let nonce = row["binding_nonce"].as_str().filter(|s| !s.is_empty());
         if nonce.is_some_and(|expected| {
@@ -219,26 +244,12 @@ impl Caller {
         }) {
             return Err(CONFLICT);
         }
-        let pid = pid.ok_or(CONFLICT)?;
-        if info.pane_pid != Some(pid)
-            || carrier::observe(row, pid).state != carrier::CarrierState::Possible
-        {
-            return Err(CONFLICT);
-        }
         Ok(true)
     }
 
     fn match_team(&mut self, key: &str, team: &Value, chain: &[u32]) -> Result<(), &'static str> {
         let shutdown = team["status"] == "shutdown";
         for (id, row) in team["agents"].as_object().into_iter().flatten() {
-            // The observed pane process is in the caller's chain. A stopped seat
-            // outside that chain can share its tmux address, not its binding.
-            if shutdown
-                && row["status"] == "stopped"
-                && carrier::pane_pid(row).is_some_and(|pid| pid > 1 && !chain.contains(&pid))
-            {
-                continue;
-            }
             if !self.matches(team, row, chain)? {
                 continue;
             }

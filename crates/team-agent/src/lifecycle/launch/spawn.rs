@@ -17,12 +17,6 @@
 //!   - 启动提示按掉与 fast 模式启用都是尽力而为，失败不阻断
 //! maturity: wired
 //! ---
-//!
-//! unit-8 (Stage 3) — `lifecycle::launch::spawn` phase boundary.
-//!
-//! Dedicated home for the worker spawn executor. Future commits migrate
-//! `spawn_first_with_env_unset` and `spawn_into_with_env_unset` from
-//! launch.rs:376-405 here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -41,6 +35,17 @@ use crate::lifecycle::lock::{acquire_seat_lifecycle_lock, LifecycleLockRequest};
 
 use super::*;
 
+pub(super) struct StagedWorker {
+    pub channel: String,
+    pub provider: Provider,
+    pub raw_provider: String,
+    pub worker_start: Instant,
+    pub opens_session: bool,
+    pub command_plan_ms: u64,
+    pub transport_spawn_ms: u64,
+    pub pane_verify_ms: u64,
+}
+
 /// ---
 /// purpose: 按 spec 顺序起各席位
 /// params:
@@ -56,6 +61,7 @@ pub(super) fn spawn_agents(
     session_name: &SessionName,
     transport: &dyn Transport,
     receipts: &mut super::attempt::SpawnReceipts,
+    waiting: &mut Vec<StagedWorker>,
 ) -> Result<(Vec<StartedAgent>, Vec<AgentId>), LifecycleError> {
     // E5 解耦:team_dir(角色定义 + profiles 所在)≠ spec_path.parent()(spec 已迁出到 .team/runtime)。
     // 优先取 state.team_dir(角色目录),回落 spec_path.parent()(legacy 同目录布局)。
@@ -381,7 +387,11 @@ pub(super) fn spawn_agents(
         // One independent tmux window per worker; no GUI/display layout.
         let window = WindowName::new(agent_id_raw);
         let opens_session = started.is_empty() && contract_started.is_empty();
-        let argv = transport.stage_worker(&plan.argv, plan.pi_editor_generation.as_deref());
+        let channel = plan
+            .pi_editor_generation
+            .clone()
+            .unwrap_or_else(crate::provider::adapter::next_session_token);
+        let argv = transport.stage_worker(&plan.argv, Some(&channel));
         let transport_start = Instant::now();
         let spawn = if opens_session {
             transport.spawn_first_with_env_unset(
@@ -406,36 +416,21 @@ pub(super) fn spawn_agents(
         let transport_spawn_ms = transport_start.elapsed().as_millis() as u64;
         receipts.opened_session |= started.is_empty() && contract_started.is_empty();
         receipts.panes.push(spawn.pane_id.clone());
-        let prompt_start = Instant::now();
-        let _ = adapter.handle_startup_prompts(
-            transport,
-            &Target::Pane(spawn.pane_id.clone()),
-            30,
-            0.5,
-        );
-        let startup_prompt_handler_ms = prompt_start.elapsed().as_millis() as u64;
         let verify_start = Instant::now();
         if matches!(transport.liveness(&spawn.pane_id), Ok(PaneLiveness::Dead)) {
             continue;
         }
         let pane_verify_ms = verify_start.elapsed().as_millis() as u64;
-        crate::lifecycle::restart::write_worker_spawn_timing_event(
-            workspace,
-            worker_start.elapsed().as_millis() as u64,
-            agent_id_raw,
-            raw_provider,
-            StartMode::Fresh,
-            if opens_session {
-                "new-session"
-            } else {
-                "new-window"
-            },
+        waiting.push(StagedWorker {
+            channel,
+            provider,
+            raw_provider: raw_provider.to_owned(),
+            worker_start,
+            opens_session,
             command_plan_ms,
             transport_spawn_ms,
             pane_verify_ms,
-            startup_prompt_handler_ms,
-            "launch",
-        );
+        });
         started.push(StartedAgent {
             agent_id,
             start_mode: StartMode::Fresh,

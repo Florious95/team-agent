@@ -721,7 +721,7 @@ dependencies = [
 
 [[package]]
 name = "team-agent"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "anyhow",
  "chrono",

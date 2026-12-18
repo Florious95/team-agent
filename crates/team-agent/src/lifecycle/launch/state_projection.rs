@@ -88,17 +88,7 @@ pub(super) fn persist_spawn_agent_state(
     }).map_err(|error| LifecycleError::StatePersist(format!("{}: {error}", crate::state::persist::runtime_state_path(workspace).display())))??;
     let worker_tmux_socket = launched_worker_tmux_socket(transport, workspace);
     drop_worker_pane_seeded_owner(&mut state, &team_id, started, worker_tmux_socket.as_deref());
-    // Only persist running state for agents whose spawn still has a live target.
-    let live_windows: BTreeSet<String> = transport
-        .list_windows(session_name)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|w| w.as_str().to_string())
-        .collect();
-    let live_started_agents: BTreeSet<String> = started
-        .iter()
-        .map(|agent| agent.agent_id.as_str().to_string())
-        .collect();
+    super::annotate_runtime_tmux_endpoint(&mut state, transport, workspace);
     let pane_pids_by_agent = pane_pids_by_started_agent(transport, started);
     // E5 解耦:profiles 随**角色定义**(team_dir),不随 spec(已迁出到 .team/runtime)。
     // 优先 state.team_dir(角色目录),回落 spec_path.parent()(legacy 同目录布局)。
@@ -133,19 +123,11 @@ pub(super) fn persist_spawn_agent_state(
             .unwrap_or(Provider::Codex);
         let started_agent = started.iter().find(|agent| agent.agent_id.as_str() == id);
         let window = agent.get("window").and_then(Value::as_str).unwrap_or(id);
-        if !live_started_agents.contains(id)
-            || (!live_windows.is_empty() && !live_windows.contains(window))
-        {
-            let mut failed = serde_json::Map::new();
-            failed.insert("status".to_string(), serde_json::json!("spawn_failed"));
-            failed.insert("provider".to_string(), serde_json::json!(provider));
-            failed.insert("agent_id".to_string(), serde_json::json!(id));
-            failed.insert("window".to_string(), serde_json::json!(window));
-            failed.insert(
-                "reason".to_string(),
-                serde_json::json!("tmux window not present after spawn"),
+        if started_agent.is_none() {
+            agents.insert(
+                id.to_string(),
+                failed_agent(id, window, serde_json::json!(provider)),
             );
-            agents.insert(id.to_string(), serde_json::Value::Object(failed));
             continue;
         }
         let pane_pid = pane_pids_by_agent.get(id).copied();
@@ -179,6 +161,10 @@ pub(super) fn persist_spawn_agent_state(
     // Use the same birth identity as the native session owner marker. Worker
     // spawned_at may change on start-agent; this session generation must not.
     if let Some(obj) = state.as_object_mut() {
+        obj.insert(
+            "session_name".into(),
+            serde_json::json!(session_name.as_str()),
+        );
         obj.insert("agents".to_string(), serde_json::Value::Object(agents));
         obj.insert("generation".to_string(), serde_json::json!(generation));
     } else {
@@ -186,6 +172,63 @@ pub(super) fn persist_spawn_agent_state(
     }
     save_launched_team_state_for_key(workspace, &state, Some(&team_id), None)?;
     Ok(generation)
+}
+
+fn failed_agent(id: &str, window: &str, provider: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "status": "spawn_failed",
+        "provider": provider,
+        "agent_id": id,
+        "window": window,
+        "reason": "tmux window not present after spawn",
+    })
+}
+
+/// Correct only vanished windows; do not reconstruct live rows after providers
+/// have started publishing session and activity data.
+pub(super) fn reconcile_windows(
+    workspace: &Path,
+    team: &str,
+    started: &mut Vec<StartedAgent>,
+    windows: &[crate::transport::WindowName],
+) -> Result<(), LifecycleError> {
+    let present = |agent: &StartedAgent| {
+        windows
+            .iter()
+            .any(|w| w.as_str() == agent.agent_id.as_str())
+    };
+    if started.iter().all(present) {
+        return Ok(());
+    }
+    let mut state = crate::state::projection::select_runtime_state(workspace, Some(team))
+        .map_err(|error| LifecycleError::StatePersist(error.to_string()))?;
+    for agent in started.iter().filter(|agent| !present(agent)) {
+        let id = agent.agent_id.as_str();
+        let row = &state["agents"][id];
+        if row["pane_id"] == agent.target && row["spawned_at"] == agent.spawned_at {
+            let mut failed = failed_agent(id, id, row["provider"].clone());
+            failed["station_instance_id"] = row["station_instance_id"].clone();
+            state["agents"][id] = failed;
+            crate::station::projection::publish(workspace, &mut state, team, &[id])
+                .map_err(LifecycleError::StatePersist)?;
+            crate::state::repository::StateRepository::new(workspace)
+                .commit(
+                    crate::state::repository::StateWriteIntent::StartAgent {
+                        team_key: team,
+                        agent_id: id,
+                    },
+                    |latest| {
+                        let row = &latest["agents"][id];
+                        if row["pane_id"] == agent.target && row["spawned_at"] == agent.spawned_at {
+                            latest["agents"][id] = state["agents"][id].take();
+                        }
+                    },
+                )
+                .map_err(|error| LifecycleError::StatePersist(error.to_string()))?;
+        }
+    }
+    started.retain(present);
+    Ok(())
 }
 
 /// ---

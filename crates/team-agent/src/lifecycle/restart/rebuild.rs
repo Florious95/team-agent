@@ -533,6 +533,7 @@ fn restart_with_selected_team_and_transport(
             agent_id: Some(id),
         })?);
     }
+    let mut original = serde_json::Value::Null;
     if !ids.is_empty() {
         let current = crate::state::selector::resolve_active_team_readonly(
             &selected.run_workspace, Some(selected.team_key.as_str()),
@@ -550,6 +551,7 @@ fn restart_with_selected_team_and_transport(
                 )));
             }
         }
+        original = current.state;
     }
     let session_name = state_session_name(&state);
     // 0.5.40 Slice 3 (tmux-server-death-locate §7 Slice 3, first-version
@@ -624,23 +626,11 @@ fn restart_with_selected_team_and_transport(
             &selected.team_key,
             &topology_authority_agent_ids,
         )?;
+        original = state.clone();
     }
     phase_timer.emit(&selected.run_workspace, "restart.phase", LifecyclePhase::Teardown);
     phase_timer.emit(&selected.run_workspace, "restart.phase", LifecyclePhase::SpawnAll);
-    // 0.5.40 Slice 3 (tmux-server-death-locate §7 Slice 3): when the
-    // pre-spawn teardown was DEFERRED (live worker session with
-    // authoritative running agents), snapshot the pre-spawn agent rows
-    // so we can restore them if the replacement build fails. This
-    // enforces the "old session/state stay authoritative on failure"
-    // invariant without threading a buffer through every state
-    // mutation. On success (all spawns viable) the mutations already
-    // written win; on failure the snapshot restores the original rows.
-    let build_before_destroy_agents_snapshot: Option<serde_json::Value> =
-        if live_worker_session_deferred_teardown {
-            state.get("agents").cloned()
-        } else {
-            None
-        };
+    let mut batch = RestartBatch::new(original, live_worker_session_deferred_teardown);
     let mut successful_agents: Vec<RestartedAgent> = Vec::new();
     let mut failed_agents: Vec<RestartFailedAgent> = Vec::new();
     let mut fatal_resume_failure = false;
@@ -686,6 +676,9 @@ fn restart_with_selected_team_and_transport(
     // BEGIN_B5_RESTART_ISOLATION_LOOP
     for (decision_index, decision) in plan_decisions.iter().enumerate() {
         if fatal_resume_failure {
+            if let Some(Ok(pending)) = &parallel_outcomes[decision_index] {
+                let _ = transport.kill_pane(&pending.spawn.spawn.pane_id);
+            }
             continue;
         }
         // The parallel spawn stage delivered a Result per decision — early
@@ -714,6 +707,7 @@ fn restart_with_selected_team_and_transport(
                         &mut successful_agents,
                         &mut failed_agents,
                         &mut fatal_resume_failure,
+                        &mut batch,
                         roles,
                     );
                 }
@@ -727,7 +721,7 @@ fn restart_with_selected_team_and_transport(
                         &error,
                     );
                     failed_agents.push(restart_failed_agent(decision, phase, error));
-                    if phase == "resume" {
+                    if phase == "resume" || phase == "tmux_server_crashed" {
                         fatal_resume_failure = true;
                     }
                 }
@@ -788,6 +782,12 @@ fn restart_with_selected_team_and_transport(
                 let error = format!(
                     "tmux_server_crashed: session {} disappeared during replacement build; refusing to touch original agent state",
                     session_name.as_str()
+                );
+                let _ = write_restart_agent_failed_event(
+                    &selected.run_workspace,
+                    decision,
+                    "tmux_server_crashed",
+                    &error,
                 );
                 failed_agents.push(restart_failed_agent(decision, "tmux_server_crashed", error));
                 continue;
@@ -851,88 +851,74 @@ fn restart_with_selected_team_and_transport(
                     &error,
                 );
                 failed_agents.push(restart_failed_agent(decision, phase, error));
-                if phase == "resume" {
+                if phase == "resume" || phase == "tmux_server_crashed" {
                     fatal_resume_failure = true;
                 }
                 continue;
             }
         };
-        let verify_start = std::time::Instant::now();
-        if let Err(error) = mark_agent_respawned(
-            &mut state,
-            &decision.agent_id,
-            decision.restart_mode,
-            &spawn,
-            transport,
-            roles,
-        )
-        {
-            let error = error.to_string();
-            mark_agent_restart_failed(&mut state, decision, &error);
-            let phase = restart_failure_phase(decision, "readiness", &error);
-            let _ =
-                write_restart_agent_failed_event(&selected.run_workspace, decision, phase, &error);
-            failed_agents.push(restart_failed_agent(decision, phase, error));
-            if phase == "resume" {
-                fatal_resume_failure = true;
-            }
-            continue;
-        }
-        let pane_verify_ms = u64::try_from(verify_start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let transport_spawn_ms =
-            u64::try_from((verify_start.saturating_duration_since(spawn_start)).as_millis())
-                .unwrap_or(u64::MAX);
-        // 0.5.38 Step 1: per-worker spawn timing so operators can identify
-        // whether wall time is spent in command-plan compilation, transport
-        // spawn, pane verification, or provider startup prompts.
-        write_worker_spawn_timing_event(
+        apply_marked_respawn(
             &selected.run_workspace,
-            phase_timer.elapsed_ms(),
-            decision.agent_id.as_str(),
-            provider_wire_from_state(&state, decision.agent_id.as_str()),
-            decision.restart_mode,
-            predict_tmux_start_mode(spawn.layout_placement.as_ref(), session_live_at_spawn),
-            /* command_plan_ms */ 0,
-            transport_spawn_ms,
-            pane_verify_ms,
-            /* startup_prompt_handler_ms */ 0,
-            "restart",
+            &selected.team_key,
+            &mut state,
+            transport,
+            &phase_timer,
+            decision,
+            &spawn,
+            spawn_start,
+            session_live_at_spawn,
+            &mut successful_agents,
+            &mut failed_agents,
+            &mut fatal_resume_failure,
+            &mut batch,
+            roles,
         );
-        successful_agents.push(decision.clone());
-        if let Some(agent) = state
-            .get_mut("agents")
-            .and_then(serde_json::Value::as_object_mut)
-            .and_then(|agents| agents.get_mut(decision.agent_id.as_str()))
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            // 0.5.66 bypass 单源:policy 从 agent 行字段派生。
-            let agent_provider = agent
-                .get("provider")
-                .and_then(serde_json::Value::as_str)
-                .and_then(crate::provider::wire::parse_canonical_provider)
-                .unwrap_or(crate::model::enums::Provider::Codex);
-            crate::lifecycle::launch::persist_effective_approval_policy_from_agent(
-                agent,
-                agent_provider,
-            );
-        }
-        // 0.5.32 (`.team/artifacts/restart-resumed-stale-activity-locate.md` §5):
-        // pair the state-side activity clear with a DB `agent_health` clear so
-        // status --json's health projection does not surface the pre-restart
-        // WORKING row. Best-effort: DB failure must not fail the restart loop.
     }
     // END_B5_RESTART_ISOLATION_LOOP
+    // A dead server cannot prove pane bindings. Keep the original crash
+    // outcome and undo every receipt, including earlier tentative successes.
+    if failed_agents
+        .iter()
+        .any(|a| a.phase == "tmux_server_crashed")
+    {
+        successful_agents.clear();
+    }
     let mut successful_targets =
         same_role_cohort_targets_from_decisions(&state, spec_workspace, &successful_agents);
-    let actual_spawn_panes = actual_successful_restart_spawn_panes(
+    let reject = |error| {
+        batch
+            .rollback(&selected.run_workspace, &selected.team_key, &[])
+            .err()
+            .unwrap_or(error)
+    };
+    let actual_spawn_panes = match actual_successful_restart_spawn_panes(
         transport,
         &session_name,
         &successful_targets,
         &pre_spawn_pane_ids,
-    )?;
-    if let Some(error) = actual_restart_spawn_binding_error(&successful_targets, &actual_spawn_panes) {
+    ) {
+        Ok(panes) => panes,
+        Err(error) => {
+            for target in &successful_targets {
+                if let Some(pane) = target
+                    .expected_pane_id
+                    .as_deref()
+                    .filter(|p| !pre_spawn_pane_ids.contains(*p))
+                {
+                    let _ = transport.kill_pane(&PaneId::new(pane));
+                }
+            }
+            return Err(reject(error));
+        }
+    };
+    let reject_spawns = |error| {
         cleanup_actual_restart_spawns(transport, &actual_spawn_panes);
-        return Err(LifecycleError::RequirementUnmet(error));
+        reject(error)
+    };
+    if let Some(error) =
+        actual_restart_spawn_binding_error(&successful_targets, &actual_spawn_panes)
+    {
+        return Err(reject_spawns(LifecycleError::RequirementUnmet(error)));
     }
     // A remain-on-exit pane or wrapper shell can still be addressable after the
     // provider has died. Check the bound replacements before retiring originals.
@@ -950,18 +936,35 @@ fn restart_with_selected_team_and_transport(
             },
         };
         if let Some(error) = readiness_error {
-            transport.kill_pane(&pane.pane_id)
-                .map_err(|e| LifecycleError::Transport(e.to_string()))?;
-            let index = successful_agents.iter().position(|agent| agent.agent_id.as_str() == target.agent_id)
-                .ok_or_else(|| LifecycleError::RequirementUnmet("cohort target comes from successful agents".into()))?;
+            transport
+                .kill_pane(&pane.pane_id)
+                .map_err(|e| reject_spawns(LifecycleError::Transport(e.to_string())))?;
+            let index = successful_agents
+                .iter()
+                .position(|agent| agent.agent_id.as_str() == target.agent_id)
+                .ok_or_else(|| {
+                    reject_spawns(LifecycleError::RequirementUnmet(
+                        "cohort target comes from successful agents".into(),
+                    ))
+                })?;
             let decision = successful_agents.remove(index);
+            fatal_resume_failure |= matches!(decision.restart_mode, StartMode::Resumed);
             mark_agent_restart_failed(&mut state, &decision, &error);
-            write_restart_agent_failed_event(&selected.run_workspace, &decision, "readiness", &error)?;
+            write_restart_agent_failed_event(
+                &selected.run_workspace,
+                &decision,
+                "readiness",
+                &error,
+            )
+            .map_err(reject_spawns)?;
             failed_agents.push(restart_failed_agent(&decision, "readiness", error));
         }
     }
     successful_targets.retain(|target| successful_agents.iter().any(|a| a.agent_id.as_str() == target.agent_id));
-    if live_worker_session_deferred_teardown {
+    if fatal_resume_failure {
+        cleanup_actual_restart_spawns(transport, &actual_spawn_panes);
+        successful_agents.clear();
+    } else if live_worker_session_deferred_teardown {
         let successful_agent_ids = successful_agents
             .iter()
             .map(|agent| agent.agent_id.as_str())
@@ -971,31 +974,35 @@ fn restart_with_selected_team_and_transport(
             .filter(|target| successful_agent_ids.contains(target.agent_id.as_str()))
             .cloned()
             .collect::<Vec<_>>();
-        if let Err(error) =
-            retire_expected_same_role_cohorts(&selected.run_workspace, transport, &carrier_state, "restart", &old_successful_targets)
-        {
-            cleanup_actual_restart_spawns(transport, &actual_spawn_panes);
-            return Err(LifecycleError::RequirementUnmet(error));
-        }
-        if let Some(error) = same_role_cohort_exactly_one_error(
+        let error = retire_expected_same_role_cohorts(
+            &selected.run_workspace,
             transport,
-            &session_name,
+            &carrier_state,
             "restart",
-            &successful_targets,
-        ) {
-            cleanup_actual_restart_spawns(transport, &actual_spawn_panes);
-            return Err(LifecycleError::RequirementUnmet(error));
+            &old_successful_targets,
+        )
+        .err()
+        .or_else(|| {
+            same_role_cohort_exactly_one_error(
+                transport,
+                &session_name,
+                "restart",
+                &successful_targets,
+            )
+        });
+        if let Some(error) = error {
+            return Err(reject_spawns(LifecycleError::RequirementUnmet(error)));
         }
     }
+    let rolled_back = batch.rollback(
+        &selected.run_workspace,
+        &selected.team_key,
+        &successful_agents,
+    )?;
     let mut topology_authority_agent_ids = successful_agents
         .iter()
         .map(|agent| agent.agent_id.as_str().to_string())
         .collect::<Vec<_>>();
-    topology_authority_agent_ids.extend(
-        failed_agents
-            .iter()
-            .map(|agent| agent.agent_id.as_str().to_string()),
-    );
     let capture_backfill_skip_agent_ids = successful_agents
         .iter()
         .filter(|agent| {
@@ -1006,54 +1013,38 @@ fn restart_with_selected_team_and_transport(
         })
         .map(|agent| agent.agent_id.as_str().to_string())
         .collect::<Vec<_>>();
-    // 0.5.40 Slice 3 (tmux-server-death-locate §7 Slice 3): restore the
-    // pre-spawn agents snapshot when we deferred the teardown AND the
-    // replacement build failed. This is the "old session/state stay
-    // authoritative on failure" invariant made concrete — the mid-loop
-    // mark_agent_respawned/mark_agent_restart_failed calls already
-    // mutated `state.agents` in memory; restoring the snapshot rewinds
-    // those mutations so `save_restart_state_...` below persists rows
-    // byte-identical to what was loaded. Only rewind when
-    // `fatal_resume_failure` (whole cohort refused) OR when NO agent
-    // survived (`successful_agents.is_empty()` with failures) — on
-    // partial success the surviving replacements are legitimately new
-    // and the pre-restart rows are stale.
-    if let Some(snapshot) = build_before_destroy_agents_snapshot.as_ref() {
-        let replacement_failed =
-            fatal_resume_failure || (!failed_agents.is_empty() && successful_agents.is_empty());
-        if replacement_failed {
-            if let Some(state_obj) = state.as_object_mut() {
-                state_obj.insert("agents".to_string(), snapshot.clone());
-                if let Some(teams) = state_obj
-                    .get_mut("teams")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    if let Some(team_entry) = teams
-                        .get_mut(selected.team_key.as_str())
-                        .and_then(serde_json::Value::as_object_mut)
-                    {
-                        team_entry.insert("agents".to_string(), snapshot.clone());
-                    }
+    if successful_agents.is_empty() && !failed_agents.is_empty() && (batch.deferred || rolled_back)
+    {
+        state = batch.original.clone();
+    } else {
+        for failure in &failed_agents {
+            let id = failure.agent_id.as_str();
+            let failed = &mut state["agents"][id];
+            let old = &batch.original["agents"][id];
+            if failed == old {
+                continue;
+            }
+            // Partial failure records the error against the original cohort,
+            // not the replacement's epoch, capture or carrier identity.
+            let failed_at = failed["restart_failed_at"].clone();
+            *failed = old.clone();
+            failed["status"] = serde_json::json!("failed");
+            failed["restart_error"] = serde_json::json!(failure.error);
+            failed["restart_failed_at"] = failed_at;
+            if !batch.deferred
+                || !old["pane_id"].as_str().is_some_and(|pane| {
+                    matches!(
+                        transport.liveness(&PaneId::new(pane)),
+                        Ok(crate::transport::PaneLiveness::Live)
+                    )
+                })
+            {
+                if let Some(row) = failed.as_object_mut() {
+                    row.remove("pane_id");
+                    crate::lifecycle::carrier::record(row, None);
                 }
             }
-        } else {
-            // A failed replacement did not retire its original. Keep the live
-            // original's pane, carrier identity and saved session together.
-            for failure in &failed_agents {
-                let id = failure.agent_id.as_str();
-                if let Some(row) = snapshot.get(id).filter(|row| {
-                    row["pane_id"].as_str().is_some_and(|pane|
-                        transport.liveness(&PaneId::new(pane))
-                            .is_ok_and(|l| l == crate::transport::PaneLiveness::Live))
-                }) {
-                    let failed = &mut state["agents"][id];
-                    let failed_at = failed["restart_failed_at"].clone();
-                    *failed = row.clone();
-                    failed["status"] = serde_json::json!("failed");
-                    failed["restart_error"] = serde_json::json!(failure.error);
-                    failed["restart_failed_at"] = failed_at;
-                }
-            }
+            topology_authority_agent_ids.push(id.to_string());
         }
     }
     if !fatal_resume_failure && !successful_agents.is_empty() {
@@ -1072,45 +1063,35 @@ fn restart_with_selected_team_and_transport(
             })
         };
         if let Some(generation) = generation {
-            state["generation"] = serde_json::json!(generation);
+            // A provider may have exited after release but before readiness.
+            if state["generation"] != generation {
+                transport
+                    .set_session_owner_with_generation(
+                        &session_name,
+                        &selected.run_workspace,
+                        &selected.team_key,
+                        &generation,
+                    )
+                    .map_err(|error| reject_spawns(LifecycleError::Transport(error.to_string())))?;
+                state["generation"] = serde_json::json!(generation);
+            }
         }
     }
-    save_restart_state_with_lifecycle_topology_authority_and_capture_backfill_skip(
+    if !topology_authority_agent_ids.is_empty() {
+        save_restart_state_with_lifecycle_topology_authority_and_capture_backfill_skip(
+            &selected.run_workspace,
+            &mut state,
+            &selected.team_key,
+            &capture_backfill_skip_agent_ids,
+            &topology_authority_agent_ids,
+        )
+        .map_err(reject_spawns)?;
+    }
+    phase_timer.emit(
         &selected.run_workspace,
-        &mut state,
-        &selected.team_key,
-        &capture_backfill_skip_agent_ids,
-        &topology_authority_agent_ids,
-    )?;
-    phase_timer.emit(&selected.run_workspace, "restart.phase", LifecyclePhase::SaveState);
-    if fatal_resume_failure {
-        // The legacy cohort did not commit; its snapshot was restored above.
-        // Do not promote tentative survivors, but still attempt the separately
-        // admitted contract cohort before reporting the combined outcome.
-        successful_agents.clear();
-    }
-    // A native-only active cohort has no legacy replacement session to stamp.
-    if !successful_agents.is_empty() {
-        if let Some(generation) = crate::state::projection::session_generation(&state) {
-            transport
-                .set_session_owner_with_generation(
-                    &session_name,
-                    &selected.run_workspace,
-                    &selected.team_key,
-                    generation,
-                )
-                .map_err(|error| LifecycleError::Transport(error.to_string()))?;
-        }
-    }
-    for worker in &successful_agents {
-        if let Some(generation) =
-            state["agents"][worker.agent_id.as_str()]["pi_editor_generation"].as_str()
-        {
-            transport
-                .publish_worker(generation)
-                .map_err(|error| LifecycleError::Transport(error.to_string()))?;
-        }
-    }
+        "restart.phase",
+        LifecyclePhase::SaveState,
+    );
     // RM-039-SESS-001 step 2 (architect verdict 2026-06-22): post-respawn
     // resume backing validation.
     //
@@ -2560,6 +2541,9 @@ fn actual_successful_restart_spawn_panes(
     targets: &[SameRoleCohortTarget],
     pre_spawn_pane_ids: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<crate::transport::PaneInfo>, LifecycleError> {
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
     let windows = targets
         .iter()
         .map(|target| target.window.as_str())
@@ -2786,31 +2770,11 @@ fn concurrency_placeholder(_len: usize) -> usize {
 /// pre-verify half of a per-worker respawn produced by the parallel spawn
 /// stage. `apply_marked_respawn` then serializes verify + mark in plan
 /// order so persisted state is deterministic.
+#[derive(Clone)]
 pub(crate) struct ParallelSpawnResult {
     spawn: SpawnedAgentWindow,
     spawn_start: std::time::Instant,
     session_live_at_spawn: bool,
-}
-
-impl Clone for ParallelSpawnResult {
-    fn clone(&self) -> Self {
-        // Only cloned via `.get(idx).cloned()` on the outcomes vec; SpawnedAgentWindow
-        // has no clone impl so we build a fresh instance from field copies.
-        Self {
-            spawn: SpawnedAgentWindow {
-                spawn: self.spawn.spawn.clone(),
-                spawned_at: self.spawn.spawned_at.clone(),
-                plan: self.spawn.plan.clone(),
-                profile_launch: self.spawn.profile_launch.clone(),
-                layout_placement: self.spawn.layout_placement.clone(),
-                spawn_cwd: self.spawn.spawn_cwd.clone(),
-                mcp_config_path: self.spawn.mcp_config_path.clone(),
-                owner_team_id: self.spawn.owner_team_id.clone(),
-            },
-            spawn_start: self.spawn_start,
-            session_live_at_spawn: self.session_live_at_spawn,
-        }
-    }
 }
 
 /// 0.5.38 Step 2: bounded-concurrency worker spawn. The first decision is
@@ -3021,29 +2985,65 @@ fn apply_marked_respawn(
     successful_agents: &mut Vec<RestartedAgent>,
     failed_agents: &mut Vec<RestartFailedAgent>,
     fatal_resume_failure: &mut bool,
+    batch: &mut RestartBatch,
     roles: RestartRoles<'_>,
 ) {
     let verify_start = std::time::Instant::now();
-    if let Err(error) = mark_agent_respawned(
-        state,
-        &decision.agent_id,
-        decision.restart_mode,
-        spawn,
-        transport,
-        roles,
-    )
-    {
-        let error = error.to_string();
-        mark_agent_restart_failed(state, decision, &error);
-        let phase = restart_failure_phase(decision, "readiness", &error);
-        let _ = write_restart_agent_failed_event(run_workspace, decision, phase, &error);
-        failed_agents.push(restart_failed_agent(decision, phase, error));
-        if phase == "resume" {
-            *fatal_resume_failure = true;
+    let id = decision.agent_id.as_str();
+    let mut released = false;
+    let result = (|| {
+        mark_agent_respawned(
+            state,
+            &decision.agent_id,
+            decision.restart_mode,
+            spawn,
+            transport,
+            roles,
+        )?;
+        if successful_agents.is_empty() {
+            let generation = if batch.deferred {
+                crate::state::projection::session_generation(&batch.original)
+            } else {
+                Some(spawn.spawned_at.as_str())
+            };
+            if let Some(generation) = generation {
+                state["generation"] = serde_json::json!(generation);
+                transport
+                    .set_session_owner_with_generation(
+                        &spawn.spawn.session,
+                        run_workspace,
+                        team_key,
+                        generation,
+                    )
+                    .map_err(|error| LifecycleError::Transport(error.to_string()))?;
+            }
         }
-        return;
-    }
-    let pane_verify_ms = u64::try_from(verify_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let fresh = !matches!(decision.restart_mode, StartMode::Resumed);
+        batch.publish(run_workspace, state, team_key, id, fresh, spawn)?;
+        spawn.release(run_workspace, team_key, &decision.agent_id, transport)?;
+        released = true;
+        spawn.startup_prompts(transport)
+    })();
+    let prompt_ms = match result {
+        Ok(ms) => ms,
+        Err(error) => {
+            let _ = transport.kill_pane(&spawn.spawn.pane_id);
+            let error = error.to_string();
+            if !released {
+                state["agents"][id] = batch.original["agents"][id].clone();
+            } else {
+                mark_agent_restart_failed(state, decision, &error);
+            }
+            let phase = restart_failure_phase(decision, "readiness", &error);
+            let _ = write_restart_agent_failed_event(run_workspace, decision, phase, &error);
+            failed_agents.push(restart_failed_agent(decision, phase, error));
+            if phase == "resume" || phase == "tmux_server_crashed" {
+                *fatal_resume_failure = true;
+            }
+            return;
+        }
+    };
+    let pane_verify_ms = (verify_start.elapsed().as_millis() as u64).saturating_sub(prompt_ms);
     let transport_spawn_ms = u64::try_from(
         verify_start
             .saturating_duration_since(spawn_start)
@@ -3060,7 +3060,7 @@ fn apply_marked_respawn(
         /* command_plan_ms */ 0,
         transport_spawn_ms,
         pane_verify_ms,
-        /* startup_prompt_handler_ms */ 0,
+        prompt_ms,
         "restart",
     );
     successful_agents.push(decision.clone());
@@ -3911,21 +3911,16 @@ tasks:
             }
         });
         let before = chrono::Utc::now();
-        let spawn = SpawnedAgentWindow {
-            spawn: SpawnResult {
+        let spawn = crate::lifecycle::restart::common::session_namespace_tests::ungated_window(
+            SpawnResult {
                 pane_id: PaneId::new("%new"),
                 session: SessionName::new("team-epoch"),
                 window: WindowName::new("w1"),
                 child_pid: Some(2020),
             },
-            spawned_at: chrono::Utc::now().to_rfc3339(),
-            plan: crate::provider::CommandPlan::argv_only(vec!["codex".to_string()]),
-            profile_launch: crate::provider::ProviderProfileLaunch::default(),
-            layout_placement: None,
-            spawn_cwd: std::path::PathBuf::from("/tmp/team-epoch"),
-            mcp_config_path: None,
-            owner_team_id: None,
-        };
+            crate::provider::CommandPlan::argv_only(vec!["codex".to_string()]),
+            std::path::PathBuf::from("/tmp/team-epoch"),
+        );
         mark_agent_respawned(
             &mut state,
             &AgentId::new("w1"),

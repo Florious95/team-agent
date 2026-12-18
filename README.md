@@ -102,7 +102,7 @@ Executed lifecycle commands report results directly in `steps[]`, not `steps[].r
 
 ### Compatibility bridges
 
-**Fixed in 0.7.3:** When tmux reuses a pane ID from a team you shut down, the old teammate record no longer blocks a new team from starting or a new teammate from sending messages via the CLI or MCP.
+**Fixed in 0.7.4:** Team Agent checks which process owns a tmux pane, so reused pane IDs no longer block startup or messaging. New and restarted teammates can send messages on their first MCP connection. If MCP cannot verify the caller, it tells you why.
 
 **New in 0.7.2:** Run `team-agent start` directly from your own live tmux pane, including a shell or Antigravity CLI. Team Agent checks the pane, process and current team records. You don't need to set or clear identity variables.
 

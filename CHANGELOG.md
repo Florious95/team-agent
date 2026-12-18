@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.7.4]
+
+- Verify teammates and leaders by process ancestry and birth identity. An unrelated record no longer blocks startup or messaging when tmux reuses a pane ID, even after an unexpected shutdown.
+- Register teammates before starting their providers so MCP tools can send messages on the first connection, including after adding or restarting teammates.
+- Explain why MCP could not verify the caller in the startup event and in rejected sends and reports.
+
 ## [0.7.3]
 
 - Fix team creation and teammate messaging via CLI and MCP when tmux reuses the pane ID of a stopped teammate from a shut-down team.

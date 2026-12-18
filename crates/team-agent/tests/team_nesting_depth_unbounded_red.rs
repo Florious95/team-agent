@@ -43,6 +43,11 @@
 //!   G2 GUARD (green on base): scoped owner binding. A member seat cannot add seats to the team
 //!      it belongs to or to an ancestor team; no owner, parent or depth changes.
 //!   G3 a real worker cannot borrow a live sibling pane.
+//!   P1 a reused pane number only locates: records whose process is not the caller's, in any
+//!      team or seat state (crashed, failed, removed, stale leader), neither identify nor conflict.
+//!   P2 an unbound team tool refusal keeps its fields and names one of four reasons.
+//!   P3 a seat is recorded before its provider starts on create, add, restart and team restart;
+//!      a seat that cannot be recorded never starts and leaves no pane or waiting process.
 //!
 //! Commands originate inside long-lived private tmux terminals, not from replayed environments.
 #![cfg(unix)]
@@ -294,7 +299,15 @@ impl Fixture {
     }
 
     fn request(&self, seat: &str, command: &str) -> Res {
-        let path = self.queue(seat);
+        self.request_at(&self.queue(seat), command)
+    }
+
+    /// Run inside the provider whose pane is `pane`; queues are keyed by pane.
+    fn pane_request(&self, pane: &str, command: &str) -> Res {
+        self.request_at(&self.root.join("envdump").join(pane), command)
+    }
+
+    fn request_at(&self, path: &Path, command: &str) -> Res {
         let code = path.with_extension("code");
         let _ = std::fs::remove_file(&code);
         let script = format!(
@@ -305,7 +318,11 @@ impl Fixture {
         std::fs::rename(path.with_extension("new"), path.with_extension("ready")).unwrap();
         let deadline = Instant::now() + Duration::from_secs(90);
         while !code.exists() {
-            assert!(Instant::now() < deadline, "no response: {seat} {command}");
+            assert!(
+                Instant::now() < deadline,
+                "no response: {} {command}",
+                path.display()
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         let code = std::fs::read_to_string(code)
@@ -905,8 +922,7 @@ fn assert_both_refused(fx: &Fixture, seat: &str, prefix: &str) {
     assert_eq!(rpc.json["result"]["isError"], true, "{}", rpc.body);
     let reason: Value =
         serde_json::from_str(rpc.json["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(reason["reason"], "mcp.scope_refused", "{reason}");
-    assert_eq!(reason["expected_agent_id"], "<missing>", "{reason}");
+    assert_unbound_refusal(&reason, "caller conflicts with a team record");
     let cli = fx.request(seat, &format!("{prefix}{REPLY_CLI} --team {}", fx.team(1)));
     assert_eq!(cli.code, Some(2), "{}", cli.body);
     assert!(cli.body.contains("invalid_caller_tuple"), "{}", cli.body);
@@ -919,8 +935,8 @@ fn reused_pane_live_conflicts_and_a_related_stopped_seat_still_refuse() {
     fx.start_level1();
     let current = fx.row(&fx.team(1), "n1")["pane_pid"].as_u64().unwrap();
     let pid = u32::try_from(current).unwrap();
-    add_pane_overlap(&fx, "other", "running", std::process::id());
-    assert_both_refused(&fx, "n1", "");
+    // A record naming a live process outside this pane is no longer a
+    // conflict; see reused_pane_unrelated_records_of_any_state_are_ignored.
     add_pane_overlap(&fx, "other", "running", pid);
     assert_both_refused(&fx, "n1", "");
     add_pane_overlap(&fx, "other", "stopped", pid);
@@ -964,4 +980,636 @@ fn g3_guard_member_cannot_borrow_another_seats_pane() {
         before_panes,
         "refusal must not create panes"
     );
+}
+
+// ──────────── identity is the recorded process lifetime ────────────
+
+const HINT_CONFLICT: &str = "caller conflicts with a team record";
+const HINT_NO_RECORD: &str = "no team record belongs to this process";
+const HINT_AMBIGUOUS: &str = "more than one team could own this process";
+const HINT_UNREADABLE: &str = "runtime state could not be read";
+
+/// An unbound refusal keeps every earlier field and adds why nothing was captured.
+fn assert_unbound_refusal(reason: &Value, hint: &str) {
+    assert_eq!(reason["reason"], "mcp.scope_refused", "{reason}");
+    assert_eq!(reason["exc_type"], "IdentityError", "{reason}");
+    assert_eq!(reason["status"], "refused", "{reason}");
+    assert_eq!(reason["identity_mismatch"], true, "{reason}");
+    assert_eq!(reason["tool"], "send_message", "{reason}");
+    assert_eq!(reason["expected_agent_id"], "<missing>", "{reason}");
+    assert!(reason["provided_agent_id"].is_null(), "{reason}");
+    assert_eq!(reason["hint"], hint, "{reason}");
+}
+
+fn save_state(fx: &Fixture, state: &Value) {
+    std::fs::write(
+        team_agent::state::persist::runtime_state_path(&fx.root),
+        serde_json::to_vec(state).unwrap(),
+    )
+    .unwrap();
+}
+
+fn exited_pid() -> u32 {
+    let mut old = Command::new("/usr/bin/true").spawn().unwrap();
+    assert!(old.wait().unwrap().success());
+    old.id()
+}
+
+/// Team `key` holds a copy of the level-1 n1 row with another state and lifetime.
+fn add_team_record(
+    fx: &Fixture,
+    key: &str,
+    team_status: Option<&str>,
+    row_status: &str,
+    pid: u32,
+    birth: Option<&str>,
+) {
+    let mut state = fx.state();
+    let template = state["teams"][fx.team(1)].clone();
+    let mut row = template["agents"]["n1"].clone();
+    row["owner_team_id"] = key.into();
+    row["status"] = row_status.into();
+    row["pane_pid"] = pid.into();
+    match birth {
+        Some(birth) => row["pane_birth_identity"] = birth.into(),
+        None => {
+            row.as_object_mut().unwrap().remove("pane_birth_identity");
+        }
+    }
+    state["teams"][key] = serde_json::json!({
+        "tmux_socket": template["tmux_socket"],
+        "agents": { "n1": row }
+    });
+    if let Some(status) = team_status.or(template["status"].as_str()) {
+        state["teams"][key]["status"] = status.into();
+    }
+    save_state(fx, &state);
+}
+
+fn mcp_receipt(res: &Res) -> Value {
+    assert_eq!(res.json["result"]["isError"], false, "{}", res.body);
+    serde_json::from_str(res.json["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+fn refusal(res: &Value) -> Value {
+    assert_eq!(res["result"]["isError"], true, "{res}");
+    serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// Exactly one leader-inbox record carries this receipt, from `seat` of `team`.
+fn assert_sent_as(fx: &Fixture, team: &str, seat: &str, receipt: &Value, content: &str) {
+    let inbox = team_agent::inbox_store::read(&fx.root, "leader", 50, Some(team)).unwrap();
+    let rows: Vec<&Value> = inbox["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["message_id"] == receipt["message_id"])
+        .collect();
+    assert_eq!(rows.len(), 1, "{receipt} {inbox}");
+    assert_eq!(rows[0]["team"], team, "{inbox}");
+    assert_eq!(rows[0]["sender"], seat, "{inbox}");
+    assert_eq!(rows[0]["content"], content, "{inbox}");
+}
+
+fn events(fx: &Fixture) -> Vec<Value> {
+    std::fs::read_to_string(fx.root.join(".team/logs/events.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn server_started(fx: &Fixture, pid: u64) -> Value {
+    events(fx)
+        .into_iter()
+        .find(|event| event["event"] == "mcp.server_started" && event["pid"] == pid)
+        .unwrap_or_else(|| panic!("no mcp.server_started event for pid {pid}"))
+}
+
+/// Crashed, failed, removed and spawn_failed rows on this pane number, and a
+/// record naming a live process outside this pane, belong to other lifetimes.
+#[test]
+fn reused_pane_unrelated_records_of_any_state_are_ignored() {
+    let fx = Fixture::new("anyst");
+    fx.start_level1();
+    let gone = exited_pid();
+    for (key, team_status, row_status, pid) in [
+        ("aa-crashed", None, "running", gone),
+        ("aa-failed", None, "failed", gone),
+        ("zz-removed", None, "removed", gone),
+        ("zz-spawn", Some("shutdown"), "spawn_failed", gone),
+        ("zz-elsewhere", None, "running", std::process::id()),
+    ] {
+        add_team_record(&fx, key, team_status, row_status, pid, None);
+    }
+    let team = fx.team(1);
+    let rpc = mcp_receipt(&fx.request("n1", REPLY_RPC));
+    assert_sent_as(&fx, &team, "n1", &rpc, "hello");
+    let cli = fx.request("n1", &format!("{REPLY_CLI} --team {team}"));
+    assert!(cli.ok(), "exit {:?}: {}", cli.code, cli.body);
+    assert_sent_as(&fx, &team, "n1", &cli.json, "hello");
+}
+
+/// The same PID with a different recorded birth is a recycled process number.
+#[test]
+fn reused_pane_recycled_pid_with_another_birth_is_ignored() {
+    let fx = Fixture::new("birth");
+    fx.start_level1();
+    let team = fx.team(1);
+    let row = fx.row(&team, "n1");
+    let pid = u32::try_from(row["pane_pid"].as_u64().unwrap()).unwrap();
+    let birth = row["pane_birth_identity"]
+        .as_str()
+        .unwrap_or_else(|| panic!("fixture: no recorded birth: {row}"));
+    add_team_record(
+        &fx,
+        "other",
+        None,
+        "running",
+        pid,
+        Some(&format!("{birth}0")),
+    );
+    let rpc = mcp_receipt(&fx.request("n1", REPLY_RPC));
+    assert_sent_as(&fx, &team, "n1", &rpc, "hello");
+    let cli = fx.request("n1", &format!("{REPLY_CLI} --team {team}"));
+    assert!(cli.ok(), "exit {:?}: {}", cli.code, cli.body);
+    assert_sent_as(&fx, &team, "n1", &cli.json, "hello");
+}
+
+/// The worker server dies without a stop and the leader terminal is replaced:
+/// a bare start from the reused terminal creates a new team whose first seat
+/// reuses the crashed seat's pane number and replies through both entries.
+#[test]
+fn a_crashed_team_and_its_stale_leader_record_never_block_a_new_team() {
+    let fx = Fixture::new("crash");
+    fx.start_level1();
+    let old = fx.team(1);
+    let socket = PathBuf::from(fx.team_node(&old)["tmux_socket"].as_str().unwrap());
+    let old_pane = fx.seat_pane(&old, "n1");
+    let killed = Command::new(&fx.tmux)
+        .arg("-S")
+        .arg(&socket)
+        .arg("kill-server")
+        .output()
+        .unwrap();
+    assert!(killed.status.success(), "{}", text(&killed));
+    for ext in ["env", "out", "err", "code"] {
+        let _ = std::fs::remove_file(fx.root.join("envdump").join(&old_pane).with_extension(ext));
+    }
+    let gone = exited_pid();
+    let mut state = fx.state();
+    for record in ["leader_receiver", "team_owner"] {
+        assert_eq!(
+            state["teams"][&old][record]["pane_id"],
+            fx.caller_pane.as_str(),
+            "fixture: {record}"
+        );
+        state["teams"][&old][record]["pane_pid"] = gone.into();
+        state["teams"][&old][record]
+            .as_object_mut()
+            .unwrap()
+            .remove("pane_birth_identity");
+    }
+    save_state(&fx, &state);
+    let history = fx.team_node(&old);
+    assert_eq!(
+        history["leader_receiver"]["status"], "attached",
+        "fixture: {history}"
+    );
+    assert!(
+        !TERMINAL_TEAM_STATUSES.contains(&history["status"].as_str().unwrap_or("")),
+        "fixture: {history}"
+    );
+    assert_eq!(
+        fx.row(&old, "n1")["status"],
+        "running",
+        "fixture: crashed rows stay running"
+    );
+
+    let new = fx.team(2);
+    let res = fx.root_run(&Fixture::start_args("n1", &new));
+    assert!(
+        res.ok(),
+        "a stale leader record must not block a bare start: {}",
+        res.body
+    );
+    fx.wait_seat(&new, "n1");
+    let pane = fx.seat_pane(&new, "n1");
+    assert_eq!(
+        pane, old_pane,
+        "fixture: the new server reuses the crashed seat's pane number"
+    );
+    add_team_record(&fx, "zz-failed", None, "failed", gone, None);
+    add_team_record(&fx, "zz-removed", None, "removed", gone, None);
+
+    let rpc = mcp_receipt(&fx.pane_request(&pane, REPLY_RPC));
+    assert_sent_as(&fx, &new, "n1", &rpc, "hello");
+    let cli = fx.pane_request(&pane, &format!("{REPLY_CLI} --team {new}"));
+    assert!(cli.ok(), "exit {:?}: {}", cli.code, cli.body);
+    assert_sent_as(&fx, &new, "n1", &cli.json, "hello");
+    let after = fx.team_node(&old);
+    for key in ["status", "leader_receiver", "team_owner", "agents"] {
+        assert_eq!(
+            after[key], history[key],
+            "crashed team record changed: {key}"
+        );
+    }
+}
+
+/// `team-agent mcp-server` started by the test process: no terminal and no seat.
+fn outside_send(fx: &Fixture) -> (u64, Value) {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_team-agent"))
+        .args(["mcp-server", "--workspace"])
+        .arg(&fx.root)
+        .current_dir(&fx.root)
+        .env_clear()
+        .env("HOME", &fx.home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("TMPDIR", &fx.root)
+        .env("TMUX_TMPDIR", &fx.tmux_tmpdir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = u64::from(child.id());
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05"}}}}"#).unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"send_message","arguments":{{"to":"leader","content":"hello","mailbox":true}}}}}}"#).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let call = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|frame| frame["id"] == 2)
+        .unwrap_or_else(|| panic!("no tools/call answer: {}", text(&out)));
+    (pid, call)
+}
+
+/// Each unbound refusal and its server start name the actual reason.
+#[test]
+fn unbound_tool_refusals_name_why_no_seat_was_captured() {
+    let fx = Fixture::new("hints");
+    fx.start_level1();
+    let team = fx.team(1);
+
+    let (pid, call) = outside_send(&fx);
+    assert_unbound_refusal(&refusal(&call), HINT_NO_RECORD);
+    assert_eq!(server_started(&fx, pid)["hint"], HINT_NO_RECORD);
+
+    let mut state = fx.state();
+    let lead = state["teams"][&team].clone();
+    state["teams"]["zz-twin"] = serde_json::json!({
+        "status": lead["status"],
+        "workspace": lead["workspace"],
+        "tmux_socket": lead["tmux_socket"],
+        "leader_receiver": lead["leader_receiver"],
+        "team_owner": lead["team_owner"],
+        "agents": {}
+    });
+    save_state(&fx, &state);
+    let twin = fx.request("root", REPLY_RPC);
+    assert_unbound_refusal(&refusal(&twin.json), HINT_AMBIGUOUS);
+    assert!(
+        events(&fx)
+            .iter()
+            .any(|e| e["event"] == "mcp.server_started" && e["hint"] == HINT_AMBIGUOUS),
+        "server start did not record {HINT_AMBIGUOUS}"
+    );
+
+    std::fs::write(
+        team_agent::state::persist::runtime_state_path(&fx.root),
+        b"{",
+    )
+    .unwrap();
+    let (pid, call) = outside_send(&fx);
+    assert_unbound_refusal(&refusal(&call), HINT_UNREADABLE);
+    assert_eq!(server_started(&fx, pid)["hint"], HINT_UNREADABLE);
+    assert!(!fx.root.join(".team/inbox").exists());
+}
+
+#[test]
+fn a_live_conflict_names_its_reason_and_records_it_at_server_start() {
+    let fx = Fixture::new("cnfl");
+    fx.start_level1();
+    let pid = u32::try_from(fx.row(&fx.team(1), "n1")["pane_pid"].as_u64().unwrap()).unwrap();
+    add_pane_overlap(&fx, "other", "running", pid);
+    assert_both_refused(&fx, "n1", "");
+    assert!(
+        events(&fx)
+            .iter()
+            .any(|e| e["event"] == "mcp.server_started" && e["hint"] == HINT_CONFLICT),
+        "server start did not record {HINT_CONFLICT}"
+    );
+}
+
+// ──────────── a seat is recorded before its provider starts ────────────
+
+/// Runs at the provider's first instruction: is this pane already recorded as
+/// a seat carried by this process tree? Then it connects to the generated team
+/// tool server at once and sends only when the test releases it.
+const EARLY_PROBE: &str = r#"
+import json, os, subprocess, sys, time
+root, pane = sys.argv[1], os.environ['TMUX_PANE']
+out = os.path.join(root, 'early', pane.lstrip('%'))
+def write(name, value):
+    with open(out + '.' + name + '.tmp', 'w') as f:
+        json.dump(value, f)
+    os.rename(out + '.' + name + '.tmp', out + '.' + name)
+chain, pid = [], os.getpid()
+while pid > 1 and pid not in chain:
+    chain.append(pid)
+    ps = subprocess.run(['/bin/ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True)
+    pid = int(ps.stdout.strip() or 0)
+try:
+    with open(os.path.join('.team', 'runtime', 'state.json')) as f:
+        teams = json.load(f).get('teams') or {}
+except (OSError, ValueError):
+    teams = {}
+write('published', [[key, seat, row.get('status')] for key, team in teams.items()
+                    for seat, row in (team.get('agents') or {}).items()
+                    if row.get('pane_id') == pane and row.get('pane_pid') in chain])
+args = sys.argv[2:]
+config = args[args.index('--mcp-config') + 1]
+with open(config[1:] if config.startswith('@') else config) as f:
+    server = json.load(f)['mcpServers']['team_orchestrator']
+rpc = subprocess.Popen([server['command']] + list(server.get('args') or []), text=True,
+                       env=dict(os.environ, **(server.get('env') or {})),
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def call(i, method, params):
+    rpc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': i, 'method': method, 'params': params}) + '\n')
+    rpc.stdin.flush()
+    return json.loads(rpc.stdout.readline())
+frames = [call(1, 'initialize', {'protocolVersion': '2024-11-05'}), call(2, 'tools/list', {})]
+write('listed', {'server_pid': rpc.pid, 'frames': frames})
+deadline = time.time() + 300
+while not os.path.exists(out + '.go') and time.time() < deadline:
+    time.sleep(0.05)
+with open(out + '.go') as f:
+    marker = f.read().strip()
+send = call(3, 'tools/call', {'name': 'send_message', 'arguments': {'to': 'leader', 'content': marker, 'mailbox': True}})
+status = call(4, 'tools/call', {'name': 'get_team_status', 'arguments': {}})
+write('reply', {'send': send, 'status': status})
+rpc.stdin.close()
+rpc.wait(timeout=30)
+"#;
+
+/// Every later claude launch runs the probe first; its UI appears only after
+/// the tool list, as a provider that connects its tools at startup.
+fn arm_early(fx: &Fixture) {
+    let stub = fx.root.join("stub");
+    std::fs::create_dir_all(fx.root.join("early")).unwrap();
+    std::fs::write(fx.root.join("early.py"), EARLY_PROBE).unwrap();
+    std::fs::rename(stub.join("claude"), stub.join("claude-base")).unwrap();
+    let root = fx.root.display();
+    std::fs::write(
+        stub.join("claude"),
+        format!(
+            r#"#!/bin/sh
+case "$1" in --version|--fixture-root) exec claude-base "$@";; esac
+[ -n "$TMUX_PANE" ] || exec claude-base "$@"
+python3 -I '{root}/early.py' '{root}' "$@" &
+i=0
+while [ ! -e '{root}/early/'"${{TMUX_PANE#%}}"'.listed' ] && [ "$i" -lt 600 ]; do sleep 0.05; i=$((i+1)); done
+exec claude-base "$@"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        stub.join("claude"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+}
+
+fn early_file(fx: &Fixture, pane: &str, name: &str) -> Value {
+    let path = fx
+        .root
+        .join("early")
+        .join(format!("{}.{name}", pane.trim_start_matches('%')));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "probe never wrote {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+}
+
+/// The seat existed when its provider started, and the connection opened then
+/// messages the leader as this seat without reconnecting.
+fn assert_first_connection(fx: &Fixture, team: &str, seat: &str, marker: &str) {
+    fx.wait_seat(team, seat);
+    let pane = fx.seat_pane(team, seat);
+    let published = early_file(fx, &pane, "published");
+    assert_eq!(
+        published,
+        serde_json::json!([[team, seat, "running"]]),
+        "{team}/{seat} provider started before its seat was recorded on {pane}"
+    );
+    let server = early_file(fx, &pane, "listed")["server_pid"]
+        .as_u64()
+        .unwrap();
+    std::fs::write(
+        fx.root
+            .join("early")
+            .join(format!("{}.go", pane.trim_start_matches('%'))),
+        marker,
+    )
+    .unwrap();
+    let reply = early_file(fx, &pane, "reply");
+    let receipt = mcp_receipt(&Res {
+        code: Some(0),
+        json: reply["send"].clone(),
+        body: reply.to_string(),
+    });
+    assert_sent_as(fx, team, seat, &receipt, marker);
+    assert_eq!(reply["status"]["result"]["isError"], false, "{reply}");
+    let started = server_started(fx, server);
+    assert_eq!(started["agent_id"], seat, "{started}");
+    assert_eq!(started["owner_team_id"], team, "{started}");
+}
+
+#[test]
+fn first_connection_works_for_the_seat_that_creates_a_team() {
+    let fx = Fixture::new("ecrt");
+    arm_early(&fx);
+    let team = fx.team(1);
+    let res = fx.root_run(&Fixture::start_args("n1", &team));
+    assert!(res.ok(), "{}", res.body);
+    assert_first_connection(&fx, &team, "n1", "FIRST_CREATE");
+}
+
+#[test]
+fn first_connection_works_for_a_seat_added_to_a_running_team() {
+    let fx = Fixture::new("eadd");
+    fx.start_level1();
+    arm_early(&fx);
+    let team = fx.team(1);
+    let res = fx.root_run(&Fixture::start_args("n2", &team));
+    assert!(res.ok(), "{}", res.body);
+    assert_first_connection(&fx, &team, "n2", "FIRST_ADD");
+}
+
+#[test]
+fn first_connection_works_after_one_seat_restarts() {
+    let fx = Fixture::new("eone");
+    fx.start_level1();
+    arm_early(&fx);
+    let team = fx.team(1);
+    let before = fx.seat_pane(&team, "n1");
+    let res = fx.root_run(&["restart", "n1", "--team", &team, "--json"]);
+    assert!(res.ok(), "{}", res.body);
+    fx.wait_seat(&team, "n1");
+    assert_ne!(
+        fx.seat_pane(&team, "n1"),
+        before,
+        "fixture: restart opens a new pane"
+    );
+    assert_first_connection(&fx, &team, "n1", "FIRST_RESTART");
+}
+
+#[test]
+fn first_connection_works_for_every_seat_after_a_team_restart() {
+    let fx = Fixture::new("eall");
+    fx.start_level1();
+    let team = fx.team(1);
+    let added = fx.root_run(&Fixture::start_args("n2", &team));
+    assert!(added.ok(), "{}", added.body);
+    fx.wait_seat(&team, "n2");
+    arm_early(&fx);
+    let before = [fx.seat_pane(&team, "n1"), fx.seat_pane(&team, "n2")];
+    let res = fx.root_run(&["team", "restart", "--team", &team, "--json"]);
+    assert!(res.ok(), "{}", res.body);
+    for (seat, old) in ["n1", "n2"].iter().zip(before) {
+        fx.wait_seat(&team, seat);
+        assert_ne!(
+            fx.seat_pane(&team, seat),
+            old,
+            "fixture: {seat} was replaced"
+        );
+        assert_first_connection(&fx, &team, seat, &format!("FIRST_TEAM_RESTART_{seat}"));
+    }
+}
+
+/// After the real window exists, the runtime directory refuses new files, so
+/// the seat cannot be recorded: its provider must never start.
+fn break_recording_after_spawn(fx: &Fixture) {
+    let root = fx.root.display();
+    std::fs::write(
+        fx.root.join("stub/tmux"),
+        format!(
+            r#"#!/bin/sh
+'{tmux}' "$@" || exit $?
+[ -e '{root}/break-after-spawn' ] || exit 0
+for arg do
+    case "$arg" in new-window|new-session) rm -f '{root}/break-after-spawn'; chmod 0500 '{root}/.team/runtime'; exit 0;; esac
+done
+"#,
+            tmux = fx.tmux.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        fx.root.join("stub/tmux"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(fx.root.join("break-after-spawn"), b"").unwrap();
+}
+
+fn provider_starts(fx: &Fixture) -> Vec<String> {
+    let mut dumps: Vec<String> = std::fs::read_dir(fx.root.join("envdump"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".env"))
+        .collect();
+    dumps.sort();
+    dumps
+}
+
+fn waiting_processes(fx: &Fixture) -> Vec<String> {
+    let ps = Command::new("/bin/ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output()
+        .unwrap();
+    let root = fx.root.display().to_string();
+    // A tmux server keeps the command that created its first window as its title.
+    String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter(|line| line.contains(&root) && line.contains("wait-for"))
+        .filter(|line| !line.contains(" new-session ") && !line.contains(" new-window "))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn assert_unrecorded_seat_left_nothing(
+    fx: &Fixture,
+    res: &Res,
+    team: &str,
+    seat: &str,
+    panes: &[String],
+    starts: &[String],
+) {
+    std::fs::set_permissions(
+        fx.root.join(".team/runtime"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    assert!(
+        !fx.root.join("break-after-spawn").exists(),
+        "fixture: no window was opened"
+    );
+    assert!(
+        !res.ok(),
+        "a seat that could not be recorded was reported started: {}",
+        res.body
+    );
+    assert_eq!(
+        provider_starts(fx),
+        starts,
+        "the provider started although its seat was never recorded"
+    );
+    assert_eq!(fx.live_panes(), panes, "a pane outlived the failed start");
+    assert!(
+        waiting_processes(fx).is_empty(),
+        "{:?}",
+        waiting_processes(fx)
+    );
+    if fx.root.join(".team/runtime/state.json").exists() {
+        assert_ne!(
+            fx.row(team, seat)["status"],
+            "running",
+            "{}",
+            fx.row(team, seat)
+        );
+    }
+}
+
+#[test]
+fn a_new_team_seat_that_cannot_be_recorded_never_starts_and_leaves_nothing() {
+    let fx = Fixture::new("abcr");
+    fx.request("root", "true"); // the fixture's own root provider is up before the snapshot
+    let (panes, starts) = (fx.live_panes(), provider_starts(&fx));
+    break_recording_after_spawn(&fx);
+    let team = fx.team(1);
+    let res = fx.root_run(&Fixture::start_args("n1", &team));
+    assert_unrecorded_seat_left_nothing(&fx, &res, &team, "n1", &panes, &starts);
+}
+
+#[test]
+fn an_added_seat_that_cannot_be_recorded_never_starts_and_leaves_nothing() {
+    let fx = Fixture::new("abad");
+    fx.start_level1();
+    let (panes, starts) = (fx.live_panes(), provider_starts(&fx));
+    break_recording_after_spawn(&fx);
+    let team = fx.team(1);
+    let res = fx.root_run(&Fixture::start_args("n2", &team));
+    assert_unrecorded_seat_left_nothing(&fx, &res, &team, "n2", &panes, &starts);
 }

@@ -78,15 +78,17 @@ exec sleep 24
 if [ "$1" = -S ] && [ "$2" != "$T2/s/sock" ]; then exit 97; fi
 case " $* " in
   *' new-window '*|*' split-window '*|*' new-session '*)
-    case "$*" in *'z-broken'*) echo 't2-fixture-spawn-rejected' >&2; exit 1;; esac;;
-  *' set-option '*@team_agent_owner_generation*)
-    if grep -q '"save_state"' "$T2/w/.team/logs/events.jsonl" && [ ! -f "$T2/rotated" ]; then
-      mv "$T2/conflict" "$T2/h/old/e-conflict.jsonl" || exit 1
-      rm "$T2/h/old/c-recover.jsonl" "$T2/h/old/d-missing.jsonl" || exit 1
-      mkfifo "$(cat "$T2/exact-path")" || exit 1
-      cp -R "$T2/args" "$T2/args-at-owner-stamp" || exit 1
-      touch "$T2/rotated"; echo ready > "$T2/armed"
-    fi;;
+    case "$*" in *'z-broken'*)
+      # The planned last spawn: every admitted replacement is already published
+      # and released, and postflight has not run. Rotate the transcripts here.
+      if [ ! -f "$T2/rotated" ]; then
+        mv "$T2/conflict" "$T2/h/old/e-conflict.jsonl" || exit 1
+        rm "$T2/h/old/c-recover.jsonl" "$T2/h/old/d-missing.jsonl" || exit 1
+        mkfifo "$(cat "$T2/exact-path")" || exit 1
+        cp -R "$T2/args" "$T2/args-at-owner-stamp" || exit 1
+        touch "$T2/rotated"; echo ready > "$T2/armed"
+      fi
+      echo 't2-fixture-spawn-rejected' >&2; exit 1;; esac;;
 esac
 exec "$REAL_TMUX" "$@"
 ''')

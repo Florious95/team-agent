@@ -1,7 +1,8 @@
-"""Run with `python3 test_pane_reuse.py /path/to/team-agent` (no model login).
+"""Run with `python3 test_pane_reuse.py /path/to/team-agent [--case crashed]` (no model login).
 
-Only the provider is a stand-in. The CLI creates and stops the old teams,
-keeps the state, and launches the new worker on the same private endpoint.
+Only the provider is a stand-in. The CLI creates the old teams and either stops
+them or loses their private tmux server without a stop, keeps the state, and
+launches the new worker on the same private endpoint.
 """
 import argparse
 import json
@@ -33,7 +34,12 @@ set -e
 trap 'touch "$HOME/failed"; exec cat' EXIT
 for team in archive zeta; do
     team-agent start retired --provider fake --model fake --team "$team" --json
-    team-agent stop --team "$team" --json
+    if [ "$CASE" = crashed ]; then
+        touch "$HOME/crash-$team"
+        while [ ! -f "$HOME/crashed-$team" ]; do sleep 0.1; done
+    else
+        team-agent stop --team "$team" --json
+    fi
 done
 team-agent start fresh --team middle --provider claude --model claude-haiku-5-5 --bypass false --json
 stty -echo
@@ -43,7 +49,7 @@ exec cat
 '''
 
 
-def test_pane_reuse(root, binary):
+def test_pane_reuse(root, binary, case):
     home, workspace, tmp = root / "home", root / "work", root / "tmp"
     for path in (home, workspace, tmp):
         path.mkdir(mode=0o700)
@@ -54,7 +60,7 @@ def test_pane_reuse(root, binary):
     socket = root / "leader.sock"
     env = dict(PATH=f'{home}:{os.environ["PATH"]}', HOME=str(home), USER=os.environ["USER"],
                TMPDIR=str(tmp), TMUX_TMPDIR=str(tmp), XDG_CONFIG_HOME=str(home / "config"),
-               LANG="en_US.UTF-8", SHELL="/bin/sh", TERM="xterm-256color")
+               LANG="en_US.UTF-8", SHELL="/bin/sh", TERM="xterm-256color", CASE=case)
 
     def call(*args, required=True):
         return subprocess.run(args, cwd=workspace, env=env, capture_output=True, text=True,
@@ -74,10 +80,19 @@ def test_pane_reuse(root, binary):
             raise RuntimeError(screen())
         return (home / name).exists()
 
+    def crash_when_asked():
+        # Lose the private server, not the team: its records stay running.
+        for team in ("archive", "zeta"):
+            if (home / f"crash-{team}").exists() and not (home / f"crashed-{team}").exists():
+                endpoint = json.loads(state.read_text())["teams"][team]["tmux_socket"]
+                call("tmux", "-S", endpoint, "kill-server")
+                (home / f"crashed-{team}").touch()
+        return completed("ready")
+
     try:
         call(*tmux, "-f", "/dev/null", "new-session", "-d", "-x", "240", "-y", "50",
              "/bin/sh", "-c", LEADER)
-        wait(lambda: completed("ready"), "fresh worker was not started")
+        wait(crash_when_asked, "fresh worker was not started")
         teams = json.loads(state.read_text())["teams"]
         current = teams["middle"]
         active = current["agents"]["fresh"]
@@ -85,7 +100,10 @@ def test_pane_reuse(root, binary):
         for key in ("archive", "zeta"):
             old = teams[key]
             retired = old["agents"]["retired"]
-            check(old["status"] == "shutdown" and retired["status"] == "stopped", key)
+            if case == "crashed":
+                check(old.get("status") != "shutdown" and retired["status"] == "running", key)
+            else:
+                check(old["status"] == "shutdown" and retired["status"] == "stopped", key)
             check(old["tmux_socket"] == current["tmux_socket"] and retired["pane_id"] == active["pane_id"],
                   f'no reuse: {key} {retired["pane_id"]} -> {active["pane_id"]}')
             check(retired["pane_pid"] != active["pane_pid"], "pane process was not replaced")
@@ -121,7 +139,7 @@ def test_pane_reuse(root, binary):
             check(after[key] == teams[key], f"history changed: {key}")
             old_box = json.loads(call("team-agent", "inbox", "leader", "--team", key, "--json"))
             check(not old_box["messages"], f"message leaked into {key}")
-        print("PASS", version, "fresh worker replied via MCP and CLI")
+        print("PASS", version, case, "fresh worker replied via MCP and CLI")
     finally:
         for endpoint in [socket, *tmp.glob("tmux-*/ta-*")]:
             if endpoint.is_socket() and endpoint.resolve().is_relative_to(root):
@@ -131,5 +149,7 @@ def test_pane_reuse(root, binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--case", choices=["stopped", "crashed"], default="stopped")
+    options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="ta-reuse-", dir="/tmp") as private:
-        test_pane_reuse(Path(private).resolve(), parser.parse_args().binary.resolve(strict=True))
+        test_pane_reuse(Path(private).resolve(), options.binary.resolve(strict=True), options.case)

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::event_log::EventLog;
 use crate::messaging::MessageTarget;
+use crate::state::caller::{Binding, Capture, CaptureFailure};
 
 use super::helpers::{json_dumps_default, object_fields};
 use super::tools::TeamOrchestratorTools;
@@ -188,7 +189,7 @@ fn serve<R: BufRead, W: Write>(
         if run_call(exe, workspace, None, &mut receipt)? {
             return Err(std::io::Error::other("MCP binding capture failed").into());
         }
-        TeamOrchestratorTools::from_binding(workspace, serde_json::from_slice(&receipt)?)
+        TeamOrchestratorTools::from_binding(workspace, read_capture(&receipt)?)
     } else {
         TeamOrchestratorTools::new(workspace)
     };
@@ -303,7 +304,7 @@ fn run_call(
             // generation but never grants it: the child verifies it again.
             stdin.write_all(b"\0")?;
             if let Some((tools, line)) = call {
-                serde_json::to_writer(&mut stdin, &tools.binding)?;
+                write_capture(&mut stdin, &tools.binding)?;
                 stdin.write_all(b"\n")?;
                 stdin.write_all(line.as_bytes())
             } else {
@@ -330,6 +331,28 @@ fn run_call(
     Ok(error_frame)
 }
 
+// A running server can invoke a newer worker after an upgrade. Keep the
+// original binding object on success and accept the old null receipt as well.
+fn write_capture(out: impl Write, capture: &Capture) -> serde_json::Result<()> {
+    match capture {
+        Ok(binding) => serde_json::to_writer(out, binding),
+        Err(reason) => serde_json::to_writer(out, reason),
+    }
+}
+
+fn read_capture(bytes: &[u8]) -> serde_json::Result<Capture> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum StartCapture {
+        Captured(Option<Binding>),
+        Refused(CaptureFailure),
+    }
+    Ok(match serde_json::from_slice(bytes)? {
+        StartCapture::Captured(binding) => binding.ok_or(CaptureFailure::Missing),
+        StartCapture::Refused(reason) => Err(reason),
+    })
+}
+
 /// Single request on stdin. No session lifecycle or independent handshake.
 pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
     let mut line = Vec::new();
@@ -338,18 +361,18 @@ pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
     if line == b"\0\n" {
         let tools = TeamOrchestratorTools::for_call(workspace);
         let mut out = std::io::stdout().lock();
-        serde_json::to_writer(&mut out, &tools.binding)?;
+        write_capture(&mut out, &tools.binding)?;
         out.write_all(b"\n")?;
         out.flush()?;
         return Ok(0);
     }
     let tools = if let Some(header) = line.strip_prefix(b"\0") {
-        let binding: Option<crate::state::caller::Binding> = serde_json::from_slice(header)?;
+        let binding = read_capture(header)?;
         line.clear();
         stdin.read_until(b'\n', &mut line)?;
         // A standalone invocation cannot supply its own launch receipt.
         #[cfg(unix)]
-        if binding.is_some() {
+        if binding.is_ok() {
             use team_agent_contract::host::process::process_executable_path;
             if crate::platform::process::current_parent_pid()
                 .and_then(|pid| process_executable_path(pid).ok())
@@ -360,7 +383,7 @@ pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
             }
         }
         #[cfg(not(unix))]
-        if binding.is_some() {
+        if binding.is_ok() {
             return Err(std::io::Error::other("unsupported MCP worker parent").into());
         }
         TeamOrchestratorTools::from_binding(workspace, binding)
@@ -465,6 +488,7 @@ struct McpServerLifecycleMarker {
     workspace: std::path::PathBuf,
     agent_id: Option<String>,
     owner_team_id: Option<String>,
+    capture_hint: Option<&'static str>,
     started_at: chrono::DateTime<chrono::Utc>,
     pid: u32,
     ppid: u32,
@@ -474,8 +498,9 @@ impl McpServerLifecycleMarker {
     fn new(workspace: &Path, tools: &TeamOrchestratorTools) -> Self {
         Self {
             workspace: workspace.to_path_buf(),
-            agent_id: tools.binding.as_ref().map(|b| b.agent.clone()),
-            owner_team_id: tools.binding.as_ref().map(|b| b.team.clone()),
+            agent_id: tools.binding.as_ref().ok().map(|b| b.agent.clone()),
+            owner_team_id: tools.binding.as_ref().ok().map(|b| b.team.clone()),
+            capture_hint: tools.capture_hint(),
             started_at: chrono::Utc::now(),
             pid: std::process::id(),
             ppid: parent_pid(),
@@ -517,19 +542,20 @@ impl McpServerLifecycleMarker {
     }
 
     fn write(&self, event: &str, reason: Option<&str>, error: Option<&str>) {
-        let _ = EventLog::new(&self.workspace).write(
-            event,
-            serde_json::json!({
-                "agent_id": self.agent_id.as_deref(),
-                "owner_team_id": self.owner_team_id.as_deref(),
-                "workspace": self.workspace.display().to_string(),
-                "pid": self.pid,
-                "birth_identity": team_agent_contract::host::process::process_birth_identity(self.pid).ok(),
-                "ppid": self.ppid,
-                "reason": reason,
-                "error": error,
-            }),
-        );
+        let mut fields = serde_json::json!({
+            "agent_id": self.agent_id.as_deref(),
+            "owner_team_id": self.owner_team_id.as_deref(),
+            "workspace": self.workspace.display().to_string(),
+            "pid": self.pid,
+            "birth_identity": team_agent_contract::host::process::process_birth_identity(self.pid).ok(),
+            "ppid": self.ppid,
+            "reason": reason,
+            "error": error,
+        });
+        if let Some(hint) = self.capture_hint.filter(|_| event == "mcp.server_started") {
+            fields["hint"] = Value::from(hint);
+        }
+        let _ = EventLog::new(&self.workspace).write(event, fields);
     }
 }
 
@@ -934,7 +960,7 @@ mod e23_lifecycle_marker_tests {
     fn run_bound_handshake<W: Write>(ws: &Path, input: &str, writer: &mut W) -> Result<ServerRunReport, McpError> {
         let marker = McpServerLifecycleMarker {
             workspace: ws.to_path_buf(), agent_id: Some("worker".into()),
-            owner_team_id: Some("owner".into()), started_at: chrono::Utc::now(),
+            owner_team_id: Some("owner".into()), capture_hint: None, started_at: chrono::Utc::now(),
             pid: std::process::id(), ppid: parent_pid(),
         };
         run_stdio_loop_inner(&TeamOrchestratorTools::new(ws), std::io::Cursor::new(input.as_bytes()),

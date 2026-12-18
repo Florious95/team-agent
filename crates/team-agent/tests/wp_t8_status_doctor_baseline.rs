@@ -533,10 +533,17 @@ fn mcp_status_scope_and_readiness() {
                     (exit, "mcp.server_exit", Some("stdin_eof")),
                 ] {
                     timestamp(&mut ev, "/ts");
-                    assert_eq!(
-                        ev,
-                        json!({"agent_id":(!refused).then_some("amber"),"birth_identity":birth,"error":null,"event":kind,"owner_team_id":(!refused).then_some("alpha"),"pid":pid,"ppid":std::process::id(),"reason":reason,"ts":"<RFC3339>","workspace":f.ws})
-                    );
+                    let mut expected = json!({"agent_id":(!refused).then_some("amber"),"birth_identity":birth,"error":null,"event":kind,"owner_team_id":(!refused).then_some("alpha"),"pid":pid,"ppid":std::process::id(),"reason":reason,"ts":"<RFC3339>","workspace":f.ws});
+                    if refused && kind == "mcp.server_started" {
+                        // An unbound start names why no seat was captured: the recorded
+                        // ancestor belongs to another team, or no record names a process.
+                        expected["hint"] = json!(if tag == "wrong" {
+                            "caller conflicts with a team record"
+                        } else {
+                            "no team record belongs to this process"
+                        });
+                    }
+                    assert_eq!(ev, expected);
                 }
             }
             if refused {

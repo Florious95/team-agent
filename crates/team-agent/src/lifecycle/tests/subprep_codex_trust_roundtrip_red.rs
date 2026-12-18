@@ -437,6 +437,8 @@ impl RecordingTransport {
     ) -> SpawnResult {
         let mut state = self.state.lock().unwrap();
         state.spawn_argv.push(argv.to_vec());
+        // tmux keeps a session once a spawn has opened it.
+        state.session_present = true;
         SpawnResult {
             pane_id: PaneId::new(format!("%{}{}", pane_prefix, state.spawn_argv.len())),
             session: session.clone(),
