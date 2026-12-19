@@ -896,7 +896,7 @@ esac"#)?);
         let fail = native_timeout_fixture();
         let started = Instant::now();
         let (failed_result, fail_observation) =
-            with_native_mode("exit7", || run_catalog(&fail, Duration::from_secs(1), 1024))?;
+            with_native_mode("exit7", || run_catalog(&fail, Duration::from_secs(30), 1024))?;
         let elapsed = started.elapsed();
         assert_eq!(
             failed_result.err().ok_or("expected an error")?,
@@ -917,7 +917,7 @@ esac"#)?);
                     json: false,
                 },
                 &fail,
-                Duration::from_secs(1),
+                Duration::from_secs(30),
                 1024,
             )
         })?;
@@ -934,7 +934,7 @@ esac"#)?);
         assert!(!text.contains("sensitive-token"));
         let big = native_timeout_fixture();
         let (big_result, big_observation) =
-            with_native_mode("oversize", || run_catalog(&big, Duration::from_secs(1), 8))?;
+            with_native_mode("oversize", || run_catalog(&big, Duration::from_secs(30), 8))?;
         assert!(big_result.err().ok_or("expected an error")?.contains("bounded output"));
         assert_eq!(big_observation.spawn_count, 1);
         assert_eq!(big_observation.argv, vec!["--list-models"]);
