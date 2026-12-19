@@ -273,11 +273,19 @@ impl Fx {
     }
 
     fn cli(&self, cwd: &Path, args: &[&str]) -> Output {
-        self.env.run_cli(cwd, args)
+        self.cli_env(cwd, args, &[])
     }
 
+    /// Fixture workspaces live under the system temp dir, which the default `leaders`
+    /// view hides; list from a private TMPDIR so they count as ordinary workspaces.
+    /// `extra` may still override TMPDIR.
     fn cli_env(&self, cwd: &Path, args: &[&str], extra: &[(&str, &str)]) -> Output {
-        self.env.run_cli_env(cwd, args, extra)
+        let listing = self.env.root().join("listing-tmp");
+        std::fs::create_dir_all(&listing).expect("listing TMPDIR");
+        let listing = listing.display().to_string();
+        let mut env = vec![("TMPDIR", listing.as_str())];
+        env.extend_from_slice(extra);
+        self.env.run_cli_env(cwd, args, &env)
     }
 
     fn json(&self, cwd: &Path, args: &[&str]) -> Value {
@@ -1110,4 +1118,151 @@ fn leaders_snr_r11_empty_views_name_claim_leader() {
             args.join(" ")
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// M32 companion: provider-exited shells are not LIVE, rows are grouped by
+// terminal, temporary-directory workspaces are hidden by default.
+// ---------------------------------------------------------------------------
+
+/// A live pane whose foreground program is now a bare shell, registered in `ws` as the
+/// leader of `team`; its receiver recorded `recorded` as the pane command when it bound.
+fn shell_leader_in(fx: &Fx, ws: &Path, socket: &Path, team: &str, recorded: Option<&str>) -> Leader {
+    let session = format!("team-agent-leader-codex-{team}-{}", next());
+    let root = fx.env.root().display().to_string();
+    let out = fx.tmux(
+        socket,
+        &["new-session", "-d", "-s", &session, "-c", &root, "-P", "-F", "#{pane_id} #{pane_pid}", "/bin/sh"],
+    );
+    assert!(out.status.success(), "fixture: shell pane: {out:?}");
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let (pane, pid) = text.split_once(' ').expect("pane id and pid");
+    let pid: u32 = pid.parse().expect("pane pid");
+    fx.env.register_owned_pid(pid);
+    // Wait until tmux reports a shell (sh, bash, zsh or fish) as the pane's program.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let cmd = fx.tmux(socket, &["display-message", "-p", "-t", pane, "#{pane_current_command}"]);
+        let cmd = String::from_utf8_lossy(&cmd.stdout).trim().to_string();
+        if matches!(cmd.as_str(), "sh" | "bash" | "zsh" | "fish") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "fixture: pane {pane} shows {cmd:?}, not a shell");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let uuid = uuid_for(&session);
+    let mut receiver = Fx::receiver(Some(socket), pane, Some(&session), Some(pid), &uuid);
+    if let Some(recorded) = recorded {
+        receiver["pane_current_command"] = json!(recorded);
+    }
+    fx.seed(ws, team, Some(receiver.clone()), "alive");
+    let registry = fx.register(ws, team, receiver);
+    Leader { ws: ws.to_path_buf(), team: team.to_string(), socket: socket.to_path_buf(), pane: pane.to_string(), uuid, registry }
+}
+
+fn socket_terminal(l: &Leader) -> String {
+    format!("{}:{}", l.socket.file_name().unwrap().to_string_lossy(), l.pane)
+}
+
+#[test]
+#[serial(env)]
+fn m32_d1_a_leader_whose_program_exited_to_a_bare_shell_is_stale_and_kept() {
+    let fx = Fx::new("m32d1");
+    let ws = fx.workspace("m32d1");
+    let socket = fx.server("m32d1");
+    let exited = shell_leader_in(&fx, &ws, &socket, "exited", Some("claude"));
+    let all = fx.json(&ws, &["leaders", "--all", "--json", "--workspace", &ws.display().to_string()]);
+    let row = row_for(&rows(&all), &ws, "exited").cloned().unwrap_or_else(|| panic!("no row: {all:#}"));
+    assert_eq!(row["status"], "STALE", "{row:#}");
+    assert_eq!(row["stale_reason"], "leader_provider_exited", "{row:#}");
+    assert_eq!(row["send_hint"], "-", "{row:#}");
+    let default = fx.json(&ws, &["leaders", "--json", "--workspace", &ws.display().to_string()]);
+    assert!(row_for(&rows(&default), &ws, "exited").is_none(), "{default:#}");
+    let prune = fx.json(&ws, &["leaders", "--prune", "--dry-run", "--json"]);
+    assert!(!prune_set(&prune, "candidates").contains(&key(&ws, "exited")), "a provider exit is not proven retirement: {prune:#}");
+    assert!(exited.registry.exists());
+}
+
+#[test]
+#[serial(env)]
+fn m32_d2_d3_a_shell_wrapped_or_unrecorded_leader_stays_live() {
+    let fx = Fx::new("m32d2");
+    let ws = fx.workspace("m32d2");
+    let socket = fx.server("m32d2");
+    shell_leader_in(&fx, &ws, &socket, "wrapped", Some("bash"));
+    shell_leader_in(&fx, &ws, &socket, "unrecorded", None);
+    let v = fx.json(&ws, &["leaders", "--all", "--json", "--workspace", &ws.display().to_string()]);
+    for team in ["wrapped", "unrecorded"] {
+        assert_eq!(status_of(&v, &ws, team).as_deref(), Some("LIVE"), "{team}: {v:#}");
+    }
+}
+
+#[test]
+#[serial(env)]
+fn m32_d4_d5_rows_carry_their_terminal_and_one_terminals_registrations_sit_together() {
+    let fx = Fx::new("m32d4");
+    let ws = fx.workspace("m32d4");
+    let socket = fx.server("m32d4");
+    let a = fx.live_leader_in(&ws, "a-first", &socket);
+    // A second team bound to the very same pane (one leader terminal leads two teams).
+    let receiver = team_agent::state::persist::load_runtime_state(&ws).unwrap()["teams"]["a-first"]["leader_receiver"].clone();
+    fx.seed(&ws, "z-second", Some(receiver.clone()), "alive");
+    fx.register(&ws, "z-second", receiver);
+    let other_ws = fx.workspace("m32d4-m");
+    let b = fx.live_leader_in(&other_ws, "m-middle", &socket);
+    let out = fx.cli(&ws, &["leaders", "--all"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "status\tterminal\taddress", "{stdout}");
+    let terminal = |line: &str| line.split('\t').nth(1).unwrap_or_default().to_string();
+    let index = |team: &str| lines.iter().position(|l| l.ends_with(&format!("::{team}/leader"))).unwrap_or_else(|| panic!("{team}: {stdout}"));
+    let (first, second, middle) = (index("a-first"), index("z-second"), index("m-middle"));
+    assert_eq!(terminal(lines[first]), socket_terminal(&a), "{stdout}");
+    assert_eq!(terminal(lines[second]), socket_terminal(&a), "{stdout}");
+    assert_eq!(terminal(lines[middle]), socket_terminal(&b), "{stdout}");
+    assert_eq!(first.abs_diff(second), 1, "one terminal's registrations are adjacent: {stdout}");
+    assert_eq!(lines[first], format!("LIVE\t{}\t{}", socket_terminal(&a), a.address()), "{stdout}");
+    // An unreadable registry file has no terminal.
+    let bad = fx.env.home().join(".team-agent/leaders/broken.json");
+    std::fs::write(&bad, b"{").unwrap();
+    let stale = fx.cli(&ws, &["leaders", "--stale"]);
+    let stale = String::from_utf8_lossy(&stale.stdout).to_string();
+    assert!(
+        stale.lines().any(|l| l.starts_with("STALE\t-\t") && l.ends_with("broken.json (registry_entry_unreadable)")),
+        "{stale}"
+    );
+    assert!(bad.exists());
+    assert_eq!(stale.lines().next(), Some("status\tterminal\taddress"), "{stale}");
+}
+
+#[test]
+#[serial(env)]
+fn m32_d6_temporary_directory_workspaces_are_hidden_by_default_only() {
+    let fx = Fx::new("m32d6");
+    let tmp = fx.env.root().join("tmpzone");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = std::fs::canonicalize(tmp).unwrap();
+    let scratch = tmp.join("scratch-ws");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let socket = fx.server("m32d6");
+    let hidden = fx.live_leader_in(&scratch, "scratch", &socket);
+    let kept_ws = fx.workspace("m32d6-kept");
+    let kept = fx.live_leader_in(&kept_ws, "kept", &socket);
+    let env = [("TMPDIR", tmp.to_str().unwrap())];
+    let human = fx.cli_env(&kept_ws, &["leaders"], &env);
+    let stdout = String::from_utf8_lossy(&human.stdout).to_string();
+    assert!(human.status.success(), "{}", text(&human));
+    assert!(stdout.contains(&kept.address()), "{stdout}");
+    assert!(!stdout.contains(&hidden.address()), "{stdout}");
+    assert!(stdout.lines().any(|l| l == "hidden 1 temporary-workspace entries; use --all to view"), "{stdout}");
+    let json_default = parse_json(&fx.cli_env(&kept_ws, &["leaders", "--json"], &env), "--json");
+    assert!(row_for(&rows(&json_default), &scratch, "scratch").is_none(), "{json_default:#}");
+    let all = parse_json(&fx.cli_env(&kept_ws, &["leaders", "--all", "--json"], &env), "--all --json");
+    assert_eq!(status_of(&all, &scratch, "scratch").as_deref(), Some("LIVE"), "{all:#}");
+    let scoped = parse_json(
+        &fx.cli_env(&kept_ws, &["leaders", "--json", "--workspace", &scratch.display().to_string()], &env),
+        "--workspace scratch",
+    );
+    assert_eq!(status_of(&scoped, &scratch, "scratch").as_deref(), Some("LIVE"), "{scoped:#}");
 }

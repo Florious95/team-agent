@@ -638,7 +638,13 @@ sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:], master_read=read_mast
     }
 
     fn leaders(&self) -> (Out, Vec<Value>) {
-        let out = self.plain(&["leaders", "--json"]);
+        // The rig sits under the system temp dir, which the default `leaders` view hides;
+        // list from a private TMPDIR so the rig's workspaces count as ordinary ones.
+        let listing = self.root.join("listing-tmp");
+        fs::create_dir_all(&listing).unwrap();
+        let mut env = self.base_env();
+        env.insert("TMPDIR".into(), listing.display().to_string());
+        let out = self.ta_in(&self.ws, &env, &["leaders", "--json"]);
         let ws = self.ws.display().to_string();
         let entries = out.json()["leaders"].as_array().cloned().unwrap_or_default()
             .into_iter().filter(|e| e["workspace"].as_str() == Some(ws.as_str())).collect();

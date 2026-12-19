@@ -599,10 +599,15 @@ impl RestartAutoAttachCase {
     }
 
     fn run_cli<const N: usize>(&self, args: [&str; N]) -> Output {
+        // The workspace lives under the system temp dir, which the default `leaders`
+        // view hides; list from a private TMPDIR so it counts as an ordinary workspace.
+        let listing = self.home.join("listing-tmp");
+        std::fs::create_dir_all(&listing).expect("listing TMPDIR");
         Command::new(crate::lifecycle::tests::test_binary_path())
             .args(args)
             .current_dir(&self.workspace)
             .env("HOME", &self.home)
+            .env("TMPDIR", &listing)
             .env(
                 "PATH",
                 format!(

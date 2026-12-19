@@ -360,9 +360,9 @@ mod tests {
         let out = format_leaders_human(&rows, LeadersView::All);
         let lines: Vec<_> = out.lines().collect();
         assert_eq!(lines.len(), 3, "one header and both selected rows: {out}");
-        assert_eq!(lines[0], "status\taddress");
-        assert_eq!(lines[1], "LIVE\t/private/tmp/Projects/讨论team-agent::wiki-team/leader");
-        assert_eq!(lines[2], "STALE\t/Users/runner/stale::old-team/leader");
+        assert_eq!(lines[0], "status\tterminal\taddress");
+        assert_eq!(lines[1], "LIVE\t-\t/private/tmp/Projects/讨论team-agent::wiki-team/leader");
+        assert_eq!(lines[2], "STALE\t-\t/Users/runner/stale::old-team/leader");
     }
 
     #[test]

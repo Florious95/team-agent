@@ -994,8 +994,12 @@ fn json_output_result(output: &Output) -> Result<Value, String> {
 }
 
 fn run_cli_with_home(home: &Path, cwd: &Path, args: Vec<String>) -> Output {
+    // Fixture workspaces live under the system temp dir, which the default `leaders`
+    // view hides; list from a private TMPDIR so they count as ordinary workspaces.
+    let listing = home.join("listing-tmp");
+    std::fs::create_dir_all(&listing).expect("listing TMPDIR");
     let mut command = Command::new(env!("CARGO_BIN_EXE_team-agent"));
-    command.args(args).current_dir(cwd).env("HOME", home);
+    command.args(args).current_dir(cwd).env("HOME", home).env("TMPDIR", &listing);
     for key in hermetic_guard::CALLER_IDENTITY_ENVS {
         command.env_remove(key);
     }
