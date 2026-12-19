@@ -12,7 +12,7 @@ pub static GROK_BUILD_DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     effort: EffortFacet { admission: [EffortAdmission::Pass, EffortAdmission::Pass, EffortAdmission::Pass, EffortAdmission::Pass, EffortAdmission::Reject(EFFORT), EffortAdmission::Reject(EFFORT)], carrier: Support::Supported(ValueCarrier::Flag("--effort")), inherit_team_default: false, model_dependent: false },
     auth: AuthFacet { subscription: Support::Supported(AuthMechanism::NativeExistingSession), official_api: Support::Unverified(UNVERIFIED), compatible_api: Support::Unverified(UNVERIFIED) },
     bypass: BypassFacet { intent: Support::Supported(BypassPolicy { enabled_arguments: &["--always-approve"], requires_startup_consent: true }) },
-    prompt: PromptFacet { carrier: Support::Supported(PromptCarrier::RuntimeBridge) },
+    prompt: PromptFacet { carrier: Support::Supported(PromptCarrier::Argv) },
     mcp: McpFacet { carrier: Support::Supported(McpCarrier::ScopedConfig), scope: ResourceScope::WorkingDirectory,
         tools: &TEAM_TOOLS,
         // Grok reads the project's .grok/config.toml, so this seat's entry lives
@@ -29,13 +29,11 @@ pub static GROK_BUILD_DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     workspace: WorkspaceFacet { config_scope: ResourceScope::RuntimeRoot, shared_cwd: true, requires_materialization_lease: true },
     teardown: TeardownFacet { resources: &[
         ResourcePolicy { kind: ResourceKind::McpConfig, disposition: ResourceDisposition::SharedEntry },
-        ResourcePolicy { kind: ResourceKind::Prompt, disposition: ResourceDisposition::OwnedRemovable },
         ResourcePolicy { kind: ResourceKind::SessionBacking, disposition: ResourceDisposition::OwnedPreserved },
         ResourcePolicy { kind: ResourceKind::GlobalSettings, disposition: ResourceDisposition::Forbidden },
         ResourcePolicy { kind: ResourceKind::NativeDatabase, disposition: ResourceDisposition::Forbidden },
     ] },
 };
-const PROMPT_FILE: &str = "team-agent-prompt.txt";
 // Never derive Debug: argv/env/prompt values are not diagnostic payloads.
 pub struct McpStdio { pub executable: PathBuf, pub arguments: Vec<String>, pub environment: BTreeMap<String, String> }
 pub struct GrokAdapter { mcp: McpStdio, runtime: Option<native::RuntimeInstallation>, project: Option<PathBuf> }
@@ -90,15 +88,14 @@ impl PlanHook for GrokAdapter {
             || r.auth != AuthMode::NativeSubscription || self.mcp.executable != r.paths.candidate || !matches!(r.operation, Operation::Fresh | Operation::Resume)
         { return Err(ContractError::Mismatch("Grok native launch identity")); }
         if r.paths.cwd.path != *project { return Err(ContractError::Mismatch("Grok authentic project cwd")); }
-        // The process runs in the project; the owned prompt stays in the seat's
-        // runtime directory and only the MCP entry joins the project file.
-        let prompt = r.prompt.as_ref().ok_or(ContractError::Invalid("Grok worker prompt"))?;
+        let instructions = r.prompt.as_ref().ok_or(ContractError::Invalid("Grok worker prompt"))?;
         let mcp = self.mcp_resource(r.identity.clone(), r.paths.cwd.path.clone())?;
-        let prompt = OwnedResourceRequest { owner: r.identity.clone(), path: OwnedPath::new(r.paths.runtime_root.clone(), super::owned_file(&r.identity, PROMPT_FILE))?, kind: ResourceKind::Prompt, contents: prompt.as_bytes().to_vec() };
         let mut arguments: Vec<OsString> = vec!["--model".into(), resolved.model().ok_or(ContractError::Invalid("Grok exact model"))?.into(),
             "--cwd".into(), r.paths.cwd.path.as_os_str().to_owned()];
         // Never the shared default ~/.grok/leader.sock; short enough for sun_path.
         arguments.extend(["--leader-socket".into(), r.paths.runtime_root.join(format!("grok-{}.sock", &server_key(&r.identity)[5..21])).into_os_string()]);
+        let prompt = arguments.len();
+        arguments.extend(["--rules".into(), instructions.into()]);
         let bypass = if r.bypass { let index = arguments.len(); arguments.push("--always-approve".into()); CarrierUse::Specified(CarrierRef::Arguments(vec![index])) } else { CarrierUse::NotRequested };
         let effort = match resolved.effort() {
             EffortResolution::Unspecified => CarrierUse::NotRequested,
@@ -116,29 +113,50 @@ impl PlanHook for GrokAdapter {
             environment: EnvironmentDelta { remove: BTreeSet::from(["XAI_API_KEY".into(), "GROK_API_KEY".into()]),
                 set: BTreeMap::from([("HOME".into(), runtime.home().as_os_str().to_owned())]) },
             expected_session: resolved.expected_session().clone(),
-            carriers: CarrierReport { model: CarrierUse::Specified(CarrierRef::Arguments(vec![0,1])), prompt: CarrierUse::Specified(CarrierRef::Resource(prompt.path.clone())), mcp: CarrierUse::Specified(CarrierRef::Resource(mcp.path.clone())), bypass, effort },
-            materialization: vec![mcp, prompt] })
+            carriers: CarrierReport {
+                model: CarrierUse::Specified(CarrierRef::Arguments(vec![0, 1])),
+                prompt: CarrierUse::Specified(CarrierRef::Arguments(vec![prompt, prompt + 1])),
+                mcp: CarrierUse::Specified(CarrierRef::Resource(mcp.path.clone())),
+                bypass,
+                effort,
+            },
+            materialization: vec![mcp],
+        })
     }
 }
 impl MaterializeHook for GrokAdapter {
     fn materialize(&self, requests: &[OwnedResourceRequest], io: &mut dyn OwnedIo) -> Result<MaterializeReceipt, PartialFailure> {
-        let first = requests.first().ok_or_else(|| failure(ContractError::Invalid("Grok owned resources"), vec![]))?;
-        let expected = self.mcp_contents(&first.owner).map_err(|error| failure(error, vec![]))?;
-        if requests.len() != 2 || requests[0].kind != ResourceKind::McpConfig || requests[0].path.relative() != Path::new(".grok/config.toml") || requests[0].contents != expected
-            || requests[1].kind != ResourceKind::Prompt || requests[1].path.relative() != super::owned_file(&requests[1].owner, PROMPT_FILE)
-            || requests[1].owner != requests[0].owner
-            || !std::str::from_utf8(&requests[1].contents).is_ok_and(nonblank)
-        { return Err(failure(ContractError::Invalid("exact Grok owned MCP/prompt required"), vec![])); }
-        let mut resources = vec![];
-        for request in requests {
-            let shared = request.kind == ResourceKind::McpConfig;
-            let result = if shared { io.merge_shared_entry(request) } else { io.create_exclusive(request) };
-            let receipt = match result { Ok(receipt) => receipt, Err(error) => { resources.extend(error.receipt.resources); return Err(failure(error.error, resources)); } };
-            let valid = receipt.path == request.path && receipt.owner == request.owner && receipt.kind == request.kind && receipt.exclusive != shared
-                && receipt.disposition == if shared { ResourceDisposition::SharedEntry } else { ResourceDisposition::OwnedRemovable }
-                && matches!(receipt.write_effect, ResourceWriteEffect::Written { bytes_sha256 } if bytes_sha256 == crate::host::digest(&request.contents));
-            resources.push(receipt);
-            if !valid { return Err(failure(ContractError::Mismatch("Grok materialization receipt"), resources)); }
+        let invalid = || {
+            failure(
+                ContractError::Invalid("exact Grok owned MCP/prompt required"),
+                vec![],
+            )
+        };
+        let [request] = requests else {
+            return Err(invalid());
+        };
+        let expected = self
+            .mcp_contents(&request.owner)
+            .map_err(|error| failure(error, vec![]))?;
+        if request.kind != ResourceKind::McpConfig
+            || request.path.relative() != Path::new(".grok/config.toml")
+            || request.contents != expected
+        {
+            return Err(invalid());
+        }
+        let receipt = io.merge_shared_entry(request)?;
+        let valid = receipt.path == request.path
+            && receipt.owner == request.owner
+            && receipt.kind == request.kind
+            && !receipt.exclusive
+            && receipt.disposition == ResourceDisposition::SharedEntry
+            && matches!(receipt.write_effect, ResourceWriteEffect::Written { bytes_sha256 } if bytes_sha256 == crate::host::digest(&request.contents));
+        let resources = vec![receipt];
+        if !valid {
+            return Err(failure(
+                ContractError::Mismatch("Grok materialization receipt"),
+                resources,
+            ));
         }
         Ok(MaterializeReceipt { resources })
     }

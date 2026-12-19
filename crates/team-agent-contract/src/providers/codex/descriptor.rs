@@ -17,7 +17,7 @@ pub static CODEX_DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
         inherit_team_default: false, model_dependent: true },
     auth: AuthFacet { subscription: Support::Supported(AuthMechanism::NativeExistingSession), official_api: Support::Unverified(UNVERIFIED), compatible_api: Support::Unverified(UNVERIFIED) },
     bypass: BypassFacet { intent: Support::Supported(BypassPolicy { enabled_arguments: &["--dangerously-bypass-approvals-and-sandbox"], requires_startup_consent: false }) },
-    prompt: PromptFacet { carrier: Support::Supported(PromptCarrier::RuntimeBridge) },
+    prompt: PromptFacet { carrier: Support::Supported(PromptCarrier::Argv) },
     // `-c mcp_servers.<key>.*` exists only for this invocation. Account/native
     // servers from the user's config coexist; only this generation's owned
     // server and same-connection facts confer Team identity.
@@ -34,7 +34,6 @@ pub static CODEX_DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     probe_sources: ProbeSourcesFacet { process: Support::Supported(ProbeSource::Host), pane: Support::Supported(ProbeSource::NativeSurface), server: Support::Supported(ProbeSource::ServerLifecycle), client_binding: Support::Supported(ProbeSource::NativeRuntime), round_trip: Support::Supported(ProbeSource::NativeRuntime), semantic: Support::Supported(ProbeSource::NativeSurface) },
     workspace: WorkspaceFacet { config_scope: ResourceScope::RuntimeRoot, shared_cwd: true, requires_materialization_lease: true },
     teardown: TeardownFacet { resources: &[
-        ResourcePolicy { kind: ResourceKind::Prompt, disposition: ResourceDisposition::OwnedRemovable },
         ResourcePolicy { kind: ResourceKind::SessionBacking, disposition: ResourceDisposition::OwnedPreserved },
         ResourcePolicy { kind: ResourceKind::GlobalSettings, disposition: ResourceDisposition::Forbidden },
         ResourcePolicy { kind: ResourceKind::NativeDatabase, disposition: ResourceDisposition::Forbidden },

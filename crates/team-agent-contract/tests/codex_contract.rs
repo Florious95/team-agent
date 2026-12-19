@@ -76,7 +76,7 @@ fn all_facets_and_hooks_disclose_owned_argv_server_coexistence_under_a_distinct_
     assert_eq!(CODEX_DESCRIPTOR.workspace.config_scope, ResourceScope::RuntimeRoot);
     assert!(CODEX_DESCRIPTOR.workspace.shared_cwd);
     assert_eq!(CODEX_DESCRIPTOR.tool_names.naming, Support::Supported(ToolNaming::RuntimeBound));
-    assert_eq!(CODEX_DESCRIPTOR.prompt.carrier, Support::Supported(PromptCarrier::RuntimeBridge));
+    assert_eq!(CODEX_DESCRIPTOR.prompt.carrier, Support::Supported(PromptCarrier::Argv));
     assert_eq!(CODEX_DESCRIPTOR.session.fresh, FreshSession::CaptureAfterLaunch);
     assert_eq!(CODEX_DESCRIPTOR.session.resume, Support::Supported(ResumeMode::ExactId));
     assert_eq!(CODEX_DESCRIPTOR.effort.carrier, Support::Supported(ValueCarrier::ConfigArgument { flag: "-c", key: "model_reasoning_effort" }));
@@ -256,7 +256,7 @@ fn launch_runs_the_user_wrapper_prepended_to_path_then_the_node_image() {
 #[ignore = "gated: needs CONTRACT_TMUX (absolute tmux); no installed provider or subscription"]
 fn npm_exec_handoff_keeps_the_spawn_recoverable_and_stoppable() {
     use team_agent_contract::host::{
-        clock::{Clock, RealClock}, files::ScopedDirectory, materialize::ScopedMaterializer,
+        clock::{Clock, RealClock}, files::ScopedDirectory,
         process::process_executable_path, tmux::{HostLimits, TmuxHost},
     };
     let tmux = PathBuf::from(std::env::var_os("CONTRACT_TMUX").expect("absolute tmux"));
@@ -300,8 +300,9 @@ fn npm_exec_handoff_keeps_the_spawn_recoverable_and_stoppable() {
         schema: CATALOG_SOURCE.schema.into(), models: parse_catalog(CATALOG.as_bytes()).unwrap() };
     let a = CodexAdapter::new(McpStdio { executable: r.paths.candidate.clone(), arguments: vec![], environment: BTreeMap::new() }).unwrap().with_runtime(install);
     let (resolved, launch) = plan(&a, &r, &catalog).unwrap();
-    let mut io = ScopedMaterializer::new(&CODEX_DESCRIPTOR, &resolved, &launch, OperationId::new("spawn").unwrap(), RealCommandRunner::default()).unwrap();
-    let written = a.materialize(&launch.materialization, &mut io).unwrap();
+    // W30: prompt and MCP are both arguments, so Codex plans and writes no owned file.
+    assert!(launch.materialization.is_empty());
+    let written = MaterializeReceipt { resources: vec![] };
     let limits = HostLimits { command_output: OutputLimits { stdout: 262144, stderr: 65536, stdin: 2097152 },
         max_script_bytes: 131072, max_capture_bytes: 262144, max_payload_bytes: 1048576,
         max_executable_bytes: 536870912, poll_interval: Duration::from_millis(20), columns: 120, rows: 40 };
@@ -356,27 +357,26 @@ fn plan_carries_model_effort_bypass_mcp_and_exact_resume_without_startup_keys() 
     assert!(args.windows(2).any(|pair| pair == ["-c", "shell_environment_policy.inherit=\"all\""]));
     assert_eq!(&args[..8], ["--no-alt-screen", "--no-daemon", "-c", "check_for_update_on_startup=false", "-c", r#"tui.status_line=["session-id"]"#, "--model", "gpt-6-luna"]);
     assert_eq!(plan.cwd, r.paths.cwd.path);
-    assert!(!args.iter().any(|arg| arg == "--add-dir" || arg.starts_with("developer_instructions=")));
-    assert_eq!(args[9], "mcp_servers.team_orchestrator.command=\"/fake/candidate\"");
+    assert!(!args.iter().any(|arg| arg == "--add-dir"));
+    assert_eq!(&args[8..10], ["-c".to_owned(), role_override("user\nproject\nrole\nTEAM")]);
+    assert_eq!(args[11], "mcp_servers.team_orchestrator.command=\"/fake/candidate\"");
     assert!(args.ends_with(&["--dangerously-bypass-approvals-and-sandbox".into(), "-c".into(), "model_reasoning_effort=max".into()]));
     assert!(!args.iter().any(|arg| arg == "resume" || arg == "--last" || arg.contains("projects.") || arg == "--sandbox"));
     let trusted_cwd = format!("projects={{{}={{trust_level=\"trusted\"}}}}", serde_json::to_string(r.paths.cwd.path.to_str().unwrap()).unwrap());
     assert!(args.windows(2).any(|pair| pair == ["-c", trusted_cwd.as_str()]));
     assert_eq!(args.iter().filter(|arg| arg.starts_with("projects=")).count(), 1);
     assert_eq!(plan.carriers.model, CarrierUse::Specified(CarrierRef::Arguments(vec![6, 7])));
-    assert!(matches!(&plan.carriers.mcp, CarrierUse::Specified(CarrierRef::Arguments(indices)) if indices.len() == 12 && indices[0] == 8));
+    assert_eq!(plan.carriers.prompt, CarrierUse::Specified(CarrierRef::Arguments(vec![8, 9])));
+    assert!(matches!(&plan.carriers.mcp, CarrierUse::Specified(CarrierRef::Arguments(indices)) if indices.len() == 12 && indices[0] == 10));
     assert_eq!(plan.environment.remove, std::collections::BTreeSet::from(["CODEX_API_KEY".to_string(), "OPENAI_API_KEY".to_string()]));
     assert!(!plan.environment.set.contains_key("PATH") && !plan.environment.set.contains_key("CODEX_HOME"));
-    assert_eq!(plan.materialization.len(), 1);
-    assert_eq!(plan.materialization[0].kind, ResourceKind::Prompt);
-    assert_eq!(plan.materialization[0].contents, b"user\nproject\nrole\nTEAM");
-    assert_eq!(plan.materialization[0].path, OwnedPath::new(r.paths.runtime_root.clone(), format!("codex-prompt-{}.txt", r.identity.instance.as_str()).into()).unwrap());
+    assert!(plan.materialization.is_empty(), "the prompt is an argument; no owned file is planned");
     let mut sibling = r.clone();
     sibling.identity.seat = SeatId::new("sibling").unwrap();
     sibling.identity.instance = InstanceId::new("sibling-instance").unwrap();
     let sibling_plan = plan_ok(&a, &sibling, &catalog);
     assert_eq!(sibling_plan.cwd, plan.cwd);
-    assert_ne!(sibling_plan.materialization[0].path, plan.materialization[0].path);
+    assert!(sibling_plan.materialization.is_empty());
     assert_eq!(plan.expected_session, ExpectedSession::CaptureAfterLaunch);
     // Effort is admitted per catalog model: luna lists max but not ultra.
     r.role_effort = Some("ultra".into());
@@ -427,31 +427,6 @@ fn plan_ok_result(a: &CodexAdapter, r: &LaunchRequest, catalog: &CatalogObservat
 fn plan_ok(a: &CodexAdapter, r: &LaunchRequest, catalog: &CatalogObservation) -> LaunchPlan { plan_ok_result(a, r, catalog).unwrap() }
 fn plan_err(a: &CodexAdapter, r: &LaunchRequest, catalog: &CatalogObservation) -> ContractError { plan_ok_result(a, r, catalog).err().unwrap() }
 
-struct Io(Vec<OwnedResourceReceipt>);
-impl OwnedIo for Io {
-    fn create_exclusive(&mut self, request: &OwnedResourceRequest) -> Result<OwnedResourceReceipt, PartialFailure> {
-        let receipt = OwnedResourceReceipt { path: request.path.clone(), owner: request.owner.clone(), operation: OperationId::new("op").unwrap(),
-            kind: request.kind, disposition: ResourceDisposition::OwnedRemovable, write_effect: ResourceWriteEffect::Written { bytes_sha256: digest(&request.contents) },
-            exclusive: true, creation_identity: None };
-        self.0.push(receipt.clone()); Ok(receipt)
-    }
-    fn read_bound_session(&mut self, _: &ResumeBinding, _: ReadBounds) -> Result<ReadOutput, ReadFailure> { Err(ReadFailure::Unknown(UNVERIFIED)) }
-    fn validate_configuration(&mut self, _: &OwnedValidationRequest) -> Result<ReadOutput, ReadFailure> { Err(ReadFailure::Unknown(UNVERIFIED)) }
-}
-#[test]
-fn materialization_writes_exactly_the_owned_prompt() {
-    let prompt = OwnedResourceRequest { owner: identity(), path: OwnedPath::new("/owned/runtime".into(), format!("codex-prompt-{}.txt", identity().instance.as_str()).into()).unwrap(), kind: ResourceKind::Prompt, contents: b"role".to_vec() };
-    let mut io = Io(vec![]);
-    assert_eq!(adapter().materialize(std::slice::from_ref(&prompt), &mut io).unwrap().resources.len(), 1);
-    let mut wrong_kind = prompt.clone(); wrong_kind.kind = ResourceKind::McpConfig;
-    let mut wrong_path = prompt.clone(); wrong_path.path = OwnedPath::new("/owned/cwd".into(), ".codex/config.toml".into()).unwrap();
-    let mut blank = prompt.clone(); blank.contents = b"  \n".to_vec();
-    for bad in [vec![], vec![prompt.clone(), prompt.clone()], vec![wrong_kind], vec![wrong_path], vec![blank]] {
-        let mut io = Io(vec![]);
-        assert!(adapter().materialize(&bad, &mut io).is_err());
-        assert!(io.0.is_empty(), "refused before any effect");
-    }
-}
 #[test]
 fn r_codex_startup_wait_beneath_an_empty_composer_is_not_ready() {
     let frame = "──────────────────────────────────────\n› Ask Codex to do anything\n──────────────────────────────────────\nWaiting for startup · esc cancel";
@@ -725,4 +700,196 @@ fn native_fork_names_the_parent_id_in_the_canonical_project_cwd() {
     // A same-seat target is never a new-seat fork.
     let mut same = request.clone(); same.target = parent.identity.clone();
     assert!(resolve_fork(&CODEX_DESCRIPTOR, &a.hooks(), &same).is_err());
+}
+
+// W30 codex leaf: the role prompt is one `-c developer_instructions=<JSON string>`
+// right after `--model <id>` on fresh, resume and native fork; nothing is materialized.
+fn role_override(prompt: &str) -> String {
+    format!(
+        "developer_instructions={}",
+        serde_json::to_string(prompt).unwrap()
+    )
+}
+fn after_model(args: &[String]) -> Vec<String> {
+    let model = args.iter().position(|arg| arg == "--model").unwrap();
+    args[model + 2..model + 4].to_vec()
+}
+fn codex_fixture(sandbox: &support::Sandbox) -> (CodexAdapter, LaunchRequest, CatalogObservation) {
+    let image = sandbox.parent.join("vendor/lib/codex-native");
+    write_executable(&image, b"controlled final native");
+    let bin = sandbox.parent.join("vendor/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(&image, bin.join("codex")).unwrap();
+    let command = PublicCommand::resolve("codex", bin.as_os_str()).unwrap();
+    let (a, r, catalog, _) = codex_launch(sandbox, &command, &sandbox.parent.join("project"));
+    (a, r, catalog)
+}
+#[test]
+fn r_codex_role_prompt_is_one_developer_instructions_override_on_fresh_resume_and_fork() {
+    let sandbox = support::Sandbox::new();
+    let (a, r, catalog) = codex_fixture(&sandbox);
+    let prompt = r.prompt.clone().unwrap();
+    let expected = vec!["-c".to_owned(), role_override(&prompt)];
+    let fresh = plan_ok(&a, &r, &catalog);
+    let args = strings(&fresh);
+    assert_eq!(
+        after_model(&args),
+        expected,
+        "fresh: the role rides the native developer slot: {args:?}"
+    );
+    assert_eq!(
+        args.iter()
+            .filter(|arg| arg.starts_with("developer_instructions="))
+            .count(),
+        1
+    );
+    let at = args.iter().position(|arg| arg == "--model").unwrap() + 2;
+    assert_eq!(
+        fresh.carriers.prompt,
+        CarrierUse::Specified(CarrierRef::Arguments(vec![at, at + 1]))
+    );
+    assert!(
+        fresh.materialization.is_empty(),
+        "no prompt file: {:?}",
+        fresh
+            .materialization
+            .iter()
+            .map(|m| m.path.relative())
+            .collect::<Vec<_>>()
+    );
+    let binding = ResumeBinding {
+        provider: ProviderId::new(ID).unwrap(),
+        native_session: NativeSessionId::new(SID).unwrap(),
+        storage: SessionStorage::Local,
+        cwd: r.paths.cwd.clone(),
+        native: r.native.clone(),
+        source: r.identity.clone(),
+        origin: CaptureOrigin::CurrentNativeSession,
+        evidence_kind: r.evidence_kind,
+        evidence_sha256: digest(b"status card"),
+        backing: None,
+    };
+    let mut resume = r.clone();
+    resume.operation = Operation::Resume;
+    resume.identity.generation = Generation(2);
+    resume.resume = Some(ResumeRequest {
+        binding: binding.clone(),
+        expected_source: r.identity.clone(),
+    });
+    let resumed = plan_ok(&a, &resume, &catalog);
+    let args = strings(&resumed);
+    assert_eq!(args.first().map(String::as_str), Some("resume"));
+    assert_eq!(
+        after_model(&args),
+        expected,
+        "resume carries the same prompt again: {args:?}"
+    );
+    assert!(resumed.materialization.is_empty());
+    let mut fork = r.clone();
+    fork.identity.seat = SeatId::new("worker-fork").unwrap();
+    fork.identity.instance = InstanceId::new("fork-1").unwrap();
+    fork.operation = Operation::NativeNewSeat;
+    let request = ForkRequest {
+        mode: ForkMode::NativeNewSeat,
+        auth: fork.auth,
+        source: binding,
+        expected_source: r.identity.clone(),
+        target: fork.identity.clone(),
+        target_native_session: None,
+        target_backing: None,
+        channel: fork.channel,
+        input_profile: fork.input_profile.clone(),
+        cwd: fork.paths.cwd.clone(),
+        native: fork.native.clone(),
+        evidence_kind: fork.evidence_kind,
+        selected_turn: None,
+        operation_id: OperationId::new("fork-1").unwrap(),
+    };
+    fork.fork = Some(Box::new(
+        resolve_fork(&CODEX_DESCRIPTOR, &a.hooks(), &request).unwrap(),
+    ));
+    let forked = plan_ok(&a, &fork, &catalog);
+    let args = strings(&forked);
+    assert_eq!(args.first().map(String::as_str), Some("fork"));
+    assert_eq!(
+        after_model(&args),
+        expected,
+        "a native fork carries it too: {args:?}"
+    );
+    assert!(forked.materialization.is_empty());
+}
+#[test]
+fn r_codex_launch_needs_no_materialize_hook() {
+    let sandbox = support::Sandbox::new();
+    let (a, r, catalog) = codex_fixture(&sandbox);
+    let mut hooks = a.hooks();
+    hooks.materialize = HookBinding::NotRequired(Reason {
+        code: "witness-no-owned-file",
+        message: "prompt and MCP are both arguments",
+    });
+    for operation in [
+        Operation::Fresh,
+        Operation::Resume,
+        Operation::NativeNewSeat,
+    ] {
+        validate_descriptor(&CODEX_DESCRIPTOR, &hooks, operation)
+            .unwrap_or_else(|error| panic!("{operation:?} must not require H3: {error:?}"));
+    }
+    resolve_launch(&CODEX_DESCRIPTOR, &hooks, &r, Some(&catalog))
+        .expect("an Argv prompt with Argv MCP needs no H3");
+}
+#[test]
+fn r_codex_role_prompt_with_a_disallowed_control_character_is_refused_before_launch() {
+    let sandbox = support::Sandbox::new();
+    let (a, mut r, catalog) = codex_fixture(&sandbox);
+    r.prompt = Some("role\u{7}bell".into());
+    assert!(matches!(
+        plan_err(&a, &r, &catalog),
+        ContractError::Invalid("Codex TOML control character")
+    ));
+    r.prompt = Some("line\nnext\r\ttab \"quoted\" 中文".into());
+    let args = strings(&plan_ok(&a, &r, &catalog));
+    assert_eq!(
+        after_model(&args),
+        vec![
+            "-c".to_owned(),
+            role_override("line\nnext\r\ttab \"quoted\" 中文")
+        ]
+    );
+}
+#[test]
+fn r_codex_first_business_message_never_carries_the_prompt() {
+    use team_agent_contract::orchestration::{
+        physical::prepare_business_envelope, supervisor::DeliveryJob,
+    };
+    let sandbox = support::Sandbox::new();
+    let mut store = sandbox.store();
+    let target = support::start(
+        &mut store,
+        &mut support::FakeHost::default(),
+        &mut support::FakeIo::new("pure-message"),
+        "worker",
+    )
+    .target;
+    let mut job = DeliveryJob {
+        target,
+        envelope: LogicalEnvelope {
+            message: MessageId::new("message-real").unwrap(),
+            sender: SeatId::new("leader").unwrap(),
+            task: None,
+            content: "only sender text\n中文".into(),
+        },
+        attempt: AttemptId::new("attempt-real").unwrap(),
+        operation: Operation::FirstBusiness,
+        channel: Channel::Tmux,
+        policy_sha256: POLICY,
+    };
+    for operation in [Operation::FirstBusiness, Operation::OrdinarySend] {
+        job.operation = operation;
+        for prompt in [None, Some("# Team Agent instruction layer: Role\n\nROLE")] {
+            let prepared = prepare_business_envelope(&CODEX_DESCRIPTOR, &job, prompt)
+                .unwrap_or_else(|error| panic!("{operation:?} {prompt:?}: a Codex message is never gated on a prompt: {error:?}"));
+            assert_eq!(prepared.rendered(), "Team Agent message from leader:\n\nonly sender text\n中文\n\n[team-agent-token:message-real]");
+        }
+    }
 }

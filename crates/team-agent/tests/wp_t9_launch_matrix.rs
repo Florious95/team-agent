@@ -409,15 +409,20 @@ fn native_grok_env_and_config_at_launch() {
             "--cwd",
             c.ws.to_str().unwrap(),
             "--leader-socket",
-            &a[5]
+            &a[5],
+            "--rules",
+            &a[7]
         ]
     );
     assert!(a[5].ends_with(".sock"));
+    // W30 grok leaf: the role prompt rides `--rules`, never the project config.
+    assert!(a[7].contains("ROLE_MARKER_worker"), "{a:?}");
     assert!(
         cfg.contains("fixture_marker")
             && cfg.contains("unchanged")
             && cfg.contains("contract-mcp")
-            && cfg.contains("worker"),
+            && cfg.contains("worker")
+            && !cfg.contains("ROLE_MARKER_worker"),
         "{cfg}"
     );
 }

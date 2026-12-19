@@ -2,8 +2,8 @@
 //! path. The receipt says `route: "contract_executor"`; the pane receives exactly one bracketed
 //! paste and one Enter, busy or idle (`codex_tui` queues natively, so busy never adds a key, waits
 //! or refuses); a seat whose Team tool server has not answered `initialize` and `tools/list` gets
-//! nothing typed and a `target_not_ready` receipt with the message kept in the inbox; a first
-//! business message whose prompt cannot be verified is refused with zero keys. Legacy and leader
+//! nothing typed and a `target_not_ready` receipt with the message kept in the inbox; a Codex
+//! first business message carries no prompt (its role is a launch argument). Legacy and leader
 //! receipts carry no `route`.
 //!
 //! Fixture: the contract seat lab in `support/contract_tui.rs` (a real private tmux server and a
@@ -109,7 +109,13 @@ fn r_seat_whose_tool_server_never_answered_gets_nothing_typed() {
 }
 
 #[test]
-fn r_first_business_message_with_an_unverifiable_prompt_is_refused_with_zero_keys() {
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "physical Codex input requires its macOS profile"
+)]
+fn r_codex_first_business_message_is_typed_without_any_prompt() {
+    // W30: codex_tui carries its role as a launch argument, so the first business
+    // message of a generation is an ordinary message: never gated on, nor prefixed by, a prompt.
     let lab = Lab::served("first", Composer::Ready, History::None);
     let mut seat = lab.seat().unwrap();
     seat.bootstrap_used = false;
@@ -118,12 +124,25 @@ fn r_first_business_message_with_an_unverifiable_prompt_is_refused_with_zero_key
     drop(store);
     let receipt = lab.send(TASK, false);
     assert!(
-        receipt.to_string().contains("first_business_prompt_unverified"),
-        "codex_tui carries its prompt in the first business message; this generation has no verifiable prompt: {}",
+        !receipt
+            .to_string()
+            .contains("first_business_prompt_unverified"),
+        "a codex_tui first message needs no prompt receipt: {}",
         lab.evidence(&receipt)
     );
-    assert_eq!(typed(&lab).0, 0, "zero keys: {}", lab.evidence(&receipt));
-    assert_eq!(receipt["stored"], json!(true), "the message stays in the inbox: {receipt}");
+    assert_eq!(
+        receipt["route"],
+        json!("contract_executor"),
+        "{}",
+        lab.evidence(&receipt)
+    );
+    assert_one_paste_one_enter(&lab, &receipt);
+    assert!(
+        !lab.inputs().contains("Team Agent instruction layer")
+            && !lab.inputs().contains("You are Team Agent worker"),
+        "no role or worker prompt is typed into the conversation: {}",
+        lab.evidence(&receipt)
+    );
 }
 
 #[test]

@@ -7,7 +7,7 @@ pub mod descriptor;
 pub mod interaction;
 pub mod launcher;
 pub use descriptor::{CODEX_DESCRIPTOR, ID, UNVERIFIED};
-use std::{collections::{BTreeMap, BTreeSet}, ffi::OsString, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, ffi::OsString, path::PathBuf};
 use crate::contract::{descriptor::*, fork::*, hooks::*, plan::*, types::*};
 
 // Never derive Debug: argv/env/prompt values are not diagnostic payloads.
@@ -27,7 +27,20 @@ impl CodexAdapter {
         Ok(Self { mcp, runtime: None })
     }
     pub fn with_runtime(mut self, runtime: launcher::RuntimeInstallation) -> Self { self.runtime = Some(runtime); self }
-    pub fn hooks(&self) -> ProviderHooks<'_> { ProviderHooks { catalog: HookBinding::Bound(self), plan: HookBinding::Bound(self), materialize: HookBinding::Bound(self), session: HookBinding::Bound(self), semantic: HookBinding::Bound(self), interaction: HookBinding::Bound(self), fork: HookBinding::Bound(self) } }
+    pub fn hooks(&self) -> ProviderHooks<'_> {
+        ProviderHooks {
+            catalog: HookBinding::Bound(self),
+            plan: HookBinding::Bound(self),
+            materialize: HookBinding::NotRequired(Reason {
+                code: "codex-argv-only",
+                message: "Codex receives the prompt and MCP overrides through argv",
+            }),
+            session: HookBinding::Bound(self),
+            semantic: HookBinding::Bound(self),
+            interaction: HookBinding::Bound(self),
+            fork: HookBinding::Bound(self),
+        }
+    }
     /// The owned stdio server as `-c` overrides for this invocation only. The
     /// owned tools never prompt; every other approval follows the bypass intent.
     /// They also stay in the initial tool list: for a catalog model with
@@ -71,8 +84,7 @@ impl PlanHook for CodexAdapter {
             || r.auth != AuthMode::NativeSubscription || self.mcp.executable != r.paths.candidate
             || !matches!(r.operation, Operation::Fresh | Operation::Resume | Operation::NativeNewSeat)
         { return Err(ContractError::Mismatch("Codex native launch identity")); }
-        let prompt = r.prompt.as_ref().ok_or(ContractError::Invalid("Codex worker prompt"))?;
-        let prompt = OwnedResourceRequest { owner: r.identity.clone(), path: OwnedPath::new(r.paths.runtime_root.clone(), format!("codex-prompt-{}.txt", r.identity.instance.as_str()).into())?, kind: ResourceKind::Prompt, contents: prompt.as_bytes().to_vec() };
+        let instructions = r.prompt.as_ref().ok_or(ContractError::Invalid("Codex worker prompt"))?;
         // `codex fork <uuid>` resolves the parent thread by ID from any cwd and
         // starts a new thread (`forked_from_id`) in this seat's own cwd.
         let session = match resolved.expected_session() {
@@ -94,6 +106,11 @@ impl PlanHook for CodexAdapter {
         }
         let model = arguments.len();
         arguments.extend(["--model".into(), resolved.model().ok_or(ContractError::Invalid("Codex exact model"))?.into()]);
+        let prompt = arguments.len();
+        arguments.extend([
+            "-c".into(),
+            format!("developer_instructions={}", toml_string(instructions)?).into(),
+        ]);
         let start = arguments.len();
         arguments.extend(self.mcp_overrides(&r.identity)?);
         let mcp = CarrierUse::Specified(CarrierRef::Arguments((start..arguments.len()).collect()));
@@ -120,22 +137,15 @@ impl PlanHook for CodexAdapter {
             environment: EnvironmentDelta { remove: BTreeSet::from(["OPENAI_API_KEY".into(), "CODEX_API_KEY".into()]),
                 set: BTreeMap::from([("HOME".into(), runtime.home().as_os_str().to_owned())]) },
             expected_session: resolved.expected_session().clone(),
-            carriers: CarrierReport { model: CarrierUse::Specified(CarrierRef::Arguments(vec![model, model + 1])), prompt: CarrierUse::Specified(CarrierRef::Resource(prompt.path.clone())), mcp, bypass, effort },
-            materialization: vec![prompt] })
-    }
-}
-impl MaterializeHook for CodexAdapter {
-    fn materialize(&self, requests: &[OwnedResourceRequest], io: &mut dyn OwnedIo) -> Result<MaterializeReceipt, PartialFailure> {
-        let [request] = requests else { return Err(failure(ContractError::Invalid("exact Codex owned prompt required"), vec![])); };
-        if request.kind != ResourceKind::Prompt || request.path.relative() != Path::new(&format!("codex-prompt-{}.txt", request.owner.instance.as_str()))
-            || !std::str::from_utf8(&request.contents).is_ok_and(nonblank)
-        { return Err(failure(ContractError::Invalid("exact Codex owned prompt required"), vec![])); }
-        let receipt = io.create_exclusive(request).map_err(|error| failure(error.error, error.receipt.resources))?;
-        let valid = receipt.path == request.path && receipt.owner == request.owner && receipt.kind == request.kind && receipt.exclusive
-            && receipt.disposition == ResourceDisposition::OwnedRemovable
-            && matches!(receipt.write_effect, ResourceWriteEffect::Written { bytes_sha256 } if bytes_sha256 == crate::host::digest(&request.contents));
-        if !valid { return Err(failure(ContractError::Mismatch("Codex materialization receipt"), vec![receipt])); }
-        Ok(MaterializeReceipt { resources: vec![receipt] })
+            carriers: CarrierReport {
+                model: CarrierUse::Specified(CarrierRef::Arguments(vec![model, model + 1])),
+                prompt: CarrierUse::Specified(CarrierRef::Arguments(vec![prompt, prompt + 1])),
+                mcp,
+                bypass,
+                effort,
+            },
+            materialization: vec![],
+        })
     }
 }
 impl CatalogHook for CodexAdapter {

@@ -498,8 +498,8 @@ fn runtime_catalog_and_launch_identity_fence_exact_native_without_release_pins()
     assert_eq!(plan.cwd, sandbox.parent.join("actual-project"));
     assert!(plan.arguments.windows(2).any(|args| args[0] == "--cwd" && args[1] == plan.cwd.as_os_str()));
     assert!(plan.arguments.windows(2).any(|args| args[0] == "--leader-socket" && std::path::Path::new(&args[1]).starts_with(&sandbox.root)));
+    assert_eq!(plan.materialization.len(), 1, "only the project configuration entry is written");
     assert_eq!(plan.materialization[0].path.root(), plan.cwd);
-    assert_eq!(plan.materialization[1].path.root(), sandbox.root);
     assert_eq!(plan.launcher.executable, bin.join("grok"));
     assert_eq!(plan.executable, image);
     assert_eq!(runtime.native.executable_sha256, digest(b"controlled final native"));
@@ -507,7 +507,7 @@ fn runtime_catalog_and_launch_identity_fence_exact_native_without_release_pins()
     assert!(matches!(plan.expected_session, ExpectedSession::CaptureAfterLaunch));
     assert!(!plan.arguments.iter().any(|arg| arg == "--session-id" || arg == "--continue" || arg == "--add-dir"));
     let r = resolved.request().clone();
-    assert_eq!(plan.materialization[1].contents, r.prompt.as_ref().unwrap().as_bytes());
+    assert!(plan.arguments.windows(2).any(|args| args[0] == "--rules" && args[1] == r.prompt.as_deref().unwrap()));
     let catalog = CatalogObservation { provider: ProviderId::new("grok_build").unwrap(), native: runtime.native.clone(), schema: CATALOG_SOURCE.schema.into(), models: parse_catalog(CATALOG.as_bytes()).unwrap() };
     for bypass in [false, true] {
         let mut request = r.clone(); request.bypass = bypass;
@@ -596,4 +596,141 @@ fn launch_script_execs_the_bare_public_command_and_entry_bytes_are_fenced() {
     assert!(team_agent_contract::host::shell::launch_script(&plan, &Default::default()).is_err());
     std::fs::write(&wrapper, b"replaced").unwrap(); assert!(verify_executable_inputs(&[stamp]).is_err());
     assert!(capture_launch_file(&wrapper, digest(b"original"), 1024, Duration::from_secs(2)).is_err());
+}
+
+// W30 Grok Build leaf: the role prompt is one `--rules <prompt>` right after
+// `--leader-socket <path>` on fresh and resume launches; never a replacing
+// `--system-prompt*`; only the project configuration entry is materialized.
+fn strings(plan: &LaunchPlan) -> Vec<String> {
+    plan.arguments
+        .iter()
+        .map(|arg| arg.to_str().unwrap().to_owned())
+        .collect()
+}
+fn after_socket(args: &[String]) -> Vec<String> {
+    let socket = args
+        .iter()
+        .position(|arg| arg == "--leader-socket")
+        .unwrap();
+    args[socket + 2..socket + 4].to_vec()
+}
+#[test]
+fn r_grok_role_prompt_is_one_rules_argument_and_only_the_config_entry_is_written() {
+    assert_eq!(
+        GROK_BUILD_DESCRIPTOR.prompt.carrier,
+        Support::Supported(PromptCarrier::Argv)
+    );
+    let sandbox = support::Sandbox::new();
+    let (bin, _) = vendor_install(&sandbox.parent, None);
+    let command = PublicCommand::resolve("grok", bin.as_os_str()).unwrap();
+    let (a, resolved, plan, runtime) = grok_launch(&sandbox, &command);
+    let r = resolved.request().clone();
+    let prompt = r.prompt.clone().unwrap();
+    let args = strings(&plan);
+    assert_eq!(
+        after_socket(&args),
+        vec!["--rules".to_owned(), prompt.clone()],
+        "{args:?}"
+    );
+    assert_eq!(args.iter().filter(|arg| *arg == "--rules").count(), 1);
+    assert!(
+        !args.iter().any(|arg| arg.starts_with("--system-prompt")),
+        "the core prompt is never replaced: {args:?}"
+    );
+    let at = args.iter().position(|arg| arg == "--rules").unwrap();
+    assert_eq!(
+        plan.carriers.prompt,
+        CarrierUse::Specified(CarrierRef::Arguments(vec![at, at + 1]))
+    );
+    assert_eq!(
+        plan.materialization
+            .iter()
+            .map(|m| m.kind)
+            .collect::<Vec<_>>(),
+        [ResourceKind::McpConfig]
+    );
+    assert_eq!(
+        plan.carriers.mcp,
+        CarrierUse::Specified(CarrierRef::Resource(plan.materialization[0].path.clone()))
+    );
+    let catalog = CatalogObservation {
+        provider: ProviderId::new("grok_build").unwrap(),
+        native: runtime.native.clone(),
+        schema: CATALOG_SOURCE.schema.into(),
+        models: parse_catalog(CATALOG.as_bytes()).unwrap(),
+    };
+    let binding = ResumeBinding {
+        provider: ProviderId::new("grok_build").unwrap(),
+        native_session: NativeSessionId::new(SID).unwrap(),
+        storage: SessionStorage::Local,
+        cwd: r.paths.cwd.clone(),
+        native: r.native.clone(),
+        source: r.identity.clone(),
+        origin: CaptureOrigin::CurrentNativeSession,
+        evidence_kind: r.evidence_kind,
+        evidence_sha256: digest(b"session panel"),
+        backing: None,
+    };
+    let mut resume = r.clone();
+    resume.operation = Operation::Resume;
+    resume.identity.generation = Generation(2);
+    resume.resume = Some(ResumeRequest {
+        binding,
+        expected_source: r.identity.clone(),
+    });
+    let resolved =
+        resolve_launch(&GROK_BUILD_DESCRIPTOR, &a.hooks(), &resume, Some(&catalog)).unwrap();
+    let resumed = a.plan(&resolved).unwrap();
+    validate_launch_plan(&GROK_BUILD_DESCRIPTOR, &resolved, &resumed).unwrap();
+    let args = strings(&resumed);
+    assert_eq!(
+        after_socket(&args),
+        vec!["--rules".to_owned(), prompt],
+        "resume carries the same prompt again: {args:?}"
+    );
+    assert!(args.windows(2).any(|pair| pair == ["--resume", SID]));
+    assert_eq!(
+        resumed
+            .materialization
+            .iter()
+            .map(|m| m.kind)
+            .collect::<Vec<_>>(),
+        [ResourceKind::McpConfig]
+    );
+}
+#[test]
+fn r_grok_first_business_message_never_carries_the_prompt() {
+    use team_agent_contract::orchestration::{
+        physical::prepare_business_envelope, supervisor::DeliveryJob,
+    };
+    let sandbox = support::Sandbox::new();
+    let mut store = sandbox.store();
+    let target = support::start(
+        &mut store,
+        &mut support::FakeHost::default(),
+        &mut support::FakeIo::new("pure-message"),
+        "worker",
+    )
+    .target;
+    let mut job = DeliveryJob {
+        target,
+        envelope: LogicalEnvelope {
+            message: MessageId::new("message-real").unwrap(),
+            sender: SeatId::new("leader").unwrap(),
+            task: None,
+            content: "only sender text\n中文".into(),
+        },
+        attempt: AttemptId::new("attempt-real").unwrap(),
+        operation: Operation::FirstBusiness,
+        channel: Channel::Tmux,
+        policy_sha256: POLICY,
+    };
+    for operation in [Operation::FirstBusiness, Operation::OrdinarySend] {
+        job.operation = operation;
+        for prompt in [None, Some("# Team Agent instruction layer: Role\n\nROLE")] {
+            let prepared = prepare_business_envelope(&GROK_BUILD_DESCRIPTOR, &job, prompt)
+                .unwrap_or_else(|error| panic!("{operation:?} {prompt:?}: a Grok message is never gated on a prompt: {error:?}"));
+            assert_eq!(prepared.rendered(), "Team Agent message from leader:\n\nonly sender text\n中文\n\n[team-agent-token:message-real]");
+        }
+    }
 }
