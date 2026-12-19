@@ -39,6 +39,8 @@ use serde_json::Value;
 
 #[path = "e2e/framework.rs"]
 pub mod framework;
+#[path = "support/provider_stub.rs"]
+mod provider_stub;
 use framework::*;
 
 const TEAM: &str = "largeenv";
@@ -82,14 +84,15 @@ while [ "$#" -ge 2 ]; do
   if [ "$1" = --name ]; then
     out="$PWD/{LAUNCH_DIR}/$2.env"
     env -0 > "$out.tmp" && mv "$out.tmp" "$out"
-    printf 'Claude Code\n❯ \n'
+    {ready}
     exec -a claude {} fake-worker --workspace "$PWD" --agent-id "$2"
   fi
   shift
 done
 exit 1
 "#,
-            quote(&ta_binary())
+            quote(&ta_binary()),
+            ready = provider_stub::claude_ready_printf(),
         );
         let executable = bin.join("claude");
         fs::write(&executable, script).unwrap();

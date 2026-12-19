@@ -51,6 +51,8 @@
 
 #[path = "support/hermetic.rs"]
 mod terminal;
+#[path = "support/provider_stub.rs"]
+mod provider_stub;
 
 use serde_json::Value;
 use std::os::unix::process::CommandExt;
@@ -64,11 +66,6 @@ const FOREIGN_TEAM: &str = "oldforeign";
 /// Same-boot spawn age for the scope-only variant (S1b): far outside the 120 s spawn
 /// window, after the host boot, and after any root daemon's birth.
 const POST_BOOT_AGE_SECS: i64 = 300;
-const STUB_CLAUDE: &str = r#"#!/bin/sh
-if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
-printf 'Claude Code\n❯ \n'
-exec /usr/bin/perl -e 'exec {"/bin/sleep"} "claude", "110"'
-"#;
 
 fn identity_refusal(value: &Value) -> bool {
     let body = value.to_string();
@@ -316,7 +313,16 @@ impl Team {
             )
             .unwrap();
         }
-        std::fs::write(stub.join("claude"), STUB_CLAUDE).unwrap();
+        let claude = [
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
+"#,
+            &provider_stub::claude_ready_printf(),
+            r#"
+exec /usr/bin/perl -e 'exec {"/bin/sleep"} "claude", "110"'
+"#,
+        ].concat();
+        std::fs::write(stub.join("claude"), claude).unwrap();
         for provider in ["pi", "codex", "claude"] {
             std::fs::set_permissions(stub.join(provider), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         }

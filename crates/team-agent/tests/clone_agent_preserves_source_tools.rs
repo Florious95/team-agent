@@ -12,6 +12,8 @@ use std::process::Output;
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
+#[path = "support/provider_stub.rs"]
+mod provider_stub;
 use hermetic_guard::HermeticTestEnv;
 
 use team_agent::model::yaml::Value;
@@ -206,7 +208,11 @@ fn write_claude_shim(workspace: &Path) -> PathBuf {
     let shim = bin_dir.join("claude");
     std::fs::write(
         &shim,
-        "#!/bin/sh\nmkdir -p \"$HOME/.claude/projects/shim\"\necho '{\"type\":\"shim\"}' > \"$HOME/.claude/projects/shim/session.jsonl\"\necho 'claude shim ready'\n[ -t 1 ] && printf 'Claude Code\\n❯ \\n'\nexec sleep 3600\n",
+        [
+            "#!/bin/sh\nmkdir -p \"$HOME/.claude/projects/shim\"\necho '{\"type\":\"shim\"}' > \"$HOME/.claude/projects/shim/session.jsonl\"\necho 'claude shim ready'\n[ -t 1 ] && ",
+            &provider_stub::claude_ready_printf(),
+            "\nexec sleep 3600\n",
+        ].concat(),
     )
     .expect("write claude shim");
     #[cfg(unix)]

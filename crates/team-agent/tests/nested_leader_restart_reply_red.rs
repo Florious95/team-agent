@@ -62,6 +62,8 @@
 use serde_json::{json, Value};
 #[path = "support/hermetic.rs"]
 mod terminal;
+#[path = "support/provider_stub.rs"]
+mod provider_stub;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -144,10 +146,11 @@ if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
 id=$(tmux display-message -p -t "$TMUX_PANE" '#{{window_name}}') || exit 1
 test -n "$id" || exit 1
 rm -f "{dump}/$id.sock"
-printf 'Claude Code\n❯ \n'
+{ready}
 exec python3 -I "{dump}/driver.py" "{dump}/$id.sock"
 "#,
-        dump = dump_dir.display()
+        dump = dump_dir.display(),
+        ready = provider_stub::claude_ready_printf(),
     )
 }
 
