@@ -128,7 +128,9 @@ fn leader_anchor_endpoint_aliases_preserve_same_server_protection() {
 // 并集语义:同一 session 既前缀又锚 → spare 一次(不重复)。
 
 #[test]
+#[serial_test::serial(env)]
 fn missing_coordinator_is_ok_when_shutdown_cleaned_session() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("missing-coordinator-clean");
     crate::state::persist::save_runtime_state(
         &ws,
@@ -164,7 +166,9 @@ fn missing_coordinator_is_ok_when_shutdown_cleaned_session() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn owned_empty_endpoint_cleanup_removes_socket_file_before_reporting_ok() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("owned-empty-endpoint-clean");
     let socket = ws.join("owned.sock");
     std::fs::write(&socket, b"socket").unwrap();
@@ -206,7 +210,9 @@ fn owned_empty_endpoint_cleanup_removes_socket_file_before_reporting_ok() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn leader_env_endpoint_is_not_owned_or_removed() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("leader-env-endpoint-spared");
     let socket = ws.join("leader-env.sock");
     std::fs::write(&socket, b"socket").unwrap();
@@ -237,7 +243,9 @@ fn leader_env_endpoint_is_not_owned_or_removed() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn owned_file_residual_makes_shutdown_failed_not_partial() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("owned-file-residual-failed");
     let socket_dir = ws.join("owned-dir.sock");
     std::fs::create_dir_all(&socket_dir).unwrap();
@@ -348,7 +356,9 @@ fn scoped_shutdown_keeps_owned_endpoint_when_sibling_session_remains() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn scoped_clean_shutdown_persists_team_shutdown_status_after_disk_roundtrip() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("scoped-clean-status-roundtrip");
     crate::state::persist::save_runtime_state(
         &ws,
@@ -1212,7 +1222,9 @@ fn shutdown_outcome_ps_table_degraded_still_partial_after_coordinator_gone() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn leader_env_tmux_socket_never_kills_server_even_when_sessions_look_exclusive() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("leader-env-socket-no-kill-server");
     crate::state::persist::save_runtime_state(
         &ws,
@@ -1286,7 +1298,9 @@ fn leader_env_tmux_socket_never_kills_server_even_when_sessions_look_exclusive()
 ///   * killed_panes does NOT contain %leader
 ///   * no kill_server call
 #[test]
+#[serial_test::serial(env)]
 fn e49_managed_leader_shutdown_spares_leader_session_and_kills_workers_per_pane() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("e49-managed-leader-spares-session");
     crate::state::persist::save_runtime_state(
         &ws,
@@ -1434,7 +1448,9 @@ fn e49_managed_leader_shutdown_spares_leader_session_and_kills_workers_per_pane(
 /// — status `stopped`, phase `leader_session_spared`, ok true; worker rows become
 /// `stopped` and the team is stamped `shutdown`.
 #[test]
+#[serial_test::serial(env)]
 fn d3_scoped_stop_sparing_only_the_managed_leader_session_is_clean_and_stamps_shutdown() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("d3-scoped-managed-leader-spare");
     let team_row = json!({
         "team_key": "current",
@@ -1510,7 +1526,9 @@ fn d3_scoped_stop_sparing_only_the_managed_leader_session_is_clean_and_stamps_sh
 /// (a separate terminal / different socket). Sparing the session here would
 /// leak worker processes after shutdown.
 #[test]
+#[serial_test::serial(env)]
 fn e49_external_leader_shutdown_still_kills_team_session_unconditionally() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("e49-external-leader-still-kills");
     crate::state::persist::save_runtime_state(
         &ws,
@@ -1672,7 +1690,9 @@ fn e49_external_leader_non_clean_diagnostic_is_bounded_and_still_kills() {
 /// only worker panes exist in the session). The pre-fix behaviour (kill_session)
 /// is preserved here — no leader pane is at risk.
 #[test]
+#[serial_test::serial(env)]
 fn e49_managed_leader_without_anchor_in_session_still_kills_session() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("e49-managed-no-anchor-in-session");
     crate::state::persist::save_runtime_state(
         &ws,
@@ -1718,7 +1738,9 @@ fn e49_managed_leader_without_anchor_in_session_still_kills_session() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn shutdown_missing_topology_marker_defaults_to_managed_cleanup() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let ws = tmp_shutdown_workspace("missing-topology-marker-managed-cleanup");
     crate::state::persist::save_runtime_state(
         &ws,
@@ -2030,7 +2052,9 @@ fn shutdown_issue_269_with_probes(workspace: &Path, session: &str) -> serde_json
 
 #[test]
 #[cfg(unix)]
+#[serial_test::serial(env)]
 fn issue269_transient_unmatched_root_converges_inside_grace() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let workspace = tmp_shutdown_workspace("issue269-transient-root");
     let _workspace_cleanup = ShutdownWorkspaceCleanup(workspace.clone());
     let session = "team-issue269-transient";
@@ -2084,7 +2108,9 @@ fn issue269_persistent_unmatched_root_remains_a_residual_after_grace() {
 
 #[test]
 #[cfg(unix)]
+#[serial_test::serial(env)]
 fn issue269_already_gone_root_returns_without_fixed_grace_sleep() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let workspace = tmp_shutdown_workspace("issue269-already-gone-root");
     let _workspace_cleanup = ShutdownWorkspaceCleanup(workspace.clone());
     let session = "team-issue269-gone";
@@ -2182,7 +2208,9 @@ impl Drop for RootExitingUnreaped {
 
 #[test]
 #[cfg(unix)]
+#[serial_test::serial(env)]
 fn a_root_that_exits_during_stop_and_waits_unreaped_leaves_a_clean_stop() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let workspace = tmp_shutdown_workspace("exited-unreaped-root");
     let _workspace_cleanup = ShutdownWorkspaceCleanup(workspace.clone());
     let session = "team-exited-unreaped";
@@ -2386,7 +2414,9 @@ fn stop_over_live_leader(
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn a_repeated_stop_over_the_live_managed_leader_session_is_leader_session_spared() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let (out, killed) = repeated_stop_over_live_leader("repeat-stop-live-leader", None);
     assert!(!killed.iter().any(|pane| pane == "%leader"), "the live leader pane must never be killed; killed={killed:?}");
     assert_eq!(
@@ -2400,7 +2430,9 @@ fn a_repeated_stop_over_the_live_managed_leader_session_is_leader_session_spared
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn a_repeated_stop_whose_owner_birth_no_longer_matches_is_not_a_leader_spare() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let (out, killed) = repeated_stop_over_live_leader("repeat-stop-stale-owner", Some("unix:0:0"));
     assert!(
         !(out["ok"] == json!(true) && out["phase"] == json!("leader_session_spared")),
@@ -2414,7 +2446,9 @@ fn a_repeated_stop_whose_owner_birth_no_longer_matches_is_not_a_leader_spare() {
 /// leader pane. The leader's anchor pane never counts as a leftover worker pane,
 /// whichever window it sits in, so the stop is still the leader-only spare.
 #[test]
+#[serial_test::serial(env)]
 fn a_stop_with_the_leader_pane_in_a_gone_seats_window_is_leader_session_spared() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let (out, killed) = stop_over_live_leader("stop-leader-in-seat-window", None, "w1", true);
     assert!(!killed.iter().any(|pane| pane == "%leader"), "the live leader pane must never be killed; killed={killed:?}");
     assert_eq!(
@@ -2429,7 +2463,9 @@ fn a_stop_with_the_leader_pane_in_a_gone_seats_window_is_leader_session_spared()
 /// Issue #581, repeated stop: the same topology after an earlier stop, the leader
 /// recognised from the owner record.
 #[test]
+#[serial_test::serial(env)]
 fn a_repeated_stop_with_the_leader_pane_in_a_gone_seats_window_is_leader_session_spared() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("shutdown");
     let (out, killed) = stop_over_live_leader("repeat-stop-leader-in-seat-window", None, "w1", false);
     assert!(!killed.iter().any(|pane| pane == "%leader"), "the live leader pane must never be killed; killed={killed:?}");
     assert_eq!(

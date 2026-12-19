@@ -839,7 +839,9 @@ fn e5_add_agent_does_not_copy_role_into_platform_dir_and_injects_into_spec() {
 // E5 task#3 / E4 — restart rebuilds the runtime spec from role docs EVERY time: editing a role
 // doc (here: rename a role) is reflected in the freshly-written runtime spec after restart.
 #[test]
+#[serial(env)]
 fn e5_restart_rebuilds_runtime_spec_from_role_docs() {
+    let _hermetic = enter_hermetic("restart-spec");
     let ws = restart_ws_two_resumable_workers(); // has TEAM.md + agents/{alpha,bravo}.md + state
                                                  // Edit a role doc AFTER initial compile: change alpha's role text.
     std::fs::write(
@@ -866,7 +868,9 @@ fn e5_restart_rebuilds_runtime_spec_from_role_docs() {
 // NOT the user-dir team.spec.yaml. spec-demote put spec under .team/runtime/<key>/, so the old
 // pre-resolve gate (`!workspace.join("team.spec.yaml").exists()`) falsely reported "missing spec".
 #[test]
+#[serial(env)]
 fn red2_restart_finds_runtime_spec_not_missing_when_user_dir_has_no_spec() {
+    let _hermetic = enter_hermetic("restart-spec");
     let ws = restart_ws_two_resumable_workers(); // has TEAM.md + agents + state
                                                  // Simulate spec-demote: remove any user-dir spec the fixture wrote; restart must still find
                                                  // the runtime spec (rebuilt from role docs / read-order B), NOT report "missing spec".
@@ -914,7 +918,9 @@ fn red2_restart_empty_workspace_still_reports_missing() {
 //   Form A: .team in the team_dir's PARENT (standard quick-start <dir> from parent cwd).
 //   Form B: .team in the team_dir itself (cwd == team_dir).
 #[test]
+#[serial(env)]
 fn red2still_entry_gate_resolves_parent_dot_team_form_a() {
+    let _hermetic = enter_hermetic("restart-spec");
     // Build: base/  (has .team)  + base/teamdir/{TEAM.md, agents/} (role docs, NO own .team).
     let base = temp_ws();
     let team_dir = base.join("teamdir");
@@ -962,7 +968,9 @@ fn red2still_entry_gate_resolves_parent_dot_team_form_a() {
 }
 
 #[test]
+#[serial(env)]
 fn red2still_entry_gate_same_dir_dot_team_form_b() {
+    let _hermetic = enter_hermetic("restart-spec");
     // Form B: .team in team_dir itself (cwd == team_dir at quick-start time).
     let team_dir = temp_ws();
     std::fs::create_dir_all(team_dir.join("agents")).unwrap();
@@ -2462,7 +2470,9 @@ fn start_agent_runtime_missing_role_doc_exists_no_side_effect() {
 /// without scanner confirmation, violating the capture-only-writer rule
 /// (audit §Restart 当前违规 #1).
 #[test]
+#[serial(env)]
 fn restart_allow_fresh_copilot_keeps_session_id_null_until_capture_confirms() {
+    let _hermetic = enter_hermetic("restart-spec");
     let ws = temp_ws().join("restartcopilot");
     std::fs::create_dir_all(ws.join("agents")).unwrap();
     std::fs::write(
@@ -2566,7 +2576,9 @@ fn restart_allow_fresh_copilot_keeps_session_id_null_until_capture_confirms() {
 /// leaves session_id=null even when input row had a stale session_id.
 /// The poisoned-row scenario (Bug 045 release-engineer state).
 #[test]
+#[serial(env)]
 fn restart_allow_fresh_claude_clears_poisoned_session_id() {
+    let _hermetic = enter_hermetic("restart-spec");
     let ws = temp_ws().join("restartclaude046");
     std::fs::create_dir_all(ws.join("agents")).unwrap();
     std::fs::write(

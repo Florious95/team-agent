@@ -228,6 +228,8 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn failed_provider_admission_never_seeds_a_seat_or_role_source() {
+        let _env = crate::hermetic::HermeticTestEnv::enter("pi-admission");
+        let _path = _env.with_env("PATH", "/usr/bin:/bin");
         let root = Sandbox::new();
         let intent = parse_start(
             root.path(),

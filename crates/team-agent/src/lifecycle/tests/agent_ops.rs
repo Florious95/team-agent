@@ -807,7 +807,9 @@ fn start_agent_emits_golden_agent_start_event_payload() {
 // restart — golden orchestration.py:507 writes ONE restart.resume_decision per non-stopped worker
 // (7 keys, NOTE `worker_id` not `agent_id`). Rust emits no restart events.
 #[test]
+#[serial_test::serial(env)]
 fn restart_emits_golden_resume_decision_event_payload() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("restart-events");
     let ws = lanea_team_ws("running"); // alpha + bravo present -> a resume_decision each
     let transport = OfflineTransport::new().with_session_present(true);
     let _ = crate::lifecycle::restart_with_transport(&ws, true, None, &transport);

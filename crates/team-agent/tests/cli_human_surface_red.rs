@@ -276,6 +276,7 @@ fn help_property(command: &str) {
 fn examples_property(command: &str) {
     let env = HermeticTestEnv::enter(command);
     let cwd = env.workspace("examples");
+    let _path = env.with_env("PATH", "/usr/bin:/bin");
     let path = canary_path(&env);
     fs::create_dir(cwd.join("agents")).unwrap();
     fs::write(cwd.join("agents/reviewer.md"), "---\nname: reviewer\nrole: assistant\nprovider: pi\nmodel: openai-codex/gpt-6-luna\nauth_mode: subscription\ndangerously_skip_permissions: false\n---\nReview changes.\n").unwrap();

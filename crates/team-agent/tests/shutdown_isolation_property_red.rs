@@ -14,6 +14,8 @@
 
 #[path = "support/cli_surface.rs"]
 mod cli_surface;
+#[path = "support/hermetic.rs"]
+mod hermetic;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::CommandExt;
@@ -29,7 +31,9 @@ use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, Key, PaneF
 static CASE_ID: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+#[serial_test::serial(env)]
 fn p1_same_socket_shutdown_a_never_touches_team_b_for_bounded_generated_topologies() {
+    let _env = hermetic::HermeticTestEnv::enter("shutdown-isolation");
     for seed in 0..8u64 {
         let case = Case::new(&format!("p1-{seed}"));
         let socket = case
@@ -119,7 +123,9 @@ fn p2_shared_pgid_foreign_coordinator_survives_team_a_shutdown() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn p3_nested_tmux_host_endpoint_is_never_a_shutdown_authority() {
+    let _env = hermetic::HermeticTestEnv::enter("shutdown-isolation");
     for seed in 0..4u64 {
         let case = Case::new(&format!("p3-nested-{seed}"));
         let host_socket = case.path.join("host.sock").display().to_string();
@@ -170,7 +176,9 @@ fn p3_nested_tmux_host_endpoint_is_never_a_shutdown_authority() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn p4_destructive_actions_require_exact_positive_identity_and_no_pgid_broadcast() {
+    let _env = hermetic::HermeticTestEnv::enter("shutdown-isolation");
     // The shutdown process-table read side lives in platform/process_table.rs (Train-1 t6);
     // the no-broadcast contract covers it together with the cli/mod.rs signal sites.
     // T6 Slice 2 moves the reaper into lifecycle/reaper/ and the signal executor into
@@ -260,7 +268,9 @@ fn p5_probe_failure_is_refusal_not_empty_success_or_destructive_cleanup() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn p6_protected_leader_pane_survives_same_session_worker_shutdown() {
+    let _env = hermetic::HermeticTestEnv::enter("shutdown-isolation");
     let case = Case::new("p6-protected-leader");
     save_state(
         &case,
@@ -359,7 +369,9 @@ fn p8_scoped_sibling_and_generation_are_preserved() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn p9_normal_owned_team_is_not_a_noop_and_second_shutdown_is_idempotent() {
+    let _env = hermetic::HermeticTestEnv::enter("shutdown-isolation");
     let case = Case::new("p9-idempotent");
     save_state(
         &case,
@@ -386,7 +398,9 @@ fn p9_normal_owned_team_is_not_a_noop_and_second_shutdown_is_idempotent() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn p10_kill_set_is_monotone_under_foreign_population_and_enumeration_order() {
+    let _env = hermetic::HermeticTestEnv::enter("shutdown-isolation");
     let mut expected: Option<BTreeSet<String>> = None;
     for seed in 0..10u64 {
         let case = Case::new(&format!("p10-scale-{seed}"));
@@ -767,7 +781,9 @@ fn _map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
 // Independent PR #218 review reproductions. Hermetic transport; only F3
 // creates a test-owned sleep process. Execute on isolated Linux CI/Grok.
 #[test]
+#[serial_test::serial(env)]
 fn pr218_review_f1_bare_shutdown_must_preserve_managed_leader() {
+    let _env = hermetic::HermeticTestEnv::enter("shutdown-isolation");
     let case = Case::new("pr218-review-f1");
     save_state(&case, json!({
         "team_key": "team-a", "active_team_key": "team-a",
@@ -787,7 +803,9 @@ fn pr218_review_f1_bare_shutdown_must_preserve_managed_leader() {
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn pr218_review_f2_stale_pane_id_must_not_kill_other_session() {
+    let _env = hermetic::HermeticTestEnv::enter("shutdown-isolation");
     let case = Case::new("pr218-review-f2");
     save_state(&case, json!({
         "team_key": "team-a", "active_team_key": "team-a",

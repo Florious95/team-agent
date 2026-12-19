@@ -38,7 +38,7 @@ const FIRST_SEND_AT: &str = "2026-12-01T10:00:00Z";
 struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
 impl RestoreEnv {
     fn capture() -> Self {
-        Self(["TMPDIR", "HOME", "PATH"].into_iter().map(|key| (key, std::env::var_os(key))).collect())
+        Self(["TMPDIR", "HOME", "PATH", "TMUX", "TMUX_PANE"].into_iter().map(|key| (key, std::env::var_os(key))).collect())
     }
 }
 impl Drop for RestoreEnv {
@@ -101,6 +101,8 @@ impl Fixture {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let one_at_a_time = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let env = RestoreEnv::capture();
+        std::env::remove_var("TMUX");
+        std::env::remove_var("TMUX_PANE");
         std::env::set_var("TMPDIR", "/tmp");
         let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = Path::new("/tmp").canonicalize().unwrap();

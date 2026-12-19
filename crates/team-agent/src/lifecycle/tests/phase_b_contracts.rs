@@ -326,6 +326,10 @@ fn breal_spawn_ownership_mismatch_fails_without_state_pollution() {
         return;
     }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("phase-b-spawn-ownership");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(hermetic_guard::fixture_tmux_binary(), _hermetic.root().join("tmux"))
+        .expect("isolate tmux on the provider-free PATH");
+    let _path = _hermetic.with_env("PATH", &format!("{}:/usr/bin:/bin", _hermetic.root().display()));
     let (workspace, _team) = breal_workspace();
     let transport = BRealTransport::misowned();
 
@@ -373,6 +377,10 @@ fn breal_provider_missing_window_disappeared_fails_closed() {
         return;
     }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("phase-b-missing-window");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(hermetic_guard::fixture_tmux_binary(), _hermetic.root().join("tmux"))
+        .expect("isolate tmux on the provider-free PATH");
+    let _path = _hermetic.with_env("PATH", &format!("{}:/usr/bin:/bin", _hermetic.root().display()));
     let (workspace, _team) = breal_workspace();
     let transport = BRealTransport::dead_after_spawn();
 
@@ -416,6 +424,10 @@ fn breal_reset_rehydrates_role_context_from_compiled_spec() {
         return;
     }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("phase-b-reset-context");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(hermetic_guard::fixture_tmux_binary(), _hermetic.root().join("tmux"))
+        .expect("isolate tmux on the provider-free PATH");
+    let _path = _hermetic.with_env("PATH", &format!("{}:/usr/bin:/bin", _hermetic.root().display()));
     let (workspace, _team) = breal_workspace();
     strip_runtime_command_context(&workspace);
     let transport = BRealTransport::owned();
@@ -451,6 +463,10 @@ fn breal_restart_rehydrates_role_context_from_compiled_spec() {
         return;
     }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("phase-b-restart-role-context");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(hermetic_guard::fixture_tmux_binary(), _hermetic.root().join("tmux"))
+        .expect("isolate tmux on the provider-free PATH");
+    let _path = _hermetic.with_env("PATH", &format!("{}:/usr/bin:/bin", _hermetic.root().display()));
     let (workspace, _team) = breal_one_worker_workspace();
     strip_runtime_command_context(&workspace);
     let transport = BRealTransport::owned();
