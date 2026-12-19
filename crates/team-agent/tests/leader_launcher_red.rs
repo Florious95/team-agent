@@ -75,7 +75,9 @@ fn cli_claude_json_does_not_report_success_without_starting_provider_or_tmux() {
         ("TMUX_PANE", None),
     ]);
 
+    std::fs::create_dir_all(workspace.join("home")).unwrap();
     let out = Command::new(bin())
+        .env("HOME", workspace.join("home"))
         .args(["claude", "--json", "--", "--contract-canary"])
         .current_dir(&workspace)
         .output()
@@ -152,7 +154,9 @@ fn cli_leader_launcher_does_not_mutate_canonical_owner_binding() {
         ("TMUX_PANE", None),
     ]);
 
+    std::fs::create_dir_all(workspace.join("home")).unwrap();
     let _ = Command::new(bin())
+        .env("HOME", workspace.join("home"))
         .args(["claude", "--external-leader", "--json"])
         .current_dir(&workspace)
         .output()
@@ -188,7 +192,9 @@ fn external_leader_opt_out_is_honored_for_all_provider_passthrough_commands() {
             ("TMUX_PANE", None),
         ]);
 
+        std::fs::create_dir_all(workspace.join("home")).unwrap();
         let out = Command::new(bin())
+            .env("HOME", workspace.join("home"))
             .args([command, "--external-leader", "--json"])
             .current_dir(&workspace)
             .output()
@@ -217,6 +223,7 @@ fn external_leader_opt_out_is_honored_for_all_provider_passthrough_commands() {
             "{command} --external-leader must not create or attach the managed :leader window; tmux_log={tmux_log:?}"
         );
         let status = Command::new(bin())
+            .env("HOME", workspace.join("home"))
             .args([
                 "status",
                 "--workspace",

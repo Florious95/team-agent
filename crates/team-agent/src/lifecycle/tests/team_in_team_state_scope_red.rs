@@ -426,6 +426,8 @@ fn assert_claim_leader_writes_selected_team_owner_not_top_level() -> Result<(), 
 
     let mut state = load_runtime_state(&root).map_err(|e| e.to_string())?;
     let event_log = team_agent::event_log::EventLog::new(&root);
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    let _home = EnvGuard::set("HOME", root.join("home").to_str().unwrap());
     let result = team_agent::leader::claim_lease_no_incident(
         &root,
         &mut state,
