@@ -94,7 +94,9 @@ with (root / f'received-{name}').open('ab', buffering=0) as out:
             draw('')
             cleared = True
             # How many bytes arrived while the draft was still in the composer.
-            (root / f'cleared-{name}').write_text(str(received))
+            tmp = root / f'cleared-{name}.tmp'
+            tmp.write_text(str(received))
+            os.replace(tmp, root / f'cleared-{name}')
         if readable:
             data = os.read(0, 65536)
             if not data:

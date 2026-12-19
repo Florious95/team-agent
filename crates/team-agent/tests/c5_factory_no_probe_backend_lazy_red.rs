@@ -116,13 +116,19 @@ fn resolve_transport_windows_conpty_completes_fast_when_no_shim() {
             }
         }
     });
-    let input = TransportFactoryInput::new(&workspace, TransportPurpose::Launch)
-        .with_team_key(Some("team-a"))
-        .with_explicit_backend(Some(RequestedTransportBackend::ConPty))
-        .with_state(Some(&state));
-    let start = Instant::now();
-    let _resolved = resolve_transport(input).expect("resolve must succeed");
-    let elapsed = start.elapsed();
+    // A scheduler stall can delay one sample; a pipe probe blocks every resolve.
+    let elapsed = (0..5)
+        .map(|_| {
+            let input = TransportFactoryInput::new(&workspace, TransportPurpose::Launch)
+                .with_team_key(Some("team-a"))
+                .with_explicit_backend(Some(RequestedTransportBackend::ConPty))
+                .with_state(Some(&state));
+            let start = Instant::now();
+            let _resolved = resolve_transport(input).expect("resolve must succeed");
+            start.elapsed()
+        })
+        .min()
+        .unwrap();
     assert!(
         elapsed.as_millis() < 100,
         "CR C-5: resolve_transport must be pure assembly (no I/O). \
