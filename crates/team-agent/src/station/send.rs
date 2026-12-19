@@ -330,17 +330,20 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
     if framing == Framing::Bare && admitted.iter().map(|(_, _, recipients)| recipients.len()).sum::<usize>() != 1 {
         return Err("--bare requires exactly one live worker".into());
     }
-    // Retire each admitted workspace before any durable append. An error applies
-    // only to recipients in that workspace, even if several teams share it.
-    let mut retirements = std::collections::HashMap::new();
+    // Retire each admitted workspace once before any durable append.
+    let mut bare_checks = std::collections::HashMap::<_, Result<(), String>>::new();
     for (key, directory, recipients) in &admitted {
         let Some(first) = recipients.first() else { continue };
-        retirements.entry(key).or_insert_with(|| {
+        bare_checks.entry(key).or_insert_with(|| {
             if framing == Framing::Bare {
                 if first == "leader" { return Err("--bare requires a non-leader worker".into()); }
                 crate::direct_delivery::validate_bare_dialect(&directory.endpoint(first)?.dialect)?;
             }
-            crate::coordinator::retire_legacy_coordinator(&directory.workspace)
+            if let Err(error) = crate::coordinator::retire_legacy_coordinator(&directory.workspace)
+            {
+                eprintln!("Warning: {error}; delivering anyway.");
+            }
+            Ok(())
         });
     }
     // Execution faults belong to their recipient. Already-admitted siblings run
@@ -348,8 +351,9 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
     let mut results = Vec::new();
     for (key, directory, recipients) in &admitted {
         for recipient in recipients {
-            let outcome = retirements[key].as_ref().map_err(Clone::clone)
-                .and_then(|_| send_one(&req, authority, directory, recipient, framing, false));
+            let outcome = bare_checks[key]
+                .clone()
+                .and_then(|()| send_one(&req, authority, directory, recipient, framing, false));
             match outcome {
                 Ok(receipt) => results.push(json!(ReceiptWire(&receipt, &req))),
                 Err(error) if batch => results.push(json!({"recipient":recipient,"ok":false,"error":error})),
