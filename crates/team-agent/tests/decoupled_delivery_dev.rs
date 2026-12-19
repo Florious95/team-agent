@@ -169,9 +169,11 @@ fn codex_mentions_are_terminated_inside_the_paste_for_all_native_aliases() {
         let fixture = Fixture::new();
         let mut expected = Vec::new();
         for content in ["literal α @file", "literal α $skill"] {
-            team_agent::direct_delivery::direct_send(
-                &fixture.socket, &fixture.pane, dialect, content,
-            ).unwrap();
+            let endpoint = team_agent::direct_delivery::Endpoint {
+                agent: "worker".into(), socket: fixture.socket.clone(),
+                pane_id: fixture.pane.clone(), dialect: dialect.into(),
+            };
+            team_agent::direct_delivery::send(&endpoint, content).unwrap();
             let pasted = if dialect == "pi" { content.to_owned() } else { format!("{content}\n") };
             fixture.received(&pasted);
             expected.extend_from_slice(format!("\x1b[200~{pasted}\x1b[201~\r").as_bytes());
@@ -679,7 +681,10 @@ fn cursor_opt_in_confirmation_is_two_enters_and_never_a_third() {
     assert_eq!(result["delivery"], "physical");
     assert_eq!(result["pane_id"], fixture.pane);
     assert!(result["accepted"].is_null());
-    assert!(result.get("dialect").is_none());
+    // Raw --detail reports the dialect it used; an explicit double Enter never earns an extra one.
+    assert_eq!(result["dialect"], "cursor-double-enter", "{result}");
+    assert_eq!(result["submit"], "paste", "{result}");
+    assert_eq!(result["extra_enter"], false, "{result}");
     let expected = b"\x1b[200~cursor confirmation\x1b[201~\r\r";
     fixture.wait_for(|| {
         fs::read(fixture.root.join("received"))

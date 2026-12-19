@@ -373,7 +373,7 @@ fn red_4_send_help_and_command_spec_share_all_shapes_and_entry_boundaries() {
         "paste + enter completes synchronously without coordinator queues or sqlite writes",
         // 5f0bc003 rewrote the send next-action to the polling-advisory form.
         "physical submission is not acceptance or completion",
-        "--socket socket --pane %n --dialect provider",
+        "--socket socket --pane target [--dialect provider]",
     ] {
         assert!(
             help.contains(required),

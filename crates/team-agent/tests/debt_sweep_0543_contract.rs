@@ -228,7 +228,8 @@ fn send_pane_requires_explicit_socket_and_dialect() {
     let source = composite_source::composite_source("src/cli/send.rs");
     assert!(!source.contains("fn send_to_pane_direct"));
     assert!(!source.contains("send.pane_direct"));
-    assert!(source.contains("raw pane delivery requires --socket and --dialect"));
+    assert!(source.contains("raw pane delivery requires --socket\""));
+    assert!(!source.contains("raw pane delivery requires --socket and --dialect"));
     // R-M5: semantic send goes through the shared station send core (operator authority).
     assert!(source.contains("crate::station::send::execute"));
 }
