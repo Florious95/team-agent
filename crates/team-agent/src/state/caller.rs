@@ -9,7 +9,7 @@ use crate::lifecycle::carrier;
 use crate::provider::Provider;
 use crate::tmux_backend::{self, TmuxBackend};
 use crate::topology::same_endpoint;
-use crate::transport::{PaneInfo, Transport};
+use crate::transport::{PaneInfo, Transport, TransportError};
 
 pub(crate) const CONFLICT: &str =
     "invalid_caller_tuple: terminal or binding does not match the calling process";
@@ -56,15 +56,24 @@ pub(crate) fn owns_process(pane: &PaneInfo) -> bool {
     pane.pane_pid.is_some_and(|pid| ancestors().contains(&pid))
 }
 
-fn observe(socket: &str, pane: &str, chain: &[u32]) -> Result<PaneInfo, &'static str> {
+fn observe(socket: &str, pane: &str, chain: &[u32]) -> Option<PaneInfo> {
     TmuxBackend::for_tmux_endpoint(socket)
         .list_targets()
-        .map_err(|_| CONFLICT)?
+        .ok()?
         .into_iter()
         .find(|info| {
             info.pane_id.as_str() == pane && info.pane_pid.is_some_and(|pid| chain.contains(&pid))
         })
-        .ok_or(CONFLICT)
+}
+
+fn env_pane() -> Option<String> {
+    std::env::var("TMUX_PANE").ok().filter(|s| !s.is_empty())
+}
+
+fn locate_terminal(pane: &str, chain: &[u32]) -> Option<(String, PaneInfo)> {
+    let socket = tmux_backend::socket_name_from_tmux_env()?;
+    let info = observe(&socket, pane, chain)?;
+    Some((socket, info))
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -92,6 +101,18 @@ pub(crate) fn resolve(workspace: &Path) -> Result<Caller, &'static str> {
     resolve_state(workspace, read_state(workspace).map_err(|_| CONFLICT)?)
 }
 
+pub(crate) fn resolve_sender(workspace: &Path) -> Result<Caller, &'static str> {
+    let state = read_state(workspace).unwrap_or(Value::Null);
+    let chain = ancestors();
+    let terminal = env_pane().and_then(|pane| locate_terminal(&pane, &chain));
+    let mut caller = match_records(&state, &chain, terminal).map_err(|_| CONFLICT)?;
+    caller.other_worker_workspace = session_workspace(&caller)
+        .unwrap_or(None)
+        .filter(|owner| !same_path(workspace, owner))
+        .map(Into::into);
+    check_workspace(workspace, &state, caller)
+}
+
 fn read_state(workspace: &Path) -> Result<Value, CaptureFailure> {
     match super::persist::runtime_state_path(workspace).try_exists() {
         Ok(false) => Ok(Value::Null),
@@ -104,23 +125,32 @@ fn read_state(workspace: &Path) -> Result<Value, CaptureFailure> {
 
 fn resolve_state(workspace: &Path, state: Value) -> Result<Caller, &'static str> {
     let mut caller = from_state(&state)?;
-    if let Some((socket, info)) = &caller.terminal {
+    if let Some(owner) = session_workspace(&caller).map_err(|_| CONFLICT)? {
         // Session ownership is a fence, not a credential. A lost worker row
         // on our own server cannot turn its live process into an operator.
-        if caller.member.is_none() {
-            if let Some(owner) = TmuxBackend::for_tmux_endpoint(socket)
-                .session_owner(&info.session)
-                .map_err(|_| CONFLICT)?
-            {
-                if same_path(workspace, &owner.workspace) {
-                    return Err(CONFLICT);
-                }
-                caller.other_worker_workspace = Some(owner.workspace.into());
-            }
+        if same_path(workspace, &owner) {
+            return Err(CONFLICT);
         }
+        caller.other_worker_workspace = Some(owner.into());
     }
+    check_workspace(workspace, &state, caller)
+}
+
+fn session_workspace(caller: &Caller) -> Result<Option<String>, TransportError> {
+    let (None, Some((socket, info))) = (&caller.member, &caller.terminal) else {
+        return Ok(None);
+    };
+    let owner = TmuxBackend::for_tmux_endpoint(socket).session_owner(&info.session)?;
+    Ok(owner.map(|owner| owner.workspace))
+}
+
+fn check_workspace(
+    workspace: &Path,
+    state: &Value,
+    caller: Caller,
+) -> Result<Caller, &'static str> {
     for binding in caller.member.iter().chain(&caller.leaders) {
-        let team = state["teams"].get(&binding.team).unwrap_or(&state);
+        let team = state["teams"].get(&binding.team).unwrap_or(state);
         if team["workspace"]
             .as_str()
             .is_some_and(|path| !same_path(workspace, path))
@@ -140,23 +170,32 @@ fn same_path(workspace: &Path, candidate: &str) -> bool {
 }
 
 pub(crate) fn from_state(state: &Value) -> Result<Caller, &'static str> {
-    let mut caller = Caller::default();
-    let pane = std::env::var("TMUX_PANE").ok().filter(|s| !s.is_empty());
+    let pane = env_pane();
     if pane.is_none() && !state.is_object() {
-        return Ok(caller);
+        return Ok(Caller::default());
     }
     let chain = ancestors();
-    if let Some(pane) = pane {
-        let socket = tmux_backend::socket_name_from_tmux_env().ok_or(CONFLICT)?;
-        let info = observe(&socket, &pane, &chain)?;
-        caller.terminal = Some((socket, info));
-    }
+    let terminal = pane
+        .map(|pane| locate_terminal(&pane, &chain).ok_or(CONFLICT))
+        .transpose()?;
+    match_records(state, &chain, terminal)
+}
+
+fn match_records(
+    state: &Value,
+    chain: &[u32],
+    terminal: Option<(String, PaneInfo)>,
+) -> Result<Caller, &'static str> {
+    let mut caller = Caller {
+        terminal,
+        ..Caller::default()
+    };
     if let Some(teams) = state["teams"].as_object().filter(|teams| !teams.is_empty()) {
         for (key, team) in teams {
-            caller.match_team(key, team, &chain)?;
+            caller.match_team(key, team, chain)?;
         }
     } else if state.is_object() {
-        caller.match_team(&super::projection::team_state_key(state), state, &chain)?;
+        caller.match_team(&super::projection::team_state_key(state), state, chain)?;
     }
     if let Some((_, pane)) = &caller.terminal {
         let observed = crate::leader::attribute_command_provider(
@@ -225,7 +264,7 @@ impl Caller {
             .ok_or(CONFLICT)?;
         let socket = endpoint(team, row).ok_or(CONFLICT)?;
         if self.terminal.is_none() {
-            let info = observe(&socket, pane, chain)?;
+            let info = observe(&socket, pane, chain).ok_or(CONFLICT)?;
             self.terminal = Some((socket.clone(), info));
         }
         let (endpoint, info) = self.terminal.as_ref().ok_or(CONFLICT)?;

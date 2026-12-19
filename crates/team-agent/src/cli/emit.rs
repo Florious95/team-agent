@@ -535,7 +535,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
     }
     let (details, examples, next) = match name {
         "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane TARGET [--dialect PROVIDER] pastes straight into any tmux pane without team state or caller checks. The snapshot provider, or for raw sends the pane's running command, selects the native sequence: Claude/Cursor 100ms, Grok 150ms, Pi/Codex no floor, then one Enter; unknown programs get one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. A raw send presses one extra Enter only when its text is provably still in the composer; nothing is retyped and there is never a third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\nUse --detail when sending for the full receipt (including dedupe_key and delivery evidence). Do not resend to get details.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. In --detail, accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
-            "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send worker 'Read this when next available' --mailbox",
+            "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send leader 'Status update from my team' --workspace ../other-project --team other-team\nteam-agent send worker 'Read this when next available' --mailbox",
             "Physical submission is not acceptance or completion. Wait for pushed replies; use inbox/status/doctor only for a deliberate one-shot inspection, never polling or repeated sends."),
         "locate" => ("Read the endpoint snapshot and list live tmux panes without starting or contacting the coordinator.",
             "team-agent locate --workspace . --json\nteam-agent locate --team help-demo", "Use the socket, pane_id and dialect for raw send, or the agent name for workspace-scoped send."),
@@ -1358,7 +1358,7 @@ fn trusted_cli_sender(
         .map_err(|e| CliError::Usage(e.to_string()))?;
     let mut source = &cwd;
     let mut caller =
-        crate::state::caller::resolve(source).map_err(|e| CliError::Usage(e.into()))?;
+        crate::state::caller::resolve_sender(source).map_err(|e| CliError::Usage(e.into()))?;
     if let Some(worker_workspace) = &caller.other_worker_workspace {
         if worker_workspace.canonicalize().ok().as_ref() != Some(&destination) {
             return Err(CliError::Usage(
@@ -1366,13 +1366,10 @@ fn trusted_cli_sender(
             ));
         }
     }
-    if caller.member.is_none()
-        && caller.leaders.is_empty()
-        && !caller.displaced
-        && cwd != destination
-    {
+    if caller.member.is_none() && caller.leaders.is_empty() && cwd != destination {
         source = &destination;
-        caller = crate::state::caller::resolve(source).map_err(|e| CliError::Usage(e.into()))?;
+        caller =
+            crate::state::caller::resolve_sender(source).map_err(|e| CliError::Usage(e.into()))?;
     }
     let qualified = target
         .and_then(|t| crate::messaging::parse_logical_address(t).ok())
@@ -1397,10 +1394,13 @@ fn trusted_cli_sender(
         let sender = TrustedSender::seat(&seat.agent, source, &seat.team);
         return Ok((sender, Some(seat.team.clone())));
     }
-    if leader.is_none() && caller.managed_team.is_none() && caller.leaders.len() > 1 {
-        return Err(CliError::Usage(crate::state::caller::LOST.into()));
-    }
-    if let Some(leader) = leader.or_else(|| caller.leaders.first()) {
+    let leader = leader.or_else(|| {
+        caller
+            .leaders
+            .first()
+            .filter(|_| caller.managed_team.is_some() || caller.leaders.len() == 1)
+    });
+    if let Some(leader) = leader {
         let sender = TrustedSender::from_runtime_identity_with_source(
             crate::model::ids::AgentId::new("leader"),
             source.display(),
@@ -1410,9 +1410,6 @@ fn trusted_cli_sender(
             sender,
             (source == &destination).then(|| leader.team.clone()),
         ));
-    }
-    if caller.displaced || !caller.retained.is_empty() {
-        return Err(CliError::Usage(crate::state::caller::LOST.into()));
     }
     Ok((TrustedSender::operator(), None))
 }
