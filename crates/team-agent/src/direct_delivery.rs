@@ -620,6 +620,271 @@ fn check_output(output: std::process::Output) -> Result<(), String> {
     }
 }
 
+fn raw_display(socket: &str, pane: &str, field: &str, deadline: Instant) -> Result<String, String> {
+    let mut client = tmux(socket);
+    if socket.is_empty() || socket == "default" {
+        // Explicitly select the default server, never the caller's TMUX socket.
+        client.args(["-L", "default"]);
+    }
+    let output = native_output(
+        client.args(["display-message", "-p", "-t", pane, field]),
+        deadline,
+    )?;
+    if !output.success {
+        return Err("pane_gone: tmux display-message failed".into());
+    }
+    Ok(output.stdout.trim().to_owned())
+}
+
+// Provider exit is advisory for raw input, not part of the physical lock key.
+fn raw_identity(socket: &str, pane: &str, deadline: Instant) -> Result<(String, bool), String> {
+    let mut identity = raw_display(
+        socket,
+        pane,
+        &format!(
+            "#{{pane_dead}}|#{{pane_pid}}|#{{pid}}|#{{socket_path}}|#{{{}}}",
+            crate::tmux_backend::PROVIDER_EXIT_STATUS_OPTION
+        ),
+        deadline,
+    )?;
+    let exit = identity
+        .splitn(5, '|')
+        .nth(4)
+        .filter(|status| status.trim().parse::<i32>().is_ok())
+        .map(str::len);
+    if let Some(len) = exit {
+        identity.truncate(identity.len() - len);
+    }
+    Ok((checked_pane_identity(identity)?, exit.is_some()))
+}
+
+fn stage_raw(socket: &str, buffer: &str, text: &str, dialect: &str) -> bool {
+    let Ok(mut child) = tmux(socket)
+        .args(["load-buffer", "-b", buffer, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let written = child.stdin.take().is_some_and(|mut stdin| {
+        stdin.write_all(text.as_bytes()).is_ok()
+            && (dialect != "codex" || stdin.write_all(b"\n").is_ok())
+    });
+    child.wait().is_ok_and(|status| status.success()) && written
+}
+
+fn type_raw(socket: &str, pane: &str, mut text: &str) -> Result<(), String> {
+    while !text.is_empty() {
+        let (chunk, rest) = text.split_at(text.floor_char_boundary(16 * 1024));
+        tmux(socket)
+            .args(["send-keys", "-t", pane, "-l", "--", chunk])
+            .output()
+            .map_err(|e| e.to_string())
+            .and_then(check_output)
+            .map_err(|e| format!("uncertain: literal input was issued: {e}; do not replay"))?;
+        text = rest;
+    }
+    Ok(())
+}
+
+fn raw_input(
+    socket: &str,
+    pane: &str,
+    dialect: &str,
+    text: &str,
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<&'static str, String> {
+    static NEXT_RAW_BUFFER: AtomicU64 = AtomicU64::new(0);
+    let buffer = format!(
+        "team-agent-raw-{}-{}",
+        std::process::id(),
+        NEXT_RAW_BUFFER.fetch_add(1, Ordering::Relaxed)
+    );
+    let staged = stage_raw(socket, &buffer, text, dialect);
+    let discard = || {
+        let _ = tmux(socket).args(["delete-buffer", "-b", &buffer]).output();
+    };
+    if let Err(error) = check() {
+        discard();
+        return Err(error);
+    }
+    if !staged {
+        discard();
+        type_raw(socket, pane, text)?;
+        return Ok("typed");
+    }
+    // Once paste was issued we cannot prove that a failed command wrote nothing.
+    if let Err(error) = tmux(socket)
+        .args(["paste-buffer", "-p", "-r", "-d", "-b", &buffer, "-t", pane])
+        .output()
+        .map_err(|e| e.to_string())
+        .and_then(check_output)
+    {
+        discard();
+        return Err(format!(
+            "uncertain: paste was issued: {error}; do not replay"
+        ));
+    }
+    Ok("paste")
+}
+
+fn raw_enter(socket: &str, pane: &str, count: usize, deadline: Instant) -> Result<(), String> {
+    let mut command = tmux(socket);
+    command.args(["send-keys", "-t", pane, "Enter"]);
+    if count == 2 {
+        command.args([";", "send-keys", "-t", pane, "Enter"]);
+    }
+    native_output(&command, deadline)
+        .and_then(|output| output.success.then_some(()).ok_or(output.stderr))
+        .map_err(|e| format!("uncertain: submit was issued: {e}; do not replay"))
+}
+
+fn raw_extra_enter(
+    socket: &str,
+    pane: &str,
+    dialect: &str,
+    text: &str,
+    verify: impl FnOnce(Instant) -> Result<(), String>,
+) -> Result<bool, String> {
+    if !matches!(dialect, "claude" | "pi" | "codex" | "cursor" | "grok") {
+        return Ok(false);
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    std::thread::sleep(Duration::from_millis(300));
+    let frame = native_output(
+        tmux(socket).args(["capture-pane", "-p", "-t", pane]),
+        deadline,
+    );
+    if !frame.is_ok_and(|frame| {
+        frame.success
+            && reject_non_composer(&frame.stdout).is_ok()
+            && followup::raw_input_matches(dialect, &frame.stdout, text)
+    }) || Instant::now() >= deadline
+    {
+        return Ok(false);
+    }
+    let identity = verify(deadline);
+    if Instant::now() >= deadline {
+        return Ok(false);
+    }
+    identity.map_err(|e| format!("uncertain: after submit: {e}; do not replay"))?;
+    raw_enter(socket, pane, 1, deadline)?;
+    Ok(true)
+}
+
+/// CLI-only physical delivery. No workspace lookup, owner check or durable receipt.
+pub(crate) fn send_raw(
+    socket: &str,
+    target: &str,
+    dialect: Option<&str>,
+    text: &str,
+    detail: bool,
+) -> Result<Value, String> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let concrete = |pane: &str| {
+        pane.strip_prefix('%')
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let resolved;
+    let pane = if concrete(target) {
+        target
+    } else {
+        resolved = raw_display(socket, target, "#{pane_id}", deadline)?;
+        if !concrete(&resolved) {
+            return Err("pane_gone: tmux did not resolve a concrete pane id".into());
+        }
+        &resolved
+    };
+    let (observed, mut exited) = raw_identity(socket, pane, deadline)?;
+    let socket = if socket.is_empty() || socket == "default" {
+        observed
+            .split('|')
+            .nth(3)
+            .filter(|path| !path.is_empty())
+            .ok_or("pane_gone: missing tmux socket path")?
+    } else {
+        socket
+    };
+    let _input = input_lock(&observed, pane, deadline).map_err(|error| {
+        error
+            .trim_end_matches("; message is safe in inbox")
+            .to_owned()
+    })?;
+    let mut verify = |deadline| {
+        if !exited {
+            match verify_identity(socket, pane, &observed, None, deadline) {
+                Err(error) if error == "recipient_provider_exited" => exited = true,
+                result => return result,
+            }
+        }
+        if raw_identity(socket, pane, deadline)?.0 != observed {
+            return Err("identity_mismatch: pane changed".into());
+        }
+        Ok(())
+    };
+    verify(deadline)?;
+    let dialect = match dialect {
+        Some(name) => canonical_dialect(name),
+        None => {
+            use crate::model::enums::Provider;
+            let command = raw_display(socket, pane, "#{pane_current_command}", deadline)?;
+            match crate::leader::attribute_command_provider(&command) {
+                Some(Provider::Claude) => "claude",
+                Some(Provider::Codex) => "codex",
+                Some(Provider::Pi) => "pi",
+                Some(Provider::Grok) => "grok",
+                // Cursor is a direct dialect, not a leader Provider variant.
+                _ if canonical_dialect(&command) == "cursor" => "cursor",
+                _ => "enter",
+            }
+            .to_owned()
+        }
+    };
+    guard_non_composer(socket, pane, deadline)?;
+    let mut warnings = Vec::new();
+    let neutralized;
+    let text = if text.contains('\x1b') {
+        warnings.push("control_bytes_neutralized");
+        neutralized = text.replace('\x1b', "␛");
+        &neutralized
+    } else {
+        text
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut check = || {
+        verify(deadline)?;
+        let mode_deadline = deadline.min(Instant::now() + Duration::from_secs(1));
+        let _ = cancel_copy_mode(socket, pane, mode_deadline);
+        guard_non_composer(socket, pane, deadline)
+    };
+    let submit = raw_input(socket, pane, &dialect, text, &mut check)?;
+    let (floor, count) = submit_sequence(&dialect);
+    std::thread::sleep(floor);
+    check().map_err(|error| {
+        format!("uncertain: after {submit}: {error}; no Enter issued; do not replay")
+    })?;
+    raw_enter(socket, pane, count, deadline)?;
+    let extra_enter = raw_extra_enter(socket, pane, &dialect, text, verify)?;
+
+    let mut receipt = json!({"ok":true, "status":"sent", "pane_id":pane});
+    if exited {
+        warnings.push("provider_exited");
+    }
+    if !warnings.is_empty() {
+        receipt["warnings"] = json!(warnings);
+    }
+    if detail {
+        receipt["delivery"] = json!("physical");
+        receipt["accepted"] = Value::Null;
+        receipt["dialect"] = json!(dialect);
+        receipt["submit"] = json!(submit);
+        receipt["extra_enter"] = json!(extra_enter);
+    }
+    Ok(receipt)
+}
+
 /// Physical success means paste + submit only, never provider acceptance or task completion.
 /// Provider names/aliases select their native paste floor and one Enter. Only an explicit
 /// double-enter dialect adds a second key; there is no observation-driven retry or third Enter.

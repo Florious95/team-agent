@@ -27,7 +27,9 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing) ->
         if args.message.join(" ").trim().is_empty() {
             return Err(CliError::Usage("Provide a task message; --pane cannot send an empty message".into()));
         }
-        return Err(CliError::Usage("raw pane delivery requires --socket and --dialect".into()));
+        return Err(CliError::Usage(
+            "raw pane delivery requires --socket".into(),
+        ));
     }
     logical_to_from_args(args, args.to_leader.as_deref())?;
     let alias = args.to_leader.as_deref().map(read_host_leader_alias).transpose()?;

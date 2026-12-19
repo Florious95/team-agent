@@ -309,6 +309,23 @@ fn prepare_control_args(command: &str, args: &[String], cwd: &Path) -> Result<su
     Ok(checked)
 }
 
+// Raw sends have no workspace in which to create a CLI error log.
+fn emit_raw_send_error(error: String, as_json: bool) -> ExitCode {
+    let safe = crate::redaction::redact_external_text(&error);
+    if as_json {
+        let mut payload = CliError::Runtime(error).to_payload(Path::new(""), "send");
+        payload.error = safe;
+        payload.action = "Check the tmux socket and inspect the pane before sending again.".into();
+        println!(
+            "{}",
+            crate::redaction::redact_external_value(&json!(payload))
+        );
+    } else {
+        eprintln!("error: {safe}");
+    }
+    ExitCode::Error
+}
+
 fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::arguments::CheckedArgs, cwd: &Path) -> Result<ExitCode, CliError> {
     use PreparedCommand::*;
     if checked.help {
@@ -333,22 +350,21 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
             if parsed.socket.is_some() || parsed.dialect.is_some() {
                 let socket = parsed.socket.as_deref().ok_or_else(|| CliError::Usage("raw send requires --socket".into()))?;
                 let pane = parsed.pane.as_deref().ok_or_else(|| CliError::Usage("raw send requires --pane".into()))?;
-                let dialect = parsed.dialect.as_deref().ok_or_else(|| CliError::Usage("raw send requires --dialect".into()))?;
                 if parsed.targets.is_some() || parsed.to_name.is_some() || parsed.to_leader.is_some() || parsed.mailbox {
                     return Err(CliError::Usage("raw send cannot be combined with semantic addressing or --mailbox".into()));
                 }
-                let caller = crate::state::caller::resolve(cwd).map_err(|e| CliError::Usage(e.into()))?;
-                if caller.member.is_some() || caller.displaced || caller.other_worker_workspace.is_some() {
-                    return Err(CliError::Usage("peer_not_in_scope: raw pane delivery requires an operator".into()));
-                }
                 let message = send_message(&parsed, cwd, 0)?;
-                crate::direct_delivery::direct_send(socket, pane, dialect, &message.join(" ")).map_err(CliError::Runtime)?;
-                let mut value = json!({"ok":true, "status":"sent", "pane_id":pane});
-                if parsed.detail {
-                    value["delivery"] = json!("physical");
-                    value["accepted"] = Value::Null;
-                }
-                Ok(emit_result(CmdResult::from_json(value, parsed.json)))
+                let receipt = crate::direct_delivery::send_raw(
+                    socket,
+                    pane,
+                    parsed.dialect.as_deref(),
+                    &message.join(" "),
+                    parsed.detail,
+                );
+                Ok(match receipt {
+                    Ok(value) => emit_result(CmdResult::from_json(value, parsed.json)),
+                    Err(error) => emit_raw_send_error(error, parsed.json),
+                })
             } else {
                 let request = send_args(args, cwd)?;
                 let mut result = if super::arguments::has_flag(command, args, "--bare") {
@@ -518,7 +534,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         return super::leader_prompt::HELP.to_string();
     }
     let (details, examples, next) = match name {
-        "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane %N --dialect PROVIDER sends directly without a workspace snapshot. Automatic snapshot provider aliases select the native sequence: Claude/Cursor 100ms, Grok 150ms, Pi/Codex no floor, then one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. No automatic retry or third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\nUse --detail when sending for the full receipt (including dedupe_key and delivery evidence). Do not resend to get details.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. In --detail, accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
+        "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane TARGET [--dialect PROVIDER] pastes straight into any tmux pane without team state or caller checks. The snapshot provider, or for raw sends the pane's running command, selects the native sequence: Claude/Cursor 100ms, Grok 150ms, Pi/Codex no floor, then one Enter; unknown programs get one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. A raw send presses one extra Enter only when its text is provably still in the composer; nothing is retyped and there is never a third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\nUse --detail when sending for the full receipt (including dedupe_key and delivery evidence). Do not resend to get details.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. In --detail, accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
             "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send worker 'Read this when next available' --mailbox",
             "Physical submission is not acceptance or completion. Wait for pushed replies; use inbox/status/doctor only for a deliberate one-shot inspection, never polling or repeated sends."),
         "locate" => ("Read the endpoint snapshot and list live tmux panes without starting or contacting the coordinator.",

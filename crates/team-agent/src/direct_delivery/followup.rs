@@ -391,6 +391,15 @@ fn press_enter(
     )
 }
 
+pub(crate) fn raw_input_matches(provider: &str, frame: &str, text: &str) -> bool {
+    let Ok((_, input)) = current_input(provider, frame) else {
+        return false;
+    };
+    !input.trim().is_empty()
+        && (fingerprint(&input) == fingerprint(text)
+            || matches!(compare_wrapped_rows(&input, text), RowMatch::Complete))
+}
+
 fn current_input(provider: &str, frame: &str) -> Result<(bool, String), &'static str> {
     match provider {
         "claude" => {
