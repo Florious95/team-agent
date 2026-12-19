@@ -2,8 +2,10 @@
 //! so an in-process `#[serial(key)]` (other than `env`) or a static mutex that
 //! serializes an integration binary's tests no longer serializes anything.
 //! Every such site must be mapped to a `max-threads = 1` group or to the
-//! exclusive tier, and the three copies of the exclusive set must agree.
+//! exclusive tier. Copies of each tier's filter must agree, and the wait
+//! tier must not overlap any serialized binary.
 
+use regex::Regex;
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {
@@ -54,15 +56,77 @@ fn covering_token(crate_root: &Path, path: &Path) -> String {
     }
 }
 
-fn exclusive_copies(config: &str) -> Vec<String> {
-    let lines: Vec<&str> = config.lines().collect();
+fn top_level_groups(value: &str) -> Vec<String> {
+    let mut groups = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    for (i, ch) in value.char_indices() {
+        match ch {
+            '(' => {
+                if depth == 0 {
+                    start = i + 1;
+                }
+                depth += 1;
+            }
+            ')' => {
+                assert!(depth > 0, "unbalanced filter: {value}");
+                depth -= 1;
+                if depth == 0 {
+                    groups.push(value[start..i].to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(depth, 0, "unbalanced filter: {value}");
+    groups
+}
+
+fn quoted_value(line: &str) -> &str {
+    line.split(['\'', '"']).nth(1).unwrap()
+}
+
+fn set_copies(config: &str, marker: &str, group: usize) -> Vec<String> {
+    let lines: Vec<_> = config.lines().map(str::trim).collect();
     lines
         .iter()
         .enumerate()
-        .filter(|(_, line)| line.contains("EXCLUSIVE-SET (copy"))
+        .filter(|(_, line)| line.contains(marker))
         .map(|(index, _)| {
-            let value = lines[index + 1].split_once('=').unwrap().1.trim().trim_matches('\'');
-            value.strip_prefix("not (").and_then(|inner| inner.strip_suffix(')')).unwrap_or(value).to_string()
+            let line = lines[index + 1..].iter().find(|line| !line.is_empty() && !line.starts_with('#')).unwrap();
+            let value = quoted_value(line);
+            if value.starts_with("not (") {
+                top_level_groups(value).remove(group)
+            } else {
+                value.to_owned()
+            }
+        })
+        .collect()
+}
+
+fn exclusive_copies(config: &str) -> Vec<String> {
+    set_copies(config, "EXCLUSIVE-SET (copy", 0)
+}
+
+fn wait_copies(config: &str) -> Vec<String> {
+    set_copies(config, "WAIT-SET (copy", 1)
+}
+
+fn serial_filters(config: &str) -> Vec<&str> {
+    let serial = Regex::new(r"(?m)^\s*([\w-]+)\s*=\s*\{[^}\n]*\bmax-threads\s*=\s*1\b").unwrap();
+    let groups: Vec<_> = serial.captures_iter(config).map(|c| c.get(1).unwrap().as_str()).collect();
+    config
+        .split("[[profile.")
+        .skip(1)
+        .filter_map(|block| {
+            let field = |key: &str| {
+                block
+                    .lines()
+                    .filter_map(|line| line.split_once('='))
+                    .find_map(|(k, v)| (k.trim() == key).then(|| quoted_value(v)))
+            };
+            let group = field("test-group")?;
+            groups.contains(&group).then(|| field("filter").unwrap())
         })
         .collect()
 }
@@ -95,12 +159,28 @@ fn every_cross_process_serialization_need_is_mapped_in_nextest_config() {
         }
     }
 
-    let copies = exclusive_copies(&config);
+    let exclusive = exclusive_copies(&config);
+    let wait = wait_copies(&config);
     assert!(
-        unmapped.is_empty() && mapped > 0 && copies.len() == 3 && copies.iter().all(|copy| copy == &copies[0]),
+        unmapped.is_empty()
+            && mapped > 0
+            && exclusive.len() == 3
+            && exclusive.iter().all(|copy| copy == &exclusive[0])
+            && wait.len() == 2
+            && wait[0] == wait[1],
         "nextest config must serialize every in-process serial key and static-mutex binary across processes, \
-         and keep three identical exclusive-set copies; mapped={mapped}; unmapped={unmapped:#?}; copies={copies:#?}"
+         and keep three identical exclusive-set copies and two identical wait-set copies; \
+         mapped={mapped}; unmapped={unmapped:#?}; exclusive={exclusive:#?}; wait={wait:#?}"
     );
+
+    let serial = serial_filters(&config);
+    for token in Regex::new(r"binary\(=[^)]+\)").unwrap().find_iter(&wait[0]) {
+        let token = token.as_str();
+        assert!(
+            !exclusive[0].contains(token) && !serial.iter().any(|filter| filter.contains(token)),
+            "wait-set binary {token} must not be exclusive or in a max-threads = 1 group"
+        );
+    }
 }
 
 /// libtest registers a function once per stacked `#[test]`, while nextest keys
