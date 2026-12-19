@@ -615,6 +615,8 @@ fn inspect(entry: &LeaderRegistryEntry, probes: &mut Probes) -> (Classification,
 }
 
 fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Probes) -> Classification {
+    use crate::lifecycle::seat_observation::shell_carrier;
+
     // A missing or malformed `teams` root is an unavailable/legacy state,
     // not proof that this registry entry's team was retired. Keep it out of
     // the prune candidate set unless a valid map was independently found.
@@ -690,6 +692,11 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Prob
             v.as_u64().or_else(|| v.as_str()?.parse().ok()) != Some(u64::from(observed))
         })) {
         return stale("leader_identity_mismatch");
+    }
+    if text("pane_current_command").is_some_and(|recorded| !shell_carrier(recorded))
+        && pane.current_command.as_deref().is_some_and(shell_carrier)
+    {
+        return stale("leader_provider_exited");
     }
     ("LIVE", None)
 }

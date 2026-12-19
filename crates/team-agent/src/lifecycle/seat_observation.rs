@@ -54,7 +54,7 @@ pub(crate) fn native_observation(
     }
 }
 
-fn shell_carrier(command: &str) -> bool {
+pub(crate) fn shell_carrier(command: &str) -> bool {
     matches!(command, "sh" | "bash" | "zsh" | "fish")
 }
 pub(crate) fn surface_liveness(command: &str, native_frame: bool, live_child: bool) -> bool {

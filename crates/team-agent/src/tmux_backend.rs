@@ -96,6 +96,7 @@ pub(crate) fn next_pane_binding_nonce(workspace: &Path, endpoint: &str, pane: &P
 /// Physical identity and exit state read together in one tmux server snapshot.
 pub(crate) struct LeaderPane {
     pub(crate) session: String,
+    pub(crate) current_command: Option<String>,
     pub(crate) pid: Option<u32>,
     pub(crate) exited: bool,
 }
@@ -390,12 +391,12 @@ impl TmuxBackend {
 
     /// None means the server could not be reliably queried, not that its panes died.
     pub(crate) fn leader_panes(&self) -> Option<std::collections::HashMap<String, LeaderPane>> {
-        let format = format!("#{{pane_id}}\t#{{pane_pid}}\t#{{pane_dead}}\t#{{{PROVIDER_EXIT_STATUS_OPTION}}}\t#{{session_name}}");
+        let format = format!("#{{pane_id}}\t#{{pane_pid}}\t#{{pane_dead}}\t#{{{PROVIDER_EXIT_STATUS_OPTION}}}\t#{{session_name}}\t#{{pane_current_command}}");
         let argv = self.tmux_argv(&["tmux".into(), "list-panes".into(), "-a".into(), "-F".into(), format]);
         let output = self.runner.run(&argv).ok()?;
         if !output.success || output.stdout.is_empty() { return None; }
-        output.stdout.lines().map(|line| {
-            let mut fields = line.splitn(5, '\t');
+        let parse = |line: &str| {
+            let mut fields = line.splitn(6, '\t');
             let id = fields.next()?.to_string();
             let pid = fields.next()?;
             let dead = match fields.next()? { "0" => false, "1" => true, _ => return None };
@@ -406,8 +407,19 @@ impl TmuxBackend {
                 "" | "running" => dead,
                 code => { code.parse::<u8>().ok()?; true }
             };
-            Some((id, LeaderPane { pid, exited, session: fields.next()?.to_owned() }))
-        }).collect()
+            let session = fields.next()?.to_owned();
+            let current_command = fields.next().filter(|s| !s.is_empty()).map(str::to_owned);
+            Some((
+                id,
+                LeaderPane {
+                    pid,
+                    exited,
+                    session,
+                    current_command,
+                },
+            ))
+        };
+        output.stdout.lines().map(parse).collect()
     }
 
     fn set_session_owner_marker(

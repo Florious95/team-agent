@@ -6,6 +6,7 @@
 //! continue to re-validate through the named-address resolver.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde_json::{json, Value};
 
@@ -14,6 +15,8 @@ use super::{
     CliError, CmdResult, ExitCode,
 };
 use crate::leader::registry::{LeaderRegistryEntry, RegistryPruneItem, RegistryPruneReport};
+
+const LEADERS_HEADER: &str = "status\tterminal\taddress\n";
 
 #[derive(Debug, Clone)]
 struct LeaderRow {
@@ -37,17 +40,12 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
     }
 
     let mut unreadable = Vec::new();
-    let mut classified = crate::leader::registry::list_with_unreadable(args.workspace.as_deref(), &mut unreadable);
+    let classified =
+        crate::leader::registry::list_with_unreadable(args.workspace.as_deref(), &mut unreadable);
     if let Some(query) = args.query.as_ref() {
         let query = query.to_lowercase();
         unreadable.retain(|file| file.to_string_lossy().to_lowercase().contains(&query));
     }
-    classified.sort_by(|left, right| {
-        left.0
-            .workspace
-            .cmp(&right.0.workspace)
-            .then_with(|| left.0.team_key.cmp(&right.0.team_key))
-    });
     let rows = classified
         .into_iter()
         .map(|(entry, status, reason)| {
@@ -72,25 +70,60 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
     }
     let rows = filter_rows(rows, LeadersView::All, args.query.as_deref());
     let hidden = rows.iter().filter(|r| r.status == "STALE").count() + unreadable.len();
-    if args.view == LeadersView::Live { unreadable.clear(); }
-    let rows = filter_rows(rows, args.view, None);
+    let mut rows = filter_rows(rows, args.view, None);
+    let mut hidden_temporary = 0;
+    if args.view == LeadersView::Live {
+        unreadable.clear();
+        if args.workspace.is_none() {
+            let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+            let temp = canonical(&std::env::temp_dir());
+            let before = rows.len();
+            rows.retain(|row| !canonical(&row.entry.workspace).starts_with(&temp));
+            hidden_temporary = before - rows.len();
+        }
+    }
+    rows.sort_by_cached_key(|row| {
+        (
+            terminal(&row.entry.channel),
+            row.entry.workspace.clone(),
+            row.entry.team_key.clone(),
+        )
+    });
 
     let ambiguous_names: std::collections::BTreeSet<_> = rows.iter()
         .filter(|r| r.status == "LIVE" && names[&r.entry.delivery_name] > 1)
         .map(|r| &r.entry.delivery_name).collect();
     if !args.json {
         let mut text = format_leaders_human(&rows, args.view);
-        for row in rows.iter().filter(|r| r.status == "LIVE" && ambiguous_names.contains(&r.entry.delivery_name)) {
-            text.push_str(&format!("Ambiguous short name '{}'; use {}.\n", row.entry.delivery_name, row.send_hint));
-        }
         if !unreadable.is_empty() {
-            if rows.is_empty() { text = "status\taddress\n".to_string(); }
-            for file in &unreadable {
-                text.push_str(&format!("STALE\t{} (registry_entry_unreadable)\n", file.display()));
+            if rows.is_empty() {
+                text = LEADERS_HEADER.to_string();
             }
+            let mut missing = String::new();
+            for file in &unreadable {
+                missing.push_str(&format!(
+                    "STALE\t-\t{} (registry_entry_unreadable)\n",
+                    file.display()
+                ));
+            }
+            text.insert_str(LEADERS_HEADER.len(), &missing);
+        }
+        for row in rows
+            .iter()
+            .filter(|r| r.status == "LIVE" && ambiguous_names.contains(&r.entry.delivery_name))
+        {
+            text.push_str(&format!(
+                "Ambiguous short name '{}'; use {}.\n",
+                row.entry.delivery_name, row.send_hint
+            ));
         }
         if args.view == LeadersView::Live && hidden > 0 {
             text.push_str(&format!("hidden {hidden} stale entries; use --stale to view or --prune to clean\n"));
+        }
+        if hidden_temporary > 0 {
+            text.push_str(&format!(
+                "hidden {hidden_temporary} temporary-workspace entries; use --all to view\n"
+            ));
         }
         return Ok(CmdResult::human(text));
     }
@@ -104,6 +137,22 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
         })).chain(rows.iter().map(row_json)).collect::<Vec<_>>(),
         "ambiguous_names": ambiguous_names,
     }), true))
+}
+
+fn terminal(receiver: &Value) -> String {
+    let text = |key: &str| {
+        receiver
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let socket = text("tmux_socket")
+        .or_else(|| text("tmux_endpoint"))
+        .and_then(|s| Path::new(s).file_name());
+    match (socket, text("pane_id")) {
+        (Some(socket), Some(pane)) => format!("{}:{pane}", socket.to_string_lossy()),
+        _ => "-".to_string(),
+    }
 }
 
 fn address(entry: &LeaderRegistryEntry) -> String {
@@ -166,7 +215,6 @@ fn quote_cli_arg(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\\''"))
 }
 
-/// Human face: status plus one full, unambiguous target. No socket or command templates.
 fn format_leaders_human(rows: &[LeaderRow], view: LeadersView) -> String {
     if rows.is_empty() {
         return match view {
@@ -177,9 +225,14 @@ fn format_leaders_human(rows: &[LeaderRow], view: LeadersView) -> String {
             LeadersView::Stale => "No stale leader registrations.\n".to_string(),
         };
     }
-    let mut out = String::from("status\taddress\n");
+    let mut out = String::from(LEADERS_HEADER);
     for row in rows {
-        out.push_str(&format!("{}\t{}\n", row.status, address(&row.entry)));
+        out.push_str(&format!(
+            "{}\t{}\t{}\n",
+            row.status,
+            terminal(&row.entry.channel),
+            address(&row.entry)
+        ));
     }
     out
 }
