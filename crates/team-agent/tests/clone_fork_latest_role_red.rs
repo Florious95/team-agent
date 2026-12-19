@@ -27,6 +27,8 @@ use std::process::Output;
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
+#[path = "support/provider_stub.rs"]
+mod provider_stub;
 use hermetic_guard::HermeticTestEnv;
 
 const TEAM_NAME: &str = "cf-batch1";
@@ -171,7 +173,11 @@ fn write_claude_shim(workspace: &Path) -> PathBuf {
     // fork (matching batch2's emit_transcript=true success shim).
     std::fs::write(
         &shim,
-        "#!/bin/sh\nmkdir -p \"$HOME/.claude/projects/shim\"\necho '{\"type\":\"shim\"}' > \"$HOME/.claude/projects/shim/session.jsonl\"\necho 'claude shim ready'\n[ -t 1 ] && printf 'Claude Code\\n❯ \\n'\nexec sleep 3600\n",
+        [
+            "#!/bin/sh\nmkdir -p \"$HOME/.claude/projects/shim\"\necho '{\"type\":\"shim\"}' > \"$HOME/.claude/projects/shim/session.jsonl\"\necho 'claude shim ready'\n[ -t 1 ] && ",
+            &provider_stub::claude_ready_printf(),
+            "\nexec sleep 3600\n",
+        ].concat(),
     )
     .expect("write claude shim");
     #[cfg(unix)]

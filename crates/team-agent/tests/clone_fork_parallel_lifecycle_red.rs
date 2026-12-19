@@ -54,6 +54,8 @@ use serde_json::{json, Value};
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
+#[path = "support/provider_stub.rs"]
+mod provider_stub;
 use hermetic_guard::HermeticTestEnv;
 
 const TEAM_NAME: &str = "cf-batch3";
@@ -398,7 +400,8 @@ fn write_claude_shim(workspace: &Path) -> PathBuf {
     let shim = bin_dir.join("claude");
     std::fs::write(
         &shim,
-        r#"#!/bin/sh
+        [
+            r#"#!/bin/sh
 # Parse `--resume <expected>` (current claude fork argv shape, adapter.rs:875-889).
 # Also accept `--session-id <expected>` as a defensive fallback so any future
 # argv rewrite that reintroduces --session-id does not silently kill backing
@@ -418,9 +421,10 @@ if [ -n "$sid" ]; then
   printf '{"sessionId":"%s","type":"fork-backing"}\n' "$sid" > "$dir/$sid.jsonl"
 fi
 echo 'claude shim ready'
-[ -t 1 ] && printf 'Claude Code\n❯ \n'
-exec sleep 3600
-"#,
+[ -t 1 ] && "#,
+            &provider_stub::claude_ready_printf(),
+            "\nexec sleep 3600\n",
+        ].concat(),
     )
     .expect("write claude shim");
     #[cfg(unix)]

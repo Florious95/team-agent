@@ -26,6 +26,8 @@ use serde_json::Value;
 
 #[path = "e2e/framework.rs"]
 pub mod framework;
+#[path = "support/provider_stub.rs"]
+mod provider_stub;
 use framework::*;
 
 const MODEL: &str = "gpt-5.5";
@@ -55,8 +57,9 @@ impl Fixture {
         let bin = root.join("test-bin");
         fs::create_dir_all(&bin).unwrap();
         let script = format!(
-            "#!/usr/bin/env bash\nset -eu\ncase \"${{1:-}}\" in\n --version) echo 'copilot-test-target 1.0.0'; exit 0 ;;\n --list-models) printf '{MODEL}\\n'; exit 0 ;;\nesac\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nfault=\"$PWD/.h4-fault-$seat\"\nif [ -f \"$fault\" ]; then\n  mode=$(cat \"$fault\")\n  echo \"fault-injected: $mode for $seat\" >&2\n  if [ \"$mode\" = kill-pane ]; then kill -9 \"$PPID\"; fi\n  exit 1\nfi\n[ -t 1 ] && printf '❯\\n / commands · ? help\\n'\nexec -a copilot {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n",
-            quote(&ta_binary())
+            "#!/usr/bin/env bash\nset -eu\ncase \"${{1:-}}\" in\n --version) echo 'copilot-test-target 1.0.0'; exit 0 ;;\n --list-models) printf '{MODEL}\\n'; exit 0 ;;\nesac\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nfault=\"$PWD/.h4-fault-$seat\"\nif [ -f \"$fault\" ]; then\n  mode=$(cat \"$fault\")\n  echo \"fault-injected: $mode for $seat\" >&2\n  if [ \"$mode\" = kill-pane ]; then kill -9 \"$PPID\"; fi\n  exit 1\nfi\n[ -t 1 ] && {ready}\nexec -a copilot {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n",
+            quote(&ta_binary()),
+            ready = provider_stub::copilot_ready_printf(),
         );
         let executable = bin.join("copilot");
         fs::write(&executable, script).unwrap();
