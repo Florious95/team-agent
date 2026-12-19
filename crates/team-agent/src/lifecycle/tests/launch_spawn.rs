@@ -2,7 +2,7 @@ use crate::hermetic as hermetic_guard;
 
 use super::*;
 use crate::tmux_backend::TmuxBackend;
-use crate::transport::test_support::OfflineTransport;
+use crate::transport::test_support::{OfflineTransport, READY_SCREEN};
 use crate::transport::Transport;
 use serde_json::json;
 use serial_test::serial;
@@ -1762,7 +1762,7 @@ fn restart_with_transport_spawns_resumable_workers_not_stub() {
     let mut state = crate::state::persist::load_runtime_state(&ws).unwrap();
     state["generation"] = json!("old-destroyed-session-birth");
     crate::state::persist::save_runtime_state(&ws, &state).unwrap();
-    let transport = OfflineTransport::new();
+    let transport = OfflineTransport::new().with_default_capture(READY_SCREEN);
 
     let result = restart_with_transport(&ws, false, None, &transport);
 
@@ -1805,7 +1805,9 @@ fn restart_with_transport_spawns_resumable_workers_not_stub() {
     assert_eq!(completed.get("rc").and_then(|v| v.as_str()), Some("ok"));
 
     let ws = restart_ws_two_copilot_resumable_workers(hermetic.home());
-    let dead_after_first = OfflineTransport::new().with_session_absent_after_spawn_first();
+    let dead_after_first = OfflineTransport::new()
+        .with_default_capture(READY_SCREEN)
+        .with_session_absent_after_spawn_first();
     let result = restart_with_transport_with_readiness_deadline(
         &ws,
         false,
@@ -1994,7 +1996,7 @@ fn restart_allow_fresh_does_not_force_fresh_other_agents_when_one_session_captur
     )
     .unwrap();
     seed_healthy_coordinator(&ws);
-    let transport = OfflineTransport::new();
+    let transport = OfflineTransport::new().with_default_capture(READY_SCREEN);
 
     let result = restart_with_transport_with_session_convergence_deadline(
         &ws,
@@ -2258,7 +2260,7 @@ fn start_agent_with_transport_spawns_resume_not_stub() {
     )
     .unwrap();
     seed_healthy_coordinator(&ws);
-    let transport = OfflineTransport::new();
+    let transport = OfflineTransport::new().with_default_capture(READY_SCREEN);
 
     let _result = start_agent_with_transport(
         &ws,
@@ -2496,7 +2498,7 @@ fn restart_allow_fresh_copilot_keeps_session_id_null_until_capture_confirms() {
     )
     .unwrap();
     seed_healthy_coordinator(&ws);
-    let transport = OfflineTransport::new();
+    let transport = OfflineTransport::new().with_default_capture(READY_SCREEN);
 
     let result = restart_with_transport(&ws, true, None, &transport);
 
@@ -2600,7 +2602,7 @@ fn restart_allow_fresh_claude_clears_poisoned_session_id() {
     )
     .unwrap();
     seed_healthy_coordinator(&ws);
-    let transport = OfflineTransport::new();
+    let transport = OfflineTransport::new().with_default_capture(READY_SCREEN);
 
     let result = restart_with_transport(&ws, true, None, &transport);
     assert!(

@@ -18,7 +18,7 @@ use serial_test::serial;
 
 use crate::lifecycle::{quick_start_with_transport_in_workspace, reset_agent_with_transport, ResetAgentOutcome};
 use crate::model::ids::AgentId;
-use crate::transport::test_support::OfflineTransport;
+use crate::transport::test_support::{OfflineTransport, READY_SCREEN};
 
 const TEAM: &str = "resetcfg";
 const AGENT: &str = "worker";
@@ -73,7 +73,7 @@ fn reset_discard_session_respawns_claude_with_role_file_edited_on_disk() {
     super::launch_spawn::seed_healthy_coordinator(&ws);
     let team = write_team(&ws);
     let role_path = team.join("agents").join(format!("{AGENT}.md"));
-    let transport = OfflineTransport::new();
+    let transport = OfflineTransport::new().with_default_capture(READY_SCREEN);
 
     // Step 1: launch with bypass=false / model=OLD / effort=low.
     quick_start_with_transport_in_workspace(&ws, &team, None, true, Some(TEAM), &transport)

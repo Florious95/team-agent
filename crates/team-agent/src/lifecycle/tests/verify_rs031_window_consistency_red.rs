@@ -443,7 +443,7 @@ impl Transport for RecordingTransport {
         range: CaptureRange,
     ) -> Result<CapturedText, TransportError> {
         Ok(CapturedText {
-            text: "OpenAI Codex".to_string(),
+            text: crate::transport::test_support::READY_SCREEN.to_string(),
             range,
         })
     }

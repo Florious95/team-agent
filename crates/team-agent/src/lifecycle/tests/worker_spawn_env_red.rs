@@ -705,9 +705,9 @@ impl Transport for RecordingTransport {
         _target: &Target,
         range: CaptureRange,
     ) -> Result<CapturedText, TransportError> {
-        // The Copilot ready screen lets the startup-prompt handler return at once.
+        // Let both Claude and Copilot finish startup polling on the first capture.
         Ok(CapturedText {
-            text: team_agent::provider::COPILOT_READY_MARKER.to_string(),
+            text: crate::transport::test_support::READY_SCREEN.to_string(),
             range,
         })
     }

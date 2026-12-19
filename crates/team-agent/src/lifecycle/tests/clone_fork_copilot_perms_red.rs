@@ -708,7 +708,7 @@ impl Transport for RecordingTransport {
         range: CaptureRange,
     ) -> Result<CapturedText, TransportError> {
         Ok(CapturedText {
-            text: "Claude Code\n> \nOpenAI Codex\ncodex>\nCopilot".to_string(),
+            text: crate::transport::test_support::READY_SCREEN.to_string(),
             range,
         })
     }

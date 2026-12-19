@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serial_test::serial;
 use team_agent::lifecycle::quick_start_with_transport_in_workspace;
-use team_agent::transport::test_support::OfflineTransport;
+use team_agent::transport::test_support::{OfflineTransport, READY_SCREEN};
 
 /// claude 角色缺 model ⇒ 行为不变（仍能启动）。
 #[test]
@@ -38,7 +38,7 @@ fn claude_role_missing_model_still_starts() {
         None,
         "Claude Worker",
     );
-    let transport = OfflineTransport::new();
+    let transport = OfflineTransport::new().with_default_capture(READY_SCREEN);
 
     let result = quick_start_with_transport_in_workspace(
         &ws,

@@ -7,6 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use super::{ BackendKind, CaptureRange, CapturedText, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
+/// Ready markers for Claude, Codex and Copilot in tests unrelated to startup prompts.
+pub const READY_SCREEN: &str = "Claude Code\n❯ \nOpenAI Codex\n❯\n / commands · ? help\n";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnRecord {
     pub kind: String,
@@ -42,9 +45,9 @@ struct OfflineState {
     list_targets_error: Option<String>,
     /// U1-C / general: pre-staged `capture()` payload, keyed by target stringification.
     /// `Target::Pane(p)` keys as `p.as_str()`; `Target::SessionWindow{session,window}`
-    /// keys as `format!("{session}:{window}")`. A miss returns empty text (current
-    /// default behaviour).
+    /// keys as `format!("{session}:{window}")`. A miss uses the optional default or empty text.
     capture_text: BTreeMap<String, String>,
+    default_capture: Option<String>,
     /// U1-C Tail-peek contract: every `capture()` call records its `CaptureRange`,
     /// in order, so a test can prove the delivery peek site narrowed Full → Tail(80).
     capture_ranges: Vec<CaptureRange>,
@@ -79,6 +82,7 @@ impl Default for OfflineState {
             tmux_endpoint: None,
             list_targets_error: None,
             capture_text: BTreeMap::new(),
+            default_capture: None,
             capture_ranges: Vec::new(),
             pane_current_commands: BTreeMap::new(),
             session_owner: None,
@@ -205,6 +209,11 @@ impl OfflineTransport {
     /// empty string to clear via re-builder if needed.
     pub fn with_list_targets_error(self, detail: impl Into<String>) -> Self {
         self.with_state(|state| state.list_targets_error = Some(detail.into()));
+        self
+    }
+
+    pub fn with_default_capture(self, text: &str) -> Self {
+        self.with_state(|state| state.default_capture = Some(text.into()));
         self
     }
 
@@ -507,7 +516,12 @@ impl Transport for OfflineTransport {
         let text = self.with_state(|state| {
             state.calls.push("capture");
             state.capture_ranges.push(range);
-            state.capture_text.get(&key).cloned().unwrap_or_default()
+            state
+                .capture_text
+                .get(&key)
+                .or(state.default_capture.as_ref())
+                .cloned()
+                .unwrap_or_default()
         });
         Ok(CapturedText { text, range })
     }

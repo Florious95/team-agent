@@ -20,7 +20,7 @@ use serde_json::Value;
 use serial_test::serial;
 
 use crate::lifecycle::{quick_start_with_transport_in_workspace, restart_with_transport, RestartReport};
-use crate::transport::test_support::OfflineTransport;
+use crate::transport::test_support::{OfflineTransport, READY_SCREEN};
 
 const TEAM: &str = "restartcfg";
 const AGENT: &str = "worker";
@@ -80,7 +80,7 @@ fn team_restart_persists_role_file_edited_on_disk_into_claude_seat_row() {
     super::launch_spawn::seed_healthy_coordinator(&ws);
     let team = write_team(&ws);
     let role_path = team.join("agents").join(format!("{AGENT}.md"));
-    let transport = OfflineTransport::new();
+    let transport = OfflineTransport::new().with_default_capture(READY_SCREEN);
 
     // Step 1: launch with bypass=false / model=OLD / effort=low / no profile.
     quick_start_with_transport_in_workspace(&ws, &team, None, true, Some(TEAM), &transport)

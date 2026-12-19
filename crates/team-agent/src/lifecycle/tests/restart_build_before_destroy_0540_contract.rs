@@ -700,7 +700,7 @@ impl Transport for BuildBeforeDestroyTransport {
         range: CaptureRange,
     ) -> Result<CapturedText, TransportError> {
         Ok(CapturedText {
-            text: String::new(),
+            text: crate::transport::test_support::READY_SCREEN.to_string(),
             range,
         })
     }
