@@ -1216,6 +1216,14 @@ fn a_crashed_team_and_its_stale_leader_record_never_block_a_new_team() {
     }
 }
 
+/// Each tool call runs the `team-agent` found on PATH: the build under test.
+fn test_binary_dir() -> PathBuf {
+    Path::new(env!("CARGO_BIN_EXE_team-agent"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
 /// `team-agent mcp-server` started by the test process: no terminal and no seat.
 fn outside_send(fx: &Fixture) -> (u64, Value) {
     use std::io::Write;
@@ -1225,7 +1233,10 @@ fn outside_send(fx: &Fixture) -> (u64, Value) {
         .current_dir(&fx.root)
         .env_clear()
         .env("HOME", &fx.home)
-        .env("PATH", "/usr/bin:/bin")
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", test_binary_dir().display()),
+        )
         .env("TMPDIR", &fx.root)
         .env("TMUX_TMPDIR", &fx.tmux_tmpdir)
         .stdin(Stdio::piped())

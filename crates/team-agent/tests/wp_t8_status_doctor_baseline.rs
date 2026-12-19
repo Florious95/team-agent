@@ -98,6 +98,8 @@ impl Fixture {
             let dst = root.join("bin").join(name);
             symlink(Path::new(FIX).join(format!("{name}.sh")), dst).unwrap();
         }
+        // Tool servers run each call as the `team-agent` on PATH.
+        symlink(BIN, root.join("bin/team-agent")).unwrap();
         let f = Self { root, ws, ctl };
         f.put(
             "panes.a",

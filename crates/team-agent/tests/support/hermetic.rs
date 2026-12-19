@@ -70,6 +70,19 @@ fn test_binary_path() -> PathBuf {
     path
 }
 
+/// Team tool servers run every tool call as the `team-agent` found on PATH.
+/// Put the build under test first so no machine-wide install answers for it.
+pub fn path_with_test_binary(path: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    let dir = test_binary_path()
+        .parent()
+        .expect("test binary directory")
+        .to_path_buf();
+    std::env::join_paths(
+        std::iter::once(dir).chain(std::env::split_paths(&path.unwrap_or_default())),
+    )
+    .expect("PATH with the test binary")
+}
+
 /// A fixture launching a real provider shell doesn't need the Actions job's
 /// command files or runner metadata. Preserve PATH and the rest of its toolchain.
 pub fn remove_actions_job_env(command: &mut Command) {
@@ -345,10 +358,14 @@ impl HermeticTestEnv {
 
     pub fn enter(tag: &str) -> Self {
         let mut env = Self::isolated(tag);
-        for key in ["HOME", "TMUX_TMPDIR"].into_iter().chain(CALLER_IDENTITY_ENVS.iter().copied()) {
+        for key in ["HOME", "TMUX_TMPDIR", "PATH"]
+            .into_iter()
+            .chain(CALLER_IDENTITY_ENVS.iter().copied())
+        {
             env.previous.push((key, std::env::var(key).ok()));
         }
         unsafe {
+            std::env::set_var("PATH", path_with_test_binary(std::env::var_os("PATH")));
             std::env::set_var("HOME", &env.home);
             std::env::set_var("TMUX_TMPDIR", env.tmux_root.path());
             for key in CALLER_IDENTITY_ENVS {
@@ -599,11 +616,12 @@ with socket.socket(socket.AF_UNIX) as conn:
             .env_clear()
             .current_dir(workspace)
             .env("HOME", workspace);
-        for key in ["PATH", "TMPDIR", "USER", "LANG"] {
+        for key in ["TMPDIR", "USER", "LANG"] {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }
         }
+        command.env("PATH", path_with_test_binary(std::env::var_os("PATH")));
         for (key, value) in &self.fixture_caller {
             command.env(key, value);
         }
@@ -641,6 +659,12 @@ with socket.socket(socket.AF_UNIX) as conn:
             }
             *command = client;
         }
+        let path = command
+            .get_envs()
+            .find(|(key, _)| *key == "PATH")
+            .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+            .or_else(|| std::env::var_os("PATH"));
+        command.env("PATH", path_with_test_binary(path));
         self.tmux_root.configure(command);
         command.env("HOME", &self.home);
         for key in CALLER_IDENTITY_ENVS {

@@ -178,25 +178,36 @@ fn serve<R: BufRead, W: Write>(
     workspace: &Path,
     reader: R,
     mut writer: W,
-    worker: Option<std::path::PathBuf>,
+    capture_exe: Option<std::path::PathBuf>,
 ) -> Result<ServerRunReport, McpError> {
     let canonical = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
     let workspace = canonical.as_path();
     // Verify once before reading RPCs. Only the launch binding crosses the
     // pipe; the transient worker owns the full workspace snapshot and probes.
-    let tools = if let Some(exe) = worker.as_deref() {
+    let (tools, capture) = if let Some(exe) = capture_exe {
         let mut receipt = Vec::new();
-        if run_call(exe, workspace, None, &mut receipt)? {
+        if run_call(&exe, workspace, None, &mut receipt)? {
             return Err(std::io::Error::other("MCP binding capture failed").into());
         }
-        TeamOrchestratorTools::from_binding(workspace, read_capture(&receipt)?)
+        let binding = read_capture(&receipt)?;
+        (
+            TeamOrchestratorTools::from_binding(workspace, binding),
+            Some(receipt),
+        )
     } else {
-        TeamOrchestratorTools::new(workspace)
+        (TeamOrchestratorTools::new(workspace), None)
     };
     let mut report = ServerRunReport::default();
     let marker = McpServerLifecycleMarker::new(workspace, &tools);
     marker.write_started();
-    let result = run_session(&tools, reader, &mut writer, &mut report, &marker, worker.as_deref());
+    let result = run_session(
+        &tools,
+        reader,
+        &mut writer,
+        &mut report,
+        &marker,
+        capture.as_deref(),
+    );
     match &result {
         Ok(_) => marker.write_exit("stdin_eof", None),
         Err(error) => marker.write_exit("fatal_error", Some(&error.to_string())),
@@ -216,7 +227,7 @@ fn run_session<R: BufRead, W: Write>(
     writer: &mut W,
     report: &mut ServerRunReport,
     marker: &McpServerLifecycleMarker,
-    worker: Option<&Path>,
+    capture: Option<&[u8]>,
 ) -> Result<ServerRunReport, McpError> {
     let mut initialized = false;
     let mut frame_buf = Vec::new();
@@ -225,14 +236,19 @@ fn run_session<R: BufRead, W: Write>(
         report.requests_read = report.requests_read.saturating_add(1);
         // Invalid UTF-8 is a local parse error, not a transport or worker failure.
         // Publish a business response only once the worker has exited successfully.
-        if let (Some(exe), Ok(line)) = (worker, std::str::from_utf8(&line)) {
+        if let (Some(capture), Ok(line)) = (capture, std::str::from_utf8(&line)) {
             #[derive(serde::Deserialize)]
             struct Header { jsonrpc: Option<String>, method: Option<String> }
             let local = serde_json::from_str::<Header>(line).is_ok_and(|h| {
                 h.jsonrpc.as_deref() == Some("2.0") && h.method.as_deref() != Some("tools/call")
             });
             if !local {
-                let error_frame = match run_call(exe, &marker.workspace, Some((tools, line)), &mut frame_buf) {
+                let error_frame = match run_call(
+                    Path::new("team-agent"),
+                    &marker.workspace,
+                    Some((capture, line)),
+                    &mut frame_buf,
+                ) {
                     Ok(error_frame) => {
                         writer.write_all(&frame_buf)?;
                         error_frame
@@ -281,7 +297,7 @@ const ERROR_FRAME: i32 = 2;
 fn run_call(
     exe: &Path,
     workspace: &Path,
-    call: Option<(&TeamOrchestratorTools, &str)>,
+    call: Option<(&[u8], &str)>,
     frame: &mut Vec<u8>,
 ) -> std::io::Result<bool> {
     use std::io::Read;
@@ -303,14 +319,12 @@ fn run_call(
             // Private framing, separate from all RPC arguments. This pins a
             // generation but never grants it: the child verifies it again.
             stdin.write_all(b"\0")?;
-            if let Some((tools, line)) = call {
-                write_capture(&mut stdin, &tools.binding)?;
-                stdin.write_all(b"\n")?;
-                stdin.write_all(line.as_bytes())
-            } else {
-                // An empty private header requests capture, not a tool call.
-                stdin.write_all(b"\n")
+            if let Some((capture, line)) = call {
+                // The capture frame already includes its newline. Forward it verbatim.
+                stdin.write_all(capture)?;
+                stdin.write_all(line.as_bytes())?;
             }
+            stdin.write_all(b"\n")
         });
     let read = child
         .stdout
@@ -372,15 +386,12 @@ pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
         stdin.read_until(b'\n', &mut line)?;
         // A standalone invocation cannot supply its own launch receipt.
         #[cfg(unix)]
-        if binding.is_ok() {
-            use team_agent_contract::host::process::process_executable_path;
-            if crate::platform::process::current_parent_pid()
-                .and_then(|pid| process_executable_path(pid).ok())
-                .zip(process_executable_path(std::process::id()).ok())
-                .is_none_or(|(parent, worker)| parent != worker)
-            {
-                return Err(std::io::Error::other("invalid MCP worker parent").into());
-            }
+        if binding.is_ok()
+            && crate::platform::process::current_parent_pid().is_none_or(|pid| {
+                !crate::platform::argv::names_workspace_mcp_server(pid, workspace)
+            })
+        {
+            return Err(std::io::Error::other("invalid MCP worker parent").into());
         }
         #[cfg(not(unix))]
         if binding.is_ok() {

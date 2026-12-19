@@ -154,9 +154,19 @@ pub(crate) fn argv_names_workspace(tokens: &[String], workspace: &std::path::Pat
 }
 
 pub(crate) fn names_workspace_coordinator(pid: u32, workspace: &std::path::Path) -> bool {
+    names_workspace_command(pid, "coordinator", workspace)
+}
+
+#[cfg(unix)]
+pub(crate) fn names_workspace_mcp_server(pid: u32, workspace: &std::path::Path) -> bool {
+    names_workspace_command(pid, "mcp-server", workspace)
+}
+
+fn names_workspace_command(pid: u32, command: &str, workspace: &std::path::Path) -> bool {
     argv_tokens(pid).is_some_and(|tokens| {
         tokens.first().is_some_and(|t| is_team_agent_argv0(t))
-            && tokens.iter().any(|t| t == "coordinator") && argv_names_workspace(&tokens, workspace)
+            && tokens.iter().any(|t| t == command)
+            && argv_names_workspace(&tokens, workspace)
     })
 }
 

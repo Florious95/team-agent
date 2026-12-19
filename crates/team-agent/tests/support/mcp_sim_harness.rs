@@ -68,7 +68,7 @@ fi
 # reader always sees EOF, even when the shell loops before cat runs.
 while :; do
     {
-        env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" \
+        env -i PATH="$(dirname "$2"):$PATH" HOME="$HOME" TMPDIR="$TMPDIR" TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" \
             sh -c 'echo $$ > "$1/pid"; exec "$2" mcp-server --workspace "$3"' server "$1" "$2" "$3"
         echo $? > "$1/status"
     } < "$1/input" > "$1/output"
@@ -718,6 +718,18 @@ fn spawn_mcp_client_with_catalog_check(
     let _ = std::fs::remove_file(&trace_path);
     let mut command = mcp_stdio_command(workspace, worker_id, &program, &args);
     command.envs(&env);
+    // Each tool call runs the `team-agent` found on PATH: the build under test.
+    let dir = test_binary_path()
+        .parent()
+        .expect("test binary directory")
+        .to_path_buf();
+    command.env(
+        "PATH",
+        std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .expect("PATH"),
+    );
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(unix)]
     let mut child = proc_guard::FixtureGroup::spawn(&mut command, workspace, Duration::from_secs(120));

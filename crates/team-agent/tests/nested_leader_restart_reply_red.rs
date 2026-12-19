@@ -235,7 +235,13 @@ impl Fixture {
             &root.join("caller.sock"),
             Self::bin(),
         );
-        let path_env = format!("{}:{}:/usr/bin:/bin", stub.display(), tmux.parent().unwrap().display());
+        // Tool calls run the `team-agent` on PATH: the build under test, ahead of any install.
+        let path_env = format!(
+            "{}:{}:{}:/usr/bin:/bin",
+            Path::new(Self::bin()).parent().unwrap().display(),
+            stub.display(),
+            tmux.parent().unwrap().display()
+        );
         Self { reaper: Some(reaper), _serial: serial, root, home, tmux_tmpdir, tag, tmux, caller_socket, caller_pane, path_env }
     }
 

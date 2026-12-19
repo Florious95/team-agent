@@ -892,6 +892,13 @@ pub fn run_ta_env(ws: &TestWorkspace, args: &[&str], extra_env: &[(&str, &str)])
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
+    // Team tool calls run the `team-agent` on PATH: keep the build under test first.
+    let path = extra_env
+        .iter()
+        .find(|(key, _)| *key == "PATH")
+        .map(|(_, value)| std::ffi::OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"));
+    cmd.env("PATH", hermetic_guard::path_with_test_binary(path));
     ws.tmux_root.configure(&mut cmd);
     let Output {
         status,

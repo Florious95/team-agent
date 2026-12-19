@@ -153,7 +153,11 @@ fn copied_environment_does_not_grant_an_unrelated_process_a_live_workers_inbox()
         .current_dir(ws)
         .args(["mcp-server", "--workspace", "."])
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap())
+        // Tool calls run the `team-agent` on PATH: the build under test.
+        .env(
+            "PATH",
+            hermetic_guard::path_with_test_binary(std::env::var_os("PATH")),
+        )
         .env("HOME", ws)
         .env("TEAM_AGENT_ID", "worker_a")
         .env("TEAM_AGENT_AGENT_ID", "worker_a")

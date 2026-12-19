@@ -189,7 +189,7 @@ fn malformed_stale_birth_ancestry_and_image_receipts_refuse() {
     let original: Value = serde_json::from_slice(&std::fs::read(case.path()).unwrap()).unwrap();
     let mut changed = Vec::new();
     let mut v = original.clone();
-    v["schema"] = json!(2);
+    v["schema"] = json!(u8::MAX);
     changed.push(v);
     let mut v = original.clone();
     v["server"]["identity"]["birth_identity"] = json!("wrong-birth");
@@ -311,4 +311,52 @@ fn fake_and_pi_keep_their_existing_non_eager_or_runtime_registry_admission() {
             .unwrap()
             .is_none());
     }
+}
+
+/// The exact receipt shape every server up to 0.7.4 published.
+fn legacy_receipt(receipt: &Value) -> Value {
+    let mut legacy = serde_json::Map::new();
+    for key in [
+        "workspace",
+        "owner",
+        "agent",
+        "started_at",
+        "flushed_at",
+        "server",
+        "ancestors",
+    ] {
+        legacy.insert(key.into(), receipt[key].clone());
+    }
+    legacy.insert("schema".into(), json!(1));
+    Value::Object(legacy)
+}
+
+#[test]
+fn receipts_mark_per_call_forwarding_and_legacy_receipts_stay_readable() {
+    let case = Case::new();
+    case.publish();
+    let carrier = crate::platform::process::current_parent_pid().unwrap();
+    let published: Value = serde_json::from_slice(&std::fs::read(case.path()).unwrap()).unwrap();
+    let legacy = legacy_receipt(&published);
+    assert_ne!(
+        published, legacy,
+        "a receipt from this build must state that the server forwards each tool call via PATH"
+    );
+    assert!(
+        case.admission().unwrap().is_some(),
+        "a forwarding receipt admits"
+    );
+    assert!(
+        scoped_carrier(&case.ws, "owner", "worker", carrier),
+        "a forwarding receipt scopes its carrier"
+    );
+    std::fs::write(case.path(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert!(
+        case.admission().unwrap().is_some(),
+        "a receipt from a 0.7.4 server stays readable"
+    );
+    assert!(
+        scoped_carrier(&case.ws, "owner", "worker", carrier),
+        "a 0.7.4 receipt still scopes its carrier"
+    );
 }

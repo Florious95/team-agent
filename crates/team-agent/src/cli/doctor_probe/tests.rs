@@ -108,7 +108,6 @@ fn host_requires_current_image_evidence_even_for_pi() -> crate::TestResult {
     assert!(message.contains("peer: helper loaded image unverified"));
     assert!(!message.contains("worker:"));
 
-    // A proven image mismatch takes precedence over an unverified peer.
     let receipt = fs::read_dir(ws.join(".team/runtime/mcp-handshakes"))?
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -117,7 +116,38 @@ fn host_requires_current_image_evidence_even_for_pi() -> crate::TestResult {
     let mut evidence: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
     evidence["server"]["identity"]["executable_sha256"] =
         json!(team_agent_contract::host::digest(b"previous build"));
-    fs::write(receipt, serde_json::to_vec(&evidence)?)?;
+    fs::write(&receipt, serde_json::to_vec(&evidence)?)?;
+    // A server that forwards each tool call via PATH runs no business code of its
+    // own image, so an older resident image is not skew and asks for no restart.
+    state["agents"]
+        .as_object_mut()
+        .ok_or("agents")?
+        .remove("peer");
+    let (status, message, seat) = probe(&state)?;
+    assert_eq!(
+        status, "PASS",
+        "forwarding server with an older resident image: {message}"
+    );
+    assert!(!message.contains("binary_skew"), "{message}");
+    assert_eq!(seat, None);
+
+    // A proven image mismatch of a 0.7.4 server (no forwarding mark) takes precedence
+    // over an unverified peer.
+    let mut legacy = serde_json::Map::new();
+    for key in [
+        "workspace",
+        "owner",
+        "agent",
+        "started_at",
+        "flushed_at",
+        "server",
+        "ancestors",
+    ] {
+        legacy.insert(key.into(), evidence[key].clone());
+    }
+    legacy.insert("schema".into(), json!(1));
+    fs::write(receipt, serde_json::to_vec(&Value::Object(legacy))?)?;
+    state["agents"]["peer"] = json!({"provider": "copilot", "status": "running"});
     let (status, message, seat) = probe(&state)?;
     assert_eq!(status, "FAIL", "{message}");
     assert!(message.contains("binary_skew: worker"));

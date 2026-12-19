@@ -40,6 +40,8 @@ struct Handshake {
     agent: String,
     started_at: String,
     flushed_at: String,
+    #[serde(default)]
+    forwards_calls_via_path: bool,
     server: ProcessStamp,
     ancestors: Vec<Ancestor>,
 }
@@ -192,6 +194,7 @@ pub(crate) fn publish(
         agent: agent.to_string(),
         started_at: started_at.to_rfc3339(),
         flushed_at: Utc::now().to_rfc3339(),
+        forwards_calls_via_path: true,
         server,
         ancestors,
     };
@@ -256,6 +259,7 @@ pub(crate) fn publish(
 #[derive(Debug)]
 pub(crate) struct Admission {
     server: ProcessStamp,
+    pub(crate) forwards_calls_via_path: bool,
 }
 
 impl Admission {
@@ -422,7 +426,10 @@ fn validate_receipt(
     if !live_server_descends_from(&receipt, carrier) {
         return Err("mcp_handshake_ancestry");
     }
-    Ok(Admission { server: receipt.server })
+    Ok(Admission {
+        server: receipt.server,
+        forwards_calls_via_path: receipt.forwards_calls_via_path,
+    })
 }
 
 /// Disaster recovery, not a send prerequisite. The seat-specific journal and
