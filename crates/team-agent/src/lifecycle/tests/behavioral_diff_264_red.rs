@@ -114,6 +114,10 @@ fn d6_compiled_system_prompt_first_section_is_identity() {
         return;
     }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("behavioral-d6-prompt");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(hermetic_guard::fixture_tmux_binary(), _hermetic.root().join("tmux"))
+        .expect("isolate tmux on the provider-free PATH");
+    let _path = _hermetic.with_env("PATH", &format!("{}:/usr/bin:/bin", _hermetic.root().display()));
     let _ancestry = EnvGuard::set(&[(ANCESTRY_KEY, NEUTRAL_ANCESTRY)]);
     let ws = tmp_dir("d6-prompt-order");
     let team_dir = write_team(

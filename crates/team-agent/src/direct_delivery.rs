@@ -1341,7 +1341,9 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn explicit_team_key_wins_but_default_delivery_refuses_multiple_alive_teams() {
+        let _env = crate::hermetic::HermeticTestEnv::enter("team-key");
         let root = std::env::temp_dir().join(format!("ta-team-key-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(root.join(".team/runtime")).unwrap();

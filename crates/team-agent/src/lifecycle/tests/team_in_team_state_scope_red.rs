@@ -518,6 +518,8 @@ fn assert_projection_does_not_borrow_top_level_owner_for_other_team() -> Result<
 
 fn assert_child_quick_start_does_not_inherit_parent_owner() -> Result<(), String> {
     let root = tmp_dir("bug2-child-quick-start-owner-scope");
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    let _home = EnvGuard::set("HOME", root.join("home").to_str().unwrap());
     let parent = team_dir(&root, "parent", &[("subleader_w", "Parent subleader")]);
     let child = team_dir(&root, "child", &[("child_worker", "Child worker")]);
     seed_canonical_state(

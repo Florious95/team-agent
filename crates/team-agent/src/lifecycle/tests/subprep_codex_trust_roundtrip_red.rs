@@ -223,7 +223,10 @@ fn contract_a_runtime_readiness_is_false_while_actionable_trust_remains() {
 
 
 #[test]
+#[serial_test::serial(env)]
 fn contract_c_lifecycle_launch_command_carries_role_tools_and_real_mcp_context() {
+    let _env = hermetic_guard::HermeticTestEnv::enter("copilot-launch");
+    let _path = _env.with_env("PATH", "/usr/bin:/bin");
     let root = tmp_dir("c-launch-context");
     let teamdir = root.join("teamdir");
     std::fs::create_dir_all(teamdir.join("agents")).unwrap();

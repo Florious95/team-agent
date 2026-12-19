@@ -61,6 +61,10 @@ fn t06_each_official_mode_selects_one_runtime_contract_in_real_spawn_prompt() {
         return;
     }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("communication-mode-official");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(hermetic_guard::fixture_tmux_binary(), _hermetic.root().join("tmux"))
+        .expect("isolate tmux on the provider-free PATH");
+    let _path = _hermetic.with_env("PATH", &format!("{}:/usr/bin:/bin", _hermetic.root().display()));
     let root = fixture("official", None);
     super::launch_spawn::seed_healthy_coordinator(&root);
     let transport = RecordingTransport::default();
@@ -121,6 +125,10 @@ fn t06_selected_templates_project_the_two_signed_communication_boundaries() {
         return;
     }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("communication-mode-semantics");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(hermetic_guard::fixture_tmux_binary(), _hermetic.root().join("tmux"))
+        .expect("isolate tmux on the provider-free PATH");
+    let _path = _hermetic.with_env("PATH", &format!("{}:/usr/bin:/bin", _hermetic.root().display()));
     let root = fixture("semantics", None);
     super::launch_spawn::seed_healthy_coordinator(&root);
     let transport = RecordingTransport::default();
@@ -177,6 +185,10 @@ fn t07_final_spawn_prompt_does_not_leak_leader_centric_obligations_into_orchestr
         return;
     }
     let _hermetic = hermetic_guard::HermeticTestEnv::enter_with_leader("communication-mode-negative-boundary");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(hermetic_guard::fixture_tmux_binary(), _hermetic.root().join("tmux"))
+        .expect("isolate tmux on the provider-free PATH");
+    let _path = _hermetic.with_env("PATH", &format!("{}:/usr/bin:/bin", _hermetic.root().display()));
     let root = fixture("negative-boundary", None);
     super::launch_spawn::seed_healthy_coordinator(&root);
     let transport = RecordingTransport::default();

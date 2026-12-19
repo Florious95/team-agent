@@ -2126,7 +2126,9 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn empty_workspace_resolution_is_pure_and_reports_safe_defaults() {
+        let _env = crate::hermetic::HermeticTestEnv::enter("seat-defaults");
         let temp = crate::lifecycle::tests::TestWorkspace::new();
         let request = request(temp.path());
         let description = describe(&request, None, false).unwrap();

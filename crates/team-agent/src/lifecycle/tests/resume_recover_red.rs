@@ -22,6 +22,7 @@ use team_agent::transport::{ BackendKind, CaptureRange, CapturedText, InjectStag
 #[test]
 #[serial(env)]
 fn restart_repairs_missing_resume_session_from_events_before_resume_decision() {
+    let _caller = hermetic_guard::HermeticTestEnv::enter("resume-repair");
     let fixture = ResumeFixture::new("event-repair-success");
     fixture.seed_missing_session_state();
     let rollout = fixture.root.join("rollouts").join("worker-a.jsonl");

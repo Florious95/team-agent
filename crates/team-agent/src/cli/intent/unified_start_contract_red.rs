@@ -174,6 +174,7 @@ fn session_policy_grammar_is_preserve_auto_fresh() {
 #[test]
 #[serial_test::serial(env)]
 fn creates_an_absent_seat_and_reports_every_default() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("seat-defaults");
     let _leader = LeaderProvider::set("claude");
     let root = team(&[("one", "stopped")]);
     let before = snapshot(root.path());
@@ -382,6 +383,8 @@ fn stopped_seat_migrates_provider_in_place_with_fresh_session() {
 #[test]
 #[serial_test::serial(env)]
 fn stopped_seat_migrates_to_a_contract_provider_keeping_its_id() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("cursor-admission");
+    let _path = _env.with_env("PATH", "/usr/bin:/bin");
     let root = team(&[("one", "stopped")]);
     let before = snapshot(root.path());
     let result = dry_run(
@@ -493,6 +496,8 @@ fn poisoned_seat_rolls_back_to_its_previous_provider_in_place() {
 #[test]
 #[serial_test::serial(env)]
 fn poisoned_seat_retry_and_plain_start_are_admitted_or_refused_by_native_admission() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("cursor-admission");
+    let _path = _env.with_env("PATH", "/usr/bin:/bin");
     let root = poisoned_team();
     for argv in [
         vec!["one", "--provider", "cursor", "--model", "composer-2.5", "--session", "fresh"],

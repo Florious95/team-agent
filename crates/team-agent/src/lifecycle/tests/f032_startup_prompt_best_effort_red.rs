@@ -29,6 +29,7 @@ const ROLE_MD: &str = "---\nname: implementer\nrole: Implementation Engineer\npr
 #[serial(env)]
 fn f032_launch_spawn_path_treats_startup_prompt_panic_as_best_effort() {
     let _hermetic = hermetic_guard::HermeticTestEnv::enter("f032-launch");
+    let _path = _hermetic.with_env("PATH", "/usr/bin:/bin");
     let team = compiled_team_dir("launch");
     let spec_path = team.join("team.spec.yaml");
     let transport = PanicOnStartupPromptTransport::new();
