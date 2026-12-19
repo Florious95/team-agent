@@ -66,6 +66,7 @@ const FOREIGN_TEAM: &str = "oldforeign";
 const POST_BOOT_AGE_SECS: i64 = 300;
 const STUB_CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
+printf 'Claude Code\n❯ \n'
 exec /usr/bin/perl -e 'exec {"/bin/sleep"} "claude", "110"'
 "#;
 

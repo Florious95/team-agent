@@ -144,6 +144,7 @@ if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
 id=$(tmux display-message -p -t "$TMUX_PANE" '#{{window_name}}') || exit 1
 test -n "$id" || exit 1
 rm -f "{dump}/$id.sock"
+printf 'Claude Code\n❯ \n'
 exec python3 -I "{dump}/driver.py" "{dump}/$id.sock"
 "#,
         dump = dump_dir.display()
