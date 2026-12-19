@@ -622,6 +622,7 @@ fn no_eligible_restart_preserves_scoped_held_and_stopped_skip_reasons() {
 #[test]
 #[serial_test::serial(env)]
 fn role_only_add_preserves_source_and_absent_creation_uses_defaults() {
+    let _env = crate::hermetic::HermeticTestEnv::enter("seat-defaults");
     let (root, mut intent) = fixture(&["one"]);
     let _carrier = install(root.path(), &[("one", "stopped", false)]);
     write_role(root.path(), "two");

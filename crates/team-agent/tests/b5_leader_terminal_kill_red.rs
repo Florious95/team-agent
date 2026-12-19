@@ -25,6 +25,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/hermetic.rs"]
+mod hermetic;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -44,6 +47,7 @@ use team_agent::transport::{SessionName, Transport, WindowName};
 #[test]
 #[serial(b5_shutdown)]
 fn red_v1_bare_shutdown_must_not_kill_leader_terminal_session() {
+    let _env = hermetic::HermeticTestEnv::enter("b5-shutdown");
     let ws = tmp_ws("v1-killserver");
     let fixture = SocketFixture::spawn(&ws);
     write_team_state(&ws, fixture.worker_pid);
@@ -87,6 +91,7 @@ prefix is the existing ownership truth source; the shutdown tail must spare it."
 #[test]
 #[serial(b5_shutdown)]
 fn red_v2_workspace_residual_sweep_must_not_kill_leader_process() {
+    let _env = hermetic::HermeticTestEnv::enter("b5-shutdown");
     let ws = tmp_ws("v2-sweep");
     let fixture = SocketFixture::spawn(&ws);
     write_team_state(&ws, fixture.worker_pid);
@@ -111,6 +116,7 @@ tree must join the protected set (F2).",
 #[test]
 #[serial(b5_shutdown)]
 fn green_scoped_shutdown_spares_leader_session_and_process() {
+    let _env = hermetic::HermeticTestEnv::enter("b5-shutdown");
     let ws = tmp_ws("scoped-green");
     let fixture = SocketFixture::spawn(&ws);
     write_team_state(&ws, fixture.worker_pid);
@@ -152,6 +158,7 @@ process (pid {}) — no kill_server, no workspace-wide sweep in ScopedTeam scope
 #[test]
 #[serial(b5_shutdown)]
 fn red_v3_residual_sweep_must_not_reap_leaders_tmux_server() {
+    let _env = hermetic::HermeticTestEnv::enter("b5-shutdown");
     let ws = tmp_ws("v3-server");
     let fixture = SocketFixture::spawn(&ws);
     write_team_state(&ws, fixture.worker_pid);
@@ -193,6 +200,7 @@ reaping it SIGHUPs every pane and kills the leader terminal regardless of per-pi
 #[test]
 #[serial(b5_shutdown)]
 fn green_pure_worker_socket_server_still_torn_down() {
+    let _env = hermetic::HermeticTestEnv::enter("b5-shutdown");
     let ws = tmp_ws("v3-boundary");
     let backend = TmuxBackend::for_workspace(&ws);
     let worker_session = SessionName::new("team-x");

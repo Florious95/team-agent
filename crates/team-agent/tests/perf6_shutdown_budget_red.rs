@@ -20,6 +20,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/hermetic.rs"]
+mod hermetic;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -42,6 +45,7 @@ use team_agent::state::persist::save_runtime_state;
 #[cfg(unix)]
 #[serial(perf6)]
 fn perf6_shutdown_ps_fork_budget_le_4() {
+    let _env = hermetic::HermeticTestEnv::enter("perf6-shutdown");
     let ws = tmp_ws("ps-budget");
     let _children = seed_reapable_state(&ws);
     let count_file = ws.join("ps-count.log");
@@ -70,6 +74,7 @@ Python 0.2.11 shutdown forks ZERO ps; the RS scan machinery must bound its own c
 #[cfg(unix)]
 #[serial(perf6)]
 fn perf6_shutdown_wallclock_low_load_under_5s() {
+    let _env = hermetic::HermeticTestEnv::enter("perf6-shutdown");
     let ws = tmp_ws("wallclock");
     let _children = seed_reapable_state(&ws);
 
@@ -100,6 +105,7 @@ batched TERM->grace->KILL rework must remove the serial per-root sleep chain \
 #[cfg(unix)]
 #[serial(perf6)]
 fn perf6_grace_window_slow_cleanup_not_killed() {
+    let _env = hermetic::HermeticTestEnv::enter("perf6-shutdown");
     let ws = tmp_ws("grace");
     let marker = ws.join("graceful-exit.marker");
     let (pid, _guard) = spawn_detached_trap_loop(
@@ -128,6 +134,7 @@ fn perf6_grace_window_slow_cleanup_not_killed() {
 #[cfg(unix)]
 #[serial(perf6)]
 fn perf6_mixed_fast_slow_kill_semantics() {
+    let _env = hermetic::HermeticTestEnv::enter("perf6-shutdown");
     let ws = tmp_ws("mixed");
     let fast_marker = ws.join("fast-exit.marker");
     let (fast, _fast_guard) = spawn_detached_trap_loop(

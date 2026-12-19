@@ -176,6 +176,7 @@ fn collect_is_absent_in_team_scoped_command_surface() {
 #[test]
 #[serial(env)]
 fn scoped_shutdown_kills_only_selected_team_session_and_preserves_sibling_state() {
+    let _home = hermetic_guard::HermeticTestEnv::enter("shutdown-scope");
     let _env = EnvGuard::unset();
     let fixture = MultiTeamFixture::new("shutdown-scope");
     let transport = ShutdownRecordingTransport::new(&fixture.root, ["team-teamA", "team-teamB"]);
@@ -214,6 +215,7 @@ fn scoped_shutdown_kills_only_selected_team_session_and_preserves_sibling_state(
 #[test]
 #[serial(env)]
 fn global_shutdown_without_team_kills_registered_owned_sessions() {
+    let _home = hermetic_guard::HermeticTestEnv::enter("shutdown-scope");
     let _env = EnvGuard::unset();
     let fixture = MultiTeamFixture::new("shutdown-global");
     let transport = ShutdownRecordingTransport::new(&fixture.root, ["team-teamA", "team-teamB"]);

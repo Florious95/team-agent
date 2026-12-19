@@ -53,6 +53,8 @@ impl Fixture {
         command
             .args(args)
             .args(["--workspace", self.root.to_str().unwrap(), "--json"])
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
             .env_remove("TEAM_AGENT_ID")
             .env_remove("TEAM_AGENT_AGENT_ID")
             .env_remove("TEAM_AGENT_WORKSPACE")

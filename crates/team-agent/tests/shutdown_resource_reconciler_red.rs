@@ -160,7 +160,9 @@ fn stale_coordinator_pid_file_does_not_create_false_kill_failed_when_process_is_
 }
 
 #[test]
+#[serial_test::serial(env)]
 fn bare_shutdown_reports_shared_socket_tail_cleanup_before_result_and_event() {
+    let _env = hermetic::HermeticTestEnv::enter("shutdown-tail");
     let workspace = tmp_dir("shared-socket-tail");
     let primary = SessionName::new("team-red3-primary");
     let tail = SessionName::new("team-red3-tail");

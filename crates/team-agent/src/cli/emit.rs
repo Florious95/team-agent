@@ -2571,7 +2571,9 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn send_pane_positionals_are_message_not_target() {
+        let _env = crate::hermetic::HermeticTestEnv::enter("send-args");
         let cwd = tmp_workspace();
         let args = send_args(&cli_argv(&["--pane", "%1596", "hello"]), &cwd).unwrap();
         assert_eq!(args.pane.as_deref(), Some("%1596"));
@@ -2598,7 +2600,9 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn send_mailbox_and_legacy_progress_map_to_the_one_bit_request() {
+        let _env = crate::hermetic::HermeticTestEnv::enter("send-args");
         let cwd = tmp_workspace();
         let mailbox = send_args(&cli_argv(&["leader", "progress", "--mailbox"]), &cwd).unwrap();
         assert_eq!(
@@ -2632,7 +2636,9 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn send_presentation_flags_fail_closed_when_incomplete() {
+        let _env = crate::hermetic::HermeticTestEnv::enter("send-args");
         let cwd = tmp_workspace();
         let error = send_args(
             &cli_argv(&["leader", "progress", "--presentation-sink", "casefile"]),
@@ -2646,7 +2652,9 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn send_to_name_positionals_are_message_not_target() {
+        let _env = crate::hermetic::HermeticTestEnv::enter("send-args");
         let cwd = tmp_workspace();
         let args = send_args(&cli_argv(&["--to-name", "team-a/qa", "hello"]), &cwd).unwrap();
         assert_eq!(args.to_name.as_deref(), Some("team-a/qa"));
@@ -2673,7 +2681,9 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn send_pane_still_rejects_to_and_empty_message() {
+        let _env = crate::hermetic::HermeticTestEnv::enter("send-args");
         let cwd = tmp_workspace();
         let err = send_args(
             &cli_argv(&["--pane", "%1596", "--to", "worker", "hello"]),

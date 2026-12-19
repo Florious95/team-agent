@@ -2411,6 +2411,7 @@ pub mod containment_checks {
         }
         let _ = std::fs::remove_file(path);
         let output = Command::new("tmux")
+            .env("SHELL", "/bin/sh")
             .args([
                 "-S",
                 path.to_str().unwrap(),

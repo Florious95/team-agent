@@ -34,6 +34,10 @@ fn worker_spawn_inherits_parent_process_env_for_proxy_and_ca() {
         return;
     }
     let _caller = hermetic_guard::HermeticTestEnv::enter_with_leader("worker-env");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(hermetic_guard::fixture_tmux_binary(), _caller.root().join("tmux"))
+        .expect("isolate tmux on the provider-free PATH");
+    let _path = _caller.with_env("PATH", &format!("{}:/usr/bin:/bin", _caller.root().display()));
     let _guard = EnvGuard::set([
         ("TA_SPAWN_ENV_CANARY", "FOO"),
         ("HTTP_PROXY", "http://canary-proxy:1"),
