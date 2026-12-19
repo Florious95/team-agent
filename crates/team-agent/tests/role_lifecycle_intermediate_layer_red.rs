@@ -2,6 +2,8 @@
 
 #[path = "e2e/framework.rs"]
 pub mod framework;
+#[path = "support/provider_stub.rs"]
+mod provider_stub;
 
 use framework::{quick_start_workers_available, run_ta_env, TestWorkspace};
 use serde_json::Value as Json;
@@ -11,6 +13,18 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 use team_agent::model::yaml::{self, Value as Yaml};
+
+#[test]
+fn provider_stub_banners_classify_as_ready() {
+    use provider_stub::{claude_ready_printf, copilot_ready_printf, CLAUDE_READY, COPILOT_READY};
+
+    // The builders check the classifiers. Verify the shell emits those same bytes.
+    for (script, screen) in [(claude_ready_printf(), CLAUDE_READY), (copilot_ready_printf(), COPILOT_READY)] {
+        let output = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, screen.as_bytes());
+    }
+}
 
 struct Shims { path: String, capture_dir: PathBuf, workspace: String, tmux_capture: PathBuf }
 
@@ -28,10 +42,11 @@ impl Shims {
                 r#"#!/bin/sh
 case "$1" in --version|-v) echo '2.1.309 (Claude Code)'; exit 0;; esac
 seat=$(tmux display-message -p -t "$TMUX_PANE" '#{{window_name}}') || exit 1
-printf 'Claude Code\n❯ \n'
+{ready}
 exec {} fake-worker --workspace "$PWD" --agent-id "$seat"
 "#,
-                binary
+                binary,
+                ready = provider_stub::claude_ready_printf(),
             ),
         );
         // Legacy Copilot worker shim: the spawn-time `copilot mcp list` probe is
@@ -50,9 +65,9 @@ capture="$PWD/.role-lifecycle-launch/$seat.argv"
 }} > "$capture.tmp"
 mv "$capture.tmp" "$capture"
 [ ! -f "$PWD/.role-lifecycle-fail-launch" ] || exit 73
-printf '❯\n / commands · ? help\n'
+{ready}
 exec {} fake-worker --workspace "$PWD" --agent-id "$seat"
-"#, binary));
+"#, binary, ready = provider_stub::copilot_ready_printf()));
         // Legacy Pi worker shim behind a symlink: version/catalog probes answer
         // locally; a launch records argv like the Copilot shim.
         let pi_target = dir.join("pi-test-target");
@@ -189,8 +204,8 @@ fn s6_minimal_two_seat_team_resumes_in_one_start_call() {
     for id in ["one", "two"] { fs::write(role_path(&ws, id), "---\nprovider: claude\n---\nMinimal role.\n").unwrap(); }
     let shims = Shims::install(&ws);
     executable(&ws.path().join(".role-lifecycle-shims/claude"), &format!(
-        "#!/bin/sh\nset -eu\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nprintf '%s\\0' claude \"$@\" > \"$PWD/.role-lifecycle-launch/$seat.argv\"\n[ -t 1 ] && printf 'Claude Code\\n❯ \\n'\nexec {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n",
-        quote(&framework::ta_binary().to_string_lossy())));
+        "#!/bin/sh\nset -eu\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nprintf '%s\\0' claude \"$@\" > \"$PWD/.role-lifecycle-launch/$seat.argv\"\n[ -t 1 ] && {ready}\nexec {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n",
+        quote(&framework::ta_binary().to_string_lossy()), ready = provider_stub::claude_ready_printf()));
     let path = root(&ws);
     let created = run_ta_env(&ws, &["start", "--from", &path, "--workspace", &path, "--team", "rolelife", "--no-display", "--json"], &shims.env());
     assert!(quick_start_workers_available(&created), "{} {}", created.stdout, created.stderr);

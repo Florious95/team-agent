@@ -2,6 +2,8 @@
 
 #[path = "support/hermetic.rs"]
 mod hermetic_guard;
+#[path = "support/provider_stub.rs"]
+mod provider_stub;
 #[allow(dead_code)]
 fn _hermetic_boundary_marker(_: &hermetic_guard::HermeticTestEnv) {}
 
@@ -193,7 +195,11 @@ fn install_copilot_stub(root: &Path) -> EnvGuard {
     let copilot = bin.join("copilot");
     std::fs::write(
         &copilot,
-        "#!/bin/sh\nstty -echo 2>/dev/null || true\n[ -t 1 ] && printf '❯\\n / commands · ? help\\n'\nexec cat\n",
+        [
+            "#!/bin/sh\nstty -echo 2>/dev/null || true\n[ -t 1 ] && ",
+            &provider_stub::copilot_ready_printf(),
+            "\nexec cat\n",
+        ].concat(),
     )
     .unwrap();
     let mut perms = std::fs::metadata(&copilot).unwrap().permissions();

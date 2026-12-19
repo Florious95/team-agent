@@ -15,6 +15,8 @@
 
 #[path = "e2e/framework.rs"]
 pub mod framework;
+#[path = "support/provider_stub.rs"]
+mod provider_stub;
 use framework::hermetic_guard as hermetic;
 
 use framework::{run_ta, run_ta_env, ta_binary, tmux_windows_on_socket, wait_for, TaResult, TestWorkspace};
@@ -194,10 +196,11 @@ fn start_without_trailing_args_defaults_role_from_calling_leader() {
         &format!(
             r#"#!/bin/sh
 case "$1" in --version|-v) echo '2.1.309 (Claude Code)'; exit 0;; esac
-printf 'Claude Code\n❯ \n'
+{ready}
 exec '{}' fake-worker --workspace "$PWD" --agent-id worker-1
 "#,
-            ta_binary().display()
+            ta_binary().display(),
+            ready = provider_stub::claude_ready_printf(),
         ),
     );
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
@@ -317,7 +320,7 @@ fn start_from_a_leader_opened_by_the_launcher_in_an_empty_directory() {
     let lab = caller.root().join("dynstart-lab");
     let bin = lab.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let relay = lab.join("leader.sock");
+    let relay = hermetic::short_tmux_socket("dynrelay");
     fs::write(
         lab.join("driver.py"),
         hermetic::HermeticTestEnv::PANE_DRIVER,
@@ -331,16 +334,18 @@ fn start_from_a_leader_opened_by_the_launcher_in_an_empty_directory() {
             r#"#!/bin/sh
 if [ -n "${{TMUX_PANE:-}}" ] && [ "$(tmux display-message -p -t "$TMUX_PANE" '#{{window_name}}')" = worker-2 ]; then
   touch '{lab}/worker-worker-2'
-  printf 'Claude Code\n❯ \n'
+  {ready}
   exec '{ta}' fake-worker --workspace "$PWD" --agent-id worker-2
 fi
 case "${{1:-}}" in
   --version|-v) echo '2.1.309 (Claude Code)'; exit 0 ;;
   mcp|config|doctor|auth|update|--help|-h) exit 0 ;;
 esac
-exec python3 -I '{lab}/driver.py' '{lab}/leader.sock'
+exec python3 -I '{lab}/driver.py' '{relay}'
 "#,
             lab = lab.display(),
+            relay = relay.display(),
+            ready = provider_stub::claude_ready_printf(),
             ta = ta_binary().display(),
         ),
     );
@@ -435,4 +440,5 @@ exec python3 -I '{lab}/driver.py' '{lab}/leader.sock'
     );
 
     assert_eq!(owner(&ws), owner_before, "dynamic start must not displace the leader");
+    let _ = fs::remove_file(&relay);
 }
