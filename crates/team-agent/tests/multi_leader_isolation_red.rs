@@ -1954,3 +1954,19 @@ fn r25_team_stop_never_signals_a_process_of_a_peer_team_pane_even_with_a_corrupt
     assert!(rig.pane_alive(&l2.socket, &w2.id), "D4: the peer worker pane {} must survive L1's team stop", w2.id);
     assert_eq!(rig.row(&t2, "w2")["status"], json!("running"), "D4: the peer worker row stays running: {}", rig.row(&t2, "w2"));
 }
+
+/// M32 lock C6 (displaced): L2 takes L1's team with an explicit `claim-leader --confirm`.
+/// L1 still sends with an explicit `--team`; it is never refused for its leader scope.
+#[test]
+fn m32_b3_a_displaced_leader_still_sends_with_an_explicit_team() {
+    let rig = Rig::new("m32b3");
+    let (l1, l2) = rig.dual_pi();
+    let team = l1.team();
+    ok(&rig.start_fake(&l1, "worker", Some(&team)), "fixture: L1 starts a worker");
+    ok(&rig.as_leader(&l2, &["claim-leader", "--team", &team, "--confirm", "--json"]), "fixture: L2 takes L1's team with --confirm");
+    let sent = rig.as_leader(&l1, &["send", "worker", "m32-b3", "--team", &team, "--mailbox", "--json"]);
+    assert_eq!(sent.code, 0, "{sent:?}");
+    assert!(!sent.all().contains("leader scope could not be verified"), "{sent:?}");
+    assert_eq!(sent.json()["status"], json!("stored"), "{sent:?}");
+    assert!(inbox_text(&rig.ws, &team, "worker").contains("m32-b3"), "the worker inbox must hold the message: {sent:?}");
+}

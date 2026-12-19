@@ -316,36 +316,30 @@ impl Fixture {
         );
         std::fs::write(path.with_extension("new"), script).unwrap();
         std::fs::rename(path.with_extension("new"), path.with_extension("ready")).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(90);
-        while !code.exists() {
-            assert!(
-                Instant::now() < deadline,
-                "no response: {} {command}",
-                path.display()
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let code = std::fs::read_to_string(code)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let stdout = std::fs::read_to_string(path.with_extension("out")).unwrap();
-        let body = format!(
-            "{stdout}{}",
-            std::fs::read_to_string(path.with_extension("err")).unwrap()
-        );
-        assert!(
-            code != 101 && !body.contains("panicked at"),
-            "CLI crashed: {body}"
-        );
-        Res {
-            code: Some(code),
-            json: serde_json::from_str(&stdout).unwrap_or(Value::Null),
-            body,
-        }
+        await_result(path, command)
     }
+}
 
+/// Wait for the `<path>.code/.out/.err` triple a request script writes.
+fn await_result(path: &Path, command: &str) -> Res {
+    let code = path.with_extension("code");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !code.exists() {
+        assert!(Instant::now() < deadline, "no response: {} {command}", path.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let code = std::fs::read_to_string(code).unwrap().trim().parse().unwrap();
+    let stdout = std::fs::read_to_string(path.with_extension("out")).unwrap();
+    let body = format!("{stdout}{}", std::fs::read_to_string(path.with_extension("err")).unwrap());
+    assert!(code != 101 && !body.contains("panicked at"), "CLI crashed: {body}");
+    Res {
+        code: Some(code),
+        json: serde_json::from_str(&stdout).unwrap_or(Value::Null),
+        body,
+    }
+}
+
+impl Fixture {
     fn root_run(&self, args: &[&str]) -> Res {
         self.seat_run("root", args)
     }
@@ -943,6 +937,9 @@ fn reused_pane_live_conflicts_and_a_related_stopped_seat_still_refuse() {
     assert_both_refused(&fx, "n1", "");
 }
 
+/// A borrowed pane address grants no seat identity. The team tool server still
+/// refuses to capture one; a named send ignores the foreign locator and goes out
+/// under the caller's own identity (M32 lock C4).
 #[test]
 fn reused_pane_cannot_be_borrowed_by_an_unrelated_terminal() {
     let fx = Fixture::new("borrow");
@@ -952,7 +949,21 @@ fn reused_pane_cannot_be_borrowed_by_an_unrelated_terminal() {
         "export TMUX='{}' TMUX_PANE='{}'; ",
         env["TMUX"], env["TMUX_PANE"]
     );
-    assert_both_refused(&fx, "root", &prefix);
+    let rpc = fx.request("root", &format!("{prefix}{REPLY_RPC}"));
+    assert_eq!(rpc.json["result"]["isError"], true, "{}", rpc.body);
+    let reason: Value =
+        serde_json::from_str(rpc.json["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_unbound_refusal(&reason, "caller conflicts with a team record");
+    let team = fx.team(1);
+    let own = fx.request("root", &format!("team-agent send n1 m32-own --mailbox --json --team {team}"));
+    assert!(own.ok(), "control send from the root terminal: {}", own.body);
+    let borrowed = fx.request("root", &format!("{prefix}team-agent send n1 m32-borrowed --mailbox --json --team {team}"));
+    assert!(borrowed.ok(), "exit {:?}: {}", borrowed.code, borrowed.body);
+    assert!(!borrowed.body.contains("invalid_caller_tuple"), "{}", borrowed.body);
+    let own_row = stored_row(&fx.root, &team, "n1", "m32-own");
+    let borrowed_row = stored_row(&fx.root, &team, "n1", "m32-borrowed");
+    assert_eq!(borrowed_row["sender"], own_row["sender"], "the borrowed locator must not change the sender");
+    assert_ne!(borrowed_row["sender"], "n1", "{borrowed_row}");
 }
 
 /// G3: a real worker cannot act through another live seat's pane.
@@ -1623,4 +1634,324 @@ fn an_added_seat_that_cannot_be_recorded_never_starts_and_leaves_nothing() {
     let team = fx.team(1);
     let res = fx.root_run(&Fixture::start_args("n2", &team));
     assert_unrecorded_seat_left_nothing(&fx, &res, &team, "n2", &panes, &starts);
+}
+
+// ──────────── M32: a named send is refused only for the caller's own conflict ────────────
+//
+// Owner ruling 2026-12-19 (wiki `cli:commands/a-named-send-is-refused-only-when-its-target-
+// cannot-receive-or-the-callers-own-record-conflicts`): terminal leftovers, a team session
+// without a record, an unreadable cwd state and a leader's cwd team count never block a named
+// send; only a record that IS the calling process and contradicts itself does.
+
+/// The single inbox row of `agent` in `team` (workspace `ws`) whose content is `content`.
+fn stored_row(ws: &Path, team: &str, agent: &str, content: &str) -> Value {
+    let inbox = team_agent::inbox_store::read(ws, agent, 50, Some(team)).unwrap();
+    let rows: Vec<Value> = inbox["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["content"] == content)
+        .cloned()
+        .collect();
+    assert_eq!(rows.len(), 1, "{agent}@{team} must hold exactly one {content:?}: {inbox}");
+    rows[0].clone()
+}
+
+fn assert_stored_from(res: &Res, ws: &Path, team: &str, agent: &str, content: &str, sender: &str) {
+    assert!(
+        res.code == Some(0) && res.json["ok"] == true && res.json["status"] == "stored",
+        "named send must be stored, exit {:?}: {}",
+        res.code,
+        res.body
+    );
+    for lock in ["invalid_caller_tuple", "leader scope could not be verified"] {
+        assert!(!res.body.contains(lock), "{lock}: {}", res.body);
+    }
+    let row = stored_row(ws, team, agent, content);
+    assert_eq!(row["sender"], sender, "{row}");
+    assert_eq!(row["message_id"], res.json["message_id"], "{row}");
+}
+
+/// `team-agent ARGS` from the test process: a caller outside every fixture terminal
+/// and every team record, with the fixture HOME/PATH plus exactly `extra`.
+fn outside_cli(fx: &Fixture, cwd: &Path, extra: &[(&str, &str)], args: &[&str]) -> Res {
+    let out = Command::new(env!("CARGO_BIN_EXE_team-agent"))
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("HOME", &fx.home)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}:/usr/bin:/bin",
+                fx.root.join("stub").display(),
+                fx.tmux.parent().unwrap().display()
+            ),
+        )
+        .env("TMPDIR", &fx.root)
+        .env("TMUX_TMPDIR", &fx.tmux_tmpdir)
+        .envs(extra.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let body = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.code() != Some(101) && !body.contains("panicked at"), "CLI crashed: {body}");
+    Res {
+        code: out.status.code(),
+        json: serde_json::from_str(&stdout).unwrap_or(Value::Null),
+        body,
+    }
+}
+
+/// Run `command` in a new window of `session` on `socket` (cwd `cwd`, fixture HOME/PATH).
+/// The window's own shell stays alive afterwards as that pane's process.
+fn run_in_new_window(fx: &Fixture, socket: &Path, session: &str, cwd: &Path, name: &str, command: &str) -> Res {
+    let path = fx.root.join("envdump").join(format!("m32-{name}"));
+    let script = path.with_extension("sh");
+    std::fs::write(
+        &script,
+        format!(
+            "export HOME='{home}' TMPDIR='{root}' TMUX_TMPDIR='{tt}' PATH='{bin}:{tmux}:/usr/bin:/bin'\ncd '{cwd}'\n{{ {command}; }} > {p}.out 2> {p}.err\necho $? > {p}.tmp\nmv {p}.tmp {p}.code\nexec sleep 600\n",
+            home = fx.home.display(),
+            root = fx.root.display(),
+            tt = fx.tmux_tmpdir.display(),
+            bin = fx.root.join("stub").display(),
+            tmux = fx.tmux.parent().unwrap().display(),
+            cwd = cwd.display(),
+            p = path.display(),
+        ),
+    )
+    .unwrap();
+    let out = Command::new(&fx.tmux)
+        .arg("-S")
+        .arg(socket)
+        .args(["new-window", "-d", "-t", &format!("{session}:"), "/bin/sh"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "fixture: new window in {session}: {}", text(&out));
+    await_result(&path, command)
+}
+
+/// A terminal inside `seat`'s own team-owned session that no team record belongs to.
+fn run_in_team_session(fx: &Fixture, seat: &str, command: &str) -> Res {
+    let env = fx.seat_env(seat);
+    let socket = PathBuf::from(env["TMUX"].split(',').next().unwrap());
+    let session = Command::new(&fx.tmux)
+        .arg("-S")
+        .arg(&socket)
+        .args(["display-message", "-p", "-t", &env["TMUX_PANE"], "#{session_name}"])
+        .output()
+        .unwrap();
+    let session = String::from_utf8(session.stdout).unwrap().trim().to_string();
+    assert!(!session.is_empty(), "fixture: {seat}'s team session");
+    run_in_new_window(fx, &socket, &session, &fx.root, &format!("window-{seat}"), command)
+}
+
+/// Workspace B beside the fixture root: a second user terminal (a plain shell on the
+/// fixture's caller server) claims a leader team there. Returns B and that team key.
+fn other_workspace_leader(fx: &Fixture) -> (PathBuf, String) {
+    let ws = fx.root.join("wsb");
+    std::fs::create_dir_all(&ws).unwrap();
+    let ws = ws.canonicalize().unwrap();
+    let claim = run_in_new_window(fx, &fx.caller_socket, "fixture-root-leader", &ws, "wsb-leader", "team-agent claim-leader --json");
+    assert!(claim.ok(), "fixture: workspace B leader must claim a team: {}", claim.body);
+    let state: Value = serde_json::from_slice(&std::fs::read(ws.join(".team/runtime/state.json")).unwrap()).unwrap();
+    let teams: Vec<&String> = state["teams"].as_object().unwrap().keys().collect();
+    assert_eq!(teams.len(), 1, "fixture: workspace B holds the claimed team only: {state}");
+    (ws, teams[0].clone())
+}
+
+#[test]
+fn m32_a1_unbound_caller_with_a_live_foreign_pane_sends_as_operator() {
+    let fx = Fixture::new("m32a1");
+    fx.start_level1();
+    let env = fx.seat_env("n1");
+    let res = outside_cli(
+        &fx,
+        &fx.root,
+        &[("TMUX", &env["TMUX"]), ("TMUX_PANE", &env["TMUX_PANE"])],
+        &["send", "n1", "m32-a1", "--mailbox", "--json", "--workspace", "."],
+    );
+    assert_stored_from(&res, &fx.root, &fx.team(1), "n1", "m32-a1", "operator");
+}
+
+#[test]
+fn m32_a2_a_pane_variable_without_tmux_never_blocks_a_named_send() {
+    let fx = Fixture::new("m32a2");
+    fx.start_level1();
+    let pane = fx.seat_pane(&fx.team(1), "n1");
+    let res = outside_cli(
+        &fx,
+        &fx.root,
+        &[("TMUX_PANE", &pane)],
+        &["send", "n1", "m32-a2", "--mailbox", "--json", "--workspace", "."],
+    );
+    assert_stored_from(&res, &fx.root, &fx.team(1), "n1", "m32-a2", "operator");
+}
+
+#[test]
+fn m32_a3_a_dead_tmux_server_in_the_environment_never_blocks_a_named_send() {
+    let fx = Fixture::new("m32a3");
+    fx.start_level1();
+    let dead = format!("{},1,0", fx.root.join("dead.sock").display());
+    let res = outside_cli(
+        &fx,
+        &fx.root,
+        &[("TMUX", &dead), ("TMUX_PANE", "%0")],
+        &["send", "n1", "m32-a3", "--mailbox", "--json", "--workspace", "."],
+    );
+    assert_stored_from(&res, &fx.root, &fx.team(1), "n1", "m32-a3", "operator");
+}
+
+#[test]
+fn m32_a4_a_terminal_in_a_team_session_without_a_record_sends_as_operator() {
+    let fx = Fixture::new("m32a4");
+    fx.start_level1();
+    let res = run_in_team_session(&fx, "n1", "team-agent send n1 m32-a4 --mailbox --json --workspace .");
+    assert_stored_from(&res, &fx.root, &fx.team(1), "n1", "m32-a4", "operator");
+}
+
+#[test]
+fn m32_a5_an_unreadable_cwd_state_never_blocks_an_explicit_target() {
+    let fx = Fixture::new("m32a5");
+    fx.start_level1();
+    let cwd = fx.root.join("badcwd");
+    std::fs::create_dir_all(cwd.join(".team/runtime")).unwrap();
+    std::fs::write(cwd.join(".team/runtime/state.json"), b"{").unwrap();
+    let team = fx.team(1);
+    let root = fx.root.display().to_string();
+    let res = outside_cli(
+        &fx,
+        &cwd,
+        &[],
+        &["send", "n1", "m32-a5", "--mailbox", "--json", "--workspace", &root, "--team", &team],
+    );
+    assert_stored_from(&res, &fx.root, &team, "n1", "m32-a5", "operator");
+    // The unreadable workspace is now the target: the refusal names the target, not the caller.
+    let own = outside_cli(&fx, &cwd, &[], &["send", "n1", "m32-a5-own", "--mailbox", "--json"]);
+    assert_eq!(own.code, Some(1), "{}", own.body);
+    assert!(!own.body.contains("invalid_caller_tuple"), "{}", own.body);
+    assert!(!cwd.join(".team/inbox").exists(), "nothing may be stored in the unreadable workspace");
+}
+
+#[test]
+fn m32_a7_a_worker_with_a_borrowed_pane_variable_sends_as_itself() {
+    let fx = Fixture::new("m32a7");
+    fx.chain(2);
+    let borrowed = fx.seat_pane(&fx.team(1), "n1");
+    let res = fx.request(
+        "n2",
+        &format!("export TMUX_PANE='{borrowed}'; team-agent send leader m32-a7 --mailbox --json --workspace ."),
+    );
+    assert!(res.ok(), "exit {:?}: {}", res.code, res.body);
+    assert_sent_as(&fx, &fx.team(2), "n2", &res.json, "m32-a7");
+}
+
+/// Guard (green on base): the relaxation is send-only; start keeps its caller check.
+#[test]
+fn m32_a8_the_same_unbound_caller_still_cannot_start_from_a_borrowed_pane() {
+    let fx = Fixture::new("m32a8");
+    fx.start_level1();
+    let env = fx.seat_env("n1");
+    let ghost = format!("tnd{}ghost", fx.tag);
+    let res = outside_cli(
+        &fx,
+        &fx.root,
+        &[("TMUX", &env["TMUX"]), ("TMUX_PANE", &env["TMUX_PANE"])],
+        &["start", "ghost", "--team", &ghost, "--provider", "claude", "--model", MODEL, "--bypass", "true", "--json", "--workspace", "."],
+    );
+    assert!(res.code != Some(0) && res.body.contains("invalid_caller_tuple"), "{}", res.body);
+    assert!(fx.team_node(&ghost).is_null(), "refusal must not write teams.{ghost}");
+}
+
+/// The root leader leads two teams in its cwd and has no launched team: an explicit
+/// target in another workspace is reached by flags and by the qualified address that
+/// `team-agent leaders` prints (M32 lock C5).
+#[test]
+fn m32_b1_b2_a_multi_team_leader_reaches_another_workspaces_leader() {
+    let fx = Fixture::new("m32b1");
+    fx.start_level1();
+    let second = format!("tnd{}l1b", fx.tag);
+    assert!(fx.root_run(&Fixture::start_args("m1", &second)).ok(), "fixture: second team");
+    fx.wait_seat(&second, "m1");
+    let (ws, tb) = other_workspace_leader(&fx);
+    let b1 = fx.request(
+        "root",
+        &format!("team-agent send leader m32-b1 --mailbox --json --workspace '{}' --team {tb}", ws.display()),
+    );
+    assert_stored_from(&b1, &ws, &tb, "leader", "m32-b1", "operator");
+    let b2 = fx.request(
+        "root",
+        &format!("team-agent send '{}::{tb}/leader' m32-b2 --mailbox --json", ws.display()),
+    );
+    assert_stored_from(&b2, &ws, &tb, "leader", "m32-b2", "operator");
+}
+
+/// Same leader: an unscoped name present in both of its teams is a target ambiguity
+/// (`name_ambiguous` with both candidates), never a caller-scope refusal; selecting one of
+/// its own teams keeps the leader signature and that team.
+#[test]
+fn m32_b5_b6_a_multi_team_leaders_unscoped_name_is_a_target_ambiguity() {
+    let fx = Fixture::new("m32b5");
+    fx.start_level1();
+    let first = fx.team(1);
+    let second = format!("tnd{}l1b", fx.tag);
+    assert!(fx.root_run(&Fixture::start_args("n1", &second)).ok(), "fixture: same-name seat in a second team");
+    fx.wait_seat(&second, "n1");
+    let ambiguous = fx.request("root", "team-agent send n1 m32-b5 --mailbox --json --workspace .");
+    assert_eq!(ambiguous.code, Some(1), "{}", ambiguous.body);
+    assert!(ambiguous.body.contains("name_ambiguous"), "{}", ambiguous.body);
+    assert!(ambiguous.body.contains(&first) && ambiguous.body.contains(&second), "{}", ambiguous.body);
+    assert!(!ambiguous.body.contains("leader scope could not be verified"), "{}", ambiguous.body);
+    assert!(!all_inbox_contains(&fx.root, "m32-b5"), "nothing may be stored");
+    let own = fx.request("root", &format!("team-agent send n1 m32-b6 --mailbox --json --team {first} --workspace ."));
+    assert!(own.ok(), "{}", own.body);
+    let row = stored_row(&fx.root, &first, "n1", "m32-b6");
+    assert_ne!(row["sender"], "operator", "a selected own team keeps the leader signature: {row}");
+}
+
+/// The root leader's only team is stopped while it stays the recorded owner (retained).
+/// A cross-workspace send already re-resolves against the target; the same-workspace send
+/// to that team's kept member was refused with the leader-scope lock (M32 lock C6).
+#[test]
+fn m32_b4_a_leader_whose_team_stopped_still_sends_in_its_own_workspace() {
+    let fx = Fixture::new("m32b4");
+    fx.start_level1();
+    let team = fx.team(1);
+    let (ws, tb) = other_workspace_leader(&fx);
+    let receiver = fx.team_node(&team)["leader_receiver"].clone();
+    assert!(receiver["pane_pid"].is_number(), "fixture: the root terminal's receiver record: {receiver}");
+    let stop = fx.root_run(&["stop", "--team", &team, "--json"]);
+    assert!(stop.ok(), "fixture: stop the root leader's team: {}", stop.body);
+    // The retained shape the caller resolver knows: a shutdown team without a receiver whose
+    // owner record is still this terminal's lifetime.
+    let mut state = fx.state();
+    state["teams"][&team]["status"] = "shutdown".into();
+    state["teams"][&team]["team_owner"] = receiver;
+    state["teams"][&team]["leader_receiver"] = Value::Null;
+    save_state(&fx, &state);
+    let other = fx.request(
+        "root",
+        &format!("team-agent send leader m32-b4-other --mailbox --json --workspace '{}' --team {tb}", ws.display()),
+    );
+    assert_stored_from(&other, &ws, &tb, "leader", "m32-b4-other", "operator");
+    let own = fx.request("root", &format!("team-agent send n1 m32-b4 --mailbox --json --team {team} --workspace ."));
+    assert_stored_from(&own, &fx.root, &team, "n1", "m32-b4", "operator");
+}
+
+fn all_inbox_contains(ws: &Path, needle: &str) -> bool {
+    let mut stack = vec![ws.join(".team/inbox")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if std::fs::read_to_string(&path).is_ok_and(|text| text.contains(needle)) {
+                return true;
+            }
+        }
+    }
+    false
 }

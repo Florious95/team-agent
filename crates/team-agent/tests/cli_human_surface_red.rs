@@ -329,11 +329,10 @@ fn examples_property(command: &str) {
         // Explicit workspace selection now requires an existing directory. Supply
         // the advertised example's workspace while leaving missing role resources
         // to the normal command-level refusal below.
-        if argv
-            .windows(2)
-            .any(|pair| pair[0] == "--workspace" && pair[1] == "./project")
-        {
-            fs::create_dir_all(cwd.join("project")).unwrap();
+        for pair in argv.windows(2) {
+            if pair[0] == "--workspace" && pair[1] != "." {
+                fs::create_dir_all(cwd.join(&pair[1])).unwrap();
+            }
         }
         // Execute the printed argv WITHOUT adding --help; missing fixture resources may
         // safely refuse with exit1, but a parser/required-argument refusal (2) is not an example.
