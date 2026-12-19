@@ -137,7 +137,7 @@ store-failure-output = false
 # 15 s startup-prompt polls, 30 s restart readiness). They use ~0 CPU while waiting, so they
 # run at high concurrency in their own invocation. Never put exclusive-set or serial-group tests here.
 [profile.ci-wait]
-test-threads = 16
+test-threads = 24
 # WAIT-SET (copy 2 of 2)
 default-filter = 'binary(=hf1_rescue_fake_composer_red) | binary(=pi_editor_ready_delivery_gate_contract) | binary(=station_surface_dev) | (binary(=space_station_m1_red) & test(/^red_m1_r5[bc]_/)) | binary(=restart_failed_seat_stays_operable_contract) | binary(=restart_failed_replacement_tracking_contract) | binary(=large_env_spawn_red) | binary(=role_lifecycle_intermediate_layer_red) | binary(=e2e_bypass_single_source) | binary(=clone_fork_parallel_lifecycle_red) | binary(=clone_fork_latest_role_red) | binary(=clone_agent_preserves_source_tools) | binary(=issue432_reset_reloads_role_red) | binary(=issue434_team_restart_role_config_red) | binary(=dynamic_start_zero_ceremony_red)'
 
