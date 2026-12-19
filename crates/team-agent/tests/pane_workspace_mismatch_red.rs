@@ -191,10 +191,6 @@ fn claimed_receiver(scope_authority: &str, binding_nonce: Option<&str>) -> Value
     r
 }
 
-fn is_mismatch(res: &LeaderChannelResolution) -> bool {
-    mismatch_facts(res).is_some()
-}
-
 fn mismatch_facts(res: &LeaderChannelResolution) -> Option<&PaneWorkspaceMismatchFacts> {
     match res {
         LeaderChannelResolution::Unbound(LeaderChannelUnbound::PaneWorkspaceMismatch(
@@ -394,27 +390,4 @@ fn form3_workspace_and_descendant_cwd_still_deliver_guardrail() {
     );
 }
 
-/// FORM 4 — a claimed/attached receiver must persist a delivery-usable authority:
-/// the canonical resolver must NOT immediately reject a pane that a claim just
-/// authorized. Baseline red: an explicit-claim sibling is claimed/attached yet the
-/// resolver returns PaneWorkspaceMismatch on the very next delivery (AB v0.5.52).
-/// This pins that `resolve` consults the persisted claim authority, not only the
-/// live cwd. (Same offline surface as form 1, asserted from the delivery angle:
-/// claimed ⇒ not immediately self-rejected.)
-#[test]
-fn form4_claimed_authority_is_not_immediately_rejected_by_resolver() {
-    let workspace = PathBuf::from("/private/tmp/pwm-workspace-a");
-    let sibling_cwd = PathBuf::from("/private/tmp/pwm-workspace-b");
-    // The live pane nonce matches the receiver's recorded nonce — a genuine,
-    // delivery-usable authorized claim. The resolver must honor it.
-    let transport = PaneTransport::new(&sibling_cwd).with_live_nonce("nonce-match-abc");
-    let receiver = claimed_receiver("explicit_claim", Some("nonce-match-abc"));
-    let res = resolve_live_leader_channel(&workspace, &receiver, &transport);
-    assert!(
-        !is_mismatch(&res),
-        "a claim that returned claimed/attached with a matching binding nonce must persist a \
-         delivery-usable authority; the canonical resolver must not immediately reject it with \
-         PaneWorkspaceMismatch (locate §8.6.4; AB v0.5.52 claimed-then-refused). res={res:?}"
-    );
-}
 

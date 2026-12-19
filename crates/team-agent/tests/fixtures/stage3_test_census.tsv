@@ -488,7 +488,8 @@ cmd_status_summary_with_agent_rejected	1	1	P
 cmd_status_summary_with_json_is_mutually_exclusive	1	1	P	
 cmd_status_uses_canonical_roster_and_filters_same_team_retired_tombstones	1	1	P	
 cmd_status_zero_match_and_stopped_conflict_stay_unknown	1	1	P	
-codex_accepts_all_six_values_at_shared_resolver_surface	1	1	P	
+# M33 W2-A1 (2026-12-19): HYG-DUP #11 retired; r2_eight_by_six_provider_admission_matrix_is_exact covers it (LOO unique lines 0, mutations M11a killed; receipts raw/w2-a0).
+codex_accepts_all_six_values_at_shared_resolver_surface	0	0	P	
 codex_and_copilot_bypass_flags	1	1	P	
 # retired 2026-12-02 outside the Stage 3 X list (must_survive 0; T7 Slice 2 P1: legacy default-doctor chain unreachable from cmd_doctor, see .team/artifacts/t7-slice2/DEV-PLAN.md §3.1)
 codex_contract_window_may_carry_its_public_or_node_launcher_name	0	0	P	
@@ -858,7 +859,8 @@ each_trust_string_recognized_when_more_recent	1	1	P
 early_eof_polling_keeps_ten_millisecond_anchor_and_then_old_cadence	1	1	P	
 editing_role_text_does_not_rewrite_the_live_process_policy	1	1	P	
 effort_mapping_keeps_all_six_wire_values_and_trim_only_parsing	1	1	P	
-effort_mapping_keeps_eight_provider_by_six_level_admission_matrix	1	1	P	
+# M33 W2-A1 (2026-12-19): HYG-DUP #10 retired; r2_eight_by_six_provider_admission_matrix_is_exact covers it (LOO unique lines 0, mutations M10a, M10b, M11a, M11b killed; receipts raw/w2-a0).
+effort_mapping_keeps_eight_provider_by_six_level_admission_matrix	0	0	P	
 eight_panes_use_one_endpoint_query	1	1	P	
 eight_worker_restart_with_100ms_spawn_delay_beats_serial_baseline	1	1	P	
 emit_dict_human_per_key	1	1	P	
@@ -1079,7 +1081,8 @@ form2_sibling_with_missing_or_wrong_live_nonce_stays_refused	1	1	P
 form2_unknown_sink_class_fails_loud_no_silent_fallback	1	1	P	
 form3_normalization_retains_presentation_field_accurately	1	1	P	
 form3_workspace_and_descendant_cwd_still_deliver_guardrail	1	1	P	
-form4_claimed_authority_is_not_immediately_rejected_by_resolver	1	1	P	
+# M33 W2-A1 (2026-12-19): HYG-DUP #18 retired; form1_explicit_claim_sibling_with_matching_nonce_delivers covers it (LOO unique lines 0, mutations M18a, M18b killed; receipts raw/w2-a0).
+form4_claimed_authority_is_not_immediately_rejected_by_resolver	0	0	P	
 form4_requested_effective_reason_survive_durable_roundtrip	1	1	P	
 form6_casefile_result_creates_no_leader_notification_row	1	1	P	
 form7_silent_durable_pullable_not_injected	1	1	P	
@@ -2122,7 +2125,8 @@ r7_pi_leader_parser_resolves_thinking_by_provider_semantics	1	1	P
 r7_pi_provider_authority_is_not_model_namespace_authority	1	1	P	
 r7b_fork_policy_under_restricted_leader_ancestry_is_disabled	1	1	P	
 r8_copilot_fork_is_no_longer_capability_refused	1	1	P	
-r8_legacy_ignored_and_protected_provider_contracts_remain_intact	1	1	P	
+# M33 W2-A1 (2026-12-19): HYG-DUP #11 retired; r2_eight_by_six_provider_admission_matrix_is_exact covers it (LOO unique lines 0, mutations M10b, M11b killed; receipts raw/w2-a0).
+r8_legacy_ignored_and_protected_provider_contracts_remain_intact	0	0	P	
 # P3-lite A18 (2026-12-05): HYG-DEAD #7 retired with tests/s1a_read_route_guard.rs (a symbol-name text check); gate item raw-read-scanner runs HARD3.
 raw_read_facade_is_the_single_non_migrating_read_ingress	0	0	P	
 raw_send_needs_no_snapshot_and_preserves_bracketed_multiline_payload	1	1	P	
@@ -3068,7 +3072,8 @@ unknown_string_returns_none	1	1	P
 unknown_structured_test_schema_is_rejected_instead_of_becoming_not_run	0	0	P	
 unknown_subcommand_uses_d_o_error_exit1_with_argparse_diagnostic	1	1	P	
 unknown_team_retains_history_until_observation_but_never_authorizes_reuse	1	1	P	
-unknown_wire_values_remain_fail_closed	1	1	P	
+# M33 W2-A1 (2026-12-19): HYG-DUP #11 retired; the pair r1_six_wire_values_round_trip_and_unknowns_are_strict + r4_direct_spec_uses_shared_rejection_reasons_and_keeps_unknowns_unknown covers it (LOO unique lines 0, mutations M11c, M11d killed; receipts raw/w2-a0).
+unknown_wire_values_remain_fail_closed	0	0	P	
 unknown_worker_points_to_status	1	1	P	
 unmaterialized_native_seat_reports_fresh_without_reserving_authority	1	1	P	
 unqualified_discovers_once_and_projects_candidates	1	1	P	

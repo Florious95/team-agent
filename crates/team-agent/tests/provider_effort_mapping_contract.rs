@@ -1,5 +1,5 @@
 //! The existing six-level mapper remains the single parsing, wire and admission policy.
-use team_agent::model::enums::{Provider, ProviderEffort};
+use team_agent::model::enums::ProviderEffort;
 
 const LEVELS: [(ProviderEffort, &str); 6] = [
     (ProviderEffort::Low, "low"), (ProviderEffort::Medium, "medium"),
@@ -19,26 +19,5 @@ fn effort_mapping_keeps_all_six_wire_values_and_trim_only_parsing() {
     }
     for raw in ["", " ", "turbo", "x-high", "medium-high", "high/low"] {
         assert_eq!(ProviderEffort::parse(raw), None);
-    }
-}
-
-#[test]
-fn effort_mapping_keeps_eight_provider_by_six_level_admission_matrix() {
-    for provider in [Provider::Claude, Provider::ClaudeCode, Provider::Codex,
-        Provider::Copilot, Provider::GeminiCli, Provider::Grok,
-        Provider::Pi, Provider::Fake] {
-        for (effort, _) in LEVELS {
-            // This literal contract is deliberately independent of is_supported_by.
-            let expected = match (provider, effort) {
-                (Provider::Codex, _) => Ok(Some(effort)),
-                (_, ProviderEffort::Ultra) => Err("effort 'ultra' is only supported by codex"),
-                (Provider::Claude | Provider::ClaudeCode | Provider::Pi, _) => Ok(Some(effort)),
-                (_, ProviderEffort::Max) => Err("effort 'max' is only supported by claude/claude_code/codex/pi"),
-                (Provider::Grok, _) => Ok(Some(effort)),
-                _ => Ok(None),
-            };
-            assert_eq!(effort.resolve_for_provider(provider), expected, "{provider:?} {effort:?}");
-            assert_eq!(effort.is_supported_by(provider), matches!(expected, Ok(Some(_))), "native support {provider:?} {effort:?}");
-        }
     }
 }

@@ -264,22 +264,6 @@ fn r4_direct_spec_uses_shared_rejection_reasons_and_keeps_unknowns_unknown() {
 }
 
 #[test]
-fn r8_legacy_ignored_and_protected_provider_contracts_remain_intact() {
-    for provider in [Provider::Copilot, Provider::GeminiCli, Provider::Fake] {
-        for raw in ["low", "medium", "high", "xhigh"] {
-            assert_eq!(effort(raw).resolve_for_provider(provider), Ok(None));
-        }
-        for raw in ["max", "ultra"] {
-            assert!(effort(raw).resolve_for_provider(provider).is_err());
-        }
-    }
-    assert_eq!(
-        effort("max").resolve_for_provider(Provider::Claude),
-        Ok(Some(effort("max")))
-    );
-}
-
-#[test]
 fn direct_fixture_is_repository_local_and_valid_without_effort() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/model/testdata/team.spec.yaml");
     assert!(fixture.is_file(), "missing fixture: {}", fixture.display());
@@ -306,24 +290,4 @@ fn codex_looking_pi_model_does_not_change_provider_semantics() {
         effort("max").resolve_for_provider(Provider::Pi),
         Ok(Some(effort("max")))
     );
-}
-
-#[test]
-fn unknown_wire_values_remain_fail_closed() {
-    for raw in ["turbo", "Ultra", ""] {
-        assert!(ProviderEffort::parse(raw).is_none());
-    }
-    assert!(validate_direct_spec(&direct_spec_text("codex", "null", Some("turbo"), None)).is_err());
-}
-
-#[test]
-fn codex_accepts_all_six_values_at_shared_resolver_surface() {
-    for raw in EFFORT_WIRE {
-        let parsed = effort(raw);
-        assert_eq!(
-            parsed.resolve_for_provider(Provider::Codex),
-            Ok(Some(parsed)),
-            "Codex must admit {raw}"
-        );
-    }
 }
