@@ -206,7 +206,7 @@ fn write_claude_shim(workspace: &Path) -> PathBuf {
     let shim = bin_dir.join("claude");
     std::fs::write(
         &shim,
-        "#!/bin/sh\nmkdir -p \"$HOME/.claude/projects/shim\"\necho '{\"type\":\"shim\"}' > \"$HOME/.claude/projects/shim/session.jsonl\"\necho 'claude shim ready'\nexec sleep 3600\n",
+        "#!/bin/sh\nmkdir -p \"$HOME/.claude/projects/shim\"\necho '{\"type\":\"shim\"}' > \"$HOME/.claude/projects/shim/session.jsonl\"\necho 'claude shim ready'\n[ -t 1 ] && printf 'Claude Code\\n❯ \\n'\nexec sleep 3600\n",
     )
     .expect("write claude shim");
     #[cfg(unix)]

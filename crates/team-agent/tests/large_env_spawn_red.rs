@@ -82,6 +82,7 @@ while [ "$#" -ge 2 ]; do
   if [ "$1" = --name ]; then
     out="$PWD/{LAUNCH_DIR}/$2.env"
     env -0 > "$out.tmp" && mv "$out.tmp" "$out"
+    printf 'Claude Code\n❯ \n'
     exec -a claude {} fake-worker --workspace "$PWD" --agent-id "$2"
   fi
   shift

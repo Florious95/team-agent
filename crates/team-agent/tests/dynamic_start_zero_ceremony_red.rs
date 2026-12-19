@@ -194,6 +194,7 @@ fn start_without_trailing_args_defaults_role_from_calling_leader() {
         &format!(
             r#"#!/bin/sh
 case "$1" in --version|-v) echo '2.1.309 (Claude Code)'; exit 0;; esac
+printf 'Claude Code\n❯ \n'
 exec '{}' fake-worker --workspace "$PWD" --agent-id worker-1
 "#,
             ta_binary().display()
@@ -330,6 +331,7 @@ fn start_from_a_leader_opened_by_the_launcher_in_an_empty_directory() {
             r#"#!/bin/sh
 if [ -n "${{TMUX_PANE:-}}" ] && [ "$(tmux display-message -p -t "$TMUX_PANE" '#{{window_name}}')" = worker-2 ]; then
   touch '{lab}/worker-worker-2'
+  printf 'Claude Code\n❯ \n'
   exec '{ta}' fake-worker --workspace "$PWD" --agent-id worker-2
 fi
 case "${{1:-}}" in

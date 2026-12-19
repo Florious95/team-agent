@@ -67,7 +67,7 @@ impl Fixture {
         let bin = root.join("test-bin");
         fs::create_dir_all(&bin).unwrap();
         let script = format!(
-            "#!/usr/bin/env bash\nset -eu\ncase \"${{1:-}}\" in\n --version) echo 'copilot-test-target 1.0.0'; exit 0 ;;\n --list-models) printf '{MODEL}\\n'; exit 0 ;;\nesac\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nfault=\"$PWD/.h4k-fault-$seat\"\nif [ -f \"$fault\" ]; then\n  echo \"fault-injected: provider exits for $seat\" >&2\n  exit 1\nfi\nexec -a copilot {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n",
+            "#!/usr/bin/env bash\nset -eu\ncase \"${{1:-}}\" in\n --version) echo 'copilot-test-target 1.0.0'; exit 0 ;;\n --list-models) printf '{MODEL}\\n'; exit 0 ;;\nesac\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nfault=\"$PWD/.h4k-fault-$seat\"\nif [ -f \"$fault\" ]; then\n  echo \"fault-injected: provider exits for $seat\" >&2\n  exit 1\nfi\n[ -t 1 ] && printf '❯\\n / commands · ? help\\n'\nexec -a copilot {} fake-worker --workspace \"$PWD\" --agent-id \"$seat\"\n",
             quote(&ta_binary())
         );
         let executable = bin.join("copilot");

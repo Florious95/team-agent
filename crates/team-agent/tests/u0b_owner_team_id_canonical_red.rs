@@ -193,7 +193,7 @@ fn install_copilot_stub(root: &Path) -> EnvGuard {
     let copilot = bin.join("copilot");
     std::fs::write(
         &copilot,
-        "#!/bin/sh\nstty -echo 2>/dev/null || true\nexec cat\n",
+        "#!/bin/sh\nstty -echo 2>/dev/null || true\n[ -t 1 ] && printf '❯\\n / commands · ? help\\n'\nexec cat\n",
     )
     .unwrap();
     let mut perms = std::fs::metadata(&copilot).unwrap().permissions();
