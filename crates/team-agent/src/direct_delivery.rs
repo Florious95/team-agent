@@ -885,13 +885,6 @@ pub(crate) fn send_raw(
     Ok(receipt)
 }
 
-/// Physical success means paste + submit only, never provider acceptance or task completion.
-/// Provider names/aliases select their native paste floor and one Enter. Only an explicit
-/// double-enter dialect adds a second key; there is no observation-driven retry or third Enter.
-pub fn direct_send(socket: &str, pane_id: &str, dialect: &str, text: &str) -> Result<(), String> {
-    direct_send_checked((socket, pane_id, dialect), text, None, DirectTarget::Unmanaged, Framing::Framed, || Ok(()), |_| Ok(())).map(|_| ())
-}
-
 fn direct_send_checked(
     (socket, pane_id, dialect): (&str, &str, &str),
     text: &str,
@@ -1190,7 +1183,15 @@ fn input_lock_in(temp: &Path, identity: &str, pane: &str, deadline: Instant) -> 
 }
 
 pub fn send(endpoint: &Endpoint, text: &str) -> Result<Value, String> {
-    direct_send(&endpoint.socket, &endpoint.pane_id, &endpoint.dialect, text)?;
+    direct_send_checked(
+        (&endpoint.socket, &endpoint.pane_id, &endpoint.dialect),
+        text,
+        None,
+        DirectTarget::Unmanaged,
+        Framing::Framed,
+        || Ok(()),
+        |_| Ok(()),
+    )?;
     Ok(
         json!({"status": "sent", "recipient": endpoint.agent, "pane_id": endpoint.pane_id,
         "dialect": endpoint.dialect, "delivery": "physical", "accepted": null}),
