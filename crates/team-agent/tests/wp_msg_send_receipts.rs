@@ -345,3 +345,79 @@ fn refusal_codes_and_exit_status_preserve_operator_and_worker_scope() {
         assert_eq!(rig.messages(w, seat)[0]["message_id"], r["message_id"]);
     }
 }
+
+// ──────────── M32 lock S4: an unretirable legacy coordinator never gates delivery ────────────
+
+/// A `coordinator.pid` that is a non-empty directory: retirement can neither read nor
+/// unlink it, so `retire_legacy_coordinator` fails for this workspace.
+fn unretirable(w: &Path) -> std::path::PathBuf {
+    let pid = w.join(".team/runtime/coordinator.pid");
+    fs::create_dir_all(pid.join("keep")).unwrap();
+    pid
+}
+
+fn warning_lines(stderr: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| line.starts_with("Warning: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn m32_an_unretirable_legacy_coordinator_warns_once_and_still_delivers() {
+    let mut rig = Rig::receipts(Cli);
+    rig.live();
+    let marker = unretirable(&rig.w);
+    let body = "m32 deliver despite the legacy marker";
+    let out = rig.cli(&rig.w, &["send", "--detail", "--targets", "r1", body]);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{}\n{stderr}", String::from_utf8_lossy(&out.stdout));
+    let r: Value = serde_json::from_slice(&out.stdout).expect("stdout stays one JSON document");
+    receipt(Cli, &r, "r1", Physical, &rig);
+    c3(&rig, Cli, "r1", body, false, None, &r);
+    assert_eq!(rig.trace(), b"paste-buffer\nsend-keys\n");
+    let warnings = warning_lines(&out.stderr);
+    assert_eq!(warnings.len(), 1, "{stderr}");
+    assert!(warnings[0].ends_with("; delivering anyway."), "{stderr}");
+    assert!(marker.is_dir(), "the unretirable marker is left as it was");
+}
+
+#[test]
+fn m32_only_the_unretirable_workspace_warns_and_every_recipient_is_stored() {
+    let rig = Rig::receipts(Cli);
+    let w2 = rig.workspace("w2");
+    unretirable(&rig.w);
+    let foreign = format!("{}::alpha/off", w2.display());
+    let out = rig.cli(&rig.w, &["send", "--detail", "--targets", &format!("off,{foreign}"), "m32 both", "--mailbox"]);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{}\n{stderr}", String::from_utf8_lossy(&out.stdout));
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["stored"], 2, "{r}");
+    assert_eq!(warning_lines(&out.stderr).len(), 1, "{stderr}");
+    for w in [&rig.w, &w2] {
+        assert_eq!(rig.messages(w, "off").len(), 1);
+    }
+}
+
+#[test]
+fn m32_a_team_tool_send_is_not_refused_by_an_unretirable_coordinator() {
+    let rig = Rig::receipts(Mcp);
+    unretirable(&rig.w);
+    let r = rig.send(Mcp, "off", "m32 tool send", true, None, false);
+    receipt(Mcp, &r, "off", Mailbox, &rig);
+    assert_eq!(rig.messages(&rig.w, "off")[0]["message_id"], r["message_id"]);
+}
+
+/// Guard: the `--bare` admission checks that share the per-workspace step stay refusals.
+#[test]
+fn m32_bare_checks_still_refuse_beside_an_unretirable_coordinator() {
+    let rig = Rig::receipts(Cli);
+    unretirable(&rig.w);
+    let out = rig.cli(&rig.w, &["send", "--bare", "leader", "/status"]);
+    let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_ne!(out.status.code(), Some(0), "{all}");
+    assert!(all.contains("--bare requires a non-leader worker"), "{all}");
+    assert!(!rig.w.join(".team/inbox").exists(), "{all}");
+}
