@@ -85,7 +85,7 @@ jobs:
           python3 - <<'PY'
           import pathlib, time
           uptime = pathlib.Path('/proc/uptime')
-          time.sleep(max(0, 300.01 - float(uptime.read_text().split()[0])))
+          time.sleep(max(0, 601.01 - float(uptime.read_text().split()[0])))
           assert float(uptime.read_text().split()[0]) > 300
           PY
       - name: Run ${{ matrix.tier }} tier
