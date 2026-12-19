@@ -10,6 +10,15 @@ use super::{ BackendKind, CaptureRange, CapturedText, Key, PaneField, PaneId, Pa
 /// Ready markers for Claude, Codex and Copilot in tests unrelated to startup prompts.
 pub const READY_SCREEN: &str = "Claude Code\n❯ \nOpenAI Codex\n❯\n / commands · ? help\n";
 
+#[test]
+fn ready_screen_classifies_ready_for_claude_codex_copilot() {
+    use crate::provider::{self, StartupScreenDecision::Ready};
+
+    assert_eq!(provider::classify_claude_startup_screen(READY_SCREEN), Ready);
+    assert_eq!(provider::classify_codex_startup_screen(READY_SCREEN), Ready);
+    assert_eq!(provider::classify_copilot_startup_screen(READY_SCREEN), Ready);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnRecord {
     pub kind: String,
