@@ -467,6 +467,7 @@ if [ -n "$sid" ]; then
   printf '{"sessionId":"%s","type":"fork-backing"}\n' "$sid" > "$dir/$sid.jsonl"
 fi
 echo 'claude shim ready'
+[ -t 1 ] && printf 'Claude Code\n❯ \n'
 exec sleep 3600
 "#,
     )
