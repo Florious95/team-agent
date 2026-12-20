@@ -1,20 +1,28 @@
 //! backend:delivery/pi-rpc-inbox — a published RPC seat whose relay is unavailable.
+#![cfg(unix)]
 #[path = "support/temp_workspace.rs"]
 mod temp_workspace;
 use serde_json::{json, Value};
 use std::{fs, process::Command};
+use team_agent::pi_rpc;
 use temp_workspace::TempWorkspace;
 
-fn setup() -> TempWorkspace {
+fn setup() -> (TempWorkspace, pi_rpc::Prepared) {
     let ws = TempWorkspace::new("m36", "delivery");
     fs::create_dir_all(ws.join(".team/runtime")).unwrap();
+    // Keep the real generation directory alive but never start its relay.
+    let publication = pi_rpc::prepare(ws.path(), "current", "echo").unwrap();
+    assert!(!publication.marker.generation.is_empty());
+    assert!(!publication.marker.socket.exists());
+    let pid = std::process::id();
+    let birth = team_agent_contract::host::process::process_birth_identity(pid).unwrap();
     let state = json!({"active_team_key":"current","teams":{"current":{
         "team_key":"current","team_id":"current","status":"running","tmux_socket":ws.join("dead"),
         "session_name":"team-current","agents":{"echo":{"provider":"pi","status":"running",
-        "window":"echo","pane_id":"%3","pane_pid":99999999,"station_instance_id":"instance-3",
-        "cli_args":["--mode","rpc"],"pi_rpc":{"v":1,"generation":"g3","socket":ws.join("missing")}}}}}});
+        "window":"echo","pane_id":"%3","pane_pid":pid,"pane_birth_identity":birth,
+        "station_instance_id":"instance-3","cli_args":["--mode","rpc"],"pi_rpc":publication.marker}}}}});
     fs::write(ws.join(".team/runtime/state.json"), state.to_string()).unwrap();
-    ws
+    (ws, publication)
 }
 
 fn send(ws: &TempWorkspace, args: &[&str]) -> Value {
@@ -45,7 +53,7 @@ fn records(ws: &TempWorkspace) -> Vec<Value> {
 
 #[test]
 fn bare_is_rejected_before_inbox_append_even_when_relay_is_missing() {
-    let ws = setup();
+    let (ws, _publication) = setup();
     let response = send(&ws, &["--bare", "echo", "never enqueue"]);
     assert_eq!(response["ok"], false);
     assert_ne!(response["stored"], true, "{response}");
@@ -54,7 +62,7 @@ fn bare_is_rejected_before_inbox_append_even_when_relay_is_missing() {
 
 #[test]
 fn unreachable_relay_preserves_full_record_and_same_id_without_editor_fallback() {
-    let ws = setup();
+    let (ws, publication) = setup();
     let body = "结合".repeat(11000);
     let args = ["--message-id", "fixed", "echo", &body];
     let first = send(&ws, &args);
@@ -73,12 +81,15 @@ fn unreachable_relay_preserves_full_record_and_same_id_without_editor_fallback()
     let record = &log[0]["data"];
     assert_eq!(record["message_id"], "fixed");
     assert_eq!(record["content"], body);
-    assert_eq!(record["provenance"]["pi_rpc"]["generation"], "g3");
+    assert_eq!(
+        record["provenance"]["pi_rpc"]["generation"],
+        publication.marker.generation
+    );
 }
 
 #[test]
 fn mailbox_only_never_mints_a_push_reference() {
-    let ws = setup();
+    let (ws, _publication) = setup();
     let receipt = send(&ws, &["--mailbox", "echo", "retain only"]);
     assert_eq!(receipt["stored"], true);
     assert_eq!(receipt["live"], false);
