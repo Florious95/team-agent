@@ -195,7 +195,7 @@ fn state_records_pane_endpoint(state: &Value, pane_id: &str, endpoint: &str) -> 
     };
     ["team_owner", "leader_receiver"]
         .iter()
-        .any(|key| state.get(*key).is_some_and(&record_matches))
+        .any(|key| state.get(*key).is_some_and(record_matches))
         || state
             .get("teams")
             .and_then(Value::as_object)
@@ -203,7 +203,7 @@ fn state_records_pane_endpoint(state: &Value, pane_id: &str, endpoint: &str) -> 
                 teams.values().any(|team| {
                     ["team_owner", "leader_receiver"]
                         .iter()
-                        .any(|key| team.get(*key).is_some_and(&record_matches))
+                        .any(|key| team.get(*key).is_some_and(record_matches))
                 })
             })
 }
