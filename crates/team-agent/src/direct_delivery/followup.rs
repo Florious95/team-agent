@@ -29,6 +29,8 @@ struct NativeSubmission {
 }
 
 pub(super) fn eligible(agent: &str, info: &Value) -> bool {
+    #[cfg(unix)]
+    if crate::pi_rpc::selected(info) { return false; }
     let provider = canonical_dialect(info["provider"].as_str().unwrap_or(""));
     if agent == "leader" {
         // Antigravity's one-Enter dialect has no verified editor readback.

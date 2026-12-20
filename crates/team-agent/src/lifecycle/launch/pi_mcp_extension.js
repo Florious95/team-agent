@@ -9,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // Launch metadata is private to this extension, not an MCP registration option.
 const editorSubmitGeneration = teamMcpDefinition.editorSubmitGeneration;
 delete teamMcpDefinition.editorSubmitGeneration;
+const piRpcMode = teamMcpDefinition.piRpcMode === true;
+delete teamMcpDefinition.piRpcMode;
 
 // Receipt paths describe the installation, not authority to use its tools.
 const agent_id = basename(teamMcpReceiptRoot);
@@ -178,7 +180,7 @@ async function installLeaderDelivery(pi) {
 }
 
 export default function teamAgentMcp(pi) {
-  const deliveryReady = installLeaderDelivery(pi);
+  const deliveryReady = piRpcMode ? undefined : installLeaderDelivery(pi);
   const alias = "team_orchestrator";
   const wanted = teamMcpDefinition.includeTools;
   // Each load owns its receipt, but the model-facing tool names stay fixed.

@@ -42,7 +42,15 @@ pub struct IgnoredTeamField {
 pub fn read_front_matter(path: &Path) -> Result<(Value, String), ModelError> {
     let text = fs::read_to_string(path)
         .map_err(|e| ModelError::Runtime(format!("{}: {e}", path.display())))?;
-    Ok(split_front_matter(&text))
+    let parts = split_front_matter(&text);
+    if parts.0.get("cli_args").is_none() && text.contains("cli_args") && text.starts_with("---") {
+        let header = text.lines().skip(1).take_while(|line| *line != "---").collect::<Vec<_>>().join("\n");
+        crate::pi_args::check_header(&header).map_err(ModelError::Validation)?;
+        if header.lines().any(|line| line.split_once(':').is_some_and(|(key, _)| key.trim() == "cli_args")) {
+            return Err(ModelError::Validation("cli_args: malformed role header".into()));
+        }
+    }
+    Ok(parts)
 }
 
 /// Parse the same captured bytes that a prompt receipt hashes; the existing
@@ -70,7 +78,7 @@ pub(crate) fn split_front_matter(text: &str) -> (Value, String) {
     let meta = if raw_meta.trim().is_empty() {
         empty_meta()
     } else {
-        match yaml::loads(raw_meta) {
+        match crate::pi_args::parse_header(raw_meta) {
             Ok(meta) if meta.is_map() => meta,
             _ => return (empty_meta(), text),
         }
@@ -540,6 +548,11 @@ fn compile_role_parts(
         contract.is_some_and(|descriptor| !descriptor.effort.inherit_team_default);
     #[cfg(not(unix))]
     let skip_team_effort = false;
+    if matches!(provider.as_str(), "pi" | "pi_tui") && meta.get("args").is_some() {
+        return Err(ModelError::Validation("args: not a supported Pi role field".into()));
+    }
+    let cli_args = crate::pi_args::from_yaml(&meta).map_err(ModelError::Validation)?;
+    crate::pi_args::route(&cli_args).map_err(ModelError::Validation)?;
     validate_pi_role_fields(&meta, role_path, &provider)?;
     let model = string_field(&meta, "model")
         .filter(|value| !value.trim().is_empty())
@@ -596,6 +609,9 @@ fn compile_role_parts(
             ]),
         ),
     ];
+    if !cli_args.is_empty() {
+        agent_items.push(("cli_args", Value::List(cli_args.into_iter().map(Value::Str).collect())));
+    }
     if let Some(profile) = string_field(&meta, "profile") {
         agent_items.push(("profile", Value::Str(profile)));
     }

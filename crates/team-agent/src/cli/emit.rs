@@ -72,6 +72,14 @@ pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>, cwd: &Path) -> Exi
         let error = CliError::Usage(crate::leader::prompt::TEXT_REQUIREMENT.into());
         return emit_parser_usage("send", &argv[1..], &error);
     }
+    if invalid_utf8 && argv.first().is_some_and(|name| {
+        matches!(name.as_str(), "start" | "agent" | "add-agent" | "start-agent")
+            && super::arguments::has_flag(name, &argv[1..], "--cli-args")
+            && !super::arguments::has_flag(name, &argv[1..], "--help")
+    }) {
+        let error = CliError::Usage("--cli-args requires valid UTF-8 JSON".into());
+        return emit_parser_usage(&argv[0], &argv[1..], &error);
+    }
     run(&argv, cwd)
 }
 
@@ -81,6 +89,10 @@ pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>, cwd: &Path) -> Exi
 /// `consume_leader_inbox_summary` → `emit` → `result.ok is False ? Error : Ok`。
 /// **行为入口**:契约可端到端跑 argv→(stdout, exit code)。
 pub fn run(argv: &[String], cwd: &Path) -> ExitCode {
+    crate::pi_args::scoped(|| run_scoped(argv, cwd))
+}
+
+fn run_scoped(argv: &[String], cwd: &Path) -> ExitCode {
     let Some(command) = argv.first().map(String::as_str) else {
         println!("{}", default_help());
         return ExitCode::Ok;
@@ -1651,6 +1663,7 @@ fn role_agent_args(
                 | "--model"
                 | "--effort"
                 | "--bypass"
+                | "--cli-args"
                 | "--role"
                 | "--profile"
                 | "--workspace"
@@ -1706,6 +1719,7 @@ fn role_agent_args(
             }
             "--role" => role.prompt = Some(value),
             "--profile" => role.profile = Some(value),
+            "--cli-args" => role.cli_args = Some(crate::pi_args::parse(&value).map_err(CliError::Usage)?),
             _ => {
                 forwarded.push(flag.to_string());
                 forwarded.push(value);

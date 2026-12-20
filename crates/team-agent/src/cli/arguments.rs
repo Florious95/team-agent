@@ -29,6 +29,7 @@ fn schema(command: &str) -> Option<Schema> {
             &[
                 ("--from", Path),
                 ("--fresh-roster", Switch),
+                ("--cli-args", Payload),
                 ("--session", Choice(&["auto", "preserve", "fresh"])),
                 ("--dry-run", Switch),
                 ("--allow-fresh", Switch),
@@ -99,6 +100,7 @@ fn schema(command: &str) -> Option<Schema> {
         ),
         "start-agent" | "add-agent" => (
             &[
+                ("--cli-args", Payload),
                 ("--provider", Token),
                 ("--model", Token),
                 ("--effort", Token),
@@ -396,7 +398,7 @@ pub(super) fn has_flag(command: &str, args: &[String], needle: &str) -> bool {
             .split_once('=')
             .map_or((raw.as_str(), None), |(key, value)| (key, Some(value)));
         let flag = canonical_flag(command, key);
-        if flag == needle && inline.is_none() {
+        if flag == needle && (inline.is_none() || needle == "--cli-args") {
             return true;
         }
         if let Some(kind) = option(&schema, command, flag) {

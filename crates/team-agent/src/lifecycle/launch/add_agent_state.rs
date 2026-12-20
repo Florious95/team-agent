@@ -316,6 +316,7 @@ pub(crate) fn fork_upsert_agent_state_from_role(
         "role",
         "model",
         "effort",
+        "cli_args",
         "profile",
         "tools",
         "system_prompt",
@@ -447,6 +448,9 @@ fn starting_agent_entry(
         "dynamic_role_file": dynamic_role_file.to_string_lossy().to_string(),
         "role_source_ownership": role_source_ownership(workspace, dynamic_role_file),
     });
+    if let Some(args) = meta.get("cli_args").filter(|v| v.as_list().is_some_and(|a| !a.is_empty())) {
+        entry["cli_args"] = yaml_value_to_json(args);
+    }
     if let Some(model) = meta.get("model").and_then(Value::as_str) {
         if let Some(obj) = entry.as_object_mut() {
             obj.insert("model".to_string(), serde_json::json!(model));

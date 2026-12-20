@@ -102,6 +102,9 @@ pub(super) fn initial_runtime_state(
             "role": role,
         });
         if let Some(obj) = value.as_object_mut() {
+            if let Some(args) = agent.get("cli_args") {
+                obj.insert("cli_args".into(), yaml_value_to_json(args));
+            }
             if let Some(model) = model {
                 obj.insert("model".to_string(), serde_json::json!(model));
             }

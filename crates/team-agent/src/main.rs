@@ -5,6 +5,19 @@ fn main() -> anyhow::Result<()> {
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned());
     let command = args.next();
+    #[cfg(unix)]
+    if matches!(command.as_deref(), Some("pi-rpc" | "__pi-rpc-relay")) {
+        let args = args.collect::<Vec<_>>();
+        let result = if command.as_deref() == Some("pi-rpc") {
+            team_agent::pi_rpc::command(&args).map(|()| 0)
+        } else {
+            team_agent::pi_rpc::run(&args)
+        };
+        std::process::exit(result.unwrap_or_else(|error| {
+            eprintln!("{}", error.chars().take(256).collect::<String>());
+            1
+        }));
+    }
     if let Some(mode @ ("agenda-run" | "submit-owner" | "submit-executor")) = command.as_deref() {
         let mut workspace = None;
         let mut team = None;

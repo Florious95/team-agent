@@ -274,6 +274,17 @@ pub(crate) fn preflight(
     agent_id: &str,
     state: &Value,
 ) -> Result<Option<Admission>> {
+    let row = crate::pi_rpc::row(state, agent_id);
+    if crate::pi_rpc::selected(row) {
+        let owner = owner.ok_or("mcp_handshake_scope_missing")?;
+        let client = crate::pi_rpc::connect(workspace, owner, agent_id).map_err(|_| "pi_rpc_unverified")?;
+        if serde_json::to_value(client.marker()).ok().as_ref() != row.get("pi_rpc") {
+            return Err("pi_rpc_generation_mismatch");
+        }
+        let probe = client.probe().map_err(|_| "pi_rpc_unverified")?;
+        return scoped_admission(workspace, owner, agent_id, probe.pi_pid)
+            .map(Some).ok_or("mcp_handshake_missing");
+    }
     if agent_id == "leader" {
         return Ok(None);
     }
@@ -435,10 +446,17 @@ fn validate_receipt(
 /// Disaster recovery, not a send prerequisite. The seat-specific journal and
 /// the live server's verified process ancestry must agree on this exact pane.
 pub(crate) fn scoped_carrier(workspace: &Path, owner: &str, agent: &str, carrier: u32) -> bool {
-    receipt_paths(workspace, owner, agent).unwrap_or_default().iter().any(|p| {
-        let Some(receipt) = read_json(p, true).ok().and_then(|v| serde_json::from_value::<Handshake>(v).ok()) else { return false };
-        receipt.schema == 1 && receipt.workspace == workspace && receipt.owner == owner && receipt.agent == agent
-            && live_server_descends_from(&receipt, carrier)
+    scoped_admission(workspace, owner, agent, carrier).is_some()
+}
+
+fn scoped_admission(workspace: &Path, owner: &str, agent: &str, carrier: u32) -> Option<Admission> {
+    receipt_paths(workspace, owner, agent).ok()?.iter().find_map(|p| {
+        let receipt = serde_json::from_value::<Handshake>(read_json(p, true).ok()?).ok()?;
+        (receipt.schema == 1 && receipt.workspace == workspace && receipt.owner == owner && receipt.agent == agent
+            && live_server_descends_from(&receipt, carrier)).then_some(Admission {
+                server: receipt.server,
+                forwards_calls_via_path: receipt.forwards_calls_via_path,
+            })
     })
 }
 

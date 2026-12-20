@@ -257,6 +257,7 @@ fn check_agent(agent: &Yaml, path: &str, errors: &mut Vec<String>) {
         "communication_mode",
         "auth_mode",
         "profile",
+        "cli_args",
         "credential_ref",
         "forked_from",
         // 存量角色 md 的 `permission_mode` 是历史无效值(compiler 曾恒发 restricted)。
@@ -269,6 +270,9 @@ fn check_agent(agent: &Yaml, path: &str, errors: &mut Vec<String>) {
     check_keys_y(Some(agent), path, req, allowed, errors);
     if !agent.is_map() {
         return;
+    }
+    if let Err(error) = crate::pi_args::from_yaml(agent) {
+        errors.push(format!("{path}/{error}"));
     }
     if let Some(value) = agent.get("communication_mode") {
         match value.as_str() {

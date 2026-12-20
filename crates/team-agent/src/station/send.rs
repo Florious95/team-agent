@@ -337,6 +337,10 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
         bare_checks.entry(key).or_insert_with(|| {
             if framing == Framing::Bare {
                 if first == "leader" { return Err("--bare requires a non-leader worker".into()); }
+                #[cfg(unix)]
+                if crate::pi_rpc::selected(crate::pi_rpc::row(&directory.state, first)) {
+                    return Err("--bare is not supported for Pi RPC seats".into());
+                }
                 crate::direct_delivery::validate_bare_dialect(&directory.endpoint(first)?.dialect)?;
             }
             if let Err(error) = crate::coordinator::retire_legacy_coordinator(&directory.workspace)
@@ -366,7 +370,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
     }
     let sent = results
         .iter()
-        .filter(|r| r["delivery"] == "physical")
+        .filter(|r| r["delivery"] == "physical" || r["route"] == "pi_rpc" && r["live"] == true)
         .count();
     let stored = results.iter().filter(|r| r["stored"] == true).count();
     let failed = results
@@ -376,6 +380,15 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
         json!({"ok":stored > 0,"status":if failed {"partial"} else if sent > 0 {"sent"} else {"stored"},
         "sent":sent,"stored":stored,"results":results,"messages":results}),
     )
+}
+
+fn effective_sink(presentation: &PresentationRequest, report: bool) -> PresentationSink {
+    if report {
+        crate::messaging::presentation::decide_presentation(presentation,
+            crate::messaging::presentation::PresentationSource::ReportResult).effective_sink
+    } else {
+        presentation.sink
+    }
 }
 
 fn send_one(
@@ -479,6 +492,16 @@ fn send_one(
             Sha256::digest(serde_json::to_vec(&identity).map_err(|e| e.to_string())?)
         ));
     }
+    let sink = effective_sink(req.presentation, req.envelope.is_some());
+    let push = (req.envelope.is_some() || !req.mailbox) && sink == PresentationSink::Leader;
+    #[cfg(unix)]
+    let rpc = crate::pi_rpc::selected(crate::pi_rpc::row(&directory.state, recipient));
+    #[cfg(unix)]
+    if rpc && push {
+        if let Some(provenance) = crate::pi_rpc::provenance(directory, recipient) {
+            record["provenance"]["pi_rpc"] = provenance;
+        }
+    }
     // An absent sidecar is retryable only for frames written by this protocol.
     record["submission_tracking"] = json!(1);
     // A recovered failure notice has a stable ID even outside the ordinary retry window.
@@ -491,7 +514,11 @@ fn send_one(
     let mut result = SendReceipt::stored(recipient, id, &stored.reference, stored.duplicate, framing == Framing::Bare);
     let observe_native_history = |id: &str, result_at: bool| {
         let row = &directory.state["agents"][id];
-        if !row["contract_instance"].is_string() { return Ok(()); }
+        #[cfg(unix)]
+        let rpc_sender = result_at && row["pi_rpc"].is_object();
+        #[cfg(not(unix))]
+        let rpc_sender = false;
+        if !row["contract_instance"].is_string() && !rpc_sender { return Ok(()); }
         let team = directory.team.as_deref().ok_or("missing native history owner")?;
         crate::provider::session::capture::record_native_history(
             &directory.workspace, team, id, row, result_at,
@@ -506,11 +533,28 @@ fn send_one(
             }
         }
     }
-    let sink = if req.envelope.is_some() {
-        crate::messaging::presentation::decide_presentation(req.presentation,
-            crate::messaging::presentation::PresentationSource::ReportResult).effective_sink
-    } else { req.presentation.sink };
-    if (req.envelope.is_none() && req.mailbox) || sink != PresentationSink::Leader {
+    if !push { return Ok(result); }
+    let observe_sender = || {
+        let local = match authority {
+            Authority::Seat { team, .. } if directory.team.as_deref() == Some(team)
+                && same_workspace(req.workspace, &directory.workspace) => sender_in_directory(authority, directory),
+            _ => String::new(),
+        };
+        crate::provider::session::capture::observe_physical_delivery(
+            &directory.workspace, directory.team.as_deref(), &directory.state, &local, recipient,
+        )
+    };
+    #[cfg(unix)]
+    if rpc || stored.record["provenance"].get("pi_rpc").is_some() {
+        rpc_delivery(directory, recipient, &stored, &mut result);
+        if result.accepted() {
+            if let Err(error) = observe_sender() { result.note(Diagnostic::ObservationWarning(error)); }
+            if let Some(task) = req.task_id.filter(|_| req.envelope.is_none()) {
+                if let Err(error) = remember_task(directory, recipient, task, id) {
+                    result.note(Diagnostic::ObservationWarning(error));
+                }
+            }
+        }
         return Ok(result);
     }
     let submission = match Submission::lock(&directory.workspace, recipient, directory.team.as_deref(), &stored) {
@@ -525,16 +569,6 @@ fn send_one(
         else { render_with_body(&sender_label(sender, origin.as_ref().map(|(ws, team)| (ws.as_path(), team.as_str())), &directory.workspace, directory.team.as_deref()), req.content, id, req.envelope.is_some()) };
     // Presence of leader_receiver alone predates the native protocol. It is
     // not a capability: a running pre-upgrade Pi must still receive via tmux.
-    let observe_sender = || {
-        let local = match authority {
-            Authority::Seat { team, .. } if directory.team.as_deref() == Some(team)
-                && same_workspace(req.workspace, &directory.workspace) => sender_in_directory(authority, directory),
-            _ => String::new(),
-        };
-        crate::provider::session::capture::observe_physical_delivery(
-            &directory.workspace, directory.team.as_deref(), &directory.state, &local, recipient,
-        )
-    };
     if let Some((receiver, dir)) = pi_native_receiver(directory, recipient) {
         if let Err(error) = pi_leader_delivery(directory, receiver, &dir, &submission, &stored, &text, &mut result) {
             result.note(Diagnostic::DeliveryError(error));
@@ -732,6 +766,111 @@ fn pi_leader_delivery(directory: &crate::direct_delivery::Directory, receiver: &
         if std::time::Instant::now() >= deadline { return Ok(()); }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
+}
+
+#[cfg(unix)]
+fn rpc_delivery(
+    directory: &crate::direct_delivery::Directory,
+    recipient: &str,
+    stored: &crate::inbox_store::StoredRecord,
+    result: &mut SendReceipt,
+) {
+    use crate::{inbox_store, pi_rpc};
+    let id = stored.record["message_id"].as_str().unwrap_or_default();
+    let rid = pi_rpc::nonce();
+    let reply = rid.as_ref().map_err(Clone::clone).and_then(|rid| {
+        if stored.record["provenance"]["pi_rpc"].is_null() {
+            return Err("pi_rpc: missing generation or recipient not running".into());
+        }
+        pi_rpc::inject(directory, recipient, rid, id, &stored.reference.token())
+    });
+    // The relay is the sole writer. A disconnected caller can still distinguish
+    // its own durable ack from an earlier sender's receipt for the same record.
+    let evidence = inbox_store::root(&directory.workspace, recipient, directory.team.as_deref())
+        .and_then(|root| super::seat_store::read_json(&stored.reference.submission_path(&root), 4096));
+    let evidence = match evidence {
+        Ok(Some(value)) if value["v"] == 1 => value,
+        Ok(None) => json!({"phase":"not_attempted"}),
+        _ => Value::Null,
+    };
+    let phase = evidence["phase"].as_str().unwrap_or("uncertain");
+    result.submission = Some(SubmissionPhase::Prior(phase.into()));
+    if phase == "accepted" && rid.as_deref().ok() == evidence["rid"].as_str() && rid.is_ok() {
+        if let Some(value @ ("started" | "queued")) = evidence["disposition"].as_str() {
+            result.delivered(Delivery::Native, stored.record["kind"] == "result");
+            result.rpc_disposition = Some(value.into());
+            return;
+        }
+    }
+    if phase == "uncertain" {
+        result.note(Diagnostic::NoRetry);
+        result.note(Diagnostic::DeliveryError("uncertain: pi_rpc confirmation unavailable; do not replay".into()));
+    } else if phase == "not_attempted" {
+        result.note(Diagnostic::DeliveryError(reply.err().unwrap_or_else(|| "pi_rpc: not attempted".into())));
+    }
+}
+
+#[cfg(unix)]
+pub(crate) struct RpcSubmission {
+    pub text: String,
+    submission: Submission,
+    root: std::path::PathBuf,
+    reference: crate::inbox_store::RecordRef,
+}
+
+#[cfg(unix)]
+impl RpcSubmission {
+    pub fn begin(&self, rid: &str) -> Result<(), String> {
+        crate::inbox_store::referenced(&self.root, &self.reference)?;
+        self.save(rid, "uncertain", None)
+    }
+    pub fn reject(&self) -> Result<(), String> {
+        self.submission.save("not_attempted")
+    }
+    pub fn accept(&self, rid: &str, disposition: &str) -> Result<(), String> {
+        self.save(rid, "accepted", Some(disposition))
+    }
+    fn save(&self, rid: &str, phase: &str, disposition: Option<&str>) -> Result<(), String> {
+        super::seat_store::write_json(&self.submission.path,
+            &json!({"v":1, "phase":phase, "rid":rid, "disposition":disposition}), 4096)
+    }
+}
+
+/// Reconstruct the one allowed display copy from this team's checksummed log.
+/// The socket carries no caller-selected command, prompt, sender, or file path.
+#[cfg(unix)]
+pub(crate) fn rpc_submission(
+    directory: &crate::direct_delivery::Directory,
+    agent: &str,
+    id: &str,
+    token: &str,
+    provenance: &Value,
+) -> Result<Option<RpcSubmission>, String> {
+    use crate::inbox_store::{self, RecordRef, StoredRecord};
+    let team = directory.team.as_deref();
+    let root = inbox_store::root(&directory.workspace, agent, team)?;
+    let reference = RecordRef::parse(token)?;
+    let record = inbox_store::referenced(&root, &reference)?;
+    let presentation: PresentationRequest = serde_json::from_value(record["presentation"].clone())
+        .map_err(|_| "pi_rpc: invalid presentation")?;
+    if effective_sink(&presentation, record["kind"] == "result") != PresentationSink::Leader
+        || record["provenance"]["team"] != record["team"]
+        || !matches!(record["provenance"]["authority"].as_str(), Some("seat" | "operator"))
+        || record["v"] != 1 || record["submission_tracking"] != 1 || record["message_id"] != id
+        || record["team"].as_str() != team || record["recipient"] != agent || record["framing"] == "bare"
+        || record["provenance"]["pi_rpc"] != *provenance || record["provenance"]["sender"] != record["sender"]
+        || !matches!(record["kind"].as_str(), Some("message" | "result"))
+    {
+        return Err("pi_rpc: ineligible inbox record".into());
+    }
+    let origin = record["origin_workspace"].as_str().zip(record["origin_team"].as_str())
+        .map(|(workspace, team)| (Path::new(workspace), team));
+    let sender = sender_label(record["sender"].as_str().ok_or("missing sender")?, origin, &directory.workspace, team);
+    let text = render(&sender, record["content"].as_str().ok_or("missing content")?, id, record["kind"] == "result");
+    let stored = StoredRecord { record, reference, duplicate: false };
+    let submission = Submission::lock(&directory.workspace, agent, team, &stored)?;
+    if submission.phase != "not_attempted" { return Ok(None); }
+    Ok(Some(RpcSubmission { text, submission, root, reference: stored.reference }))
 }
 
 struct Submission {

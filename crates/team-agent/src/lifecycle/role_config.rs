@@ -22,6 +22,7 @@ pub struct RoleConfigPatch {
     pub bypass: Option<bool>,
     pub prompt: Option<String>,
     pub profile: Option<String>,
+    pub cli_args: Option<Vec<String>>,
 }
 
 
@@ -76,7 +77,7 @@ pub(super) fn role_parts(text: &str) -> Result<(Value, &str), LifecycleError> {
             let meta = if header.trim().is_empty() {
                 Value::Map(Vec::new())
             } else {
-                yaml::loads(&header).map_err(|error| LifecycleError::Compile(error.to_string()))?
+                crate::pi_args::parse_header(&header).map_err(LifecycleError::Compile)?
             };
             if !meta.is_map() {
                 return Err(LifecycleError::Compile(
@@ -115,7 +116,7 @@ pub(crate) fn patched_role(
     patch: &RoleConfigPatch,
     generated: bool,
 ) -> Result<String, LifecycleError> {
-    if !generated && patch == &RoleConfigPatch::default() {
+    if !generated && patch == &RoleConfigPatch::default() && !text.contains("cli_args") {
         return Ok(text.to_string());
     }
     let (mut meta, body) = role_parts(text)?;
@@ -142,6 +143,19 @@ pub(crate) fn patched_role(
     ] {
         if let Some(value) = value {
             set(&mut meta, key, Value::Str(value.clone()))?;
+        }
+    }
+    if let Some(args) = &patch.cli_args {
+        if meta.get("provider").and_then(Value::as_str) != Some("pi") {
+            return Err(LifecycleError::Compile("--cli-args requires provider pi".into()));
+        }
+        crate::pi_args::validate(args).map_err(LifecycleError::Compile)?;
+        set(&mut meta, "cli_args", Value::List(args.iter().cloned().map(Value::Str).collect()))?;
+    }
+    if meta.get("provider").and_then(Value::as_str) == Some("pi")
+        && meta.get("cli_args").and_then(Value::as_list).is_some_and(<[_]>::is_empty) {
+        if let Value::Map(fields) = &mut meta {
+            fields.retain(|(key, _)| key != "cli_args");
         }
     }
     if let Some(value) = patch.bypass {
@@ -303,6 +317,7 @@ pub(super) fn apply_launch_fields(
         "output_contract",
         "auth_mode",
         "effort",
+        "cli_args",
         "profile",
         "dangerously_skip_permissions",
         "communication_mode",

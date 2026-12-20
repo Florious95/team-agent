@@ -192,7 +192,19 @@ fn read_host_leader_alias(name: &str) -> Result<crate::leader::registry::LeaderR
         .filter(|entry| entry.delivery_name == name || entry.qualified_name == name
             || entry.stable_qualified_name == name || entry.aliases.iter().any(|alias| alias == name));
     match (candidates.next(), candidates.next()) {
-        (Some(entry), None) => Ok(entry),
+        (Some(entry), None) => {
+            #[cfg(unix)]
+            if let Ok(directory) = crate::direct_delivery::directory(&entry.workspace, Some(&entry.team_key)) {
+                let receiver = &directory.state["leader_receiver"];
+                if crate::pi_rpc::selected(receiver)
+                    && (receiver["owner_epoch"] != entry.owner_epoch
+                        || crate::pi_rpc::probe(&entry.workspace, &entry.team_key, "leader").is_err())
+                {
+                    return Err(CliError::Runtime("leader Pi RPC binding is unverified; nothing was sent".into()));
+                }
+            }
+            Ok(entry)
+        }
         _ => Err(CliError::Runtime(format!(
             "leader name is unknown or ambiguous: {name}; refused, nothing was sent. List attached leader names with team-agent leaders; to leave the message for later, resend with --mailbox and read it with team-agent inbox leader"
         ))),

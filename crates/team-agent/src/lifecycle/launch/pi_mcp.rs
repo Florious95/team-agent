@@ -446,6 +446,7 @@ fn write_pi_wrapper_for_launch(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PiLeaderArgs {
+    pub rpc: bool,
     pub model: Option<String>,
     pub effort: Option<ProviderEffort>,
     pub session_dir: Option<PathBuf>,
@@ -461,6 +462,7 @@ pub(crate) fn parse_pi_leader_args(args: &[String]) -> Result<PiLeaderArgs, Prov
     let mut model = None;
     let mut effort = None;
     let mut session_dir = None;
+    let mut rpc = false;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
@@ -468,8 +470,9 @@ pub(crate) fn parse_pi_leader_args(args: &[String]) -> Result<PiLeaderArgs, Prov
             ProviderError::Command(format!("Pi leader argument {flag} requires a value"))
         })?;
         match flag {
+            "--mode" if !rpc && value == "rpc" => rpc = true,
             "--model" if model.is_none() => model = Some(value.clone()),
-            "--session-dir" if session_dir.is_none() && !value.is_empty() => {
+            "--session-dir" if session_dir.is_none() && !value.is_empty() && !value.starts_with('-') => {
                 session_dir = Some(PathBuf::from(value));
             }
             "--thinking" if effort.is_none() => {
@@ -482,7 +485,7 @@ pub(crate) fn parse_pi_leader_args(args: &[String]) -> Result<PiLeaderArgs, Prov
             }
             _ => {
                 return Err(ProviderError::Command(format!(
-                    "Pi leader accepts one --model, --thinking and --session-dir; got {flag:?}"
+                    "Pi leader accepts one --model, --thinking, --session-dir and --mode rpc; invalid option at index {index}"
                 )));
             }
         }
@@ -499,6 +502,7 @@ pub(crate) fn parse_pi_leader_args(args: &[String]) -> Result<PiLeaderArgs, Prov
         ));
     }
     Ok(PiLeaderArgs {
+        rpc,
         model,
         effort,
         session_dir,
@@ -724,7 +728,13 @@ pub(crate) struct PiMaterializeRequest<'a> {
 pub(crate) fn materialize_pi_plan(
     request: PiMaterializeRequest<'_>,
 ) -> Result<CommandPlan, ProviderError> {
-    materialize_pi_plan_with_session(request, None)
+    materialize_pi_plan_with_args(request, &[])
+}
+
+pub(crate) fn materialize_pi_plan_with_args(
+    request: PiMaterializeRequest<'_>, cli_args: &[String],
+) -> Result<CommandPlan, ProviderError> {
+    materialize_pi_plan_with_session(request, None, cli_args)
 }
 
 /// ---
@@ -738,13 +748,26 @@ pub(crate) fn materialize_pi_resume_plan(
     session_path: &Path,
     spawn_cwd: &Path,
 ) -> Result<CommandPlan, ProviderError> {
-    materialize_pi_plan_with_session(request, Some((session_id, session_path, spawn_cwd)))
+    materialize_pi_resume_plan_with_args(request, session_id, session_path, spawn_cwd, &[])
+}
+
+pub(crate) fn materialize_pi_resume_plan_with_args(
+    request: PiMaterializeRequest<'_>,
+    session_id: &SessionId,
+    session_path: &Path,
+    spawn_cwd: &Path,
+    cli_args: &[String],
+) -> Result<CommandPlan, ProviderError> {
+    materialize_pi_plan_with_session(request, Some((session_id, session_path, spawn_cwd)), cli_args)
 }
 
 fn materialize_pi_plan_with_session(
     request: PiMaterializeRequest<'_>,
     resume: Option<(&SessionId, &Path, &Path)>,
+    cli_args: &[String],
 ) -> Result<CommandPlan, ProviderError> {
+    let rpc = crate::pi_args::validate(cli_args).map_err(ProviderError::Command)?;
+    let route = crate::pi_args::route(cli_args).map_err(ProviderError::Command)?;
     let (_, catalog) = resolve_pi_executable_chain()?;
     let model = request
         .model
@@ -809,14 +832,20 @@ fn materialize_pi_plan_with_session(
     };
     let candidate = candidate_from_mcp_config(request.mcp_config)?;
     // A resumed Pi can keep its native session UUID across distinct launches.
-    let pi_editor_generation = (request.agent_id != "leader").then(crate::provider::adapter::next_session_token);
+    let pi_editor_generation = (!rpc && request.agent_id != "leader").then(crate::provider::adapter::next_session_token);
+    let mut config = request.mcp_config.clone();
+    if rpc {
+        let mut server = team_server(&config)?;
+        server.insert("piRpcMode".into(), true.into());
+        config.raw = serde_json::json!({"team_orchestrator": server});
+    }
     let wrapper = write_pi_wrapper_for_launch(PiWrapperRequest {
         destination: &paths.wrapper,
         candidate_executable: &candidate,
-        mcp_config: request.mcp_config,
+        mcp_config: &config,
         include_tools: request.team_mcp_tools,
     }, pi_editor_generation.as_deref(), |from, to| std::fs::rename(from, to))?;
-    let (argv, expected_session_id) = if let Some((_session_id, exact_path)) = resume {
+    let (mut argv, expected_session_id) = if let Some((_session_id, exact_path)) = resume {
         let argv = build_pi_command_argv(PiCommandRequest {
             extension: &wrapper,
             model: model.as_deref(),
@@ -843,6 +872,8 @@ fn materialize_pi_plan_with_session(
         })?;
         (argv, session_id)
     };
+    argv.splice(1..1, route);
+    argv.extend_from_slice(cli_args);
     Ok(CommandPlan {
         argv,
         expected_session_id,

@@ -86,6 +86,9 @@ pub(super) fn running_agent_state(
     state.insert("auth_mode".to_string(), serde_json::json!(auth_mode));
     // 0.4.x provider effort MVP step 8: persist resolved effort so restart
     // / resume reads the same value (no re-resolution from role/team).
+    if let Some(args) = agent.get("cli_args") {
+        state.insert("cli_args".into(), yaml_value_to_json(args));
+    }
     if let Some(effort_str) = agent.get("effort").and_then(Value::as_str) {
         if !effort_str.is_empty() {
             state.insert("effort".to_string(), serde_json::json!(effort_str));

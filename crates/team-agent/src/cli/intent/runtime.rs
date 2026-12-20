@@ -161,6 +161,8 @@ fn relevant(row: &Value) -> Value {
     let native_identity = has_native_incarnation(row);
     for key in [
         "provider",
+        "cli_args",
+        "pi_rpc",
         "status",
         "explicit_stop",
         "pane_id",
@@ -196,6 +198,7 @@ fn same_provider(left: &str, right: &str) -> bool {
 }
 fn drift(row: &Value, compiled: &Value) -> bool {
     !same_provider(provider(row), provider(compiled))
+        || row["cli_args"] != compiled["cli_args"]
         || row
             .get("as_launched_dangerously_skip_permissions")
             .and_then(Value::as_bool)

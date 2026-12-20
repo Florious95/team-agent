@@ -158,7 +158,7 @@ pub fn resolve(
             fields.retain(|(key, _)| {
                 !matches!(
                     key.as_str(),
-                    "model" | "effort" | "profile" | "auth_mode" | "contract_runtime"
+                    "model" | "effort" | "profile" | "auth_mode" | "contract_runtime" | "cli_args"
                 )
             });
         }
@@ -339,6 +339,9 @@ fn fresh_command(request: &StartRequest) -> String {
             args.extend([flag.into(), value.clone()]);
         }
     }
+    if let Some(cli_args) = &request.patch.cli_args {
+        args.extend(["--cli-args".into(), json!(cli_args).to_string()]);
+    }
     if let Some(bypass) = request.patch.bypass {
         args.extend(["--bypass".into(), bypass.to_string()]);
     }
@@ -386,12 +389,15 @@ pub(crate) fn describe_resolved(
     resolved: &Declaration,
 ) -> Result<StartDescription, LifecycleError> {
     let desired = &resolved.compiled.agent;
-    let declaration = json!({
+    let mut declaration = json!({
         "provider":provider(desired),
         "model":desired.get("model").map(role_config::to_json),
         "effort":desired.get("effort").map(role_config::to_json),
         "bypass":desired.get("dangerously_skip_permissions").map(role_config::to_json).unwrap_or(json!(false)),
     });
+    if let Some(args) = desired.get("cli_args") {
+        declaration["cli_args"] = role_config::to_json(args);
+    }
     let row = selected.and_then(|s| s.state["agents"].get(request.agent.as_str()));
     let op = if let (Some(selected), Some(row)) = (selected, row) {
         let migration = !same_provider(row["provider"].as_str().unwrap_or(""), provider(desired));
@@ -419,6 +425,7 @@ pub(crate) fn describe_resolved(
                     || [
                         "model",
                         "effort",
+                        "cli_args",
                         "dangerously_skip_permissions",
                         "profile",
                         "system_prompt",
@@ -427,7 +434,7 @@ pub(crate) fn describe_resolved(
                     .iter()
                     .any(|key| old.get(key) != desired.get(key))
             });
-            if changed || request.session == SessionPolicy::Fresh {
+            if changed || row["cli_args"] != declaration["cli_args"] || request.session == SessionPolicy::Fresh {
                 return Err(refused(format!("agent {} is running; run `team-agent stop {}` before changing its configuration or session", request.agent, request.agent)));
             }
             "already_running"
@@ -751,6 +758,8 @@ fn incarnation(selected: &SelectedTeam, id: &AgentId) -> Value {
         "instance_id",
         "contract_instance",
         "generation",
+        "pi_rpc",
+        "cli_args",
         "provider",
         "pane_id",
         "window",
@@ -1590,6 +1599,9 @@ fn archive_row(row: &mut serde_json::Map<String, Value>) {
         "session_id",
         "pending_session_id",
         "_pending_session_id",
+        "pi_rpc",
+        "pi_rpc_mode",
+        "pi_editor_generation",
         "rollout_path",
         "captured_at",
         "captured_via",
