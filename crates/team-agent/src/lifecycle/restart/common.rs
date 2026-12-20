@@ -2526,6 +2526,9 @@ pub(super) mod session_namespace_tests {
         spawn_cwd: std::path::PathBuf,
     ) -> SpawnedAgentWindow {
         SpawnedAgentWindow {
+            cli_args: Vec::new(),
+            #[cfg(unix)]
+            rpc: None,
             spawn,
             channel: String::new(),
             provider: Provider::Codex,

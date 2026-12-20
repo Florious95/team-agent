@@ -134,11 +134,7 @@ pub(super) fn spawn_agents(
             .unwrap_or(AuthMode::Subscription);
         let model = agent.get("model").and_then(Value::as_str);
         let adapter = crate::provider::get_adapter(provider);
-        // Contract C / F6.4: pass the COMPILED agent context (resolved role/system prompt,
-        // tools list, per-worker MCP config) into command construction so a real worker
-        // has both the role instruction AND the callable Team Agent MCP capability.
-        // probe5 RED proved that `build_command(.., None, None, ..)` left the worker
-        // without `report_result`; placeholders are substituted at spawn time.
+        // Compile the role prompt and Team Agent tool bindings before constructing the command.
         let command_agent =
             crate::lifecycle::worker_command_context::WorkerCommandAgent::from_yaml(
                 agent,
@@ -174,9 +170,7 @@ pub(super) fn spawn_agents(
                 Some(&mcp_config),
             )?;
         let command_model = profile_launch.command_overrides.model.as_deref().or(model);
-        // 0.4.x provider effort MVP step 4 + 7: resolve effort and emit
-        // unsupported warning event when the spec asked for an effort the
-        // provider can't satisfy.
+        // Report unsupported effort instead of silently ignoring the role setting.
         let agent_effort = provider_effort_for_spawn(agent, provider)?;
         if let Some(event_value) = provider_effort_event_if_dropped(agent, provider, agent_id_raw) {
             let _ = crate::event_log::EventLog::new(workspace)
@@ -192,10 +186,7 @@ pub(super) fn spawn_agents(
                 Some(Value::Bool(true))
             ),
             profile_launch: Some(&profile_launch),
-            // Layer 1 self-healing (architect probe 2026-06-22): expose
-            // agent_id as a display-name hint so Claude / Copilot
-            // adapters can pass `--name <agent_id>`. Codex has no
-            // equivalent flag and ignores the hint.
+            // Providers supporting --name use the seat id as a display hint.
             agent_id_hint: Some(agent_id_raw),
             effort: agent_effort,
         };
@@ -226,11 +217,7 @@ pub(super) fn spawn_agents(
                 point_native_mcp_config_at_file(&mut plan.argv, provider, mcp_config_path);
             }
         }
-        // C-A-4 cr verdict v2 — Copilot BYOK(compatible_api)硬性校验:
-        // "A model is required for BYOK"(help-providers 原文)。检查 agent
-        // 的 model 来源:角色 spec.model > profile COPILOT_MODEL(经 env_overlay)
-        // > --model 旗(本 worker 路径不在 argv 后追加用户 --model)。三者全空 → 报错
-        // 含 "model" 字面,失败信息透传给 leader。
+        // Copilot BYOK requires a model from the role or profile before spawn.
         if matches!(provider, Provider::Copilot) && auth_mode == AuthMode::CompatibleApi {
             let has_model = model.is_some_and(|s| !s.is_empty())
                 || profile_launch
@@ -357,9 +344,7 @@ pub(super) fn spawn_agents(
         let command_plan_ms = worker_start.elapsed().as_millis() as u64;
         let spawn_epoch = u64::try_from(started.len()).unwrap_or(u64::MAX);
         let spawned_at = spawn_timestamp_for_agent(u32::try_from(spawn_epoch).unwrap_or(u32::MAX));
-        // E6 层1 实证3 + 诊断留痕:落最终 worker argv(spawn 前的真实形态)。
-        // 任何"--session-id 预定 UUID 没生效"必须能从 events.jsonl 回答:argv 里到底有没有它。
-        // 抽出 --session-id 值单列,方便和盘上 ~/.claude/projects/<cwd> 实际落的 UUID 对账。
+        // Log the actual argv and session selector for later attribution.
         {
             let session_id_in_argv = plan
                 .argv
