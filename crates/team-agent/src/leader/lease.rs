@@ -493,6 +493,15 @@ pub(crate) struct InceptionRegistryPublication {
 }
 
 impl InceptionRegistryPublication {
+    #[cfg(unix)]
+    pub(crate) fn current_entry(&self) -> Option<super::registry::LeaderRegistryEntry> {
+        let bytes = std::fs::read(&self.receipt.path).ok()?;
+        if bytes != self.receipt.bytes {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
+    }
+
     #[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
     pub(crate) fn restore(&self) -> Result<super::registry::RegistryRollback, LeaderError> {
         super::registry::restore_entry_if_current_matches(&self.receipt, self.previous.as_deref())
@@ -568,6 +577,18 @@ pub(crate) fn incept_launched_leader(
         false, &crate::event_log::EventLog::new(workspace), &liveness,
         Some(&mut target), Some(observed), Some(team), Some(metadata), Some(&mut receipt),
     );
+    #[cfg(unix)]
+    if crate::pi_rpc::selected(metadata) {
+        // A concurrent claim can win between the state CAS and registration.
+        // Its index receipt is never ours to restore.
+        if let Some(receipt) = &receipt {
+            let entry: super::registry::LeaderRegistryEntry =
+                serde_json::from_slice(&receipt.bytes)?;
+            if !super::start::rpc::matches_entry(&entry, &state["teams"][team]["leader_receiver"]) {
+                return Err(LeaderError::Start("Pi RPC publication superseded".into()));
+            }
+        }
+    }
     let publication = receipt.map(|receipt| InceptionRegistryPublication { receipt, previous });
     let result = result.and_then(|result| {
         if result.ok || (identity.leader_session_uuid_source != super::LeaderSessionUuidSource::Generated
@@ -726,10 +747,34 @@ fn claim_lease_no_incident_with_target(
                 Discovery::ClaimLeader, Some(observed.clone())))
         });
     let self_renewal = restored.is_some();
+    #[cfg(unix)]
+    let retained_rpc = if self_renewal && crate::pi_rpc::selected(&expected_owner) {
+        Some(super::start::rpc::retained_metadata(&expected_owner))
+    } else {
+        None
+    };
     if let Some(receiver) = restored {
         write_receiver_to_state(state, &receiver)?;
     }
     if bound_pane_id.as_deref() == Some(caller_pane.as_str()) && (self_renewal || (expected_receiver.is_object() && bound_endpoint_matches_caller)) {
+        #[cfg(unix)]
+        if crate::pi_rpc::selected(&expected_receiver) || crate::pi_rpc::selected(&expected_owner) {
+            if launch_metadata.is_some() || caller_pane_info.is_none() {
+                return Err(LeaderError::Validation(
+                    "cannot replace a managed Pi RPC host in place".into(),
+                ));
+            }
+            if !self_renewal {
+                super::start::rpc::verify_caller(workspace, team_id.as_str(), &expected_receiver)
+                    .map_err(LeaderError::Validation)?;
+            }
+            if let Some(target) = caller_target.as_deref_mut() {
+                target.provider = Provider::Pi;
+                target.attribution = ProviderAttribution::Attributed;
+                // Keep the canonical socket spelling pinned by the live relay.
+                target.endpoint = expected_owner["tmux_socket"].as_str().map(str::to_owned);
+            }
+        }
         if let Some(target) = caller_target.as_deref_mut() {
             write_claim_target_pane_nonce(target)?;
         }
@@ -771,9 +816,25 @@ fn claim_lease_no_incident_with_target(
                     crate::state::ownership::OwnershipWrite::new().with_team_owner(owner));
             }
         }
+        #[cfg(unix)]
+        if let Some(metadata) = &retained_rpc {
+            apply_launch_metadata(state, team_id.as_str(), Some(metadata));
+            super::start::rpc::verify_retained(workspace, team_id.as_str(), state, &expected_owner)
+                .map_err(LeaderError::Validation)?;
+        }
         apply_launch_metadata(state, team_id.as_str(), launch_metadata);
         let publication = write_claim_state(workspace, state, scoped_team, team,
             caller_target.is_some().then_some((&expected_owner, &expected_receiver)))?;
+        #[cfg(unix)]
+        if retained_rpc.is_some() {
+            super::start::rpc::verify_renewal(
+                workspace,
+                team_id.as_str(),
+                &state["teams"][team_id.as_str()],
+                &expected_owner,
+            )
+            .map_err(LeaderError::Validation)?;
+        }
         if let Some(receipt) = registry_receipt.as_deref_mut() { *receipt = publication; }
         if converged || observation_refreshed {
             if observation_refreshed {
@@ -2457,6 +2518,11 @@ fn apply_launch_metadata(state: &mut Value, team_key: &str, metadata: Option<&Va
         if let Some(native) = receiver.get_mut("native_session").and_then(Value::as_object_mut) {
             native.extend(binding);
         }
+    }
+    #[cfg(unix)]
+    if crate::pi_rpc::selected(&receiver) {
+        let owner = &mut state["teams"][team_key]["team_owner"];
+        super::start::rpc::anchor_owner(owner, &receiver);
     }
     crate::state::ownership::write_owner(state, team_key,
         crate::state::ownership::OwnershipWrite::new().with_leader_receiver(receiver));

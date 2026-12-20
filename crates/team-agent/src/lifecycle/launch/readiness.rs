@@ -182,6 +182,13 @@ pub(crate) fn canonical_identity_aligned(
     let Some(owner) = owner_record(state, team_key) else {
         return false;
     };
+    #[cfg(unix)]
+    if crate::pi_rpc::selected(receiver) || crate::pi_rpc::selected(&entry.channel) {
+        use crate::leader::start::rpc;
+        if !rpc::matches_entry(entry, receiver) || !rpc::same_anchor(owner, receiver) {
+            return false;
+        }
+    }
     let owner_pane = owner.get("pane_id").and_then(serde_json::Value::as_str);
     let receiver_pane = receiver.get("pane_id").and_then(serde_json::Value::as_str);
     let owner_epoch = owner.get("owner_epoch").and_then(serde_json::Value::as_u64);

@@ -179,6 +179,15 @@ fn row_json(row: &LeaderRow) -> Value {
         "workspace": row.entry.workspace, "team_key": row.entry.team_key,
         "status": row.status, "send_hint": row.send_hint,
     });
+    #[cfg(unix)]
+    if row.status == "LIVE" && crate::pi_rpc::selected(receiver) {
+        value["pi_rpc"] = receiver["pi_rpc"].clone();
+        value["attach_command"] = json!(crate::pi_rpc::attach_command(
+            &row.entry.workspace,
+            &row.entry.team_key,
+            "leader",
+        ));
+    }
     if let Some(reason) = &row.stale_reason {
         value["stale_reason"] = json!(reason);
     }

@@ -38,6 +38,10 @@ use super::{
     LeaderStartMode, LeaderStartPlan,
 };
 
+#[cfg(unix)]
+#[path = "rpc.rs"]
+pub(crate) mod rpc;
+
 // ── leader::start — leader_start_plan / session 名 ──
 
 pub(crate) struct PreparedLeaderStart {
@@ -50,6 +54,7 @@ pub(crate) struct PreparedLeaderStart {
 enum ManagedClientAttachMode {
     AttachSession,
     SwitchClient,
+    PiRpc,
 }
 
 impl PreparedLeaderStart {
@@ -229,6 +234,10 @@ fn leader_start_plan_with_ambient_authority(
             .ok_or_else(|| LeaderError::Start(crate::state::caller::LOST.into()))?)
     } else { None };
     let mut identity = leader_identity_context(workspace, bound.as_deref(), Some(&state))?;
+    let rpc = matches!(
+        managed_client_attach_mode,
+        Some(ManagedClientAttachMode::PiRpc)
+    );
     if independent {
         let raw = &state;
         let teams = raw.get("teams").and_then(serde_json::Value::as_object);
@@ -237,17 +246,24 @@ fn leader_start_plan_with_ambient_authority(
         let primary = teams.and_then(|t| t.get(first_key)).unwrap_or(raw);
         let owner_live = primary["team_owner"]["pane_id"].is_string()
             && super::lease::observed_bound_leader_live(primary)? != Some(false);
-        let reuse_team = (!owner_live && !first_key.starts_with("leader-")).then_some(first_key);
-        (identity.team_id, identity.leader_session_uuid) = allocate_leader_identity(teams, reuse_team)?;
+        let retired = rpc
+            && primary["status"]
+                .as_str()
+                .is_some_and(crate::state::projection::team_status_is_terminal);
+        let reuse_team =
+            (!owner_live && !retired && !first_key.starts_with("leader-")).then_some(first_key);
+        (identity.team_id, identity.leader_session_uuid) =
+            allocate_leader_identity(teams, reuse_team)?;
         identity.leader_session_uuid_source = super::LeaderSessionUuidSource::Generated;
     }
     let state = Some(state);
-    let external_path = external_leader
-        || attach_existing
-        || attach_session.is_some()
-        || state
-            .as_ref()
-            .is_some_and(crate::state::projection::state_is_external_leader);
+    let external_path = !rpc
+        && (external_leader
+            || attach_existing
+            || attach_session.is_some()
+            || state
+                .as_ref()
+                .is_some_and(crate::state::projection::state_is_external_leader));
     // 0.3.28 Step 2: managed mode now uses the SAME dedicated leader session
     // as the external path (`team-agent-leader-<provider>-<folder>-<sha1[:8]>`)
     // — Python parity. Pre-0.3.28 the managed branch used
@@ -319,13 +335,21 @@ fn leader_start_plan_with_ambient_authority(
     let mut provider_argv = if provider == Provider::Pi && mode != LeaderStartMode::AttachExisting {
         let parsed = crate::lifecycle::launch::pi_mcp::parse_pi_leader_args(provider_args)
             .map_err(|error| LeaderError::Start(error.to_string()))?;
+        if parsed.rpc != rpc {
+            return Err(LeaderError::Start(
+                "Pi RPC needs a dedicated managed pane".into(),
+            ));
+        }
         let mcp_config = leader_mcp_config()?;
         let contract = crate::lifecycle::worker_command_context::compile_pi_leader_system_prompt();
         let prompt = if let Some(stored) = configured_prompt.as_ref() {
-            // Read route once and validate conflicts before creating any Pi MCP artifacts.
+            // The RPC materializer validates and inserts its one route. The
+            // legacy route still needs explicit prompt conflict checking.
             let mut routed = vec!["pi".to_string()];
-            crate::provider::argv_route::apply(provider, &mut routed)
-                .map_err(|error| LeaderError::Start(error.to_string()))?;
+            if !rpc {
+                crate::provider::argv_route::apply(provider, &mut routed)
+                    .map_err(|error| LeaderError::Start(error.to_string()))?;
+            }
             let combined =
                 super::prompt::compose_pi_contract(&contract, &routed, &stored.text, &stored.path)?;
             pi_routed_argv = Some(routed);
@@ -335,24 +359,30 @@ fn leader_start_plan_with_ambient_authority(
         };
         let team_mcp_tools = ["send_message", "report_result", "get_team_status"];
         let spawned_at = chrono::Utc::now().to_rfc3339();
-        let command = crate::lifecycle::launch::pi_mcp::materialize_pi_plan(
-            crate::lifecycle::launch::pi_mcp::PiMaterializeRequest {
-                workspace,
-                team_id: identity.team_id.as_str(),
-                agent_id: "leader",
-                model: parsed.model.as_deref(),
-                effort: parsed.effort,
-                system_prompt: &prompt,
-                team_mcp_tools: &team_mcp_tools,
-                mcp_config: &mcp_config,
-                session_scope: crate::lifecycle::launch::pi_mcp::pi_leader_session_scope(
-                    provider_args,
-                    external_path,
-                    allow_nested_attach,
-                ),
-                session_dir: parsed.session_dir.as_deref(),
-            },
-        )
+        let request = crate::lifecycle::launch::pi_mcp::PiMaterializeRequest {
+            workspace,
+            team_id: identity.team_id.as_str(),
+            agent_id: "leader",
+            model: parsed.model.as_deref(),
+            effort: parsed.effort,
+            system_prompt: &prompt,
+            team_mcp_tools: &team_mcp_tools,
+            mcp_config: &mcp_config,
+            session_scope: crate::lifecycle::launch::pi_mcp::pi_leader_session_scope(
+                provider_args,
+                external_path,
+                allow_nested_attach,
+            ),
+            session_dir: parsed.session_dir.as_deref(),
+        };
+        let command = if rpc {
+            crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(
+                request,
+                &["--mode".into(), "rpc".into()],
+            )
+        } else {
+            crate::lifecycle::launch::pi_mcp::materialize_pi_plan(request)
+        }
         .map_err(|error| LeaderError::Start(error.to_string()))?;
         session_capture = Some(crate::provider::CaptureSessionContext {
             agent_id: "leader".into(),
@@ -371,7 +401,7 @@ fn leader_start_plan_with_ambient_authority(
     } else {
         provider_command_argv(provider, provider_args)
     };
-    if mode != LeaderStartMode::AttachExisting {
+    if mode != LeaderStartMode::AttachExisting && !rpc {
         if let Some(routed) = pi_routed_argv {
             provider_argv.splice(1..1, routed.into_iter().skip(1));
         } else {
@@ -1096,6 +1126,7 @@ fn managed_client_argv(
     // share the A-22 session (`can't find window: claude_code`).
     let target = format!("{}:{}", session.as_str(), window.as_str());
     let argv = match attach_mode {
+        ManagedClientAttachMode::PiRpc => return Ok(Vec::new()),
         ManagedClientAttachMode::SwitchClient => vec![
             "tmux".to_string(),
             "switch-client".to_string(),
@@ -1678,6 +1709,19 @@ fn persist_managed_leader_binding(
     workspace: &Path,
     spawned: &SpawnResult,
 ) -> Result<Option<super::lease::InceptionRegistryPublication>, LeaderError> {
+    persist_managed_leader_binding_with_metadata(plan, workspace, spawned, serde_json::json!({}))
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "LeaderError exposes PromptError by value"
+)]
+fn persist_managed_leader_binding_with_metadata(
+    plan: &LeaderStartPlan,
+    workspace: &Path,
+    spawned: &SpawnResult,
+    mut metadata: serde_json::Value,
+) -> Result<Option<super::lease::InceptionRegistryPublication>, LeaderError> {
     let identity = plan
         .identity
         .as_ref()
@@ -1699,7 +1743,6 @@ fn persist_managed_leader_binding(
         active: true,
         leader_env: plan.leader_env.clone(),
     };
-    let mut metadata = serde_json::json!({});
     bind_plan_session(&mut metadata, plan);
     super::lease::incept_launched_leader(
         workspace,

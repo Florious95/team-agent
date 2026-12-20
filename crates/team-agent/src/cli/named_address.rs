@@ -972,6 +972,13 @@ fn resolve_leader(
                 leader_advisory_candidates(state, team, transport, "state_recorded_socket");
             err
         })?;
+    #[cfg(unix)]
+    if crate::pi_rpc::selected(receiver) && receiver["pi_rpc_team"] != team {
+        return Err(NamedAddressError::new(
+            NamedAddressErrorKind::NameNotLive,
+            "Pi RPC leader scope mismatch",
+        ));
+    }
     if let Some((mode, transport_kind)) = receiver_transport_conflict(receiver) {
         let mut err = NamedAddressError::new(
             NamedAddressErrorKind::NameNotLive,

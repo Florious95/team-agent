@@ -78,6 +78,10 @@ pub fn resolve_live_leader_channel(
     if receiver_transport_conflicts(receiver) {
         return LeaderChannelResolution::Unbound(LeaderChannelUnbound::TransportConflict);
     }
+    #[cfg(unix)]
+    if crate::pi_rpc::selected(receiver) && receiver["mode"] != "direct_tmux" {
+        return LeaderChannelResolution::Unbound(LeaderChannelUnbound::TransportConflict);
+    }
     if crate::codex_app_server::receiver_is_app_server(receiver) {
         return match crate::codex_app_server::binding_from_receiver(receiver) {
             Ok(binding) => {
@@ -131,6 +135,22 @@ pub fn resolve_live_leader_channel(
                     endpoint: transport_endpoint.unwrap_or_else(|| "default".to_string()),
                 },
             ));
+        }
+    }
+    #[cfg(unix)]
+    if crate::pi_rpc::selected(receiver) {
+        if observed.pane_pid != crate::lifecycle::carrier::pane_pid(receiver)
+            || !string_field(receiver, "binding_nonce").is_some_and(|nonce| {
+                observed
+                    .leader_env
+                    .get(crate::tmux_backend::PANE_BINDING_NONCE_METADATA_KEY)
+                    .is_some_and(|live| live == nonce)
+            })
+        {
+            return LeaderChannelResolution::Unbound(LeaderChannelUnbound::PaneNotLive);
+        }
+        if let Err(error) = crate::leader::start::rpc::probe(workspace, receiver) {
+            return LeaderChannelResolution::ProbeFailed(error);
         }
     }
     let metadata_drift = receiver_metadata_drift(receiver, &observed);

@@ -99,6 +99,40 @@ pub fn cmd_leader_passthrough(
     if provider_args == ["-h"] || provider_args == ["--help"] {
         return Ok(CmdResult::human(super::emit::command_help(Some(command))));
     }
+    #[cfg(unix)]
+    if command == "pi" {
+        use crate::leader::start::rpc;
+        if let [op, team, args @ ..] = provider_args {
+            if op == "__pi-rpc-relay" {
+                rpc::exit(rpc::host(cwd, team, args));
+            }
+        }
+        if provider_args
+            .iter()
+            .any(|arg| arg == "--mode" || arg.starts_with("--mode="))
+        {
+            // The ordinary result emitter always writes a line. This stream
+            // belongs exclusively to Pi, including on validation failures.
+            let launch = || {
+                if leader_launcher_json(provider_args)
+                    || provider_args.iter().any(|arg| is_leader_launcher_flag(arg))
+                {
+                    return Err("Pi --mode rpc cannot be combined with launcher flags".into());
+                }
+                let args = leader_launcher_args(provider_args).map_err(|e| e.to_string())?;
+                rpc::launch(cwd, &args.provider_args).map(|()| 0)
+            };
+            rpc::exit(launch());
+        }
+        if provider_args
+            .iter()
+            .any(|arg| arg == "--cli-args" || arg.starts_with("--cli-args="))
+        {
+            return Err(CliError::Usage(
+                "Pi leader does not accept --cli-args".into(),
+            ));
+        }
+    }
     let as_json = leader_launcher_json(provider_args);
     let launcher_args = without_leader_json(provider_args);
     let attach = leader_launcher_args(&launcher_args)?;

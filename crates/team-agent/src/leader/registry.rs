@@ -313,7 +313,24 @@ pub fn write_entry_best_effort(entry: &LeaderRegistryEntry) -> Option<PathBuf> {
 fn write_entry_best_effort_with_receipt(
     entry: &LeaderRegistryEntry,
 ) -> Option<RegistryWriteReceipt> {
-    with_registry_lock(|dir| write_entry_locked(dir, entry)).flatten()
+    with_registry_lock(|dir| {
+        #[cfg(unix)]
+        if crate::pi_rpc::selected(&entry.channel) {
+            // A delayed refresh must not recreate an index after shutdown.
+            let state =
+                crate::state::persist::load_runtime_state_without_migrations(&entry.workspace)
+                    .ok()?;
+            let team = &state["teams"][&entry.team_key];
+            let receiver = &team["leader_receiver"];
+            if !super::start::rpc::valid(team, &entry.team_key, receiver)
+                || !super::start::rpc::matches_entry(entry, receiver)
+            {
+                return None;
+            }
+        }
+        write_entry_locked(dir, entry)
+    })
+    .flatten()
 }
 
 fn write_entry_locked(dir: &Path, entry: &LeaderRegistryEntry) -> Option<RegistryWriteReceipt> {
@@ -551,6 +568,27 @@ pub fn unregister_entry(workspace: &Path, team_key: &str) -> Option<PathBuf> {
     .flatten()
 }
 
+/// A refresh within the same host lifetime can have a newer receipt. Never
+/// unregister a replacement host, or restore an index removed by shutdown.
+#[cfg(unix)]
+pub(crate) fn unregister_rpc(workspace: &Path, team: &str, receiver: &Value) -> Result<(), String> {
+    with_registry_lock(|dir| {
+        let path = dir.join(format!("{}__{team}.json", workspace_hash(workspace)));
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let entry: LeaderRegistryEntry =
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if entry.workspace == workspace && super::start::rpc::matches_entry(&entry, receiver) {
+            std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+    .ok_or("leader registry lock unavailable")?
+}
+
 /// Read and deserialize every `*.json` file under the registry directory.
 /// Retain unreadable paths for discovery and maintenance, and the observed
 /// bytes for a lock-held comparison before deletion.
@@ -594,7 +632,23 @@ fn read_all_entries() -> Vec<(PathBuf, LeaderRegistryEntry)> {
 
 /// Read discovery records without classifying or mutating canonical runtime state.
 pub(crate) fn snapshots() -> Vec<LeaderRegistryEntry> {
-    read_all_entries().into_iter().map(|(_, entry)| entry).collect()
+    let entries = read_all_entries().into_iter().map(|(_, entry)| entry);
+    #[cfg(unix)]
+    let entries = entries.filter(|entry| {
+        let Ok(state) = crate::direct_delivery::snapshot(&entry.workspace) else {
+            return !crate::pi_rpc::selected(&entry.channel);
+        };
+        let team = &state["teams"][&entry.team_key];
+        let receiver = &team["leader_receiver"];
+        if crate::pi_rpc::selected(&entry.channel) || crate::pi_rpc::selected(receiver) {
+            // The alias resolver probes the single selected candidate before
+            // sending. Here, also pin its registry identity to the owner.
+            return super::start::rpc::valid(team, &entry.team_key, receiver)
+                && super::start::rpc::matches_entry(entry, receiver);
+        }
+        true
+    });
+    entries.collect()
 }
 
 type Classification = (&'static str, Option<String>);
@@ -658,6 +712,24 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Prob
     }
     if receiver.get("status").and_then(Value::as_str) == Some("exited") {
         return stale("leader_pane_dead");
+    }
+    #[cfg(unix)]
+    if crate::pi_rpc::selected(receiver) || crate::pi_rpc::selected(&entry.channel) {
+        if !super::start::rpc::matches_entry(entry, receiver) {
+            return stale("leader_identity_mismatch");
+        }
+        let Some(socket) = receiver["tmux_socket"].as_str() else {
+            return stale("leader_locator_missing");
+        };
+        let transport = crate::transport_factory::leader_endpoint_transport(socket);
+        return match crate::messaging::resolve_live_leader_channel(
+            &entry.workspace,
+            receiver,
+            transport.as_ref(),
+        ) {
+            crate::messaging::LeaderChannelResolution::Live(_) => ("LIVE", None),
+            _ => stale("leader_probe_unavailable"),
+        };
     }
     match receiver.get("transport_kind").and_then(Value::as_str).unwrap_or(&entry.transport_kind) {
         "codex_app_server" => return ("LIVE", None), // This binding has no tmux pane.

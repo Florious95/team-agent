@@ -1339,6 +1339,17 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
     if let Some(bootstrap) = &leader_bootstrap {
         // Allow initialization, not takeover of the existing leader binding.
         ensure_owner_allowed_for_state(bootstrap, None)?;
+        #[cfg(unix)]
+        if crate::pi_rpc::selected(&bootstrap["leader_receiver"])
+            || crate::pi_rpc::selected(&bootstrap["team_owner"])
+        {
+            crate::leader::start::rpc::verify_caller(
+                &workspace,
+                &state_team_key,
+                &bootstrap["leader_receiver"],
+            )
+            .map_err(LifecycleError::RequirementUnmet)?;
+        }
     }
     // E5 spec 迁移:spec 写到 .team/runtime/<team_key>/(中间产物,绝不落用户目录 agents_dir)。
     // Bug2:原子写(tmp+rename),避免半截 spec。
