@@ -375,7 +375,7 @@ fn leader_start_plan_with_ambient_authority(
             ),
             session_dir: parsed.session_dir.as_deref(),
         };
-        let command = if rpc {
+        let mut command = if rpc {
             crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(
                 request,
                 &["--mode".into(), "rpc".into()],
@@ -384,6 +384,7 @@ fn leader_start_plan_with_ambient_authority(
             crate::lifecycle::launch::pi_mcp::materialize_pi_plan(request)
         }
         .map_err(|error| LeaderError::Start(error.to_string()))?;
+        command.argv.extend(parsed.passthrough);
         session_capture = Some(crate::provider::CaptureSessionContext {
             agent_id: "leader".into(),
             spawn_cwd: resolve_workspace_for_hash(workspace),
