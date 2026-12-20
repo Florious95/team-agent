@@ -43,7 +43,7 @@ def test_e2e_offline_pi_rpc_team():
         if name.startswith("cold-"):
             assert 0 <= row["start_to_send_ms"] - int(name.split("-")[1]) < 25
         if name not in ("tui-leader", "tui-both"):
-            assert row["provider_exit"] == 0 and row["leader_resumed"]
+            assert row["provider_exit"] == 143 and row["leader_resumed"]  # direct SIGTERM, not stdin EOF
     assert cases["instant"]["first_tool_ms"] < 100 and cases["instant"]["reported"]
     busy = cases["busy"]
     assert busy["round_trips"] == 2 and set(busy["queued"]) == {"leader", "echo"}

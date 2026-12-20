@@ -148,8 +148,11 @@ def inspect_seat(c, name, rpc):
     for owner in tree:
         tree.extend(children(owner))
     relay, = [p for p in tree if "__pi-rpc-relay" in argv(p).split()[:3]]
-    native, = children(relay)
-    server, = [p for p in children(native) if "mcp-server" in argv(p).split()[:3]]
+    # A busy relay may also have transient helpers. Only Pi owns the team MCP server.
+    pairs = [(child, server) for child in children(relay) for server in children(child)
+             if "mcp-server" in argv(server).split()[:3]]
+    require(len(pairs) == 1, "expected one relay -> Pi -> MCP server chain")
+    native, server = pairs[0]
     raw = argv(relay)
     require("--mode rpc" in raw and " -- pi " in raw and (name != "echo" or " ".join(ARGS) in raw),
             "relay did not launch the expected Pi argument vector")
@@ -661,7 +664,7 @@ def stop(team, leader, worker):
         os.kill(leader["native"], signal.SIGTERM)
         code = c.wait(lambda: (value := exit_status()).isdecimal() and value,
                       "missing numeric provider exit receipt")
-        require(code == "0", "Pi did not exit normally")
+        require(code == str(128 + signal.SIGTERM), "wrong Pi exit receipt after direct SIGTERM")
         c.report["provider_exit"] = int(code)
         c.wait(lambda: exited(c, leader, False) and not leaders(c), "leader still published or running")
         # The documented inert supervision shell remains until its host closes.
