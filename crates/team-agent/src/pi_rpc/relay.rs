@@ -311,6 +311,10 @@ fn supervise(
         } else {
             match listener.accept() {
                 Ok((stream, _)) if relay.connections.load(Ordering::Acquire) < 32 => {
+                    // Darwin inherits O_NONBLOCK from the listener; timeouts do not clear it.
+                    if stream.set_nonblocking(false).is_err() {
+                        continue;
+                    }
                     relay.connections.fetch_add(1, Ordering::AcqRel);
                     let relay = relay.clone();
                     thread::spawn(move || {
