@@ -103,6 +103,10 @@ def test_parallel_runs_require_full_coverage():
     assert codex["resumed_history"] and codex["sessions"][0] == codex["sessions"][1]
     assert cases["codex", "leader"]["managed_leader"] and cases["pi", "leader"]["empty_workspace"]
 
+    rpc = ROOT / "e2e/test_offline_pi_rpc.py"
+    rows = json.loads(subprocess.check_output([sys.executable, "-IB", str(rpc), "--json"]))
+    assert rows and all(r["binary_sha256"] == cases["pi", "leader"]["binary_sha256"] for r in rows)
+
 
 if __name__ == "__main__":
     if not __debug__:

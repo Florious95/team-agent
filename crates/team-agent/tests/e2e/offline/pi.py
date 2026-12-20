@@ -40,9 +40,9 @@ def send(task):
     return command("send", "--detail", "echo", task)
 
 
-def cold_send(delay, role, task):
+def cold_send(delay, role, task, extra=()):
     """One Pi bash tool: time both commands here, without a model turn or ready probe."""
-    first, second = start(role), send(task)
+    first, second = [*start(role), *extra], send(task)
     with open("../start.json", "w") as started, open("../send1.json", "w") as sent:
         subprocess.run(first, stdout=started, check=True)
         received = time.monotonic_ns()

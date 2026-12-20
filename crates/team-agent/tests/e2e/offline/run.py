@@ -134,7 +134,12 @@ def run(name, scenario, args):
 def lane(name, args):
     # A lane may enumerate independent cold starts without importing its code on the host.
     manifest = Path(__file__).with_name(name + ".cases")
-    cases = manifest.read_text().split() if manifest.exists() else ["smoke"]
+    if name == "pi_rpc":
+        # Separate from the original 19-case / 21-flow matrix and its coverage guard.
+        cases = ["cold-0", "cold-100", "cold-500", "instant", "busy", "reconnect", "restart",
+                 "faults", "tui-worker", "tui-leader", "tui-both"]
+    else:
+        cases = manifest.read_text().split() if manifest.exists() else ["smoke"]
     if not cases or len(cases) != len(set(cases)):
         raise ValueError(f"empty or duplicated case list for {name}")
     return [run(name, scenario, args) for scenario in cases]
@@ -143,7 +148,7 @@ def lane(name, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--provider", choices=("pi", "claude", "codex", "all"))
+    mode.add_argument("--provider", choices=("pi", "pi_rpc", "claude", "codex", "all"))
     mode.add_argument("--self-test", action="store_true")
     parser.add_argument("--bin", type=Path, help="exact candidate executable, never resolved via PATH")
     parser.add_argument("--tools", type=Path, help="private npm node_modules/.bin")

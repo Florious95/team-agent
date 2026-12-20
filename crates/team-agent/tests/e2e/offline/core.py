@@ -145,7 +145,7 @@ def main(name, fd, scenario="smoke"):
         case.preflight()
         if name != "egress":
             report["candidate"] = case.call("team-agent", "--version")
-            report["version"] = case.call(name, "--version")
+            report["version"] = case.call("pi" if name == "pi_rpc" else name, "--version")
             importlib.import_module(name).run(case)
         wire.check()
         report["ok"] = True
