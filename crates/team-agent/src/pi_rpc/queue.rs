@@ -27,7 +27,7 @@ struct Packet {
 impl Packet {
     fn new(value: &Value, used: &Arc<AtomicUsize>) -> Result<Self> {
         let bytes = protocol::frame(value)?;
-        used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        used.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             (n + bytes.len() <= BUDGET).then_some(n + bytes.len())
         })
         .map_err(|_| "pi_rpc: queue full")?;

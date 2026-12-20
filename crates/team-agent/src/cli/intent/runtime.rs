@@ -751,6 +751,11 @@ fn plan_with_observer(
                 "stopped roster requires explicit team start",
             ));
         }
+        // Validate the same static and dynamic roles as locked reconstruction,
+        // without restoring a missing spec or changing the stopped-roster fence.
+        checked(crate::lifecycle::restart::compile_runtime_spec_from_roles(
+            &selected.run_workspace, &selected.team_key, &selected.state,
+        ))?;
         plan.steps.push(Step::RestartTeam(restart_args(&plan)));
         return Ok(plan);
     }

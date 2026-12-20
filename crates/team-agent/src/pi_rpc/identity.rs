@@ -56,12 +56,29 @@ impl Marker {
 }
 
 fn socket_path(generation: &str) -> Result<PathBuf> {
-    let tmp = Path::new("/tmp").canonicalize().map_err(|_| INVALID)?;
-    let path = tmp.join(format!("ta-pi-{generation}")).join("rpc");
-    if path.as_os_str().len() >= 104 {
+    let root = ["TEAM_AGENT_TEST_TMP", "TMPDIR"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    if !root.is_absolute() {
         return Err(INVALID.into());
     }
-    Ok(path)
+    let tmp = root.canonicalize().map_err(|_| INVALID)?;
+    // Leave one byte for NUL and five for the two separators and "rpc".
+    // Shorten the private directory, never escape an isolated temp root.
+    let budget = 98usize.saturating_sub(tmp.as_os_str().len());
+    let name = if budget >= 6 + generation.len() {
+        format!("ta-pi-{generation}")
+    } else if budget >= 16 {
+        // Exclusive creation prevents a prefix collision from sharing a socket.
+        // The full generation is still checked in scope, state and every frame.
+        generation[..budget.min(generation.len())].to_owned()
+    } else {
+        return Err("pi_rpc: temporary root too long for Unix socket".into());
+    };
+    Ok(tmp.join(name).join("rpc"))
 }
 
 pub(super) type Stamp = (u64, u64);
