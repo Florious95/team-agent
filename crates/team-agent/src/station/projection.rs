@@ -165,8 +165,28 @@ pub(crate) fn publish(
             continue;
         };
         if let Some(previous) = &previous {
+            #[cfg(unix)]
+            if row.get(INSTANCE).is_none()
+                && previous.phase == "ready"
+                && (crate::pi_rpc::selected(&row) || crate::pi_rpc::selected(&previous.launch))
+                && !crate::lifecycle::carrier::pane_pid(&previous.launch).is_some_and(|pid| {
+                    crate::lifecycle::carrier::observe(&previous.launch, pid)
+                        .state
+                        .gone()
+                })
+            {
+                return Err(format!(
+                    "pi_rpc: live station already exists for {team}/{id}"
+                ));
+            }
             if let Some(expected) = row.get(INSTANCE).and_then(Value::as_str) {
                 if expected != previous.instance_id {
+                    #[cfg(unix)]
+                    if crate::pi_rpc::selected(&row) || crate::pi_rpc::selected(&previous.launch) {
+                        return Err(format!(
+                            "pi_rpc: station generation changed for {team}/{id}"
+                        ));
+                    }
                     // A later seat operation already won. Never roll it back
                     // with an aggregate caller's older projection snapshot.
                     if let Some(current) = previous.extra.get("legacy_row") {
@@ -201,7 +221,7 @@ pub(crate) fn publish(
             .as_ref()
             .and_then(|seat| seat.extra.get("legacy_row"));
         let changed_cohort = old_row.is_some_and(|old| {
-            ["pane_id", "pane_pid", "pane_birth_identity", "spawned_at", "contract_instance"]
+            ["pane_id", "pane_pid", "pane_birth_identity", "spawned_at", "contract_instance", "pi_rpc"]
                 .iter()
                 .any(|key| old.get(*key) != row.get(*key))
         });
@@ -219,11 +239,13 @@ pub(crate) fn publish(
         };
         row[INSTANCE] = json!(instance);
         let endpoint = if phase == "ready" {
-            Some(
-                json!({"pane_id":row.get("pane_id"),"pane_pid":row.get("pane_pid"),"pane_birth_identity":row.get("pane_birth_identity"),
+            let mut endpoint = json!({"pane_id":row.get("pane_id"),"pane_pid":row.get("pane_pid"),"pane_birth_identity":row.get("pane_birth_identity"),
                 "session_name":context.get("session_name"),"tmux_endpoint":row.get("tmux_endpoint").or_else(|| context.get("tmux_endpoint")),
-                "binding":instance,"binding_provenance":"legacy_projection"}),
-            )
+                "binding":instance,"binding_provenance":"legacy_projection"});
+            if let Some(marker) = row.get("pi_rpc") {
+                endpoint["pi_rpc"] = marker.clone();
+            }
+            Some(endpoint)
         } else {
             None
         };

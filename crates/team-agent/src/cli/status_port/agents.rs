@@ -34,6 +34,39 @@ pub(super) fn enrich_agents(
         match value {
             Value::Object(obj) => {
                 let mut enriched = obj.clone();
+                #[cfg(unix)]
+                if crate::pi_rpc::selected(value) {
+                    use crate::lifecycle::launch::rpc_worker;
+                    if value["status"] == "running" {
+                        let team = crate::state::projection::team_state_key(state);
+                        let probe = rpc_worker::client(workspace, &team, agent_id, value)
+                            .and_then(|client| client.ready())
+                            .ok();
+                        enriched.insert(
+                            "pi_rpc_attach".into(),
+                            json!(crate::pi_rpc::attach_command(workspace, &team, agent_id)),
+                        );
+                        enriched.insert(
+                            "pending_message_count".into(),
+                            json!(probe.as_ref().map(|p| p.pending_message_count)),
+                        );
+                        enriched.insert(
+                            "activity".into(),
+                            json!(probe.as_ref().map_or("unknown", rpc_worker::activity)),
+                        );
+                        if probe.is_none() {
+                            enriched.insert("status".into(), json!("unknown"));
+                            enriched.insert("stale".into(), json!(true));
+                            enriched.insert("stale_reason".into(), json!("pi_rpc_unverified"));
+                        }
+                    }
+                    enriched.insert(
+                        "interacted".into(),
+                        json!(interacted_marker(obj.get("first_send_at"))),
+                    );
+                    out.insert(agent_id.clone(), Value::Object(enriched));
+                    continue;
+                }
                 apply_effective_role_projection(&team_dir, agent_id, &mut enriched);
                 enriched.insert(
                     "interacted".to_string(),

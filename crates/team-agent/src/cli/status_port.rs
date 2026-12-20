@@ -41,6 +41,17 @@ pub fn status_scoped(
     if compact && !detail {
         Ok(snapshot.compact())
     } else {
-        Ok(snapshot.into_full())
+        let mut full = snapshot.into_full();
+        if full["agents"].as_object().is_some_and(|rows| {
+            rows.values()
+                .any(|row| row["stale_reason"] == "pi_rpc_unverified")
+        }) {
+            full["all_spawned"] = json!(false);
+            for key in ["ready", "all_spawned", "mcp_ready"] {
+                full["readiness"][key] = json!(false);
+            }
+            full["readiness"]["reason"] = json!("pi_rpc_unverified");
+        }
+        Ok(full)
     }
 }

@@ -98,6 +98,28 @@ fn receiver_binding_snapshot(workspace: &Path, team: Option<&TeamKey>) -> Value 
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
     let mut mismatches = receiver_binding_mismatches(&owner_pane_id, &caller_pane_id, &pane_id);
+    #[cfg(unix)]
+    {
+        if crate::pi_rpc::selected(&state["leader_receiver"])
+            && crate::pi_rpc::probe(&selected.run_workspace, &selected.team_key, "leader").is_err()
+        {
+            mismatches.push(json!("leader_pi_rpc_unverified"));
+        }
+        for (id, row) in state["agents"].as_object().into_iter().flatten() {
+            if row["status"] == "running"
+                && crate::pi_rpc::selected(row)
+                && crate::lifecycle::launch::rpc_worker::probe(
+                    &selected.run_workspace,
+                    &selected.team_key,
+                    id,
+                    row,
+                )
+                .is_err()
+            {
+                mismatches.push(json!(format!("{id}:pi_rpc_unverified")));
+            }
+        }
+    }
     if !crate::state::persist::runtime_state_path(&selected.run_workspace).exists() {
         mismatches.push(json!("runtime_state_missing"));
     }

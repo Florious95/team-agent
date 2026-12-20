@@ -64,6 +64,7 @@ pub(super) fn persist_spawn_agent_state(
     session_name: &SessionName,
     transport: &dyn Transport,
     started: &[StartedAgent],
+    _waiting: &[super::spawn::StagedWorker],
 ) -> Result<String, LifecycleError> {
     let team_id = runtime_team_key_for_spec(spec_path, spec, session_name);
     let mut state = crate::state::persist::with_runtime_state_lock_without_migrations(workspace, |raw| {
@@ -151,6 +152,14 @@ pub(super) fn persist_spawn_agent_state(
                 Some(&profile_dir),
             )?,
         );
+        #[cfg(unix)]
+        if let Some(rpc) = _waiting
+            .get((spawn_index - 1) as usize)
+            .and_then(|worker| worker.rpc.as_ref())
+        {
+            agents[id]["pi_rpc"] = serde_json::json!(rpc.marker);
+            agents[id]["owner_team_id"] = serde_json::json!(team_id);
+        }
     }
     // A native member already bound this session, even if a legacy worker
     // appeared later in the same launch. Keep that marker for the whole roster.

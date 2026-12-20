@@ -879,6 +879,15 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
                 }
             }
         }
+        if crate::pi_rpc::selected(state) {
+            match crate::lifecycle::launch::rpc_worker::client(workspace, team, agent, state)
+                .and_then(|client| client.ready())
+            {
+                Ok(_) => live += 1,
+                Err(_) => unknown.push(format!("{agent}: Pi RPC generation or tools unverified")),
+            }
+            continue;
+        }
         if field(state, "provider") != "fake" {
             match table
                 .as_ref()
@@ -1070,6 +1079,7 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
     if fix.is_none() {
         fix = links.iter().find(|link| !link.pass()).map(|link| Action::manual(match link.id.as_str() {
             "L4" => format!("restore writable, uncontended storage at {}; preserve inbox records", super::shell_quote(&workspace.join(".team/runtime").to_string_lossy())),
+            "L5" if agents.values().any(crate::pi_rpc::selected) => format!("verify the registered Pi RPC channel for {team}; do not use terminal input"),
             "L5" => format!("leave copy/edit mode or resolve the draft/menu in the named {team} worker pane; do not submit pending text"),
             _ => format!("verify the reported process/image evidence for team {team}; do not infer health from PID existence"),
         }));

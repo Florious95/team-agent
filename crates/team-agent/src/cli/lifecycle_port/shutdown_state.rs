@@ -52,6 +52,7 @@ pub(super) fn mark_agents_stopped(state: &mut Value) {
     for agent in agents.values_mut() {
         if let Some(obj) = agent.as_object_mut() {
             obj.insert("status".to_string(), json!("stopped"));
+            obj.remove("pi_rpc");
         }
     }
 }
@@ -94,6 +95,9 @@ pub(super) fn mark_confirmed_worker_stops(
             };
             if confirmed {
                 row["status"] = json!("stopped");
+                if let Some(obj) = row.as_object_mut() {
+                    obj.remove("pi_rpc");
+                }
                 partial_worker_stops.push(id.clone());
             }
         }

@@ -37,6 +37,8 @@ use super::*;
 
 pub(super) struct StagedWorker {
     pub channel: String,
+    #[cfg(unix)]
+    pub rpc: Option<std::sync::Arc<crate::pi_rpc::Prepared>>,
     pub provider: Provider,
     pub raw_provider: String,
     pub worker_start: Instant,
@@ -124,6 +126,7 @@ pub(super) fn spawn_agents(
         let provider = parse_provider(raw_provider).ok_or_else(|| {
             LifecycleError::Provider(format!("unknown worker provider {raw_provider:?}"))
         })?;
+        let cli_args = crate::pi_args::from_yaml(agent).map_err(LifecycleError::Provider)?;
         let auth_mode = agent
             .get("auth_mode")
             .and_then(Value::as_str)
@@ -197,7 +200,7 @@ pub(super) fn spawn_agents(
             effort: agent_effort,
         };
         let mut plan = if provider == Provider::Pi {
-            crate::lifecycle::launch::pi_mcp::materialize_pi_plan(
+            crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(
                 crate::lifecycle::launch::pi_mcp::PiMaterializeRequest {
                     workspace,
                     team_id: &mcp_team_id,
@@ -210,6 +213,7 @@ pub(super) fn spawn_agents(
                     session_scope: crate::lifecycle::launch::pi_mcp::PiSessionScope::Isolated,
                     session_dir: None,
                 },
+                &cli_args,
             )
             .map_err(|e| LifecycleError::Provider(e.to_string()))?
         } else {
@@ -277,7 +281,13 @@ pub(super) fn spawn_agents(
                 &log_dir,
             )?;
         }
-        fill_spawn_placeholders_full(&mut plan.argv, workspace, agent_id_raw, Some(&mcp_team_id));
+        let managed_end = plan.argv.len() - cli_args.len();
+        fill_spawn_placeholders_full(
+            &mut plan.argv[..managed_end],
+            workspace,
+            agent_id_raw,
+            Some(&mcp_team_id),
+        );
         let mut env = crate::layout::worker_env::worker_spawn_env(
             std::env::vars(),
             workspace,
@@ -334,8 +344,16 @@ pub(super) fn spawn_agents(
                 );
             }
         }
-        crate::provider::argv_route::apply(provider, &mut plan.argv)
-            .map_err(|error| LifecycleError::Provider(error.to_string()))?;
+        if cli_args.is_empty() {
+            crate::provider::argv_route::apply(provider, &mut plan.argv)
+                .map_err(|error| LifecycleError::Provider(error.to_string()))?;
+        }
+        #[cfg(unix)]
+        let rpc = rpc_worker::stage(workspace, &team, agent_id_raw, &cli_args, &mut plan.argv)?;
+        #[cfg(not(unix))]
+        if crate::pi_args::validate(&cli_args).map_err(LifecycleError::Provider)? {
+            return Err(LifecycleError::Provider("Pi RPC requires Unix".into()));
+        }
         let command_plan_ms = worker_start.elapsed().as_millis() as u64;
         let spawn_epoch = u64::try_from(started.len()).unwrap_or(u64::MAX);
         let spawned_at = spawn_timestamp_for_agent(u32::try_from(spawn_epoch).unwrap_or(u32::MAX));
@@ -421,8 +439,16 @@ pub(super) fn spawn_agents(
             continue;
         }
         let pane_verify_ms = verify_start.elapsed().as_millis() as u64;
+        #[cfg(unix)]
+        if let Some(rpc) = &rpc {
+            receipts
+                .rpc
+                .insert(agent_id_raw.to_owned(), serde_json::json!(rpc.marker));
+        }
         waiting.push(StagedWorker {
             channel,
+            #[cfg(unix)]
+            rpc,
             provider,
             raw_provider: raw_provider.to_owned(),
             worker_start,

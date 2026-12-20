@@ -206,6 +206,12 @@ fn project_status_nodes(
                 return (brief, None);
             }
             let (mut brief, attach) = project_node_with_attach(node, probes.get(node.endpoint.as_deref().unwrap_or("")));
+            #[cfg(unix)]
+            if crate::pi_rpc::selected(&registered_scope(state)["agents"][&node.name]) {
+                // The terminal supplies only the management address. Output
+                // samples this generation once for activity and queue depth.
+                return (brief, attach);
+            }
             if brief.runtime_status == "running" && node.provider.eq_ignore_ascii_case("pi") && brief.activity != "idle" {
                 let rows = &registered_scope(state)["agents"];
                 brief.activity = pi_session_activity(rows, &node.name).unwrap_or("unknown").into();

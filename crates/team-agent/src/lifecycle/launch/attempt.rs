@@ -17,6 +17,8 @@ pub(super) struct SpawnReceipts {
     pub(super) panes: Vec<PaneId>,
     #[cfg(unix)]
     pub(super) native: Vec<String>,
+    #[cfg(unix)]
+    pub(super) rpc: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 // One-shot handoff to the synchronous public launch entry. Consume it on
@@ -124,6 +126,19 @@ impl NewTeamAttempt {
         transport: &dyn Transport,
     ) -> Result<(), String> {
         let spawns = self.spawns.borrow();
+        #[cfg(unix)]
+        for (id, marker) in &spawns.rpc {
+            let current = crate::station::projection::target(workspace, team, id)?;
+            if current
+                .as_ref()
+                .is_some_and(|seat| seat.launch["pi_rpc"] != *marker)
+            {
+                for pane in &spawns.panes {
+                    let _ = transport.kill_pane(pane);
+                }
+                return Err(format!("seat changed during launch rollback: {team}/{id}"));
+            }
+        }
         #[cfg(unix)]
         for id in spawns.native.iter().rev() {
             let seat = team_agent_contract::contract::types::SeatId::new(id.clone())

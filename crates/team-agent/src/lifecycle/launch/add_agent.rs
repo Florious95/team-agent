@@ -538,6 +538,10 @@ fn add_agent_with_transport_at_paths_reserved(
         );
         return Err(with_spec_rollback_warning(error, skipped));
     }
+    let reserved_instance =
+        crate::station::projection::target(run_workspace, &canonical_team_key, agent_id.as_str())
+            .map_err(LifecycleError::StatePersist)?
+            .map(|seat| seat.instance_id);
     let started = match crate::lifecycle::restart::start_agent_at_paths(
         run_workspace,
         spec_path.parent().unwrap_or(team_dir),
@@ -550,6 +554,15 @@ fn add_agent_with_transport_at_paths_reserved(
     ) {
         Ok(started) => started,
         Err(error) => {
+            let current = crate::station::projection::target(
+                run_workspace,
+                &canonical_team_key,
+                agent_id.as_str(),
+            )
+            .map_err(LifecycleError::StatePersist)?;
+            if current.map(|seat| seat.instance_id) != reserved_instance {
+                return Err(with_spec_rollback_warning(error, true));
+            }
             let skipped = rollback_add_agent_atomic(
                 run_workspace,
                 &spec_path,

@@ -42,6 +42,9 @@ use super::*;
 pub(super) struct SpawnedAgentWindow {
     pub spawn: crate::transport::SpawnResult,
     channel: String,
+    cli_args: Vec<String>,
+    #[cfg(unix)]
+    rpc: Option<std::sync::Arc<crate::pi_rpc::Prepared>>,
     provider: Provider,
     pub spawned_at: String,
     pub plan: crate::provider::CommandPlan,
@@ -309,6 +312,7 @@ pub(super) fn spawn_agent_window(
         ));
     }
     let provider = agent_provider(agent);
+    let cli_args = crate::pi_args::from_row(agent).map_err(LifecycleError::Provider)?;
     let auth_mode = agent_auth_mode(agent);
     let model = agent.get("model").and_then(|v| v.as_str());
     let adapter = crate::provider::get_adapter(provider);
@@ -441,14 +445,26 @@ pub(super) fn spawn_agent_window(
                         "Pi resume requires the persisted exact session path".to_string(),
                     )
                 })?;
-                crate::lifecycle::launch::pi_mcp::materialize_pi_resume_plan(
-                    request,
-                    session_id,
-                    rollout_path.as_path(),
-                    spawn_cwd,
-                )
+                if cli_args.is_empty() {
+                    crate::lifecycle::launch::pi_mcp::materialize_pi_resume_plan(
+                        request,
+                        session_id,
+                        rollout_path.as_path(),
+                        spawn_cwd,
+                    )
+                } else {
+                    crate::lifecycle::launch::pi_mcp::materialize_pi_resume_plan_with_args(
+                        request,
+                        session_id,
+                        rollout_path.as_path(),
+                        spawn_cwd,
+                        &cli_args,
+                    )
+                }
             }
-            None => crate::lifecycle::launch::pi_mcp::materialize_pi_plan(request),
+            None => {
+                crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(request, &cli_args)
+            }
         }
         .map_err(|e| LifecycleError::Provider(e.to_string()))?
     } else {
@@ -466,8 +482,9 @@ pub(super) fn spawn_agent_window(
             &mcp_config_path,
         );
     }
+    let managed_end = plan.argv.len() - cli_args.len();
     crate::lifecycle::launch::fill_spawn_placeholders_full(
-        &mut plan.argv,
+        &mut plan.argv[..managed_end],
         workspace,
         agent_id.as_str(),
         team_id.as_deref(),
@@ -522,8 +539,22 @@ pub(super) fn spawn_agent_window(
         env.insert(THRESHOLD.into(), "1000000000".into());
     }
 
-    crate::provider::argv_route::apply(provider, &mut plan.argv)
-        .map_err(|error| LifecycleError::Provider(error.to_string()))?;
+    if cli_args.is_empty() {
+        crate::provider::argv_route::apply(provider, &mut plan.argv)
+            .map_err(|error| LifecycleError::Provider(error.to_string()))?;
+    }
+    #[cfg(unix)]
+    let rpc = crate::lifecycle::launch::rpc_worker::stage(
+        workspace,
+        team_id.as_deref().unwrap_or_default(),
+        agent_id.as_str(),
+        &cli_args,
+        &mut plan.argv,
+    )?;
+    #[cfg(not(unix))]
+    if crate::pi_args::validate(&cli_args).map_err(LifecycleError::Provider)? {
+        return Err(LifecycleError::Provider("Pi RPC requires Unix".into()));
+    }
 
     // 0.4.6 Stage 2: write actual spawn plan event BEFORE invoking the
     // transport spawn. Mirrors `launch.rs:359-380` (the reference impl)
@@ -674,6 +705,9 @@ pub(super) fn spawn_agent_window(
     }
     Ok(SpawnedAgentWindow {
         spawn,
+        cli_args,
+        #[cfg(unix)]
+        rpc,
         channel,
         provider,
         spawned_at,
@@ -721,6 +755,27 @@ impl RestartBatch {
     ) -> Result<(), LifecycleError> {
         let previous = crate::station::projection::target(workspace, team, id)
             .map_err(LifecycleError::StatePersist)?;
+        #[cfg(unix)]
+        if spawn.rpc.is_some() || crate::pi_rpc::selected(&self.original["agents"][id]) {
+            let current = crate::direct_delivery::directory(workspace, Some(team))
+                .map_err(LifecycleError::StatePersist)?;
+            let old = &self.original["agents"][id];
+            let now = &current.state["agents"][id];
+            if [
+                "station_instance_id",
+                "pi_rpc",
+                "pane_id",
+                "pane_birth_identity",
+                "explicit_stop",
+            ]
+            .iter()
+            .any(|&key| now[key] != old[key])
+            {
+                return Err(LifecycleError::StatePersist(format!(
+                    "seat changed before publication: {team}/{id}"
+                )));
+            }
+        }
         let ids = [id];
         let saved = save_restart_projected_state_with_capture_backfill_skip(
             workspace,
@@ -770,6 +825,7 @@ impl RestartBatch {
         }
         // One bounded write restores the complete rows and the exact optional
         // generation. Never backfill captures from a rejected replacement.
+        let mut conflict = false;
         StateRepository::new(workspace)
             .commit(
                 StateWriteIntent::RestartTeam {
@@ -779,9 +835,19 @@ impl RestartBatch {
                 },
                 |current| {
                     for &id in &ids {
+                        let now = &current["agents"][id]["station_instance_id"];
+                        if now != &self.original["agents"][id]["station_instance_id"]
+                            && !self
+                                .published
+                                .iter()
+                                .any(|s| s.id == id && now.as_str() == Some(s.instance.as_str()))
+                        {
+                            conflict = true;
+                            continue;
+                        }
                         current["agents"][id] = self.original["agents"][id].clone();
                     }
-                    if keep.is_empty() {
+                    if keep.is_empty() && !conflict {
                         if let Some(value) = self.original.get("generation") {
                             current["generation"] = value.clone();
                         } else if let Some(obj) = current.as_object_mut() {
@@ -792,6 +858,11 @@ impl RestartBatch {
                 },
             )
             .map_err(|e| LifecycleError::StatePersist(e.to_string()))?;
+        if conflict {
+            return Err(LifecycleError::StatePersist(
+                "seat changed during restart rollback".into(),
+            ));
+        }
         Ok(true)
     }
 }
@@ -827,6 +898,21 @@ impl PublishedSeat {
 }
 
 impl SpawnedAgentWindow {
+    pub(super) fn persist_plan(&self, row: &mut serde_json::Map<String, serde_json::Value>) {
+        row.remove("pi_rpc");
+        row.remove("cli_args");
+        if !self.cli_args.is_empty() {
+            row.insert("cli_args".into(), serde_json::json!(self.cli_args));
+        }
+        #[cfg(unix)]
+        if let Some(rpc) = &self.rpc {
+            row.insert("pi_rpc".into(), serde_json::json!(rpc.marker));
+            row.remove("expected_session_id");
+            row.remove("_pending_session_id");
+        }
+        crate::lifecycle::launch::persist_command_plan_state(row, &self.plan, &self.profile_launch);
+    }
+
     /// A newer seat may have won the publication CAS. Never release a provider
     /// unless both the runtime projection and the seat point at this attempt.
     pub(super) fn release(
@@ -859,6 +945,18 @@ impl SpawnedAgentWindow {
                 "seat publication conflict for {team}/{id}: spawned pane was not committed"
             )));
         }
+        #[cfg(unix)]
+        if let Some(rpc) = &self.rpc {
+            return crate::lifecycle::launch::rpc_worker::release(
+                workspace,
+                team,
+                id.as_str(),
+                self.spawn.pane_id.as_str(),
+                &rpc.marker,
+                &self.channel,
+                transport,
+            );
+        }
         transport
             .publish_worker(&self.channel)
             .map_err(|error| LifecycleError::Transport(error.to_string()))
@@ -869,6 +967,10 @@ impl SpawnedAgentWindow {
         transport: &dyn crate::transport::Transport,
     ) -> Result<u64, LifecycleError> {
         let start = std::time::Instant::now();
+        #[cfg(unix)]
+        if self.rpc.is_some() {
+            return Ok(0);
+        }
         let prompt = crate::provider::get_adapter(self.provider).handle_startup_prompts_outcome(
             transport,
             &crate::transport::Target::Pane(self.spawn.pane_id.clone()),
@@ -933,7 +1035,9 @@ fn merge_command_context_fields(
     let Some(obj) = merged.as_object_mut() else {
         return merged;
     };
+    obj.remove("cli_args");
     for field in [
+        "cli_args",
         "role",
         "system_prompt",
         "output_contract",
@@ -1702,6 +1806,10 @@ pub(super) fn resume_backing_probe_for_agent(
             }
             copilot_session_store_has_session(session_id.as_str())
         }
+        #[cfg(unix)]
+        Provider::Pi if crate::pi_rpc::selected(agent) => rollout_path.is_some_and(|path| {
+            crate::session_capture::rpc_backing(agent, path.as_path(), session_id)
+        }),
         Provider::Pi => {
             let spawn_cwd = agent
                 .get("spawn_cwd")

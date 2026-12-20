@@ -294,6 +294,7 @@ pub(crate) fn same_capture_incarnation(current: &Value, expected: &Value) -> boo
             "spawn_epoch",
             "contract_instance",
             "generation",
+            "pi_rpc",
         ]
         .iter()
         .all(|key| current.get(*key) == expected.get(*key))
@@ -379,10 +380,21 @@ pub(crate) fn record_native_history(
     workspace: &std::path::Path, team: &str, id: &str, expected: &Value, result_at: bool,
 ) -> Result<(), String> {
     use crate::state::repository::{StateRepository, StateWriteIntent};
+    #[cfg(unix)]
+    let rpc = (result_at && crate::pi_rpc::selected(expected) && expected["session_id"].is_null())
+        .then(|| crate::lifecycle::launch::rpc_worker::probe(workspace, team, id, expected).ok())
+        .flatten()
+        .and_then(|probe| rpc_session(expected, &probe));
     StateRepository::new(workspace).commit_messaging_checked(
         StateWriteIntent::MessagingDeliveryState { owner_team_id: Some(team) },
         |state| {
             if let Some(row) = state["agents"].get_mut(id).filter(|row| same_capture_incarnation(row, expected)) {
+                #[cfg(unix)]
+                if row["session_id"].is_null() {
+                    if let (Some(captured), Some(obj)) = (&rpc, row.as_object_mut()) {
+                        apply_captured_session(obj, captured);
+                    }
+                }
                 let key = if result_at { "last_result_at" } else { "first_send_at" };
                 if result_at || row[key].is_null() {
                     row[key] = serde_json::json!(chrono::Utc::now().to_rfc3339());
@@ -481,6 +493,76 @@ pub(crate) fn observe_physical_delivery(
         .map_err(|error| error.to_string())
 }
 
+/// An RPC session path is only a hint until the exact native header exists.
+/// In particular, never substitute a newer file found by a directory scan.
+#[cfg(unix)]
+pub(crate) fn rpc_backing(row: &Value, path: &Path, session: &SessionId) -> bool {
+    let Some(root) = row["claude_projects_root"]
+        .as_str()
+        .and_then(|r| Path::new(r).canonicalize().ok())
+    else {
+        return false;
+    };
+    let Some(cwd) = row["spawn_cwd"].as_str().map(Path::new) else {
+        return false;
+    };
+    path.is_absolute()
+        && path.symlink_metadata().is_ok_and(|m| m.is_file())
+        && path.canonicalize().is_ok_and(|p| p.starts_with(root))
+        && crate::provider::session_scan::pi::validate_exact_backing(path, session, cwd).is_ok()
+}
+
+#[cfg(unix)]
+fn rpc_candidate(
+    state: &Value,
+    row: &Value,
+    item: &PendingSessionCapture,
+) -> Option<CapturedSessionCandidate> {
+    let ctx = &item.context;
+    let team = crate::state::projection::team_state_key(state);
+    let team = row["owner_team_id"].as_str().unwrap_or(&team);
+    let workspace = state["workspace"]
+        .as_str()
+        .map(Path::new)
+        .unwrap_or(&ctx.spawn_cwd);
+    let probe =
+        crate::lifecycle::launch::rpc_worker::probe(workspace, team, &item.agent_id, row).ok()?;
+    let captured = rpc_session(row, &probe)?;
+    Some(CapturedSessionCandidate {
+        captured,
+        embedded_agent_id: None,
+        positive_agent_id_match: false,
+        agent_path_match: false,
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn capture_before_stop(row: &mut Value, probe: &crate::pi_rpc::Probe) {
+    if row["session_id"].is_null() {
+        if let Some(captured) = rpc_session(row, probe) {
+            if let Some(obj) = row.as_object_mut() {
+                apply_captured_session(obj, &captured);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn rpc_session(row: &Value, probe: &crate::pi_rpc::Probe) -> Option<CapturedSession> {
+    let session = SessionId::new(row["_pending_session_id"].as_str()?);
+    let path = probe.session_file.clone()?;
+    if session.as_str() != probe.session_id || !rpc_backing(row, &path, &session) {
+        return None;
+    }
+    Some(CapturedSession {
+        session_id: Some(session),
+        rollout_path: Some(crate::provider::RolloutPath::new(path)),
+        captured_via: crate::provider::CaptureVia::FsWatch,
+        attribution_confidence: crate::provider::Confidence::High,
+        spawn_cwd: probe.cwd.clone(),
+    })
+}
+
 fn capture_sessions_once<F>(
     state: &mut Value,
     adapter_for: &mut F,
@@ -506,6 +588,13 @@ where
         ) else {
             continue;
         };
+        #[cfg(unix)]
+        if crate::pi_rpc::selected(agent) {
+            let candidates = rpc_candidate(state, agent, &capture).into_iter().collect();
+            candidates_by_agent.insert(capture.agent_id.clone(), candidates);
+            pending.push(capture);
+            continue;
+        }
         let adapter = adapter_for(capture.provider);
         let candidates = match adapter.capture_session_candidates(&capture.context, timeout_s) {
             Ok(candidates) => candidates,
@@ -705,6 +794,8 @@ where
             (Some(pending), Some(current)) => pending != current,
             _ => false,
         };
+        #[cfg(unix)]
+        let has_session = has_session && !agent_obj.contains_key("pi_rpc");
         if has_session && !pending_mismatch {
             // Captured already — fix state field if drifted.
             if agent_obj.get("capture_state").and_then(Value::as_str) != Some("captured") {
@@ -1309,6 +1400,10 @@ fn agent_session_complete(agent: &Value) -> bool {
         return false;
     }
     let provider_wire = agent.get("provider").and_then(Value::as_str).unwrap_or("");
+    #[cfg(unix)]
+    if crate::pi_rpc::selected(agent) {
+        return current.is_some_and(|id| rpc_backing(agent, path, &SessionId::new(id)));
+    }
     if parse_provider(provider_wire).is_some_and(is_claude_family) {
         return claude_rollout_has_lifecycle_records(path);
     }

@@ -324,6 +324,23 @@ fn observe_row(selected: &SelectedTeam, id: &str, row: &Value) -> Result<SeatObs
         }
         return Ok(SeatObservation::ProviderExited);
     }
+    #[cfg(unix)]
+    if crate::pi_rpc::selected(row) {
+        return Ok(
+            if super::launch::rpc_worker::probe(
+                &selected.run_workspace,
+                &selected.team_key,
+                id,
+                row,
+            )
+            .is_ok()
+            {
+                SeatObservation::Live
+            } else {
+                SeatObservation::Unknown
+            },
+        );
+    }
     let command = matches[0].current_command.as_deref().unwrap_or("");
     let positive_command = command == crate::provider::wire::command_name(native)
         || crate::leader::provider_attribution::command_matches_provider(native, command)

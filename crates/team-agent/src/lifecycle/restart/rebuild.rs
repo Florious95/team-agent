@@ -544,7 +544,7 @@ fn restart_with_selected_team_and_transport(
         for id in ids {
             let original = &persisted["agents"][id.as_str()];
             let now = &current.state["agents"][id.as_str()];
-            if ["pane_id", "spawn_epoch", "status", "explicit_stop"].iter()
+            if ["pane_id", "spawn_epoch", "status", "explicit_stop", "station_instance_id", "pi_rpc"].iter()
                 .any(|&key| original.get(key) != now.get(key)) {
                 return Err(LifecycleError::RequirementUnmet(format!(
                     "seat {id} changed during restart preparation; retry team restart"
@@ -591,6 +591,42 @@ fn restart_with_selected_team_and_transport(
         .into_iter()
         .map(|pane| pane.pane_id.as_str().to_string())
         .collect::<std::collections::BTreeSet<_>>();
+    // Freeze all old RPC generations before staging any replacement. A
+    // refusal (including a pending queue) leaves every old writer usable.
+    #[cfg(unix)]
+    let mut frozen = std::collections::BTreeMap::new();
+    #[cfg(not(unix))]
+    let frozen = std::collections::BTreeMap::<String, ()>::new();
+    #[cfg(unix)]
+    for decision in &plan.decisions {
+        let id = decision.agent_id.as_str();
+        let row = &original["agents"][id];
+        if !crate::pi_rpc::selected(row) || row["status"] != "running" {
+            continue;
+        }
+        let Some(pid) = crate::lifecycle::carrier::pane_pid(row) else {
+            return Err(LifecycleError::RequirementUnmet(format!(
+                "pi_rpc: {id} carrier unknown"
+            )));
+        };
+        if crate::lifecycle::carrier::observe(row, pid).state.gone() {
+            continue;
+        }
+        require_safe_carrier_targets(&carrier_state, transport, |p| {
+            row["pane_id"] == p.pane_id.as_str()
+        })?;
+        let guard = crate::lifecycle::launch::rpc_worker::Frozen::acquire(
+            &selected.run_workspace,
+            &selected.team_key,
+            id,
+            row,
+            transport,
+        )
+        .map_err(LifecycleError::RequirementUnmet)?;
+        if let Some(guard) = guard {
+            frozen.insert(id.to_owned(), guard);
+        }
+    }
     if destroy_stale_worker_session(session_live_or_default(transport, &session_name, false),
         live_worker_session_deferred_teardown, shared_native_windows)
     {
@@ -657,7 +693,8 @@ fn restart_with_selected_team_and_transport(
     // concurrently.
     let parallel_safe = !plan_decisions
         .iter()
-        .any(|decision| matches!(decision.restart_mode, StartMode::Resumed));
+        .any(|decision| matches!(decision.restart_mode, StartMode::Resumed)
+            || find_spec_agent(&spec, &decision.agent_id).is_some_and(|role| role.get("cli_args").is_some()));
     let roles = RestartRoles { spec: &spec, team_dir: &selected.team_dir };
     let parallel_outcomes = if parallel_safe {
         run_bounded_parallel_worker_spawns(
@@ -969,11 +1006,30 @@ fn restart_with_selected_team_and_transport(
             .iter()
             .map(|agent| agent.agent_id.as_str())
             .collect::<std::collections::BTreeSet<_>>();
+        #[cfg(unix)]
+        for (id, guard) in &frozen {
+            if successful_agent_ids.contains(id.as_str()) {
+                guard
+                    .verify_replacement(
+                        &selected.run_workspace,
+                        &selected.team_key,
+                        id,
+                        &state["agents"][id],
+                    )
+                    .map_err(|e| reject_spawns(LifecycleError::RequirementUnmet(e)))?;
+            }
+        }
+        // Pinned RPC clients retire only after the last fallible state commit;
+        // until then a rejected batch must be able to restore its old channel.
         let old_successful_targets = same_role_cohort_targets
             .iter()
-            .filter(|target| successful_agent_ids.contains(target.agent_id.as_str()))
+            .filter(|target| {
+                successful_agent_ids.contains(target.agent_id.as_str())
+                    && !frozen.contains_key(&target.agent_id)
+            })
             .cloned()
             .collect::<Vec<_>>();
+        successful_targets.retain(|target| !frozen.contains_key(&target.agent_id));
         let error = retire_expected_same_role_cohorts(
             &selected.run_workspace,
             transport,
@@ -1021,6 +1077,10 @@ fn restart_with_selected_team_and_transport(
             let id = failure.agent_id.as_str();
             let failed = &mut state["agents"][id];
             let old = &batch.original["agents"][id];
+            if frozen.contains_key(id) {
+                *failed = old.clone();
+                continue;
+            }
             if failed == old {
                 continue;
             }
@@ -1086,6 +1146,16 @@ fn restart_with_selected_team_and_transport(
             &topology_authority_agent_ids,
         )
         .map_err(reject_spawns)?;
+    }
+    #[cfg(unix)]
+    for (id, mut guard) in frozen {
+        let Some(decision) = successful_agents.iter().find(|a| a.agent_id.as_str() == id) else {
+            continue;
+        };
+        let old = &batch.original["agents"][&id];
+        if let Err(error) = guard.retire(&selected.run_workspace, old, transport) {
+            failed_agents.push(restart_failed_agent(decision, "retire", error));
+        }
     }
     phase_timer.emit(
         &selected.run_workspace,
@@ -1446,6 +1516,10 @@ fn repair_resume_sessions_from_event_log(
             .and_then(|agents| agents.get(&agent_id))
             .cloned()
             .unwrap_or(serde_json::Value::Null);
+        #[cfg(unix)]
+        if crate::pi_rpc::selected(&previous) {
+            continue;
+        }
         if crate::state::projection::agent_stopped_for_restart(&previous)
             || previous.get("session_id").and_then(serde_json::Value::as_str)
                 .is_some_and(|session| !session.is_empty())
@@ -2440,7 +2514,7 @@ fn mark_agent_respawned(
             agent.remove(field);
         }
     }
-    crate::lifecycle::launch::persist_command_plan_state(agent, &spawn.plan, &spawn.profile_launch);
+    spawn.persist_plan(agent);
     // 0.5.66 bypass 单源:policy 从 agent 行字段派生,不再用全队 `DangerousApproval`。
     let agent_provider = agent
         .get("provider")

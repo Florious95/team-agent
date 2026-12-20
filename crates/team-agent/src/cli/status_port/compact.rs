@@ -82,6 +82,13 @@ pub(super) fn not_ready_reasons(full: &Value) -> Vec<String> {
     if full["agents"].as_object().is_some_and(|agents| agents.values().any(|row| row["stale_reason"] == "worker_provider_exited")) {
         reasons.push("worker_provider_exited".into());
     }
+    if full["agents"].as_object().is_some_and(|agents| {
+        agents
+            .values()
+            .any(|row| row["stale_reason"] == "pi_rpc_unverified")
+    }) {
+        reasons.push("pi_rpc_unverified".into());
+    }
     let readiness = full.get("readiness");
     if readiness
         .and_then(|r| r.get("all_spawned"))
@@ -160,6 +167,8 @@ pub(super) fn compact_agent_state(_agent_id: &str, agent: &Value) -> Value {
         "provider",
         "worker_state",
         "activity",
+        "pi_rpc_attach",
+        "pending_message_count",
         "last_output_at",
         "stale",
         "stale_reason",

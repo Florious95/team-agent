@@ -171,6 +171,12 @@ pub fn launch_with_transport_in_workspace(
             session_name.as_str()
         )));
     }
+    if dry_run {
+        for agent in spec_agent_values(&spec) {
+            let args = crate::pi_args::from_yaml(agent).map_err(LifecycleError::Provider)?;
+            crate::pi_args::route(&args).map_err(LifecycleError::Provider)?;
+        }
+    }
     let routes = spec_routes(&spec);
     let (started, contract_started) = if dry_run {
         (Vec::new(), Vec::new())
@@ -211,24 +217,41 @@ pub fn launch_with_transport_in_workspace(
             &session_name,
             transport,
             &started,
+            &waiting,
         )
         .map_err(abort)?;
         if !started.is_empty() {
-            let released = transport
-                .set_session_owner_with_generation(
-                    &session_name,
-                    workspace,
-                    &owner_team,
-                    &generation,
-                )
-                .and_then(|()| {
-                    for worker in &waiting {
-                        transport.publish_worker(&worker.channel)?;
+            let released = (|| {
+                transport
+                    .set_session_owner_with_generation(
+                        &session_name,
+                        workspace,
+                        &owner_team,
+                        &generation,
+                    )
+                    .map_err(|e| LifecycleError::Transport(e.to_string()))?;
+                for (worker, agent) in waiting.iter().zip(&started) {
+                    #[cfg(unix)]
+                    if let Some(rpc) = &worker.rpc {
+                        rpc_worker::release(
+                            workspace,
+                            &owner_team,
+                            agent.agent_id.as_str(),
+                            &agent.target,
+                            &rpc.marker,
+                            &worker.channel,
+                            transport,
+                        )?;
+                        continue;
                     }
-                    Ok(())
-                });
+                    transport
+                        .publish_worker(&worker.channel)
+                        .map_err(|e| LifecycleError::Transport(e.to_string()))?;
+                }
+                Ok(())
+            })();
             if let Err(error) = released {
-                let error = abort(LifecycleError::Transport(error.to_string()));
+                let error = abort(error);
                 if standalone {
                     state_projection::reconcile_windows(workspace, &owner_team, &mut started, &[])?;
                 }
@@ -236,12 +259,18 @@ pub fn launch_with_transport_in_workspace(
             }
             for (worker, agent) in waiting.into_iter().zip(&started) {
                 let prompt_start = std::time::Instant::now();
-                crate::provider::get_adapter(worker.provider).handle_startup_prompts(
-                    transport,
-                    &Target::Pane(PaneId::new(&agent.target)),
-                    30,
-                    0.5,
-                );
+                #[cfg(unix)]
+                let terminal = worker.rpc.is_none();
+                #[cfg(not(unix))]
+                let terminal = true;
+                if terminal {
+                    crate::provider::get_adapter(worker.provider).handle_startup_prompts(
+                        transport,
+                        &Target::Pane(PaneId::new(&agent.target)),
+                        30,
+                        0.5,
+                    );
+                }
                 super::restart::write_worker_spawn_timing_event(
                     workspace,
                     worker.worker_start.elapsed().as_millis() as u64,
@@ -399,6 +428,8 @@ pub(crate) use mcp_config::{
 };
 
 pub(crate) mod pi_mcp;
+#[cfg(unix)]
+pub(crate) mod rpc_worker;
 
 pub(crate) fn run_pi_catalog_preflight(
     agents_dir: &std::path::Path,

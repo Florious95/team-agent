@@ -6,12 +6,20 @@ use std::path::Path;
 /// never synthesizes an unregistered node.
 pub(crate) fn status_brief_scoped(workspace: &Path, state: &Value, agent: Option<&str>) -> Value {
     let mut seats = Map::new();
-    let nodes = project_status_nodes(workspace, state, agent, Some(&mut seats));
+    let mut nodes = project_status_nodes(workspace, state, agent, Some(&mut seats));
+    let rpc = rpc_details(workspace, state, &mut nodes);
     json!({
         "contract_seats": seats,
         "nodes": nodes
             .into_iter()
-            .map(|(node, _)| scoped_node_json(node, workspace, state))
+            .map(|(node, _)| {
+                let mut value = scoped_node_json(node, workspace, state);
+                if let Some(details) = value["name"].as_str().and_then(|id| rpc.get(id)) {
+                    value["pi_rpc_attach"] = details["pi_rpc_attach"].clone();
+                    value["pending_message_count"] = details["pending_message_count"].clone();
+                }
+                value
+            })
             .collect::<Vec<_>>()
     })
 }
@@ -19,7 +27,8 @@ pub(crate) fn status_brief_scoped(workspace: &Path, state: &Value, agent: Option
 /// Human output keeps the legacy single-node form and groups shared attach
 /// context only when multiple nodes make that repetition useful.
 pub(crate) fn format_status_brief(workspace: &Path, state: &Value, agent: Option<&str>) -> String {
-    let nodes = project_status_nodes(workspace, state, agent, None);
+    let mut nodes = project_status_nodes(workspace, state, agent, None);
+    let rpc = rpc_details(workspace, state, &mut nodes);
     let diagnostics = nodes.iter().filter(|(node, _)| node.observation_reason.is_some())
         .map(|(node, _)| {
             let value = scoped_node_json(node.clone(), workspace, state);
@@ -31,6 +40,13 @@ pub(crate) fn format_status_brief(workspace: &Path, state: &Value, agent: Option
         nodes.into_iter().filter_map(|(node, _)| format_brief_node(&node.into_json()))
             .collect::<Vec<_>>().join("\n")
     } else { format_multi_node_brief(nodes) };
+    for (name, details) in rpc {
+        output.push_str(&format!(
+            "\n{name} pending_message_count: {} pi_rpc_attach: {}",
+            details["pending_message_count"],
+            display_optional(&details["pi_rpc_attach"])
+        ));
+    }
     if !diagnostics.is_empty() {
         output.push('\n');
         output.push_str(&diagnostics.join("\n"));
@@ -140,6 +156,45 @@ fn escape_human_cell(value: &str) -> String {
         .replace('\t', "\\t")
         .replace('\n', "\\n")
         .replace('\r', "\\r")
+}
+
+fn rpc_details(
+    workspace: &Path,
+    state: &Value,
+    nodes: &mut [(BriefNode, Option<AttachContext>)],
+) -> Map<String, Value> {
+    let mut details = Map::new();
+    #[cfg(unix)]
+    for (node, _) in nodes {
+        use crate::lifecycle::launch::rpc_worker;
+        let row = &super::registered_scope(state)["agents"][&node.name];
+        if !crate::pi_rpc::selected(row) || node.runtime_status != "running" {
+            continue;
+        }
+        let team = crate::state::projection::team_state_key(state);
+        let pending = match rpc_worker::probe(workspace, &team, &node.name, row) {
+            Ok(probe) => {
+                node.activity = rpc_worker::activity(&probe).into();
+                node.observation_reason = None;
+                Some(probe.pending_message_count)
+            }
+            Err(_) => {
+                node.runtime_status = "unknown".into();
+                node.activity = "unknown".into();
+                node.health = "unknown".into();
+                node.observation_reason = Some("pi_rpc_unverified");
+                None
+            }
+        };
+        details.insert(
+            node.name.clone(),
+            json!({
+                "pi_rpc_attach": crate::pi_rpc::attach_command(workspace, &team, &node.name),
+                "pending_message_count": pending,
+            }),
+        );
+    }
+    details
 }
 
 fn display_optional(value: &Value) -> String {

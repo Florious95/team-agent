@@ -330,6 +330,16 @@ pub(crate) fn start_agent_at_paths_with_session(
         )));
     }
     if !force && agent_live {
+        #[cfg(unix)]
+        if crate::pi_rpc::selected(&raw_agent) {
+            crate::lifecycle::launch::rpc_worker::probe(
+                workspace,
+                &team_key,
+                agent_id.as_str(),
+                &raw_agent,
+            )
+            .map_err(LifecycleError::RequirementUnmet)?;
+        }
         if force_fresh {
             return Err(LifecycleError::RequirementUnmet(format!("agent {agent_id} is running; stop it before requesting a fresh session")));
         }
@@ -472,6 +482,7 @@ pub(crate) fn start_agent_at_paths_with_session(
         ));
     }
     let actual_spawn_window = spawn.spawn.window.as_str().to_string();
+    let mut batch = RestartBatch::new(state.clone(), false);
     let spawned = (|| {
     mark_agent_started(
         &mut state,
@@ -539,22 +550,12 @@ pub(crate) fn start_agent_at_paths_with_session(
     // so five-line status summary and status --json do not surface a stale
     // WORKING row from the pre-shutdown process. Best-effort: DB failure
     // must not fail the start-agent path.
-    let skip_capture_backfill = if matches!(
+    let fresh = matches!(
         start_mode,
         StartMode::Fresh | StartMode::FreshAfterMissingRollout
-    ) {
-        vec![agent_id.as_str()]
-    } else {
-        Vec::new()
-    };
+    );
     persist_selected_receiver_session_name(&mut state, &session_name);
-    save_restart_projected_state_with_capture_backfill_skip(
-        workspace,
-        &mut state,
-        &team_key,
-        &skip_capture_backfill,
-        &[agent_id.as_str()],
-    )?;
+    batch.publish(workspace, &mut state, &team_key, agent_id.as_str(), fresh, &spawn)?;
     spawn.release(workspace, &team_key, agent_id, transport)?;
     spawn.startup_prompts(transport)?;
     write_start_agent_start_event(
@@ -593,25 +594,11 @@ pub(crate) fn start_agent_at_paths_with_session(
         Ok(outcome) => Ok(outcome),
         Err(error) => {
             let error = rollback_spawned_pane_keep_error(transport, &spawn.spawn.pane_id, error);
-            let row = &mut state["agents"][agent_id.as_str()];
-            // Replace only our publication, never the winner of a conflicting CAS.
-            if row["pane_id"].as_str() == Some(spawn.spawn.pane_id.as_str())
-                && row["spawned_at"] == spawn.spawned_at
-                && row["station_instance_id"] != raw_agent["station_instance_id"]
-            {
-                let instance = row["station_instance_id"].take();
-                *row = raw_agent;
-                row["station_instance_id"] = instance;
-                save_restart_projected_state(
-                    workspace,
-                    &mut state,
-                    &resolved_team_key,
-                    &[agent_id.as_str()],
-                )
+            batch
+                .rollback(workspace, &resolved_team_key, &[])
                 .map_err(|rollback| {
                     LifecycleError::StatePersist(format!("{error}; rollback: {rollback}"))
                 })?;
-            }
             Err(error)
         }
     }
@@ -1252,6 +1239,15 @@ pub(crate) fn stop_agent_at_paths(
         .as_ref()
         .map(|pane| agent_pane_live_by_id(transport, pane))
         .unwrap_or(false);
+    #[cfg(unix)]
+    if state_agent.is_some_and(|row| crate::pi_rpc::selected(row) && row["status"] == "running")
+        && !carrier_gone
+        && !stored_pane_live
+    {
+        return Err(LifecycleError::RequirementUnmet(
+            "pi_rpc: worker retirement unverified".into(),
+        ));
+    }
     let stored_pane_stale = pane_id.is_some() && !stored_pane_live;
     let same_role_panes: Vec<crate::transport::PaneInfo> =
         if stored_pane_stale && is_per_agent_window(&window, agent_id) {
@@ -1301,9 +1297,56 @@ pub(crate) fn stop_agent_at_paths(
         //      kill-window -t session:window ambiguous).
         //   3. no pane_id at all but window exists → kill_window as
         //      before (legacy compat for state without pane_id field).
+        #[cfg(unix)]
+        let rpc = crate::pi_rpc::selected(&state["agents"][agent_id.as_str()]);
+        #[cfg(not(unix))]
+        let rpc = false;
+        #[cfg(unix)]
+        if rpc {
+            let row = &mut state["agents"][agent_id.as_str()];
+            if !stored_pane_live || row["pane_id"] != target_str {
+                return Err(LifecycleError::RequirementUnmet(
+                    "pi_rpc: old pane unverified".into(),
+                ));
+            }
+            // A planned restart also calls this stop port. Only a direct
+            // stop/reset requests discard; ambiguous library calls preserve.
+            let mut args = std::env::args_os().skip(1);
+            let first = args.next();
+            let verb = if first.as_deref() == Some(std::ffi::OsStr::new("agent")) {
+                args.next()
+            } else {
+                first
+            };
+            let discard = matches!(
+                verb.as_ref().and_then(|v| v.to_str()),
+                Some("stop" | "stop-agent" | "reset" | "reset-agent")
+            );
+            crate::lifecycle::launch::rpc_worker::drain(
+                workspace,
+                &team_key,
+                agent_id.as_str(),
+                row,
+                transport,
+                discard,
+            )
+            .map_err(LifecycleError::RequirementUnmet)?;
+        }
         let mut kill_result = Ok(());
         for target in &stop_targets {
+            if rpc {
+                let row = &state["agents"][agent_id.as_str()];
+                if !crate::lifecycle::carrier::pane_pid(row).is_some_and(|pid| {
+                    crate::lifecycle::carrier::observe(row, pid).state
+                        == crate::lifecycle::carrier::CarrierState::Possible
+                }) {
+                    continue;
+                }
+            }
             if let Err(error) = crate::kill_audit::kill_seat_target(workspace, transport, "stop_agent", target) {
+                if rpc && pane_id.as_ref().is_some_and(|pane| !agent_pane_live_by_id(transport, pane)) {
+                    continue;
+                }
                 kill_result = Err(error);
             }
         }
@@ -1336,8 +1379,18 @@ pub(crate) fn stop_agent_at_paths(
             &state["agents"][agent_id.as_str()],
         );
         let _ = write_stop_drain_event(workspace, agent_id, &target_str, &drain_evidence);
+        if rpc
+            && (drain_evidence["old_pid_dead"] != true || drain_evidence["old_pane_dead"] != true)
+        {
+            return Err(LifecycleError::Transport(
+                "pi_rpc: retirement not verified".into(),
+            ));
+        }
     }
     mark_agent_stopped(&mut state, agent_id, agent, &window)?;
+    if let Some(row) = state["agents"][agent_id.as_str()].as_object_mut() {
+        row.remove("pi_rpc");
+    }
     state["agents"][agent_id.as_str()]["explicit_stop"] = serde_json::Value::Bool(true);
     crate::station::projection::publish(workspace, &mut state, &team_key, &[agent_id.as_str()])
         .map_err(LifecycleError::StatePersist)?;
@@ -1511,7 +1564,7 @@ pub(super) fn mark_agent_started(
             agent.insert("owner_team_id".to_string(), serde_json::json!(team_id));
         }
     }
-    crate::lifecycle::launch::persist_command_plan_state(agent, &spawn.plan, &spawn.profile_launch);
+    spawn.persist_plan(agent);
     crate::lifecycle::launch::persist_effective_approval_policy(agent, safety);
     if let Some(placement) = spawn.layout_placement.as_ref() {
         agent.insert(
