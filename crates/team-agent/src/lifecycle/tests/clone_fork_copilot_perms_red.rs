@@ -504,6 +504,14 @@ fn r8_copilot_fork_is_no_longer_capability_refused() {
         // RecordingTransport stands the team up without a live copilot TUI (no
         // ready-screen hang).
         let env = HermeticTestEnv::enter_with_leader("cf-r8");
+        // Keep the caller and coordinator probes, but never run the host's `copilot mcp list`.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(hermetic_guard::fixture_tmux_binary(), env.root().join("tmux")).unwrap();
+            symlink("/bin/ps", env.root().join("ps")).unwrap();
+        }
+        let _path = env.with_env("PATH", &env.root().to_string_lossy());
         let workspace = env.workspace("ws");
         super::launch_spawn::seed_healthy_coordinator(&workspace);
         let team_dir = write_copilot_team_docs(&workspace);
