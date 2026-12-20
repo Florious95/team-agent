@@ -23,14 +23,22 @@ a fresh private tree, home, work directory, tmux socket and pinned TCP port.
 `--scratch` must be a short local directory (default `/private/tmp`);
 `--timeout` is the per-case deadline in seconds (default 120). Each output
 line is JSON. Any failed case or forced process cleanup fails the command.
-Never interpret a transport check as a lifecycle pass:
+The manifests run 19 isolated cases (Pi 8, Claude Code 5, Codex 6).
+Cases cover multiple checks. Require all seven flows for each provider:
 
-- Pi (`team_smoke`): the real leader starts a worker with a role and sends a
-  task. Check the actual system and user fields, MCP tools, physical delivery,
-  the client's send_message result, leader consumption, inbox and verified stop.
-- Claude Code / Codex (`wire_only`): validate the two-turn protocol using
-  Bash echo and a namespaced stdio tool reading the actual candidate version,
-  respectively. Neither tests Team Agent worker or leader behavior yet.
+1. Check the worker role in system/developer instructions, not user input,
+   and verify the advertised Team Agent MCP tools on actual model requests.
+2. Send a task, correlate the real worker's send_message call and result,
+   and check both inboxes and the new leader turn.
+3. Measure cold sends at 0, 100 and 500 ms after successful start.
+4. Exercise immediate responses and a second message during a busy turn.
+5. Restart preserving the native session ID and verify another exchange.
+6. Require verified stop, empty residuals and fixture cleanup.
+7. Start a real leader in a fresh workspace and have it launch its worker.
+
+Codex cannot nest its native shell sandbox under the outer profile on the
+tested host. The lane checks each displayed command and target pane before
+confirming the exact fixture operation. The outer policy remains enforced.
 
 ## Isolation and diagnostics
 
