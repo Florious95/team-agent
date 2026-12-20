@@ -353,6 +353,9 @@ impl Pipe {
     pub fn take_capture(&self) -> bool {
         std::mem::take(&mut self.lock().capture)
     }
+    pub fn attached(&self) -> bool {
+        self.lock().front.is_some()
+    }
     pub fn detach(&self) {
         self.lock().detach();
     }

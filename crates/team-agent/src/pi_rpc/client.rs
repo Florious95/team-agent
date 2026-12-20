@@ -29,7 +29,11 @@ pub fn probe(workspace: &Path, team: &str, agent: &str) -> Result<Probe> {
 }
 
 pub fn attach(workspace: &Path, team: &str, agent: &str) -> Result<()> {
-    connect(workspace, team, agent)?.attach()
+    let directory =
+        crate::direct_delivery::directory(workspace, Some(team)).map_err(|_| INVALID)?;
+    let target = Target::for_attach(&directory, agent)?;
+    let proof = Proof::read(&target.scope.marker)?;
+    Client { target, proof }.attach()
 }
 
 impl Client {
@@ -64,13 +68,20 @@ impl Client {
         inject: Option<(&str, &str)>,
         action: Option<Action>,
     ) -> Result<(Value, BufReader<UnixStream>)> {
-        let retiring = action == Some(Action::Retire);
-        self.verify(retiring)?;
+        let verify = || {
+            if op == "attach" {
+                self.target
+                    .verify_attach(&self.proof, Instant::now() + TIMEOUT)
+            } else {
+                self.verify(action == Some(Action::Retire))
+            }
+        };
+        verify()?;
         let mut stream = UnixStream::connect(&self.marker().socket).map_err(|_| FAILED)?;
         if peer(&stream)? != self.proof.relay {
             return Err(INVALID.into());
         }
-        self.verify(retiring)?;
+        verify()?;
         let timeout = if action.is_some() {
             Duration::from_secs(20)
         } else {
@@ -109,7 +120,7 @@ impl Client {
             .into());
         }
         if action.is_none() || matches!(action, Some(Action::Thaw | Action::Freeze)) {
-            self.verify(false)?;
+            verify()?;
         }
         Ok((reply["data"].clone(), reader))
     }

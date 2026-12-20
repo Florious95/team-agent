@@ -259,6 +259,46 @@ fn field<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
 impl Target {
     pub fn resolve(d: &Directory, agent: &str) -> Result<Self> {
         let r = row(&d.state, agent);
+        if agent == "leader" && r["status"] != "attached" {
+            return Err(INVALID.into());
+        }
+        let endpoint = d.endpoint(agent)?;
+        Self::from_record(d, agent, r, endpoint.pane_id, endpoint.socket)
+    }
+
+    // A stopped team has no delivery receiver. Only the frontend can remain
+    // attached to the original launch, never to a stale or malformed receiver.
+    fn retained(d: &Directory, agent: &str) -> bool {
+        agent == "leader" && d.state["status"] == "shutdown" && d.state["leader_receiver"].is_null()
+    }
+
+    pub fn for_attach(d: &Directory, agent: &str) -> Result<Self> {
+        if !Self::retained(d, agent) {
+            return Self::resolve(d, agent);
+        }
+        let owner = &d.state["team_owner"];
+        let pane = field(owner, "pane_id")?;
+        let socket = field(owner, "tmux_socket")?;
+        let launch = &d.state["leader_client"];
+        if !launch.is_null()
+            && (launch["leader_session_uuid"] != owner["leader_session_uuid"]
+                || launch["pane_id"] != pane
+                || carrier::pane_pid(launch) != carrier::pane_pid(owner)
+                || launch["pane_birth_identity"] != owner["pane_birth_identity"]
+                || !crate::topology::same_endpoint(field(launch, "tmux_socket")?, socket))
+        {
+            return Err(INVALID.into());
+        }
+        Self::from_record(d, agent, owner, pane.into(), socket.into())
+    }
+
+    fn from_record(
+        d: &Directory,
+        agent: &str,
+        r: &Value,
+        pane: String,
+        tmux: String,
+    ) -> Result<Self> {
         if r["provider"] != "pi" {
             return Err(INVALID.into());
         }
@@ -271,8 +311,7 @@ impl Target {
                 .filter(|e| *e > 0)
                 .ok_or(INVALID)?;
             let owner = &d.state["team_owner"];
-            if r["status"] != "attached"
-                || (!owner["leader_session_uuid"].is_null() && owner["leader_session_uuid"] != uuid)
+            if (!owner["leader_session_uuid"].is_null() && owner["leader_session_uuid"] != uuid)
                 || (!owner["owner_epoch"].is_null() && owner["owner_epoch"] != epoch)
                 || (!d.state["owner_epoch"].is_null() && d.state["owner_epoch"] != epoch)
             {
@@ -287,7 +326,6 @@ impl Target {
             }
             json!({"station_instance_id":field(r,"station_instance_id")?})
         };
-        let endpoint = d.endpoint(agent)?;
         let scope = Scope {
             workspace: d.workspace.clone(),
             team: d.team.clone().ok_or(INVALID)?,
@@ -297,11 +335,31 @@ impl Target {
         Ok(Self {
             scope,
             binding,
-            pane: endpoint.pane_id,
-            tmux: endpoint.socket,
+            pane,
+            tmux,
             pid: carrier::pane_pid(r).ok_or(INVALID)?,
             birth: field(r, "pane_birth_identity")?.into(),
         })
+    }
+
+    pub fn verify_attach(&self, proof: &Proof, deadline: Instant) -> Result<()> {
+        let s = &self.scope;
+        if Proof::read(&s.marker)? != *proof {
+            return Err(INVALID.into());
+        }
+        let d = directory(&s.workspace, Some(&s.team)).map_err(|_| INVALID)?;
+        // Includes the original marker, logical session, epoch, pane and carrier.
+        if Self::for_attach(&d, &s.agent)? != *self {
+            return Err(INVALID.into());
+        }
+        if Self::retained(&d, &s.agent) {
+            d.verify_retained_pi_frontend(&self.tmux, &self.pane, self.pid, deadline)
+                .map_err(|_| INVALID)?;
+        } else {
+            d.verify_pi_rpc(&s.agent, self.pid, deadline)
+                .map_err(|_| INVALID)?;
+        }
+        self.carrier(proof.relay)
     }
 
     pub fn current(&self) -> Result<Directory> {

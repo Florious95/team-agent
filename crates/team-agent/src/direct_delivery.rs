@@ -363,6 +363,26 @@ impl Directory {
         Ok(())
     }
 
+    // Verifies only the retained GUI launch, not a delivery endpoint. The
+    // caller has matched the shutdown owner to the original RPC target.
+    #[cfg(unix)]
+    pub(crate) fn verify_retained_pi_frontend(&self, socket: &str, pane: &str, pid: u32, deadline: Instant) -> Result<(), String> {
+        let owner = &self.state["team_owner"];
+        let observed = crate::transport_factory::bounded_endpoint_transport(socket, deadline)
+            .list_targets().map_err(|error| error.to_string())?.into_iter()
+            .find(|target| target.pane_id.as_str() == pane).ok_or("leader pane unavailable")?;
+        if !crate::topology::live_leader_anchor(owner, socket, &observed)
+            || crate::topology::active_worker_on_endpoint(&self.state, socket, &observed).is_some()
+            || field(owner, "binding_nonce").is_some_and(|nonce|
+                observed.leader_env.get(crate::tmux_backend::PANE_BINDING_NONCE_METADATA_KEY)
+                    .map(String::as_str) != Some(nonce))
+        {
+            return Err("retained leader identity mismatch".into());
+        }
+        let identity = pane_identity(socket, pane, deadline)?;
+        verify_identity(socket, pane, &identity, Some(pid), deadline)
+    }
+
     #[cfg(unix)]
     pub(crate) fn verify_pi_rpc(&self, agent: &str, pid: u32, deadline: Instant) -> Result<(), String> {
         let endpoint = self.endpoint(agent)?;

@@ -183,7 +183,11 @@ impl Relay {
         self.proof.verify(&self.target.scope.marker)?;
         match request.op.as_str() {
             "attach" => {
-                self.verify()?;
+                let verify = || {
+                    self.target
+                        .verify_attach(&self.proof, Instant::now() + TIMEOUT)
+                };
+                verify()?;
                 let (connection, start) = match self.pipe.attach(&stream) {
                     Ok(ready) => ready,
                     Err(error) => return protocol::send(&mut stream, &reply(&request, Err(error))),
@@ -194,7 +198,7 @@ impl Relay {
                     start.send(()).map_err(|_| FAILED)?;
                     loop {
                         let value = protocol::read(&mut reader, protocol::MAX)?;
-                        self.verify()?;
+                        verify()?;
                         self.pipe.frontend(connection, value)?;
                     }
                 })();
@@ -272,7 +276,12 @@ fn supervise(
                     || relay.target.carrier(relay.proof.relay).is_err()
                 {
                     relay.pipe.close();
-                } else if !relay.pipe.frozen() && relay.target.current().is_err() {
+                } else if relay.pipe.attached()
+                    && relay
+                        .target
+                        .verify_attach(&relay.proof, Instant::now() + Duration::from_secs(1))
+                        .is_err()
+                {
                     // Never leak incremental events to a superseded client.
                     relay.pipe.detach();
                 }
