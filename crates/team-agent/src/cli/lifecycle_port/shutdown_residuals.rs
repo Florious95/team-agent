@@ -4,11 +4,51 @@ use super::collect_state_leader_anchor_pane_ids;
 use super::shutdown_anchor::extend_protection_with_leader_panes;
 use super::errors::tmux_absent_error;
 use std::path::Path;
-#[cfg(windows)]
-use serde_json::json;
-use serde_json::Value;
+use serde_json::{json, Value};
 use crate::lifecycle::reaper::{ShutdownProtection, ShutdownReapScope, extend_protection_with_process_root, matched_processes, protect_unverified_panes, reap_process_tree, shutdown_protection_set, shutdown_table_snapshot};
 use crate::platform::process_table::ProcessRow as ProcessInfo;
+
+#[cfg(unix)]
+pub(super) fn drain_rpc_workers(
+    workspace: &Path,
+    state: &mut Value,
+    transport: &dyn crate::transport::Transport,
+    deadline: &super::ShutdownDeadline,
+    authorized: impl Fn(&Value, u32) -> bool,
+) -> Result<Option<Value>, crate::cli::types::CliError> {
+    use crate::lifecycle::{carrier, launch::rpc_worker};
+    let team = crate::state::projection::team_state_key(state);
+    let mut failures = Vec::new();
+    let mut drained = Vec::new();
+    for (id, row) in state["agents"].as_object_mut().into_iter().flatten() {
+        if row["status"] != "running" || !crate::pi_rpc::selected(row) {
+            continue;
+        }
+        deadline.check("pi_rpc_drain")?;
+        let Some(pid) = carrier::pane_pid(row) else {
+            failures.push(format!("{id}: missing carrier"));
+            continue;
+        };
+        if carrier::observe(row, pid).state.gone() {
+            continue;
+        }
+        if !authorized(row, pid) {
+            failures.push(format!("{id}: protected or unverified carrier"));
+            continue;
+        }
+        match rpc_worker::drain(workspace, &team, id, row, transport, true) {
+            Ok(()) => drained.push(id.clone()),
+            Err(error) => failures.push(format!("{id}: {error}")),
+        }
+    }
+    Ok((!failures.is_empty()).then(|| {
+        json!({
+            "ok":false, "status":"partial", "phase":"pi_rpc_drain",
+            "error":failures.join("; "), "verification_degraded":true,
+            "effects":{"pi_rpc_drained":drained},
+        })
+    }))
+}
 
 pub(super) fn native_failure_panes(
     receipts: &[Value],

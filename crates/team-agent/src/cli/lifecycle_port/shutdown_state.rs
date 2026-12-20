@@ -42,6 +42,56 @@ pub(super) fn only_own_leader_spared(
     ).is_empty()
 }
 
+pub(super) fn project_worker_stops(
+    workspace: &Path,
+    state: &mut Value,
+    clean_stop: bool,
+    scoped: bool,
+    native_receipts: &[Value],
+    killed_worker_panes: &std::collections::BTreeSet<(String, u32)>,
+) -> Result<(Vec<String>, Vec<String>), CliError> {
+    let mut partial_worker_stops = Vec::new();
+    let mut scoped_stops = Vec::new();
+    if clean_stop {
+        let mut rpc_ids = Vec::new();
+        for (id, row) in state["agents"].as_object().into_iter().flatten() {
+            if row["status"] != "running" {
+                continue;
+            }
+            if scoped {
+                scoped_stops.push(id.clone());
+            }
+            if row["pi_rpc"].is_object() {
+                rpc_ids.push(id.clone());
+            }
+        }
+        mark_agents_stopped(state);
+        if !rpc_ids.is_empty() {
+            publish_stops(workspace, state, &rpc_ids)?;
+        }
+    } else if let Some(stops) =
+        mark_confirmed_worker_stops(state, native_receipts, killed_worker_panes)
+    {
+        // An unclean spare must retain its live seat registrations.
+        publish_stops(workspace, state, &stops)?;
+        partial_worker_stops = stops;
+    }
+    Ok((partial_worker_stops, scoped_stops))
+}
+
+fn publish_stops(workspace: &Path, state: &mut Value, stopped: &[String]) -> Result<(), CliError> {
+    let key = crate::state::projection::team_state_key(state);
+    let ids = stopped.iter().map(String::as_str).collect::<Vec<_>>();
+    crate::station::projection::publish(workspace, state, &key, &ids)
+        .map_err(crate::state::StateError::SaveConflict)?;
+    for id in ids {
+        if state["teams"][&key]["agents"][id].is_object() {
+            state["teams"][&key]["agents"][id] = state["agents"][id].clone();
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn mark_agents_stopped(state: &mut Value) {
     let Some(agents) = state.get_mut("agents").and_then(Value::as_object_mut) else {
         return;

@@ -191,21 +191,23 @@ pub(super) fn spawn_agents(
             effort: agent_effort,
         };
         let mut plan = if provider == Provider::Pi {
-            crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(
-                crate::lifecycle::launch::pi_mcp::PiMaterializeRequest {
-                    workspace,
-                    team_id: &mcp_team_id,
-                    agent_id: agent_id_raw,
-                    model: command_model,
-                    effort: agent_effort,
-                    system_prompt: &system_prompt,
-                    team_mcp_tools: &["send_message", "report_result", "get_team_status"],
-                    mcp_config: &mcp_config,
-                    session_scope: crate::lifecycle::launch::pi_mcp::PiSessionScope::Isolated,
-                    session_dir: None,
-                },
-                &cli_args,
-            )
+            let request = crate::lifecycle::launch::pi_mcp::PiMaterializeRequest {
+                workspace,
+                team_id: &mcp_team_id,
+                agent_id: agent_id_raw,
+                model: command_model,
+                effort: agent_effort,
+                system_prompt: &system_prompt,
+                team_mcp_tools: &["send_message", "report_result", "get_team_status"],
+                mcp_config: &mcp_config,
+                session_scope: crate::lifecycle::launch::pi_mcp::PiSessionScope::Isolated,
+                session_dir: None,
+            };
+            if cli_args.is_empty() {
+                crate::lifecycle::launch::pi_mcp::materialize_pi_plan(request)
+            } else {
+                crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(request, &cli_args)
+            }
             .map_err(|e| LifecycleError::Provider(e.to_string()))?
         } else {
             adapter

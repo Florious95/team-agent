@@ -21,9 +21,9 @@ use super::shutdown_anchor::{
     extend_protection_with_leader_panes, observed_leader_anchor_pane_ids,
 };
 use super::shutdown_state::{
-    coordinator_stop_reason_for_shutdown, mark_active_team_shutdown, mark_agents_stopped,
-    mark_confirmed_worker_stops, mark_matching_session_teams_stopped, promote_live_sibling_after_scoped_shutdown,
-    stop_status_wire,
+    coordinator_stop_reason_for_shutdown, mark_active_team_shutdown,
+    mark_matching_session_teams_stopped, project_worker_stops,
+    promote_live_sibling_after_scoped_shutdown, stop_status_wire,
 };
 use super::errors::tmux_absent_error;
 use std::path::Path;
@@ -141,7 +141,7 @@ pub(super) fn shutdown_with_transport_and_state(
     root_pids.sort_unstable();
     root_pids.dedup();
     #[cfg(unix)]
-    if let Some(mut partial) = drain_rpc_workers(
+    if let Some(mut partial) = super::shutdown_residuals::drain_rpc_workers(
         &run_workspace, &mut state, transport, &deadline, |row, pid| {
             owned && root_pids.contains(&pid) && !process_protection.contains_pid(pid)
                 && panes.as_deref().unwrap_or_default().iter().any(|p| {
@@ -495,25 +495,14 @@ pub(super) fn shutdown_with_transport_and_state(
         outcome.phase = Some("leader_session_spared");
     }
     let clean_stop = clean_stop || (outcome.status == "stopped" && !verification_degraded);
-    // An unclean spare must retain its live seat registrations.
-    let mut partial_worker_stops = Vec::new();
-    let mut scoped_stops = Vec::new();
-    if clean_stop {
-        if team.is_some() {
-            scoped_stops.extend(state["agents"].as_object().into_iter().flatten()
-                .filter(|(_, row)| row["status"] == "running").map(|(id, _)| id.clone()));
-        }
-        let rpc_ids: Vec<_> = state["agents"].as_object().into_iter().flatten()
-            .filter(|(_, row)| row["pi_rpc"].is_object() && row["status"] == "running")
-            .map(|(id, _)| id.clone()).collect();
-        mark_agents_stopped(&mut state);
-        if !rpc_ids.is_empty() {
-            publish_stops(&run_workspace, &mut state, &rpc_ids)?;
-        }
-    } else if let Some(stops) = mark_confirmed_worker_stops(&mut state, &native_receipts, &killed_worker_panes) {
-        partial_worker_stops = stops;
-        publish_stops(&run_workspace, &mut state, &partial_worker_stops)?;
-    }
+    let (mut partial_worker_stops, scoped_stops) = project_worker_stops(
+        &run_workspace,
+        &mut state,
+        clean_stop,
+        team.is_some(),
+        &native_receipts,
+        &killed_worker_panes,
+    )?;
     restore_native_rows(&mut state);
     let team_shutdown_status = "shutdown";
     deadline.check("save_state")?;
@@ -666,59 +655,4 @@ pub(super) fn shutdown_with_transport_and_state(
     Ok(response)
     })();
     retain_native_shutdown_receipts(result, &retained_native_receipts)
-}
-
-fn publish_stops(workspace: &Path, state: &mut Value, stopped: &[String]) -> Result<(), CliError> {
-    let key = crate::state::projection::team_state_key(state);
-    let ids = stopped.iter().map(String::as_str).collect::<Vec<_>>();
-    crate::station::projection::publish(workspace, state, &key, &ids)
-        .map_err(crate::state::StateError::SaveConflict)?;
-    for id in ids {
-        if state["teams"][&key]["agents"][id].is_object() {
-            state["teams"][&key]["agents"][id] = state["agents"][id].clone();
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn drain_rpc_workers(
-    workspace: &Path,
-    state: &mut Value,
-    transport: &dyn crate::transport::Transport,
-    deadline: &ShutdownDeadline,
-    authorized: impl Fn(&Value, u32) -> bool,
-) -> Result<Option<Value>, CliError> {
-    use crate::lifecycle::{carrier, launch::rpc_worker};
-    let team = crate::state::projection::team_state_key(state);
-    let mut failures = Vec::new();
-    let mut drained = Vec::new();
-    for (id, row) in state["agents"].as_object_mut().into_iter().flatten() {
-        if row["status"] != "running" || !crate::pi_rpc::selected(row) {
-            continue;
-        }
-        deadline.check("pi_rpc_drain")?;
-        let Some(pid) = carrier::pane_pid(row) else {
-            failures.push(format!("{id}: missing carrier"));
-            continue;
-        };
-        if carrier::observe(row, pid).state.gone() {
-            continue;
-        }
-        if !authorized(row, pid) {
-            failures.push(format!("{id}: protected or unverified carrier"));
-            continue;
-        }
-        match rpc_worker::drain(workspace, &team, id, row, transport, true) {
-            Ok(()) => drained.push(id.clone()),
-            Err(error) => failures.push(format!("{id}: {error}")),
-        }
-    }
-    Ok((!failures.is_empty()).then(|| {
-        json!({
-            "ok":false, "status":"partial", "phase":"pi_rpc_drain",
-            "error":failures.join("; "), "verification_degraded":true,
-            "effects":{"pi_rpc_drained":drained},
-        })
-    }))
 }
