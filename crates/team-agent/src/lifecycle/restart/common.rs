@@ -462,6 +462,9 @@ pub(super) fn spawn_agent_window(
                     )
                 }
             }
+            None if cli_args.is_empty() => {
+                crate::lifecycle::launch::pi_mcp::materialize_pi_plan(request)
+            }
             None => {
                 crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(request, &cli_args)
             }
