@@ -655,11 +655,12 @@ def stop(team, leader, worker):
         def exit_status():
             return c.tmux("display-message", "-p", "-t", pane,
                           "#{@team-agent-provider-exit-status}", endpoint=endpoint, check=False)
-        require(not exit_status(), "premature leader exit")
+        require(exit_status() == "running", "leader supervision did not report running")
         require(c.call("ps", "-o", "ppid=", "-p", str(leader["native"])) == str(leader["relay"]),
                 "leader Pi no longer belongs to this relay")
         os.kill(leader["native"], signal.SIGTERM)
-        code = c.wait(exit_status, "missing actual provider exit receipt")
+        code = c.wait(lambda: (value := exit_status()).isdecimal() and value,
+                      "missing numeric provider exit receipt")
         require(code == "0", "Pi did not exit normally")
         c.report["provider_exit"] = int(code)
         c.wait(lambda: exited(c, leader, False) and not leaders(c), "leader still published or running")
