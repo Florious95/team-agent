@@ -22,6 +22,8 @@ const FORBIDDEN: &[&str] = &[
     "PI_REAL",
     "pi-coding-agent",
     "cli.js",
+    "Caskroom",
+    ".gemini/antigravity-cli",
 ];
 
 fn sources(directory: &Path, files: &mut Vec<PathBuf>) {
@@ -76,7 +78,7 @@ fn no_provider_install_path_inner_image_or_launcher_hack_in_production_code() {
 fn every_provider_plan_execs_the_framework_resolved_public_command() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut plans = 0;
-    for path in [manifest.join("src/kiro.rs"), manifest.join("src/providers/cursor.rs"), manifest.join("src/providers/grok_build.rs"), manifest.join("src/providers/codex.rs"), manifest.join("src/providers/pi.rs")] {
+    for path in [manifest.join("src/kiro.rs"), manifest.join("src/providers/cursor.rs"), manifest.join("src/providers/grok_build.rs"), manifest.join("src/providers/codex.rs"), manifest.join("src/providers/pi.rs"), manifest.join("src/providers/agy.rs"), manifest.join("src/providers/agy/launcher.rs")] {
         let text = std::fs::read_to_string(&path).unwrap();
         for (offset, _) in text.match_indices("LaunchPlan {") {
             if text[..offset].ends_with("Ok(") {
@@ -87,7 +89,7 @@ fn every_provider_plan_execs_the_framework_resolved_public_command() {
             }
         }
     }
-    assert_eq!(plans, 5, "one plan per contract provider");
+    assert_eq!(plans, 6, "one plan per contract provider");
     // Discovery resolves each provider's public command through PATH, as found.
     let discovery = std::fs::read_to_string(manifest.join("../team-agent/src/contract_runtime/discovery.rs")).unwrap();
     assert!(discovery.contains("public_command(descriptor.identity.binary)"));

@@ -214,7 +214,7 @@ fn recorded_leader_spawn(plan: &LeaderStartPlan, existed: bool) -> (Vec<String>,
     );
     let session = plan.session_name.clone().unwrap();
     let window = plan.leader_window.clone().unwrap();
-    super::ensure_managed_leader_pane(&backend, &session, &window, plan, &plan.workspace, existed)
+    super::ensure_managed_leader_pane(&backend, &session, &window, plan, &plan.provider_argv, &plan.workspace, existed)
         .unwrap_or_else(|error| panic!("recorded leader spawn failed: {error:?}"));
     let argv = runner.spawn_command().expect("tmux spawn argv recorded");
     let command = argv.last().cloned().unwrap_or_default();
@@ -465,6 +465,7 @@ fn physical_leader(tag: &str, provider: Provider, seed: &[(&str, &str)]) -> (Own
         plan.session_name.as_ref().unwrap(),
         plan.leader_window.as_ref().unwrap(),
         &plan,
+        &plan.provider_argv,
         &workspace,
         false,
     )

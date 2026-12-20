@@ -4940,7 +4940,8 @@ mod fresh_quick_start_leader_binding_tests {
     #[serial_test::serial(env)]
     fn fresh_quick_start_bind_records_provider_attribution_on_owner_and_receiver() {
         for (tag, command, explicit, expected) in [
-            ("generic", "antigravity", None, "generic_external_cli"),
+            ("generic", "aider", None, "generic_external_cli"),
+            ("adapted-agy", "antigravity", None, "attributed"),
             ("adapted-command", "codex", None, "attributed"),
             ("stale-env", "bash", Some("pi"), "generic_external_cli"),
         ] {
@@ -5001,7 +5002,7 @@ mod fresh_quick_start_leader_binding_tests {
 
         // A live pane whose CLI has no native adapter (an external agent CLI, a
         // shell wrapper) leads through the generic dialect without any env.
-        for command in ["antigravity", "bash"] {
+        for command in ["aider", "bash"] {
             let workspace = runtime_workspace_with_provider(&hermetic, command, "pi");
             let _caller = offline_caller(&hermetic, "%1", command);
             let transport = OfflineTransport::new()
@@ -5019,11 +5020,11 @@ mod fresh_quick_start_leader_binding_tests {
 
         // A foreign provider declaration cannot reject an actual generic terminal.
         let workspace = runtime_workspace_with_provider(&hermetic, "unknown-explicit", "pi");
-        let _caller = offline_caller(&hermetic, "%1", "antigravity");
+        let _caller = offline_caller(&hermetic, "%1", "aider");
         let _leader = hermetic.with_env("TEAM_AGENT_LEADER_PROVIDER", "no-such-provider");
         let transport = OfflineTransport::new()
             .with_tmux_endpoint("/tmp/tmux.sock")
-            .with_pane_current_command("%1", "antigravity");
+            .with_pane_current_command("%1", "aider");
         let mut ops = RecordingRuntimeOps::new(&transport);
         assert!(bind_fresh_quick_start_leader_with(&workspace, "fresh", None, &mut ops).unwrap());
         assert_eq!(ops.attach_calls, 1);

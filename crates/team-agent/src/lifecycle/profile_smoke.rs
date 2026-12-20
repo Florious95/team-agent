@@ -199,6 +199,7 @@ impl SmokeTarget {
             // 0.5.67: grok 同走 skipped (一期 subscription 已登录态)。
             Provider::Copilot
             | Provider::Grok
+            | Provider::Agy
             | Provider::Pi
             | Provider::GeminiCli
             | Provider::Fake => {

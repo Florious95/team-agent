@@ -113,6 +113,7 @@ pub(super) fn candidate_session_files(
             Provider::Codex
             | Provider::Copilot
             | Provider::Grok
+            | Provider::Agy
             | Provider::Pi
             | Provider::GeminiCli
             | Provider::Fake => {}

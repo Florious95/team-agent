@@ -49,9 +49,8 @@ pub(crate) fn scan_session_candidates_once(
     {
         return Ok(claude::scan_expected_session(context));
     }
-    // Codex and Grok workers run only through their contract leaves; a
-    // pre-upgrade legacy row has nothing left to capture.
-    if matches!(provider, Provider::Codex | Provider::Grok) {
+    // Contract-only workers have no legacy session store to scan.
+    if matches!(provider, Provider::Codex | Provider::Grok | Provider::Agy) {
         return Ok(Vec::new());
     }
 

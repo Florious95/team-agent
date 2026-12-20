@@ -86,6 +86,9 @@ pub(crate) fn prepare_leader_start_with_nested_attach(
     external_leader: bool,
     allow_nested_attach: bool,
 ) -> Result<PreparedLeaderStart, PrepareLeaderStartError> {
+    if provider == Provider::Agy && !attach_existing {
+        super::prompt::check_agy_args(provider_args).map_err(LeaderError::from)?;
+    }
     let explicit_external_path = external_leader || attach_existing || attach_session.is_some();
     let state_external_path = workspace_state_uses_external_leader(workspace);
     let managed_reentry = !explicit_external_path && !state_external_path
@@ -302,6 +305,9 @@ fn leader_start_plan_with_ambient_authority(
     } else {
         super::prompt::load().map_err(|error| error.for_provider(provider))?
     };
+    let mut leader_prompt = configured_prompt
+        .as_ref()
+        .map(|stored| stored.metadata(provider));
     let mut pi_routed_argv = None;
     let mut session_capture = None;
     let leader_mcp_config = || -> Result<crate::provider::McpConfig, LeaderError> {
@@ -358,7 +364,9 @@ fn leader_start_plan_with_ambient_authority(
             provider_projects_root: command.provider_projects_root,
         });
         command.argv
-    } else if provider == Provider::Pi {
+    } else if mode == LeaderStartMode::AttachExisting
+        && matches!(provider, Provider::Pi | Provider::Agy)
+    {
         Vec::new()
     } else {
         provider_command_argv(provider, provider_args)
@@ -372,7 +380,19 @@ fn leader_start_plan_with_ambient_authority(
             if matches!(provider, Provider::Claude | Provider::ClaudeCode | Provider::Codex) {
                 super::prompt::inject_operating_preamble(provider, &mut provider_argv)?;
             }
-            if let Some(stored) = configured_prompt.as_ref() {
+            if provider == Provider::Agy {
+                super::prompt::check_agy_args(&provider_argv)?;
+                let session = session_name.as_ref().ok_or_else(|| {
+                    LeaderError::Start("Antigravity leader session missing".into())
+                })?;
+                leader_prompt = Some(super::prompt::agy_prompt(
+                    &mut provider_argv,
+                    session.as_str(),
+                    &resolve_workspace_for_hash(workspace),
+                    configured_prompt.as_ref(),
+                    None,
+                )?);
+            } else if let Some(stored) = configured_prompt.as_ref() {
                 super::prompt::inject(provider, &mut provider_argv, &stored.text, &stored.path)?;
             }
         }
@@ -428,9 +448,7 @@ fn leader_start_plan_with_ambient_authority(
         session_name: plan_session_name,
         argv,
         provider_argv,
-        leader_prompt: configured_prompt
-            .as_ref()
-            .map(|stored| stored.metadata(provider)),
+        leader_prompt,
         session_capture,
         // 0.3.28 Step 2: leader window inside the dedicated leader session is
         // named after the provider wire (e.g. `claude_code`), never the
@@ -1135,13 +1153,38 @@ fn execute_managed_leader_plan_attempt(
     } else { None };
     #[cfg(not(unix))]
     let pipe: Option<WrapperPipe> = None;
+    let carrier = plan.leader_prompt.as_ref().and_then(|p| p.agy.as_ref());
+    #[cfg(unix)]
+    let supervised = carrier
+        .map(|c| c.supervised(&plan.provider_argv))
+        .transpose()?;
+    #[cfg(not(unix))]
+    let supervised: Option<Vec<String>> = None;
+    let provider_argv = supervised.as_deref().unwrap_or(&plan.provider_argv);
     let spawned = if let Some(pipe) = pipe.as_ref() {
-        transport.spawn_managed_leader(session, window, &plan.provider_argv, workspace,
-            &plan.leader_env, &leader_env_unset_for_provider(plan.provider),
-            provider_command_name(plan.provider), !session_existed_before, Some(&pipe.path))
+        transport
+            .spawn_managed_leader(
+                session,
+                window,
+                provider_argv,
+                workspace,
+                &plan.leader_env,
+                &leader_env_unset_for_provider(plan.provider),
+                provider_command_name(plan.provider),
+                !session_existed_before,
+                Some(&pipe.path),
+            )
             .map_err(|error| prompt_aware_spawn_error(plan, error))?
     } else {
-        ensure_managed_leader_pane(&transport, session, window, plan, workspace, session_existed_before)?
+        ensure_managed_leader_pane(
+            &transport,
+            session,
+            window,
+            plan,
+            provider_argv,
+            workspace,
+            session_existed_before,
+        )?
     };
     // A-55 (window rename race): tmux defaults `allow-rename` + `automatic-rename`
     // ON, so the pane's shell wrapper can print an OSC title-set escape during
@@ -1174,6 +1217,9 @@ fn execute_managed_leader_plan_attempt(
         spawned.pane_id.as_str().to_string(),
     );
     if plan.mode == LeaderStartMode::NewTmuxSession && !std::io::stdin().is_terminal() {
+        if let Some(carrier) = carrier {
+            carrier.hand_off();
+        }
         return Ok(LeaderLaunchOutcome {
             status: LeaderLaunchStatus::Detached,
             exit_code: Some(0),
@@ -1231,6 +1277,9 @@ fn execute_managed_leader_plan_attempt(
         // Roll this attempt back before the retry captures its own registry preimage.
         if let Some(publication) = &publication { publication.restore()?; }
         let failure = LeaderError::Start(leader_launcher_failure(&process));
+        if let Some(carrier) = carrier {
+            carrier.cleanup();
+        }
         if allow_attach_recovery {
             if let Ok(retry_plan) = managed_leader_attach_recovery_plan(plan, workspace) {
                 return execute_managed_leader_plan_attempt(&retry_plan, workspace, false, None);
@@ -1249,6 +1298,9 @@ fn execute_managed_leader_plan_attempt(
         );
         if let Some(publication) = &publication { publication.restore()?; }
         return Err(error);
+    }
+    if let Some(carrier) = carrier {
+        carrier.hand_off();
     }
     Ok(LeaderLaunchOutcome {
         status: LeaderLaunchStatus::Exited,
@@ -1272,6 +1324,17 @@ fn managed_leader_attach_recovery_plan(
     };
     let argv = managed_client_argv(workspace, &session, &window, attach_mode)?;
     let mut retry_plan = plan.clone();
+    if plan.provider == Provider::Agy {
+        // Reuse this launch's prompt snapshot, not a possibly changed host setting.
+        retry_plan.provider_argv.drain(1..7);
+        retry_plan.leader_prompt = Some(super::prompt::agy_prompt(
+            &mut retry_plan.provider_argv,
+            session.as_str(),
+            &plan.workspace,
+            None,
+            plan.leader_prompt.as_ref(),
+        )?);
+    }
     retry_plan.session_name = Some(session);
     retry_plan.leader_window = Some(window);
     retry_plan.argv = argv;
@@ -1280,18 +1343,38 @@ fn managed_leader_attach_recovery_plan(
 
 #[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
 fn ensure_managed_leader_pane(
-    transport: &dyn Transport, session: &SessionName, window: &WindowName,
-    plan: &LeaderStartPlan, workspace: &Path, session_existed_before: bool,
+    transport: &dyn Transport,
+    session: &SessionName,
+    window: &WindowName,
+    plan: &LeaderStartPlan,
+    provider_argv: &[String],
+    workspace: &Path,
+    session_existed_before: bool,
 ) -> Result<SpawnResult, LeaderError> {
     let unset = leader_env_unset_for_provider(plan.provider);
     let label = provider_command_name(plan.provider);
     if session_existed_before {
-        transport.spawn_into_with_leader_shell_wrapper(session, window, &plan.provider_argv,
-            workspace, &plan.leader_env, &unset, label)
+        transport.spawn_into_with_leader_shell_wrapper(
+            session,
+            window,
+            provider_argv,
+            workspace,
+            &plan.leader_env,
+            &unset,
+            label,
+        )
     } else {
-        transport.spawn_first_with_leader_shell_wrapper(session, window, &plan.provider_argv,
-            workspace, &plan.leader_env, &unset, label)
-    }.map_err(|error| prompt_aware_spawn_error(plan, error))
+        transport.spawn_first_with_leader_shell_wrapper(
+            session,
+            window,
+            provider_argv,
+            workspace,
+            &plan.leader_env,
+            &unset,
+            label,
+        )
+    }
+    .map_err(|error| prompt_aware_spawn_error(plan, error))
 }
 
 fn prompt_aware_spawn_error(plan: &LeaderStartPlan, error: TransportError) -> LeaderError {
@@ -2159,6 +2242,7 @@ fn provider_command_name(provider: Provider) -> &'static str {
         Provider::Copilot => "copilot",
         Provider::GeminiCli => "gemini",
         Provider::Grok => "grok",
+        Provider::Agy => "agy",
         Provider::Pi => "pi",
         Provider::Fake => "fake",
     }
@@ -3390,6 +3474,7 @@ mod tests {
                     config_path: root.join("leader-prompt.txt"),
                     carrier: "--append-system-prompt",
                     bytes: BODY.len(),
+                    agy: None,
                 });
             }
             // Controlled launcher echoes its received argv and fails; no native Agent/Team.
@@ -3453,6 +3538,7 @@ mod tests {
             config_path: root.join("leader-prompt.txt"),
             carrier: "--append-system-prompt",
             bytes: BODY.len(),
+            agy: None,
         });
         let shell = vec![
             "tmux".to_string(),

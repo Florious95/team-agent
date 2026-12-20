@@ -736,6 +736,68 @@ pub fn prepare_business_envelope(
     } else { job.envelope.clone() };
     Ok(PreparedEnvelope::from_logical(&logical)?)
 }
+/// A deferred plugin can be triggered only while both original protocol
+/// probes are current and inconclusive. No handshake is inferred here.
+pub fn deferred_mcp_deadline(
+    seat: &SeatRecord,
+    protocol: &ProtocolSnapshot,
+    now: Duration,
+) -> Option<Duration> {
+    use crate::contract::probe::{EvidenceExpectation, Probe, ProbeOutcome};
+
+    fn pending_until<T>(probe: &Probe<T>, expected: &EvidenceExpectation<'_>) -> Option<Duration> {
+        let scope = &probe.scope;
+        if !scope.is_current(expected)
+            || !matches!(
+                probe.outcome,
+                ProbeOutcome::Pending { .. } | ProbeOutcome::Unknown(_)
+            )
+        {
+            return None;
+        }
+        Some(scope.observed_at.saturating_add(scope.valid_for))
+    }
+
+    if seat.bootstrap_used {
+        return None;
+    }
+    let expected = EvidenceExpectation {
+        identity: &seat.identity,
+        endpoint: &seat.endpoint,
+        pane: &seat.pane,
+        binding: &seat.binding_key,
+        session: seat.session.as_ref().map(|s| &s.native_session),
+        minimum_sequence: 0,
+        now,
+        process: seat.process.as_ref()?,
+        profile_id: &seat.profile,
+        server_key: &seat.server_key,
+    };
+    let server = pending_until(&protocol.server, &expected)?;
+    let binding = pending_until(&protocol.binding, &expected)?;
+    Some(server.min(binding))
+}
+
+// ClientBinding rechecks the binding before paste, not the server. Bound the
+// reservation by both observations without shortening post-submit observation.
+struct FirstInput<'a> {
+    commit: &'a mut dyn BootstrapCommit,
+    expires: Duration,
+}
+
+impl BootstrapCommit for FirstInput<'_> {
+    fn consume(
+        &mut self,
+        owner: &InstanceIdentity,
+        attempt: &AttemptId,
+        clock: &dyn Clock,
+        deadline: Duration,
+    ) -> Result<(), HostError> {
+        self.commit
+            .consume(owner, attempt, clock, deadline.min(self.expires))
+    }
+}
+
 impl DeliveryHost for PhysicalRuntime<'_> {
     fn deliver(&mut self, job: &DeliveryJob) -> Result<DeliveryReceipt, Error> {
         if job.channel != Channel::Tmux {
@@ -752,6 +814,21 @@ impl DeliveryHost for PhysicalRuntime<'_> {
             .protocol
             .as_ref()
             .ok_or(Error::Invalid("protocol evidence missing"))?;
+        let mut reservation = if job.operation == Operation::FirstBusiness
+            && policy.interaction().defers_mcp_until_first_input()
+        {
+            let expires = deferred_mcp_deadline(&job.target, protocol, self.clock.now());
+            bootstrap
+                .zip(expires)
+                .map(|(commit, expires)| FirstInput { commit, expires })
+        } else {
+            None
+        };
+        let protocol_requirement = if reservation.is_some() {
+            ProtocolRequirement::ClientBinding
+        } else {
+            ProtocolRequirement::HostSend
+        };
         // One immutable final-token envelope enters the existing journal/paste
         // executor. No separate prompt submit, shell typing or replay loop.
         let envelope = prepare_business_envelope(
@@ -774,11 +851,13 @@ impl DeliveryHost for PhysicalRuntime<'_> {
                 operation: job.operation,
                 policy: &policy,
                 protocol,
-                protocol_requirement: ProtocolRequirement::HostSend,
+                protocol_requirement,
                 server_key: &job.target.server_key,
                 deadline,
                 freshness: self.settings.freshness,
-                bootstrap,
+                bootstrap: reservation
+                    .as_mut()
+                    .map(|claim| claim as &mut dyn BootstrapCommit),
                 lane: None,
             },
             &mut journal,

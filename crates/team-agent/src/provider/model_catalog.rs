@@ -143,7 +143,7 @@ fn catalog_source(provider: Provider) -> Option<CatalogSource> {
         Provider::Codex => Some(CatalogSource::Codex),
         Provider::Claude | Provider::ClaudeCode => Some(CatalogSource::Claude),
         Provider::Grok => Some(CatalogSource::Grok),
-        Provider::Copilot | Provider::GeminiCli | Provider::Fake => None,
+        Provider::Agy | Provider::Copilot | Provider::GeminiCli | Provider::Fake => None,
     }
 }
 

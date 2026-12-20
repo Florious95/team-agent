@@ -30,7 +30,7 @@ fn external_cli_pane_claims_a_vacant_team_and_is_the_leader_delivery_target() {
     }
     let hermetic = HermeticTestEnv::enter("generic-cli-vacant");
     let ws = hermetic.workspace("claim");
-    let caller = RealGenericPane::start(&hermetic, &ws, "antigravity");
+    let caller = RealGenericPane::start(&hermetic, &ws, "aider");
     seed_team(&ws, &caller, json!({}));
     let claim = caller.claim(&ws, Some(TEAM), false);
     assert_eq!(
@@ -50,7 +50,7 @@ fn external_cli_pane_claims_a_vacant_team_and_is_the_leader_delivery_target() {
     assert_eq!(team["leader_receiver"]["provider"], json!("claude"));
     assert_eq!(
         team["leader_receiver"]["pane_current_command"],
-        json!("antigravity")
+        json!("aider")
     );
     assert_eq!(team["team_owner"]["pane_id"], json!(caller.pane));
 
@@ -118,7 +118,7 @@ fn native_provider_pane_is_never_downgraded_to_the_generic_dialect() {
 fn claim_outside_tmux_or_from_a_pane_that_is_not_live_is_still_refused() {
     let hermetic = HermeticTestEnv::enter("generic-cli-no-pane");
     let ws = hermetic.workspace("claim");
-    let caller = RealGenericPane::start(&hermetic, &ws, "antigravity");
+    let caller = RealGenericPane::start(&hermetic, &ws, "aider");
     seed_team(&ws, &caller, json!({}));
     let args = ["claim-leader", "--team", TEAM, "--confirm", "--json"];
     let outside = hermetic.run_cli(&ws, &args);
@@ -142,7 +142,7 @@ fn claim_outside_tmux_or_from_a_pane_that_is_not_live_is_still_refused() {
 fn worker_pane_cannot_take_the_leader_seat_even_with_confirm() {
     let hermetic = HermeticTestEnv::enter("generic-cli-worker");
     // The worker's own CLI may be unattributed too: the fence is the pane, not the binary.
-    for command in ["antigravity", "claude"] {
+    for command in ["aider", "claude"] {
         let ws = hermetic.workspace(command);
         let caller = RealGenericPane::start(&hermetic, &ws, command);
         caller.bind_other_leader(
@@ -171,7 +171,7 @@ fn worker_pane_cannot_take_the_leader_seat_even_with_confirm() {
 fn live_leader_on_another_terminal_is_replaced_only_with_confirm() {
     let hermetic = HermeticTestEnv::enter("generic-cli-preempt");
     let ws = hermetic.workspace("claim");
-    let caller = RealGenericPane::start(&hermetic, &ws, "antigravity");
+    let caller = RealGenericPane::start(&hermetic, &ws, "aider");
     caller.bind_other_leader(&ws, json!({}));
     let before = team_state(&ws);
     let refused = caller.claim(&ws, Some(TEAM), false);
@@ -245,7 +245,7 @@ fn hf1_571_claim_without_team_on_a_stopped_team_allocates_its_own_leader_team() 
     let hermetic = HermeticTestEnv::enter("generic-cli-reclaim");
     for (tag, owner) in [("owner-row-kept", true), ("no-owner-row", false)] {
         let ws = hermetic.workspace(tag);
-        let caller = RealGenericPane::start(&hermetic, &ws, "antigravity");
+        let caller = RealGenericPane::start(&hermetic, &ws, "aider");
         seed_team(&ws, &caller, stopped_team_led_from(&caller, owner));
         reclaim_allocates_a_leader_team(&caller, &ws, tag);
     }
@@ -286,7 +286,7 @@ fn reclaim_allocates_a_leader_team(caller: &RealGenericPane, ws: &Path, tag: &st
     );
     assert_eq!(
         receiver["pane_current_command"],
-        json!("antigravity"),
+        json!("aider"),
         "claim L2: the pane command stays honest: {team}"
     );
     assert_eq!(
@@ -307,7 +307,7 @@ fn reclaim_allocates_a_leader_team(caller: &RealGenericPane, ws: &Path, tag: &st
 fn hf1_571_generic_claim_records_generic_external_cli_attribution() {
     let hermetic = HermeticTestEnv::enter("generic-cli-attribution");
     let ws = hermetic.workspace("claim");
-    let caller = RealGenericPane::start(&hermetic, &ws, "antigravity");
+    let caller = RealGenericPane::start(&hermetic, &ws, "aider");
     seed_team(&ws, &caller, json!({}));
     let claim = caller.claim(&ws, Some(TEAM), false);
     assert_eq!(
@@ -344,6 +344,27 @@ fn hf1_571_adapted_provider_claim_records_attributed() {
             team[record]["provider_attribution"], json!("attributed"),
             "claim L2 (#571): a pane attributed to an adapted provider writes provider_attribution attributed into {record}: {team}"
         );
+    }
+}
+
+#[test]
+#[serial_test::serial(env)]
+fn m34_an_agy_or_antigravity_pane_claims_as_the_attributed_agy_leader_not_a_generic_cli() {
+    let hermetic = HermeticTestEnv::enter("agy-cli-attributed");
+    for command in ["agy", "antigravity"] {
+        let ws = hermetic.workspace(command);
+        let caller = RealGenericPane::start(&hermetic, &ws, command);
+        seed_team(&ws, &caller, json!({}));
+        let claim = caller.claim(&ws, Some(TEAM), false);
+        assert_eq!(json_output(&claim)["ok"], json!(true), "{command}: {}", String::from_utf8_lossy(&claim.stdout));
+        let team = team_state(&ws);
+        assert_eq!(team["leader_receiver"]["provider"], json!("agy"), "{command}: {team}");
+        assert_eq!(team["leader_receiver"]["pane_current_command"], json!(command));
+        for record in ["leader_receiver", "team_owner"] {
+            assert_eq!(team[record]["provider_attribution"], json!("attributed"), "{command} {record}: {team}");
+        }
+        // Replies reach it as one bracketed paste and one Enter after 100 ms (dialect `agy`).
+        assert_eq!(leader_endpoint(&ws).dialect, "agy", "{command}");
     }
 }
 
@@ -392,7 +413,7 @@ fn hf1_571_renewal_of_a_legacy_record_without_attribution_records_generic_extern
 fn hf1_571_explicit_team_on_a_stopped_team_keeps_binding_that_team() {
     let hermetic = HermeticTestEnv::enter("generic-cli-explicit-stopped");
     let ws = hermetic.workspace("claim");
-    let caller = RealGenericPane::start(&hermetic, &ws, "antigravity");
+    let caller = RealGenericPane::start(&hermetic, &ws, "aider");
     seed_team(&ws, &caller, stopped_team_led_from(&caller, false));
     let claim = caller.claim(&ws, Some(TEAM), false);
     let value = json_output(&claim);
@@ -423,7 +444,7 @@ fn hf1_571_explicit_team_on_a_stopped_team_keeps_binding_that_team() {
 fn hf1_571_claim_without_team_on_a_live_team_never_allocates() {
     let hermetic = HermeticTestEnv::enter("generic-cli-no-team-live");
     let ws = hermetic.workspace("claim");
-    let caller = RealGenericPane::start(&hermetic, &ws, "antigravity");
+    let caller = RealGenericPane::start(&hermetic, &ws, "aider");
     seed_team(&ws, &caller, json!({}));
     let claim = caller.claim(&ws, None, false);
     assert_eq!(json_output(&claim)["ok"], json!(true));
@@ -440,7 +461,7 @@ fn hf1_571_claim_without_team_on_a_live_team_never_allocates() {
 
     // The confirm rule still holds for a generic claim without --team.
     let ws = hermetic.workspace("claim-preempt");
-    let caller = RealGenericPane::start(&hermetic, &ws, "antigravity");
+    let caller = RealGenericPane::start(&hermetic, &ws, "aider");
     caller.bind_other_leader(&ws, json!({}));
     let before = full_state(&ws);
     let refused = caller.claim(&ws, None, false);
@@ -631,7 +652,7 @@ fn leader_inbox_text(ws: &Path, team: &str) -> String {
 fn hf1_571_reclaimed_generic_leader_is_listed_live_and_reachable_at_its_new_address() {
     let hermetic = HermeticTestEnv::enter("generic-cli-reclaim-live");
     let ws = hermetic.workspace("reclaim");
-    let leader = RealGenericPane::start(&hermetic, &ws, "antigravity");
+    let leader = RealGenericPane::start(&hermetic, &ws, "aider");
     let socket = leader.socket.display().to_string();
     team_agent::state::persist::save_runtime_state(&ws, &json!({
         "active_team_key": TEAM,

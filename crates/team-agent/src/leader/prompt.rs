@@ -1,5 +1,5 @@
 //! Host-global supplemental text, read only by new Leader launch plans.
-//! Native argv adaptation is pure; no Worker path reads this configuration.
+//! Native argv adaptation is process-local; no Worker path reads this configuration.
 
 use crate::platform::lock_wait::{self, LockGuard};
 use crate::provider::{wire::provider_wire, Provider};
@@ -79,6 +79,8 @@ pub struct PromptMetadata {
     pub config_path: PathBuf,
     pub carrier: &'static str,
     pub bytes: usize,
+    #[serde(skip)]
+    pub(super) agy: Option<std::sync::Arc<AgyCarrier>>,
 }
 
 pub(crate) struct StoredPrompt {
@@ -91,8 +93,233 @@ impl StoredPrompt {
             config_path: self.path.clone(),
             bytes: self.text.len(),
             carrier: carrier(provider),
+            agy: None,
         }
     }
+}
+
+const AGY_FILE: &str = ".agents/agents/team-agent-leader.md";
+
+#[expect(clippy::result_large_err, reason = "preserve prompt diagnostics")]
+pub(super) fn check_agy_args(args: &[String]) -> Result<(), PromptError> {
+    if args.iter().any(|arg| {
+        matches!(
+            arg.split_once('=').map_or(arg.as_str(), |(key, _)| key),
+            "--agent" | "--settings"
+        )
+    }) {
+        return Err(conflict(Provider::Agy, &config_path().unwrap_or_default()));
+    }
+    Ok(())
+}
+
+// Open handles pin the original inodes, including across a failed client attach.
+// Neither the role text nor any provider arguments are part of the receipt.
+#[derive(Debug, Default)]
+pub(super) struct AgyCarrier {
+    entries: Vec<(PathBuf, fs::File)>,
+    handed_off: std::sync::atomic::AtomicBool,
+}
+
+impl PartialEq for AgyCarrier {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+impl Eq for AgyCarrier {}
+
+#[cfg(unix)]
+fn identity(meta: &fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!("{}:{}", meta.dev(), meta.ino())
+}
+
+impl Drop for AgyCarrier {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+impl AgyCarrier {
+    pub(super) fn cleanup(&self) {
+        #[cfg(unix)]
+        if !self
+            .handed_off
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let owned = self
+                .entries
+                .iter()
+                .take_while(|(path, handle)| {
+                    let (Ok(original), Ok(now)) = (handle.metadata(), fs::symlink_metadata(path))
+                    else {
+                        return false;
+                    };
+                    identity(&original) == identity(&now)
+                })
+                .count();
+            for (path, _) in self.entries[..owned].iter().rev() {
+                if path.ends_with(AGY_FILE) {
+                    let _ = fs::remove_file(path);
+                } else {
+                    let _ = fs::remove_dir(path);
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn create(root: &Path, mut contents: impl Read) -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut dirs = fs::DirBuilder::new();
+        dirs.mode(0o700);
+        let base = root
+            .parent()
+            .ok_or_else(|| io::Error::other("invalid carrier path"))?;
+        dirs.recursive(true).create(base)?;
+        if !fs::symlink_metadata(base)?.is_dir() {
+            return Err(io::Error::other("expected a private carrier directory"));
+        }
+        dirs.recursive(false);
+        let mut guard = Self::default();
+        for dir in [
+            root.to_owned(),
+            root.join(".agents"),
+            root.join(".agents/agents"),
+        ] {
+            dirs.create(&dir)?;
+            let handle = private_options().read(true).open(&dir)?;
+            guard.entries.push((dir, handle));
+        }
+        let path = root.join(AGY_FILE);
+        let file = private_options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        guard.entries.push((path, file));
+        let (_, file) = guard
+            .entries
+            .last_mut()
+            .ok_or_else(|| io::Error::other("missing carrier"))?;
+        io::copy(&mut contents, file)?;
+        Ok(guard)
+    }
+
+    #[cfg(not(unix))]
+    fn create(_: &Path, _: impl Read) -> io::Result<Self> {
+        Err(io::Error::other("Antigravity leader requires Unix"))
+    }
+
+    pub(super) fn hand_off(&self) {
+        self.handed_off
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    // A detached client can exit before the provider. Its pane therefore owns
+    // the same identity-checked cleanup, without interpolating paths into sh.
+    #[cfg(unix)]
+    pub(super) fn supervised(&self, argv: &[String]) -> io::Result<Vec<String>> {
+        let stat = if cfg!(target_os = "macos") {
+            "-f %d:%i"
+        } else {
+            "-c %d:%i"
+        };
+        let script = format!(
+            r#"same() {{ [ "$(command -p stat {stat} "$1" 2>/dev/null)" = "$2" ]; }}
+root=$0
+a=$root/.agents
+b=$a/agents
+f=$b/team-agent-leader.md
+r_id=$1 a_id=$2 b_id=$3 f_id=$4
+shift 4
+cleanup() {{
+    if same "$root" "$r_id" && same "$a" "$a_id" && same "$b" "$b_id"; then
+        if same "$f" "$f_id"; then command -p rm -f "$f"; fi
+        command -p rmdir "$b" "$a" "$root" 2>/dev/null
+    fi
+}}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 143' TERM
+"$@"
+exit $?"#
+        );
+        let root = self
+            .entries
+            .first()
+            .ok_or_else(|| io::Error::other("missing carrier"))?;
+        let mut wrapped = vec![
+            "sh".into(),
+            "-c".into(),
+            script,
+            root.0.to_string_lossy().into_owned(),
+        ];
+        for (_, file) in &self.entries {
+            wrapped.push(identity(&file.metadata()?));
+        }
+        wrapped.extend_from_slice(argv);
+        Ok(wrapped)
+    }
+}
+
+#[expect(clippy::result_large_err, reason = "preserve prompt diagnostics")]
+pub(super) fn agy_prompt(
+    argv: &mut Vec<String>,
+    session: &str,
+    cwd: &Path,
+    stored: Option<&StoredPrompt>,
+    previous: Option<&PromptMetadata>,
+) -> Result<PromptMetadata, PromptError> {
+    use std::io::Seek;
+    let config = config_path().map_err(|error| error.for_provider(Provider::Agy))?;
+    // Agy runs commands in the lexicographically first workspace, so keep cwd first.
+    let base = cwd.join(".team/runtime/leader-agents");
+    if Path::new(session).file_name() != Some(session.as_ref()) {
+        return Err(conflict(Provider::Agy, &config));
+    }
+    let root = base.join(session);
+    let create = || -> io::Result<AgyCarrier> {
+        if let Some(prior) = previous.and_then(|p| p.agy.as_ref()) {
+            let mut file = &prior
+                .entries
+                .last()
+                .ok_or_else(|| io::Error::other("missing carrier"))?
+                .1;
+            file.rewind()?;
+            return AgyCarrier::create(&root, file);
+        }
+        let mut text = format!(
+            "---\nname: team-agent-leader\ndescription: Team Agent leader\ntools: [read_file, edit_file, write_file, run_command, manage_task, search_web]\n---\n{OPERATING_PREAMBLE}"
+        );
+        if let Some(stored) = stored {
+            text.push_str("\n\n");
+            text.push_str(&stored.text);
+        }
+        AgyCarrier::create(&root, text.as_bytes())
+    };
+    let guard = create().map_err(|error| {
+        PromptError::io("leader_prompt_carrier_failed", &root, error)
+            .at_config(&config)
+            .for_provider(Provider::Agy)
+    })?;
+    argv.splice(
+        1..1,
+        [
+            "--add-dir".into(),
+            root.to_string_lossy().into_owned(),
+            "--agent".into(),
+            "team-agent-leader".into(),
+            "--settings".into(),
+            json!({"trustedWorkspaces": [cwd, root]}).to_string(),
+        ],
+    );
+    Ok(PromptMetadata {
+        config_path: config,
+        carrier: AGY_FILE,
+        bytes: previous.map_or_else(|| stored.map_or(0, |s| s.text.len()), |p| p.bytes),
+        agy: Some(std::sync::Arc::new(guard)),
+    })
 }
 
 fn carrier(provider: Provider) -> &'static str {
@@ -100,6 +327,7 @@ fn carrier(provider: Provider) -> &'static str {
         Provider::Pi | Provider::Claude | Provider::ClaudeCode => "--append-system-prompt",
         Provider::Codex => "developer_instructions",
         Provider::Grok => "--rules",
+        Provider::Agy => AGY_FILE,
         _ => "unsupported",
     }
 }
@@ -455,7 +683,8 @@ pub(crate) fn inject(
                 Some(path),
             )
             .for_provider(provider);
-            error.action = "Use pi, claude, codex or grok, or run team-agent leader-role clear";
+            error.action =
+                "Use pi, claude, codex, grok or agy, or run team-agent leader-role clear";
             return Err(error);
         }
     };

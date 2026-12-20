@@ -34,7 +34,7 @@ npx @team-agent/installer@latest install
 team-agent claude
 ```
 
-就这两步。后面发生的一切都在对话里。
+要用 Antigravity 当队长，改运行 `team-agent agy`。Team Agent 会调用 PATH 上的 `agy` 命令。
 
 ## 日常 CLI：start、stop、restart
 
@@ -126,10 +126,10 @@ no-op 不表示角色正文/参数修改已生效，也不表示业务就绪；�
 
 队长和每个队友各自独立选择用哪个 CLI:
 
-|      | Claude Code | Codex CLI | Copilot CLI |
-| ---- | :--: | :--: | :--: |
-| 队长 | ✓ | ✓ | ✓ |
-| 队友 | ✓ | ✓ | ✓ |
+|      | Claude Code | Codex CLI | Copilot CLI | Antigravity (`agy`) |
+| ---- | :--: | :--: | :--: | :--: |
+| 队长 | ✓ | ✓ | ✓ | ✓ |
+| 队友 | ✓ | ✓ | ✓ | ✓ |
 
 也就是说:你可以让 Claude 当队长出方案、做评审,让 Codex 队友批量干实现。你手上有哪几家的订阅,就能怎么搭着用。
 

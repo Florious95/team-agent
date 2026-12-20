@@ -608,16 +608,7 @@ pub(crate) fn effective_runtime_config_for_worker_spawn_json(
 /// returns: 与 spec 写法一致的小写下划线名
 /// ---
 pub(crate) fn provider_display_str(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Claude => "claude",
-        Provider::ClaudeCode => "claude_code",
-        Provider::Codex => "codex",
-        Provider::Copilot => "copilot",
-        Provider::GeminiCli => "gemini_cli",
-        Provider::Grok => "grok",
-        Provider::Pi => "pi",
-        Provider::Fake => "fake",
-    }
+    crate::provider::wire::provider_wire(provider)
 }
 
 

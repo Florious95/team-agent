@@ -10,6 +10,7 @@ use team_agent_contract::contract::{
     types::{ContractError, NativeIdentity},
 };
 use team_agent_contract::kiro::{self, KiroAdapter, KIRO_DESCRIPTOR};
+use team_agent_contract::providers::agy::{self, AgyAdapter, AGY_DESCRIPTOR};
 use team_agent_contract::providers::codex::{self, CodexAdapter, CODEX_DESCRIPTOR};
 use team_agent_contract::providers::claude::{self, ClaudeAdapter, CLAUDE_DESCRIPTOR};
 use team_agent_contract::providers::cursor::{self, CursorAdapter, CURSOR_DESCRIPTOR};
@@ -20,10 +21,10 @@ use team_agent_contract::runtime::{
     native_panel::SessionPanelPolicy,
 };
 
-const DESCRIPTORS: &[&ProviderDescriptor] = &[&KIRO_DESCRIPTOR, &CURSOR_DESCRIPTOR, &GROK_BUILD_DESCRIPTOR, &CODEX_DESCRIPTOR, &PI_DESCRIPTOR, &CLAUDE_DESCRIPTOR];
+const DESCRIPTORS: &[&ProviderDescriptor] = &[&KIRO_DESCRIPTOR, &CURSOR_DESCRIPTOR, &GROK_BUILD_DESCRIPTOR, &CODEX_DESCRIPTOR, &PI_DESCRIPTOR, &CLAUDE_DESCRIPTOR, &AGY_DESCRIPTOR];
 /// Declaration names that select a leaf: Cursor's legacy key, its npm
 /// package/public command and its binary; the public names of Codex.
-/// Grok is a runtime alias of grok_build. Compiled specs and new state carry
+/// `grok` and `agy` are runtime aliases. Compiled specs and new state carry
 /// canonical ids. Persisted legacy Cursor/Codex rows keep their keys and are
 /// never reclassified ([`descriptor`] does not match them). Leaders are not
 /// leaves: `team-agent
@@ -44,6 +45,7 @@ pub enum NativeRuntime {
     Codex(codex::launcher::RuntimeInstallation),
     Pi(pi::launcher::RuntimeInstallation),
     Claude(claude::launcher::RuntimeInstallation),
+    Agy(agy::native::RuntimeInstallation),
 }
 
 impl NativeRuntime {
@@ -55,6 +57,7 @@ impl NativeRuntime {
             Self::Codex(runtime) => runtime.launcher(),
             Self::Pi(runtime) => runtime.launcher(),
             Self::Claude(runtime) => runtime.launcher(),
+            Self::Agy(runtime) => runtime.launcher(),
         }
     }
 
@@ -66,6 +69,7 @@ impl NativeRuntime {
             Self::Codex(runtime) => &runtime.engine,
             Self::Pi(runtime) => &runtime.engine,
             Self::Claude(runtime) => &runtime.engine,
+            Self::Agy(runtime) => &runtime.engine,
         }
     }
 
@@ -77,6 +81,7 @@ impl NativeRuntime {
             Self::Codex(runtime) => &runtime.native,
             Self::Pi(runtime) => &runtime.native,
             Self::Claude(runtime) => &runtime.native,
+            Self::Agy(runtime) => &runtime.native,
         }
     }
 
@@ -88,6 +93,7 @@ impl NativeRuntime {
             Self::Codex(runtime) => runtime.bind_catalog(catalog),
             Self::Pi(runtime) => runtime.bind_catalog(catalog),
             Self::Claude(runtime) => runtime.bind_catalog(catalog),
+            Self::Agy(runtime) => runtime.bind_catalog(catalog),
         }
     }
 }
@@ -101,6 +107,7 @@ pub(super) enum NativeProvider {
     Codex,
     Pi,
     Claude,
+    Agy,
 }
 
 impl NativeProvider {
@@ -112,13 +119,14 @@ impl NativeProvider {
             Self::Codex => &CODEX_DESCRIPTOR,
             Self::Pi => &PI_DESCRIPTOR,
             Self::Claude => &CLAUDE_DESCRIPTOR,
+            Self::Agy => &AGY_DESCRIPTOR,
         }
     }
 
     pub fn action_budget(self) -> std::time::Duration {
         // Kiro's existing budget is unchanged; Cursor's measured cold-ready
         // path needs a larger finite bound, not an unbounded readiness wait.
-        std::time::Duration::from_secs(match self { Self::Kiro => 30, Self::Cursor | Self::GrokBuild | Self::Codex | Self::Pi | Self::Claude => 90 })
+        std::time::Duration::from_secs(match self { Self::Kiro => 30, Self::Cursor | Self::GrokBuild | Self::Codex | Self::Pi | Self::Claude | Self::Agy => 90 })
     }
 
     pub fn controls(self) -> &'static [ControlDefinition] {
@@ -129,6 +137,7 @@ impl NativeProvider {
             Self::Codex => codex::interaction::CONTROLS,
             Self::Pi => pi::interaction::CONTROLS,
             Self::Claude => claude::interaction::CONTROLS,
+            Self::Agy => agy::CONTROLS,
         }
     }
 
@@ -136,13 +145,13 @@ impl NativeProvider {
     /// These providers use the separately fenced native tool-roundtrip ledger,
     /// never a guessed neutral tools panel or another provider's inspector.
     pub fn uses_tool_roundtrips(self) -> bool {
-        matches!(self, Self::Cursor | Self::GrokBuild | Self::Codex | Self::Pi | Self::Claude)
+        matches!(self, Self::Cursor | Self::GrokBuild | Self::Codex | Self::Pi | Self::Claude | Self::Agy)
     }
 
     pub fn startup(self) -> Option<&'static StartupDefinition> {
         match self {
             Self::GrokBuild => Some(&grok_build::interaction::STARTUP),
-            Self::Kiro | Self::Cursor | Self::Codex | Self::Pi | Self::Claude => None,
+            Self::Kiro | Self::Cursor | Self::Codex | Self::Pi | Self::Claude | Self::Agy => None,
         }
     }
 
@@ -150,7 +159,7 @@ impl NativeProvider {
         match self {
             Self::GrokBuild => Some(&grok_build::interaction::SESSION_PANEL),
             // `/status` and `/session` print history cards, not modals: nothing to close.
-            Self::Kiro | Self::Cursor | Self::Codex | Self::Pi | Self::Claude => None,
+            Self::Kiro | Self::Cursor | Self::Codex | Self::Pi | Self::Claude | Self::Agy => None,
         }
     }
 
@@ -161,6 +170,7 @@ impl NativeProvider {
             Self::Codex => Ok(codex::server_key(identity)),
             Self::Pi => Ok(pi::server_key(identity)),
             Self::Claude => Ok(claude::server_key(identity)),
+            Self::Agy => Ok(agy::server_name(identity)),
             Self::Kiro | Self::Cursor => Ok(self.server_key()?.into()),
         }
     }
@@ -197,6 +207,9 @@ impl NativeProvider {
             Self::Claude => ClaudeAdapter::new(claude::McpStdio {
                 executable, arguments, environment,
             }).map(NativeAdapter::Claude),
+            Self::Agy => AgyAdapter::new(agy::McpStdio {
+                executable, arguments, environment,
+            }).map(NativeAdapter::Agy),
         }
     }
 }
@@ -208,6 +221,7 @@ pub(super) enum NativeAdapter {
     Codex(CodexAdapter),
     Pi(PiAdapter),
     Claude(ClaudeAdapter),
+    Agy(AgyAdapter),
 }
 
 impl NativeAdapter {
@@ -259,6 +273,14 @@ impl NativeAdapter {
                     None => adapter,
                 }))
             }
+            Self::Agy(adapter) => {
+                let adapter = adapter.with_project(project)?;
+                Ok(Self::Agy(match runtime {
+                    Some(NativeRuntime::Agy(runtime)) => adapter.with_runtime(runtime),
+                    Some(_) => return Err(ContractError::Mismatch("native runtime provider")),
+                    None => adapter,
+                }))
+            }
         }
     }
 
@@ -270,6 +292,7 @@ impl NativeAdapter {
             Self::Codex(adapter) => adapter.hooks(),
             Self::Pi(adapter) => adapter.hooks(),
             Self::Claude(adapter) => adapter.hooks(),
+            Self::Agy(adapter) => adapter.hooks(),
         }
     }
 
@@ -281,6 +304,7 @@ impl NativeAdapter {
             Self::Codex(adapter) => adapter.plan(request),
             Self::Pi(adapter) => adapter.plan(request),
             Self::Claude(adapter) => adapter.plan(request),
+            Self::Agy(adapter) => adapter.plan(request),
         }
     }
 }
@@ -294,6 +318,7 @@ pub(super) fn provider(key: &str) -> Result<NativeProvider, ContractError> {
         "codex_tui" => Ok(NativeProvider::Codex),
         "pi_tui" => Ok(NativeProvider::Pi),
         "claude_tui" => Ok(NativeProvider::Claude),
+        agy::ID => Ok(NativeProvider::Agy),
         _ => Err(ContractError::Invalid("contract provider dispatcher")),
     }
 }
@@ -314,8 +339,8 @@ pub fn same_provider(left: &str, right: &str) -> bool {
         .is_some_and(|(left, right)| left.identity.id == right.identity.id)
 }
 
-/// The leaf a role document or CLI value selects: a canonical contract key or
-/// a transition name (Cursor, Codex, Grok Build). No flag is needed;
+/// The leaf a role document or CLI value selects: a canonical contract key,
+/// runtime alias or transition name (Cursor, Codex). No flag is needed;
 /// `contract_runtime: true` is accepted but selects nothing extra.
 pub fn declared(key: &str) -> Option<&'static ProviderDescriptor> {
     TRANSITION.iter().find(|(retired, _)| *retired == key)
@@ -323,13 +348,19 @@ pub fn declared(key: &str) -> Option<&'static ProviderDescriptor> {
         .or_else(|| descriptor(key))
 }
 
-/// The provider name a generated role document records for a leaf. Codex and
-/// Grok Build keep their public command names, which declare the leaf; every
-/// other leaf is named by its canonical id.
+/// Generated roles declare Codex, Grok Build and Antigravity by public command.
 pub fn public_name(descriptor: &ProviderDescriptor) -> &'static str {
     match descriptor.identity.id {
         "codex_tui" => "codex",
+        id => seat_label(id),
+    }
+}
+
+/// Seat projections keep existing keys except for the public display labels.
+pub(super) fn seat_label(id: &str) -> &str {
+    match id {
         "grok_build" => "grok",
+        agy::ID => "agy",
         id => id,
     }
 }

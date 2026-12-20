@@ -29,8 +29,13 @@ struct NativeSubmission {
 }
 
 pub(super) fn eligible(agent: &str, info: &Value) -> bool {
-    if agent == "leader" { info["provider_attribution"] == "attributed" }
-    else { matches!(canonical_dialect(info["provider"].as_str().unwrap_or("")).as_str(), "pi" | "claude") }
+    let provider = canonical_dialect(info["provider"].as_str().unwrap_or(""));
+    if agent == "leader" {
+        // Antigravity's one-Enter dialect has no verified editor readback.
+        info["provider_attribution"] == "attributed" && provider != "agy"
+    } else {
+        matches!(provider.as_str(), "pi" | "claude")
+    }
 }
 
 pub(crate) fn fingerprint(text: &str) -> String {

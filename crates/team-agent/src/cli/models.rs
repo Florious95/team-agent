@@ -987,7 +987,7 @@ esac"#)?);
             ),
             ExitCode::Error
         );
-        let usage = "team-agent models [--provider pi|cursor|codex|claude|claude_code|grok|kiro] [QUERY|--search TEXT] [--json]";
+        let usage = "team-agent models [--provider pi|cursor|codex|claude|claude_code|grok|kiro|agy] [QUERY|--search TEXT] [--json]";
         assert_eq!(crate::cli::spec::command_spec("models").ok_or("missing command spec")?.usage, usage);
         assert!(crate::cli::emit::command_help(Some("models")).contains(usage));
         Ok(())

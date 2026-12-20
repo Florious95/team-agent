@@ -27,6 +27,7 @@ Use existing resources rather than establishing accounts. `team-agent doctor --w
 |---|---|
 | Pi | Several model catalogs; an explicit model needs a qualified ID such as `openai-codex/gpt-6-luna` |
 | Codex / Grok | Every Codex or Grok worker needs an exact model ID from `team-agent models --provider codex` or `team-agent models --provider grok`; existing subscription login only |
+| Antigravity (`agy`) | Open a Leader with `team-agent agy` and operate it through the CLI. For a worker, use `provider: agy` and choose the model and effort together from `team-agent models --provider agy`. |
 | Claude / other native CLIs | The user's existing workflow, native permissions, model catalog and supported session capabilities |
 | Bypass `true` | Fewer interruptions, broader automatic authority |
 | Bypass `false` | Native permissions remain; human confirmation may interrupt unattended work |

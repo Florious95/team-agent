@@ -61,8 +61,9 @@ pub(crate) fn surface_liveness(command: &str, native_frame: bool, live_child: bo
     !command.is_empty() && native_frame && (!shell_carrier(command) || live_child)
 }
 pub(crate) fn argv0_names(argv0: &str, native: crate::provider::Provider) -> bool {
-    Path::new(argv0).file_name().and_then(|name| name.to_str())
-        == Some(crate::provider::wire::command_name(native))
+    let name = Path::new(argv0).file_name().and_then(|name| name.to_str());
+    name == Some(crate::provider::wire::command_name(native))
+        || (native == crate::provider::Provider::Agy && name == Some("antigravity"))
 }
 /// Native installers may exec a version-named file (Claude Code:
 /// `~/.local/bin/claude` -> `versions/<semver>`), so tmux reports the version

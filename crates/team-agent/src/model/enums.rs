@@ -24,6 +24,8 @@ pub enum Provider {
     /// Grok CLI (0.5.67 provider-adapter). Append system prompt via `--rules`,
     /// bypass `--always-approve`, session `--session-id`.
     Grok,
+    /// Antigravity leader; workers use the agy_tui contract leaf.
+    Agy,
     /// Pi coding agent CLI. Models are selected from its live catalog.
     Pi,
     Fake,
@@ -41,7 +43,7 @@ pub enum Provider {
 ///     Ultra adds Codex client delegation to max reasoning; it is not an API effort.
 ///   - pi: low|medium|high|xhigh|max → `--thinking <level>`
 ///   - grok: low|medium|high|xhigh → `--effort <level>`; max/ultra rejected
-///   - copilot / gemini_cli / fake: low..xhigh ignored with warning; max/ultra rejected
+///   - copilot / gemini_cli / agy / fake: low..xhigh ignored with warning; max/ultra rejected
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProviderEffort {
     #[serde(rename = "low")]
@@ -91,9 +93,7 @@ impl ProviderEffort {
             Provider::Codex => true,
             Provider::Claude | Provider::ClaudeCode | Provider::Pi => self != Self::Ultra,
             Provider::Grok => !matches!(self, Self::Max | Self::Ultra),
-            Provider::Copilot | Provider::GeminiCli | Provider::Fake => {
-                false
-            }
+            Provider::Copilot | Provider::GeminiCli | Provider::Agy | Provider::Fake => false,
         }
     }
 

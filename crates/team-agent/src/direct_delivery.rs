@@ -563,6 +563,7 @@ fn canonical_dialect(name: &str) -> String {
         "cursor" | "cursor_agent" | "agent" => "cursor".into(),
         "codex" | "codex_cli" | "codex_tui" => "codex".into(),
         "grok" | "grok_build" => "grok".into(),
+        "agy" | "agy_tui" => "agy".into(),
         "double_enter" => "double-enter".into(),
         "cursor_double_enter" => "cursor-double-enter".into(),
         _ => name.trim().to_string(),
@@ -587,7 +588,7 @@ fn submit_sequence(dialect: &str) -> (Duration, usize) {
     // Pi/Codex=0 and Grok=150ms; Grok's contract uses 150ms for *queue flush*, not its
     // 100ms paste floor. Do not copy receipt/queue keys or claim these maps are identical.
     match canonical_dialect(dialect).as_str() {
-        "claude" | "cursor" => (Duration::from_millis(100), 1),
+        "claude" | "agy" | "cursor" => (Duration::from_millis(100), 1),
         "grok" => (Duration::from_millis(150), 1),
         "cursor-double-enter" => (Duration::from_millis(100), 2),
         "double-enter" => (Duration::ZERO, 2),
@@ -835,6 +836,7 @@ pub(crate) fn send_raw(
                 Some(Provider::Codex) => "codex",
                 Some(Provider::Pi) => "pi",
                 Some(Provider::Grok) => "grok",
+                Some(Provider::Agy) => "agy",
                 // Cursor is a direct dialect, not a leader Provider variant.
                 _ if canonical_dialect(&command) == "cursor" => "cursor",
                 _ => "enter",

@@ -695,6 +695,7 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Prob
     }
     if text("pane_current_command").is_some_and(|recorded| !shell_carrier(recorded))
         && pane.current_command.as_deref().is_some_and(shell_carrier)
+        && !(text("provider") == Some("agy") && pane.pid.is_some_and(super::wrapper_has_agy))
     {
         return stale("leader_provider_exited");
     }

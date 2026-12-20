@@ -70,6 +70,7 @@ fn g1_catalog() {
         "claude",
         "copilot",
         "grok",
+        "agy",
     ] {
         g.check(&Sandbox::new(), &[name, "--help"]);
     }

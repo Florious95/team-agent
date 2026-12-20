@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 
-/// 34d41fc7 published the canonical root help: these 25 commands, launchers
-/// included. Compatibility verbs moved to HIDDEN_COMPAT_COMMANDS.
+/// 34d41fc7 published the canonical root help (25 commands, launchers included);
+/// M34 adds the `agy` leader launcher (26). Compatibility verbs moved to HIDDEN_COMPAT_COMMANDS.
 pub const HUMAN_COMMANDS: &[&str] = &[
     "start",
     "send",
@@ -30,6 +30,7 @@ pub const HUMAN_COMMANDS: &[&str] = &[
     "claude",
     "copilot",
     "grok",
+    "agy",
     "kiro",
 ];
 /// 34d41fc7: compatibility verbs that still dispatch (each keeps its own

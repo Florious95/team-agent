@@ -34,7 +34,7 @@ Then start like this (instead of typing `claude` / `codex` / `copilot` directly)
 team-agent claude
 ```
 
-Two steps. Everything else happens in the conversation.
+For an Antigravity leader, run `team-agent agy` instead. Team Agent uses the `agy` command on your PATH.
 
 ## Scheduled leader reminders
 
@@ -135,10 +135,10 @@ Teammates aren't limited to coding roles. People have used it for multi-round pa
 
 The lead and each teammate independently choose which CLI to use:
 
-|          | Claude Code | Codex CLI | Copilot CLI |
-| -------- | :--: | :--: | :--: |
-| Lead     | ✓ | ✓ | ✓ |
-| Teammate | ✓ | ✓ | ✓ |
+|          | Claude Code | Codex CLI | Copilot CLI | Antigravity (`agy`) |
+| -------- | :--: | :--: | :--: | :--: |
+| Lead     | ✓ | ✓ | ✓ | ✓ |
+| Teammate | ✓ | ✓ | ✓ | ✓ |
 
 In other words: let Claude be the lead for planning and review, let Codex teammates handle bulk implementation. Mix and match whatever subscriptions you have.
 

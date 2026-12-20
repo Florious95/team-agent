@@ -692,6 +692,54 @@ impl ProjectionStore {
         Ok(())
     }
 }
+impl crate::runtime::delivery::BootstrapCommit for ContractStore {
+    fn consume(
+        &mut self,
+        owner: &InstanceIdentity,
+        _attempt: &AttemptId,
+        clock: &dyn crate::host::clock::Clock,
+        deadline: std::time::Duration,
+    ) -> Result<(), crate::host::HostError> {
+        use crate::host::{HostError, HostErrorKind};
+
+        let budget = || {
+            crate::host::clock::remaining(clock, deadline)
+                .map(|_| ())
+                .ok_or_else(|| HostError::new("first input deadline", HostErrorKind::Deadline))
+        };
+        budget()?;
+        // Registration appends to this index under the same locks. Closed or
+        // incomplete connections count too, regardless of current liveness.
+        let key = Key::new("seats", owner.seat.as_str());
+        let index = Key::new("connection_index", owner.instance.as_str());
+        let failed = |_| HostError::new("first input projection", HostErrorKind::Unknown);
+        let mut tx = self
+            .files
+            .write([key.clone(), index.clone()])
+            .map_err(failed)?;
+        let mut seat = current(&tx, self.scope(), owner)
+            .map_err(|_| HostError::new("first input owner", HostErrorKind::Ownership))?;
+        if !matches!(seat.status, SeatStatus::Starting | SeatStatus::Ready)
+            || seat.bootstrap_used
+            || tx
+                .get::<Vec<InstanceId>>(&index)
+                .map_err(failed)?
+                .is_some_and(|ids| !ids.is_empty())
+        {
+            return Err(HostError::new(
+                "first input unavailable",
+                HostErrorKind::Conflict,
+            ));
+        }
+        seat.bootstrap_used = true;
+        tx.put(key, &seat).map_err(failed)?;
+        budget()?;
+        tx.commit().map_err(failed)?;
+        // An over-budget commit is spent, but never authorizes a late paste.
+        budget()
+    }
+}
+
 pub(crate) fn load_seat(
     store: &impl ReadRecords,
     seat: &SeatId,

@@ -237,6 +237,14 @@ fn process_provider(table: &HashMap<u32, Process>, root: u32) -> Option<crate::p
             .filter(|pid| *pid != root && descendant(table, *pid, root)),
     ) {
         let path = team_agent_contract::host::process::process_executable_path(pid).ok();
+        if path.as_deref().is_some_and(|image| {
+            crate::leader::agy_descendant(root, pid, image, |child| {
+                table.get(&child).map(|p| p.parent)
+            })
+        }) {
+            return Some(crate::provider::Provider::Agy);
+        }
+        let argv0_index = usize::from(path.is_some());
         let mut evidence: Vec<String> = path
             .map(|p| p.to_string_lossy().into_owned())
             .into_iter()
@@ -247,12 +255,16 @@ fn process_provider(table: &HashMap<u32, Process>, root: u32) -> Option<crate::p
                 .into_iter()
                 .take(2),
         );
-        for item in evidence {
+        for (index, item) in evidence.into_iter().enumerate() {
             if item.contains("pi-coding-agent") {
                 return Some(crate::provider::Provider::Pi);
             }
             if let Some(provider) = crate::leader::attribute_command_provider(&item) {
-                return Some(provider);
+                if provider != crate::provider::Provider::Agy
+                    || (pid == root && index <= argv0_index)
+                {
+                    return Some(provider);
+                }
             }
         }
     }

@@ -71,6 +71,7 @@ pub(crate) fn provider_wire(provider: Provider) -> &'static str {
         Provider::Copilot => "copilot",
         Provider::GeminiCli => "gemini_cli",
         Provider::Grok => "grok",
+        Provider::Agy => "agy",
         Provider::Pi => "pi",
         Provider::Fake => "fake",
     }
@@ -138,6 +139,7 @@ pub(crate) fn aliases(provider: Provider) -> &'static [&'static str] {
         Provider::Copilot => &["copilot"],
         Provider::GeminiCli => &["gemini_cli"],
         Provider::Grok => &["grok"],
+        Provider::Agy => &["agy"],
         Provider::Pi => &["pi"],
         Provider::Fake => &["fake"],
     }
@@ -155,6 +157,7 @@ pub(crate) fn command_name(provider: Provider) -> &'static str {
         Provider::Copilot => "copilot",
         Provider::GeminiCli => "gemini",
         Provider::Grok => "grok",
+        Provider::Agy => "agy",
         Provider::Pi => "pi",
         Provider::Fake => "team-agent",
     }
@@ -167,6 +170,7 @@ const ALL_PROVIDERS: &[Provider] = &[
     Provider::Copilot,
     Provider::GeminiCli,
     Provider::Grok,
+    Provider::Agy,
     Provider::Pi,
     Provider::Fake,
 ];

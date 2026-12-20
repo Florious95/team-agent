@@ -13,6 +13,8 @@ const COMMAND_GRAMMAR_PROVIDER_COMMANDS: &[(&str, Provider)] = &[
     ("copilot", Provider::Copilot),
     ("gemini", Provider::GeminiCli),
     ("grok", Provider::Grok),
+    ("agy", Provider::Agy),
+    ("antigravity", Provider::Agy),
     ("fake", Provider::Fake),
     ("pi", Provider::Pi),
     ("pi.exe", Provider::Pi),
@@ -57,15 +59,59 @@ fn provider_from_pid_argv(pid: u32) -> Option<Provider> {
         .and_then(provider_from_command_text)
 }
 
+pub(super) fn wrapper_has_agy(root: u32) -> bool {
+    provider_from_process_tree_argv(root, &|_| None) == Some(Provider::Agy)
+}
+
 fn provider_from_process_tree_argv(
     root_pid: u32,
     provider_from_argv_pid: &impl Fn(u32) -> Option<Provider>,
 ) -> Option<Provider> {
-    crate::platform::process_table::ProcessTable::parent_tree(root_pid)
-        .ok()?
+    use crate::platform::process_table::{ProcessTable, TableQuery};
+
+    let table = ProcessTable::sample_query(TableQuery::Parents);
+    let children = table.descendants_sorted(root_pid);
+    if children.iter().any(|&pid| {
+        pid != root_pid
+            && team_agent_contract::host::process::process_executable_path(pid).is_ok_and(|image| {
+                agy_descendant(root_pid, pid, &image, |child| {
+                    table
+                        .iter()
+                        .find(|row| row.pid == child)
+                        .map(|row| row.ppid)
+                })
+            })
+    }) {
+        return Some(Provider::Agy);
+    }
+    children
         .into_iter()
         .filter(|pid| *pid != root_pid)
-        .find_map(provider_from_argv_pid)
+        .filter_map(provider_from_argv_pid)
+        .find(|provider| *provider != Provider::Agy)
+}
+
+/// A wrapper's arguments aren't proof of a native Antigravity process.
+pub(crate) fn agy_descendant(
+    root: u32,
+    pid: u32,
+    image: &std::path::Path,
+    parent: impl Fn(u32) -> Option<u32>,
+) -> bool {
+    if pid == root || image.file_name().is_none_or(|name| name != "antigravity") {
+        return false;
+    }
+    let mut ancestor = pid;
+    for _ in 0..3 {
+        let Some(next) = parent(ancestor) else {
+            break;
+        };
+        if next == root {
+            return true;
+        }
+        ancestor = next;
+    }
+    false
 }
 
 fn provider_from_command_text(text: &str) -> Option<Provider> {
@@ -81,6 +127,7 @@ fn provider_from_entrypoint(executable: &str, operand: Option<&str>) -> Option<P
     let normalize = |word: &str| word.trim_matches(['\'', '"']).to_ascii_lowercase().replace('\\', "/");
     let executable = normalize(executable);
     let name = executable.rsplit('/').next()?;
+    let agy_image = matches!(name, "agy" | "antigravity");
     let interpreted = matches!(name, "node" | "node.exe" | "bun" | "bun.exe" | "python" | "python3")
         || name.starts_with("python3.");
     // A shell's argv contains PATH assignments and quoted scripts; neither is
@@ -95,6 +142,9 @@ fn provider_from_entrypoint(executable: &str, operand: Option<&str>) -> Option<P
     let basename = [".js", ".mjs", ".cjs", ".py"].into_iter()
         .find_map(|suffix| basename.strip_suffix(suffix)).unwrap_or(basename);
     if let Some(provider) = provider_from_command_name(basename) {
+        if provider == Provider::Agy && !agy_image {
+            return None;
+        }
         return Some(provider);
     }
     if !interpreted { return None; }

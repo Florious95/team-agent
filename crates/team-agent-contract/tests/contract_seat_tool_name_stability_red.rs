@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use team_agent_contract::contract::types::*;
-use team_agent_contract::providers::{claude, codex, grok_build};
+use team_agent_contract::providers::{agy, claude, codex, grok_build};
 
 fn owner(seat: &str, instance: &str, generation: u64) -> InstanceIdentity {
     InstanceIdentity {
@@ -145,4 +145,13 @@ fn g_record_server_keys_still_differ_per_generation() {
     assert_ne!(claude::server_key(&first), claude::server_key(&second));
     assert_ne!(codex::server_key(&first), codex::server_key(&second));
     assert_ne!(grok_build::server_key(&first), grok_build::server_key(&second));
+}
+
+#[test]
+fn r_agy_server_name_is_stable_across_generations_while_its_agent_is_per_generation() {
+    let servers: Vec<String> = generations().iter().map(agy::server_name).collect();
+    assert!(servers.windows(2).all(|pair| pair[0] == pair[1]), "agy_tui: the owned plugin server name is per seat, never per generation; got {servers:?}");
+    let agents: Vec<String> = generations().iter().map(agy::agent_name).collect();
+    assert!(agents[0] != agents[1] && agents[1] != agents[2] && agents[0] != agents[2], "agy_tui: each generation has its own owned agent; got {agents:?}");
+    assert_ne!(agy::server_name(&owner("worker", "instance-1", 1)), agy::server_name(&owner("peer", "instance-1", 1)));
 }

@@ -1,4 +1,4 @@
-//! Framework-owned process CWD policy. Pi, Claude, Codex and Grok use the
+//! Framework-owned process CWD policy. Pi, Claude, Codex, Grok and agy use the
 //! canonical workspace for fresh sessions and preserve the owned CWD on resume.
 //! Cursor retains private isolation; Kiro's existing policy is unchanged.
 use std::io::{Read, Write};
@@ -21,7 +21,7 @@ pub(super) fn bind_cwd(
     previous: Option<&CwdIdentity>,
 ) -> Result<CwdIdentity, BackendError> {
     match provider {
-        NativeProvider::Pi | NativeProvider::Claude | NativeProvider::Codex | NativeProvider::GrokBuild =>
+        NativeProvider::Pi | NativeProvider::Claude | NativeProvider::Codex | NativeProvider::GrokBuild | NativeProvider::Agy =>
             current_cwd(binding, previous.unwrap_or(&binding.workspace)),
         // Explicit release boundary: preserve these providers' existing config isolation.
         NativeProvider::Kiro => current_cwd(binding, previous.unwrap_or(&binding.workspace)),

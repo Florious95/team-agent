@@ -2,8 +2,8 @@ use super::{backend::{self, Backend, BackendError, Binding}, pump, registry};
 use std::time::{Duration, Instant};
 use team_agent_contract::{
     contract::{delivery::*, descriptor::{PromptCarrier, ResourceKind}, probe::ProbeOutcome, types::*},
-    host::{clock::RealClock, digest, digest_hex},
-    orchestration::{physical::{prepare_business_envelope, PhysicalRuntime, Registration},
+    host::{clock::{Clock, RealClock}, digest, digest_hex},
+    orchestration::{physical::{deferred_mcp_deadline, prepare_business_envelope, PhysicalRuntime, Registration},
         store::SeatRecord, supervisor::{DeliveryHost, DeliveryJob}},
 };
 
@@ -20,8 +20,8 @@ pub(crate) fn send(binding: &Binding, seat: &SeatRecord, id: &str, sender: &str,
         .map_err(|e| format!("identity_mismatch: {e}"))?;
     let selected = registry::provider(seat.provider.as_str()).map_err(|e| e.to_string())?;
     let descriptor = selected.descriptor();
-    let first = !seat.bootstrap_used && descriptor.prompt.carrier == Support::Supported(PromptCarrier::RuntimeBridge);
-    let prompt = if first {
+    let bridge = !seat.bootstrap_used && descriptor.prompt.carrier == Support::Supported(PromptCarrier::RuntimeBridge);
+    let prompt = if bridge {
         Some(seat.resources.iter().find(|r| r.kind == ResourceKind::Prompt && r.owner == seat.identity && r.exclusive)
             .and_then(|r| std::fs::read_to_string(r.path.path()).ok()).ok_or("first_business_prompt_unverified")?)
     } else { None };
@@ -30,7 +30,32 @@ pub(crate) fn send(binding: &Binding, seat: &SeatRecord, id: &str, sender: &str,
     let hooks = adapter.hooks();
     let hash = digest_hex(digest(id.as_bytes()));
     let attempt = AttemptId::new(&hash).map_err(|e| e.to_string())?;
-    let operation = if first { Operation::FirstBusiness } else { Operation::OrdinarySend };
+    let settings = backend::settings(binding, selected);
+    let candidate = backend::executing_candidate_sha().map_err(err)?;
+    // Unlike a RuntimeBridge prompt, the first packet for a deferred MCP
+    // plugin is the ordinary user message. Never substitute an empty turn.
+    let deferred = if !seat.bootstrap_used
+        && hooks
+            .interaction
+            .require("H6 InteractionHook")
+            .is_ok_and(|h| h.defers_mcp_until_first_input())
+        && backend
+            .store
+            .connections(&seat.identity)
+            .map_err(|e| e.to_string())?
+            .is_empty()
+    {
+        let protocol = pump::host_send_protocol(&mut backend, &seat, &clock).map_err(err)?;
+        deferred_mcp_deadline(&seat, &protocol, clock.now()).map(|_| protocol)
+    } else {
+        None
+    };
+    let deferred_first = deferred.is_some();
+    let operation = if bridge || deferred_first {
+        Operation::FirstBusiness
+    } else {
+        Operation::OrdinarySend
+    };
     let profile = descriptor.input.resolve(&seat.native, &seat.profile, operation, Channel::Tmux).map_err(|e| e.to_string())?;
     let budget = profile.policy.require("native submit policy").map_err(|e| e.to_string())?.timing.deadline;
     let deadline = deadline.min(started + budget);
@@ -40,40 +65,52 @@ pub(crate) fn send(binding: &Binding, seat: &SeatRecord, id: &str, sender: &str,
     let job = DeliveryJob { target: seat, attempt, operation, channel: Channel::Tmux, policy_sha256: profile.policy_sha256,
         envelope: LogicalEnvelope { message, sender, task: task.map(str::to_owned), content: content.into() } };
     let rendered = prepare_business_envelope(descriptor, &job, prompt.as_deref())
-        .map_err(|e| if first { "first_business_prompt_unverified".into() } else { e.to_string() })?;
+        .map_err(|e| if bridge { "first_business_prompt_unverified".into() } else { e.to_string() })?;
     let mut host = PhysicalRuntime::new(Registration { descriptor, hooks: &hooks, controls: selected.controls(),
-        startup: selected.startup(), session_panel: selected.session_panel() }, backend::settings(binding, selected),
+        startup: selected.startup(), session_panel: selected.session_panel() }, settings,
         OperationId::new(&hash).map_err(|e| e.to_string())?, &clock).map_err(|e| e.to_string())?;
-    let candidate = backend::executing_candidate_sha().map_err(err)?;
     host.executing_candidate = Some(candidate);
     host.evidence = backend::policy_evidence(&job.target.provider, &job.target.native, candidate).map_err(|e| e.to_string())?;
     host.initial_prompt = prompt;
     let not_ready = "target_not_ready: team tools not loaded; message is safe in inbox";
-    loop {
-        let protocol = pump::host_send_protocol(&mut backend, &job.target, &clock).map_err(err)?;
-        if matches!(&protocol.server.outcome, ProbeOutcome::Observed(s) if s.initialize_response_written && s.tools_list_response_written) {
-            host.protocol = Some(protocol);
-            break;
+    if let Some(protocol) = deferred {
+        host.protocol = Some(protocol);
+        host.bootstrap = Some(&mut backend.store);
+    } else {
+        loop {
+            let protocol =
+                pump::host_send_protocol(&mut backend, &job.target, &clock).map_err(err)?;
+            if matches!(&protocol.server.outcome, ProbeOutcome::Observed(s) if s.initialize_response_written && s.tools_list_response_written)
+            {
+                host.protocol = Some(protocol);
+                break;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(not_ready.into());
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() { return Err(not_ready.into()); }
-        std::thread::sleep(left.min(Duration::from_millis(100)));
     }
     host.cap_budget(deadline.saturating_duration_since(Instant::now())).map_err(|e| e.to_string())?;
     let receipt = host.deliver(&job).map_err(|e| if e.is_fence() {
         format!("identity_mismatch: {e}")
     } else { format!("physical input withheld: {e}") })?;
-    if !job.target.bootstrap_used && receipt.effect_floor != DeliveryEffect::NoEffect {
-        backend.store.mark_first_business_used(&job.target.identity)
-            .map_err(|e| format!("uncertain: first-business receipt: {e}; do not replay"))?;
-    }
     let accepted = receipt.events.iter().any(|event| matches!(event, DeliveryEvent::NativeAcceptance { .. }));
     let submitted = receipt.events.iter().any(|event| matches!(event, DeliveryEvent::PhysicalStep(s)
         if s.kind == StepKind::InitialSubmit && s.outcome == StepOutcome::Confirmed));
     let uncertain = receipt.events.iter().any(|event| matches!(event, DeliveryEvent::PhysicalStep(s)
         if s.outcome == StepOutcome::MayHaveOccurred));
-    if accepted || (submitted && !uncertain) { return Ok((accepted, rendered.rendered().into())); }
     if receipt.effect_floor != DeliveryEffect::NoEffect {
+        if !deferred_first && !job.target.bootstrap_used {
+            backend
+                .store
+                .mark_first_business_used(&job.target.identity)
+                .map_err(|e| format!("uncertain: first-business receipt: {e}; do not replay"))?;
+        }
+        if accepted || (submitted && !uncertain) {
+            return Ok((accepted, rendered.rendered().into()));
+        }
         return Err("uncertain: physical input was not confirmed; do not replay".into());
     }
     match receipt.failure {

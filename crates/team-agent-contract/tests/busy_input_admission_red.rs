@@ -178,6 +178,7 @@ fn g_natively_queueing_providers_never_press_a_second_key() {
         ("codex_tui", &codex::CODEX_DESCRIPTOR),
         ("pi_tui", &pi::PI_DESCRIPTOR),
         ("kiro", &team_agent_contract::kiro::KIRO_DESCRIPTOR),
+        ("agy_tui", &team_agent_contract::providers::agy::AGY_DESCRIPTOR),
     ] {
         let budgets = business_budgets(descriptor);
         assert!(!budgets.is_empty(), "{name}");

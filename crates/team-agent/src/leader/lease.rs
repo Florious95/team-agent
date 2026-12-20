@@ -1607,8 +1607,9 @@ mod bound_lifetime_tests {
 fn prior_provider(state: &Value) -> Provider {
     get_path_str(state, &["leader_receiver", "provider"])
         .or_else(|| get_path_str(state, &["team_owner", "provider"]))
-        .and_then(|raw| parse_provider(&raw))
-        .unwrap_or(Provider::Codex)
+        .map_or(super::GENERIC_LEADER_PROVIDER, |raw| {
+            parse_provider(&raw).unwrap_or(Provider::Agy)
+        })
 }
 
 struct LeaderClaimTarget {

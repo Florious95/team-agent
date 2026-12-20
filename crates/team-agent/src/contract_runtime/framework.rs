@@ -224,7 +224,7 @@ pub(super) fn recovery_stopped(backend: &Backend, id: &SeatId, row: &Value) -> R
 
 fn stopped_projection(id: &str, row: &Value) -> Value {
     json!({
-        "agent_id":id,"provider":row.get("provider"),"runtime_family":"contract",
+        "agent_id":id,"provider":row["provider"].as_str().map(super::registry::seat_label),"runtime_family":"contract",
         "contract_provider":row.get("contract_provider").or_else(|| row.get("provider")),
         "status":"stopped","explicit_stop":true,"model":row.get("model"),
         "contract_instance":null,"session_id":null,"session_observation":"unobserved",
@@ -318,7 +318,7 @@ pub(crate) fn project_seat_with_row(
             .and_then(|receipt| receipt.failure)
     } else { None };
     Ok(
-        json!({"agent_id":id,"provider":if seat.provider.as_str() == "grok_build" { "grok" } else { seat.provider.as_str() },
+        json!({"agent_id":id,"provider":super::registry::seat_label(seat.provider.as_str()),
          "contract_provider":seat.provider,"status":status,"activity":activity,"health":health,"foreign_candidate":false,
          "candidate":"current", "action":null, "model":role.model,"effort":role.effort,
         "contract_prompt_sha256":team_agent_contract::host::digest_hex(role.prompt.sha256),

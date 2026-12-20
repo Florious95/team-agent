@@ -1052,7 +1052,7 @@ fn leaders_snr_r10_rows_carry_provider_attribution_and_pane_current_command_from
     let attributed = fx.live_leader_with("r10-attributed", "current",
         json!({"provider_attribution": "attributed", "pane_current_command": "node"}));
     let generic = fx.live_leader_with("r10-generic", "current",
-        json!({"provider": "claude", "provider_attribution": "generic_external_cli", "pane_current_command": "antigravity"}));
+        json!({"provider": "claude", "provider_attribution": "generic_external_cli", "pane_current_command": "aider"}));
     // A receiver recorded before HF-1: neither field.
     let legacy = fx.live_leader("r10-legacy", "current");
     // A stopped team keeps its row in --all as STALE.
@@ -1069,7 +1069,7 @@ fn leaders_snr_r10_rows_carry_provider_attribution_and_pane_current_command_from
     let expected: BTreeSet<String> = ROW_FIELDS.iter().map(|k| k.to_string()).collect();
     for (leader, attribution, command) in [
         (&attributed, json!("attributed"), json!("node")),
-        (&generic, json!("generic_external_cli"), json!("antigravity")),
+        (&generic, json!("generic_external_cli"), json!("aider")),
         (&legacy, Value::Null, Value::Null),
     ] {
         let row = row_for(&rows, &leader.ws, &leader.team)

@@ -55,7 +55,7 @@ fn expected_admission(provider: Provider, raw: &str) -> Admission {
             "low" | "medium" | "high" | "xhigh" => Admission::Accepted,
             _ => Admission::Rejected,
         },
-        Provider::Copilot | Provider::GeminiCli | Provider::Fake => match raw {
+        Provider::Copilot | Provider::GeminiCli | Provider::Agy | Provider::Fake => match raw {
             "low" | "medium" | "high" | "xhigh" => Admission::Ignored,
             _ => Admission::Rejected,
         },
@@ -72,9 +72,10 @@ fn r2_eight_by_six_provider_admission_matrix_is_exact() {
         Provider::GeminiCli,
         Provider::Grok,
         Provider::Pi,
+        Provider::Agy,
         Provider::Fake,
     ];
-    assert_eq!(providers.len(), 8);
+    assert_eq!(providers.len(), 9);
     for provider in providers {
         for raw in EFFORT_WIRE {
             let parsed = effort(raw);

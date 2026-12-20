@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::{Mutex, OnceLock},
 use team_agent_contract::contract::{hooks::*, plan::CatalogObservation, types::*};
 use team_agent_contract::host::{command::{PublicCommand, RealCommandRunner}, process::resolve_cwd};
 use team_agent_contract::kiro::native as kiro;
+use team_agent_contract::providers::agy::native as agy;
 use team_agent_contract::providers::claude::{catalog as claude_catalog, launcher as claude};
 use team_agent_contract::providers::codex::{catalog as codex_catalog, launcher as codex};
 use team_agent_contract::providers::cursor::native as cursor;
@@ -31,6 +32,8 @@ pub enum DiscoveryError {
     PiProbe(#[from] pi_catalog::ProbeError),
     #[error("native Claude launcher probe failed: {0}")]
     ClaudeProbe(#[from] claude_catalog::ProbeError),
+    #[error("native agy launcher probe failed: {0}")]
+    AgyProbe(#[from] agy::ProbeError),
     #[error("native discovery contract: {0:?}")]
     Contract(ContractError),
     #[error("native model discovery: {0:?}")]
@@ -83,6 +86,7 @@ pub fn discover(provider: &ProviderId, workspace: &Path) -> Result<Discovery, Di
     // Every metadata probe runs the PATH-selected entry, wrappers included.
     let command = public_command(descriptor.identity.binary)?;
     let native = match selected {
+        NativeProvider::Agy => agy::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
         NativeProvider::Kiro => kiro::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
         NativeProvider::Cursor => cursor::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
         NativeProvider::GrokBuild => grok::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
@@ -108,6 +112,15 @@ pub fn discover(provider: &ProviderId, workspace: &Path) -> Result<Discovery, Di
     let hooks = adapter.hooks();
     let catalog_hook = hooks.catalog.require("H1 catalog").map_err(DiscoveryError::Contract)?;
     let catalog = match selected {
+        NativeProvider::Agy => {
+            let mut host = agy::NativeCatalog::new(request.clone(), RealCommandRunner::default())
+                .map_err(DiscoveryError::Contract)?;
+            let result = catalog_hook.discover(&request, &mut host);
+            if let Some(error) = host.take_failure() {
+                return Err(error.into());
+            }
+            result
+        }
         NativeProvider::Kiro => {
             let mut host = kiro::CatalogReader::new(request.clone(), RealCommandRunner::default())
                 .map_err(DiscoveryError::Contract)?;
@@ -173,6 +186,8 @@ pub(super) fn discover_runtime(provider: &ProviderId, workspace: &Path) -> Resul
     let home = || std::env::var_os("HOME").map(PathBuf::from)
         .ok_or(DiscoveryError::Executable("HOME for native subscription"));
     let runtime = match selected {
+        NativeProvider::Agy => NativeRuntime::Agy(
+            agy::probe_runtime(&discovery.command, &home()?, &mut RealCommandRunner::default(), bounds)?),
         NativeProvider::Kiro => NativeRuntime::Kiro(
             kiro::probe_runtime(&discovery.command, &mut RealCommandRunner::default(), bounds)?),
         NativeProvider::Cursor => NativeRuntime::Cursor(

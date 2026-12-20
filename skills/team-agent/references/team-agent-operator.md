@@ -12,6 +12,7 @@ The current daily forms below are coverage authorities, not permission to execut
 team-agent --version
 team-agent claim-leader --confirm
 team-agent pi
+team-agent agy
 team-agent start
 team-agent start AGENT --provider PROVIDER --model MODEL --session fresh
 team-agent start reviewer
@@ -24,6 +25,7 @@ team-agent agent restart reviewer --session preserve --workspace . --team projec
 team-agent doctor --workspace . --json
 team-agent inbox leader --workspace . --team project-team -n 3
 team-agent models --provider NAME
+team-agent models --provider agy
 team-agent models --provider claude
 team-agent models --provider codex
 team-agent models --provider grok
@@ -119,6 +121,10 @@ The exact test binary's root Help complements this marked inventory; it does not
 <!-- command-coverage:normative-end -->
 
 Only the authorized Leader operates team lifecycle. Check the chosen binary's `start --help` and `team --help`; an old installed CLI or a reused candidate version string is not proof of the intuitive surface. Do not silently install, switch binaries or copy credentials to make an example work.
+
+Open an Antigravity Leader with `team-agent agy`. Team Agent launches the public `agy` command on PATH and supplies a private agent file for that session. The Leader uses the `team-agent` CLI, not a team MCP server. Pass native options after `--`; extra `--add-dir` values are allowed, but `--agent` and `--settings` are reserved. There is no `agy` route key.
+
+For an Antigravity worker, use `provider: agy` and choose a model ID from `team-agent models --provider agy`. The model ID controls reasoning effort; a separate effort setting is ignored.
 
 ## Configure once, use start/stop
 

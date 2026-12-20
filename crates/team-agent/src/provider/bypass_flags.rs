@@ -20,7 +20,7 @@ pub(super) const COPILOT_FLAG: &str = "--allow-all";
 /// 某 provider 的 bypass argv flag;未定义 → `None`。
 pub(crate) fn provider_bypass_flag(provider: Provider) -> Option<&'static str> {
     match provider {
-        Provider::Claude | Provider::ClaudeCode => Some(CLAUDE_FLAG),
+        Provider::Claude | Provider::ClaudeCode | Provider::Agy => Some(CLAUDE_FLAG),
         Provider::Codex => Some("--dangerously-bypass-approvals-and-sandbox"),
         Provider::Copilot => Some(COPILOT_FLAG),
         Provider::Grok => Some("--always-approve"),

@@ -76,7 +76,7 @@ pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>, cwd: &Path) -> Exi
 }
 
 ///
-/// `main(argv)`(`parser.py:84`):**CLI 唯一进程入口**。codex/claude/copilot/grok passthrough 早返回 →
+/// `main(argv)`(`parser.py:84`):**CLI 唯一进程入口**。Leader passthrough 早返回 →
 /// 解析 argv 到 subcommand → 调对应 handler → 异常落盘 + 信封 + `ExitCode::Error` →
 /// `consume_leader_inbox_summary` → `emit` → `result.ok is False ? Error : Ok`。
 /// **行为入口**:契约可端到端跑 argv→(stdout, exit code)。
@@ -443,8 +443,7 @@ fn dispatch_machine(command: MachineCommand, args: &[String], cwd: &Path) -> Res
 
 // Command grammar, not provider identity parsing: these are top-level CLI
 // passthrough verbs for starting a leader under a provider executable.
-const LEADER_PASSTHROUGH_COMMANDS: &[&str] =
-    &["codex", "claude", "copilot", "grok", "pi"];
+const LEADER_PASSTHROUGH_COMMANDS: &[&str] = &["codex", "claude", "copilot", "grok", "agy", "pi"];
 
 pub(crate) fn is_leader_passthrough_command(command: &str) -> bool {
     LEADER_PASSTHROUGH_COMMANDS.contains(&command)
@@ -486,7 +485,7 @@ pub(crate) fn default_help() -> String {
     append_help_section(
         &mut out,
         "Leader launch",
-        &["pi", "codex", "claude", "copilot", "grok", "kiro"],
+        &["pi", "codex", "claude", "copilot", "grok", "agy", "kiro"],
     );
     out.push_str("\nCommand arguments and examples: team-agent <command> --help");
     out
@@ -534,7 +533,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         return super::leader_prompt::HELP.to_string();
     }
     let (details, examples, next) = match name {
-        "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane TARGET [--dialect PROVIDER] pastes straight into any tmux pane without team state or caller checks. The snapshot provider, or for raw sends the pane's running command, selects the native sequence: Claude/Cursor 100ms, Grok 150ms, Pi/Codex no floor, then one Enter; unknown programs get one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. A raw send presses one extra Enter only when its text is provably still in the composer; nothing is retyped and there is never a third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\nUse --detail when sending for the full receipt (including dedupe_key and delivery evidence). Do not resend to get details.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. In --detail, accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
+        "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane TARGET [--dialect PROVIDER] pastes straight into any tmux pane without team state or caller checks. The snapshot provider, or for raw sends the pane's running command, selects the native sequence: Claude/Cursor/Antigravity 100ms, Grok 150ms, Pi/Codex no floor, then one Enter; unknown programs get one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. A raw send presses one extra Enter only when its text is provably still in the composer; nothing is retyped and there is never a third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\nUse --detail when sending for the full receipt (including dedupe_key and delivery evidence). Do not resend to get details.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. In --detail, accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
             "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send leader 'Status update from my team' --workspace ../other-project --team other-team\nteam-agent send worker 'Read this when next available' --mailbox",
             "Physical submission is not acceptance or completion. Wait for pushed replies; use inbox/status/doctor only for a deliberate one-shot inspection, never polling or repeated sends."),
         "locate" => ("Read the endpoint snapshot and list live tmux panes without starting or contacting the coordinator.",
@@ -2287,7 +2286,7 @@ mod tests {
             .collect();
         assert_eq!(
             expected.len(),
-            25,
+            26,
             "the default catalog excludes retired recovery verbs and hidden compatibility spellings"
         );
         for spec_name in &expected {

@@ -41,7 +41,7 @@
 
 **规范 C01 — 身份先于结论。** 所有副作用/收据绑定 canonical workspace、owner team、agent id、spawn generation、backend endpoint、pane/session；native session id、backing path、message id、result id 分字段保存。`%3` 不跨 endpoint 唯一；预分配 UUID 不等于捕获成功；wrapper PID 不等于 Provider PID。
 
-### 1.3 六家现状不是统一能力表
+### 1.3 各家现状不是统一能力表
 
 | Provider | 已接入的主要载体 | 必须保留的限制 |
 |---|---|---|
@@ -50,9 +50,10 @@
 | Pi | owned extension、runtime MCP、live exact catalog、exact-path resume、完整快照新席 fork | 旧 adapter launch/resume 不适用；没有专用 semantic turn reader；单 Enter helper 未生产接线 |
 | Cursor（契约叶 `cursor`；`cursor-agent`/`agent`/`cursor_agent` 均为声明名） | 公开 `cursor-agent`、私有 cwd 的 owned `.cursor/mcp.json` + `--approve-mcps`、`create-chat` 精确 chatId | 旧 `cursor_agent` 引擎已移除；所有 role effort 拒绝；旧 state 行只准 stop/remove |
 | Grok（契约叶 `grok_build`；`grok` 为声明名） | 公开 `grok`、按代 owned MCP、startup/session panel、native queue | 旧 Grok worker 引擎（argv/resume、`.grok/config.toml` 目录 MCP、login/trust 门、原窗 `/fork`、会话存档探测）已移除；须显式 catalog 模型；旧 state 行只准 stop/remove；`team-agent grok` leader 不变；catalog 可见不是登录证明；队列收下不是新 turn |
+| Antigravity（契约叶 `agy_tui`；`agy` 为声明名） | 公开 `agy`、`--add-dir` 与 `--agent` 指定的 agent 文件、仅本次会话生效的 `--settings` | 模型 ID 表达推理档位，成员不加 effort 旗标；`team-agent agy` 启动的队长通过 CLI 操作团队，不带团队 MCP 服务 |
 | GeminiCli | 最小 `gemini [--model RAW]`、共享宿主、遗留 global installer | 无公开 native leader verb / catalog / resume / fork；普通 spawn MCP 连通未证 |
 
-“第七家”是本六家比较矩阵之外的新例子，不是声称 enum 只有六个值；Copilot、Fake 及历史 alias 仍存在。
+这张比较表并未列出所有 enum 值；Copilot、Fake 及历史 alias 仍存在。
 
 ### 1.4 编译期全量描述符：数据与行为正交
 
@@ -297,6 +298,8 @@ P5 必须核 returned pane 对应请求 session/window 与 endpoint；owner gene
 6. **辅助命令**：metadata `--version`、catalog（Codex 为 `codex debug models`）、Cursor `create-chat`、Kiro `agent validate` 都运行 PATH entry 本身，wrapper 看见每一次调用。
 
 Codex 契约叶的规范键为 `codex_tui`（`binary = "codex"`）；`codex`/`codex_cli`/`codex-cli` 无须 `contract_runtime` 即选择该叶（`contract_runtime: true` 仍被接受，但不再有额外含义），编译后的 spec 与 state 只携带 `codex_tui`；旧 Codex worker 引擎已移除，升级前的 `codex`/`codex_cli`/`codex-cli` state 行不被重分类，只准 stop/remove。Codex leader（`team-agent codex`）与 `codex_app_server` 保持原路径。Grok Build 契约叶的规范键为 `grok_build`（`binary = "grok"`）；`grok` 无须 opt-in 即选择该叶，旧 Grok worker 引擎已移除，升级前的 `grok` state 行只准 stop/remove；Grok leader（`team-agent grok`）保持自身路径。
+
+Antigravity 成员声明 `agy` 选择契约叶 `agy_tui`。`team-agent agy` 队长的线名是 `agy`，没有 `route` 键。两者都通过 PATH 上第一个 `agy` 调用，不绕过用户包装器；进程归属核验可辨认包装器三层内的原生 `antigravity` 后代，不以该镜像替换启动命令。
 
 legacy runtime 的 claude/copilot/gemini/pi worker 与 claude/codex/grok/pi leader 在 tmux shell 中 exec 裸命令名，同样服从 C13；Pi preflight 与 Pi leader 物化接受 PATH 上第一个 `pi`（wrapper、npm symlink 或二进制）并只通过它探测。
 

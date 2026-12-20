@@ -898,6 +898,7 @@ fn provider_name(provider: Provider) -> &'static str {
         Provider::GeminiCli => "gemini",
         Provider::Grok => "grok",
         Provider::Pi => "pi",
+        Provider::Agy => "agy",
         Provider::Fake => "fake",
     }
 }

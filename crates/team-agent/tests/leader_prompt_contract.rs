@@ -414,7 +414,7 @@ fn native_canaries(f: &Fixture) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let bin = f.root.join("native-canaries");
     fs::create_dir(&bin).unwrap();
-    for name in ["pi", "codex", "claude", "grok", "copilot", "tmux"] {
+    for name in ["pi", "codex", "claude", "grok", "agy", "copilot", "tmux"] {
         let path = bin.join(name);
         let log = f.root.join(format!("{name}-executed"));
         // A missing session is a real preflight result, not a synthetic caller tuple.
@@ -440,7 +440,7 @@ fn leader_prompt_unreadable_and_unsupported_leaders_fail_before_native_spawn_or_
     ) {
         return;
     }
-    for provider in ["pi", "claude", "codex", "grok", "copilot"] {
+    for provider in ["pi", "claude", "codex", "grok", "agy", "copilot"] {
         let f = Fixture::new();
         f.set(SENTINEL);
         let bin = native_canaries(&f);
@@ -461,7 +461,7 @@ fn leader_prompt_unreadable_and_unsupported_leaders_fail_before_native_spawn_or_
         assert_eq!(json(&output)["config_path"], f.path().to_str().unwrap());
         assert!(!String::from_utf8_lossy(&output.stdout).contains(SENTINEL));
         assert!(!f.cwd.join(".team").exists());
-        for name in ["pi", "claude", "codex", "grok", "copilot"] {
+        for name in ["pi", "claude", "codex", "grok", "agy", "copilot"] {
             assert!(!f.root.join(format!("{name}-executed")).exists());
         }
     }
@@ -478,7 +478,7 @@ fn leader_prompt_unreadable_and_unsupported_leaders_fail_before_native_spawn_or_
         assert_eq!(json(&output)["reason"], "leader_prompt_unsupported");
         assert_eq!(
             json(&output)["action"],
-            "Use pi, claude, codex or grok, or run team-agent leader-role clear"
+            "Use pi, claude, codex, grok or agy, or run team-agent leader-role clear"
         );
         assert!(!output.status.success());
         assert!(!f.cwd.join(".cursor").exists());
@@ -521,6 +521,11 @@ fn leader_prompt_native_slot_conflicts_are_typed_without_partial_team_state() {
             "--rules",
             "two",
         ],
+        // Agy carries the stored text in its own agent file: a user `--agent` or
+        // `--settings` would replace the owned agent or its trust settings.
+        vec!["agy", "--external-leader", "--json", "--", "--agent", "mine"],
+        vec!["agy", "--external-leader", "--json", "--", "--settings", "{}"],
+        vec!["agy", "--external-leader", "--json", "--", "--settings={}"],
     ] {
         let f = Fixture::new();
         f.set(SENTINEL);

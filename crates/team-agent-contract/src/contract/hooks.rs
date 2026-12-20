@@ -155,6 +155,11 @@ pub trait SemanticReader: Send + Sync {
 }
 
 pub trait InteractionHook: Send + Sync {
+    /// The owned tool server starts only after real business input.
+    fn defers_mcp_until_first_input(&self) -> bool {
+        false
+    }
+
     fn interpret(&self, frame: &CaptureFrame) -> InteractionObservation;
 
     /// First nonblank body line from the same submitted bytes as `frame.input`.

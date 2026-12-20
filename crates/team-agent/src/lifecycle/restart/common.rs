@@ -1426,7 +1426,10 @@ pub(super) fn agent_provider(agent: &serde_json::Value) -> Provider {
     agent
         .get("provider")
         .and_then(|v| v.as_str())
-        .and_then(parse_provider)
+        .and_then(|raw| match raw {
+            "agy_tui" => Some(Provider::Agy),
+            _ => parse_provider(raw),
+        })
         .unwrap_or(Provider::Codex)
 }
 
@@ -1715,8 +1718,10 @@ pub(super) fn resume_backing_probe_for_agent(
                 .is_ok()
             })
         }
-        // Codex and Grok workers run only through their contract leaves.
-        Provider::Codex | Provider::Grok | Provider::GeminiCli | Provider::Fake => false,
+        // Codex, Grok and Agy workers run only through their contract leaves.
+        Provider::Codex | Provider::Grok | Provider::Agy | Provider::GeminiCli | Provider::Fake => {
+            false
+        }
     };
 
     // Deduplicate while preserving order (HashSet would lose deterministic

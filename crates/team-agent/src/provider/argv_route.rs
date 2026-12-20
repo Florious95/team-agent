@@ -60,7 +60,7 @@ where
 pub fn route_key(provider: Provider) -> Option<&'static str> {
     match provider {
         Provider::Claude | Provider::ClaudeCode => Some("claude"),
-        Provider::Fake => None,
+        Provider::Agy | Provider::Fake => None,
         other => Some(wire::provider_wire(other)),
     }
 }

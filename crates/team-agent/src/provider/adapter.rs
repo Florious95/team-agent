@@ -255,9 +255,9 @@ impl ProviderAdapter for BasicProviderAdapter {
                 native_mcp_config: false,
                 writes_global_settings: true,
             },
-            // Codex and Grok workers run only through their contract leaves. A
+            // Codex, Grok and Agy workers run only through their contract leaves. A
             // persisted legacy row is neither resumable nor capture-pending.
-            Provider::Codex | Provider::Grok => ProviderCaps {
+            Provider::Codex | Provider::Grok | Provider::Agy => ProviderCaps {
                 resume: false,
                 fork: false,
                 native_mcp_config: false,
@@ -326,7 +326,7 @@ impl ProviderAdapter for BasicProviderAdapter {
                 }
                 Ok(argv)
             }
-            Provider::Codex | Provider::Grok => {
+            Provider::Codex | Provider::Grok | Provider::Agy => {
                 Err(ProviderError::Command(retired_worker(self.provider)))
             }
             Provider::Pi => Err(ProviderError::Command(
@@ -421,7 +421,7 @@ impl ProviderAdapter for BasicProviderAdapter {
                     pi_editor_generation: None,
                 })
             }
-            Provider::Codex | Provider::Grok => {
+            Provider::Codex | Provider::Grok | Provider::Agy => {
                 Err(ProviderError::Command(retired_worker(self.provider)))
             }
             Provider::Pi => Err(ProviderError::Command(
@@ -537,9 +537,9 @@ impl ProviderAdapter for BasicProviderAdapter {
                 argv.push(session_id.as_str().to_string());
                 Ok(argv)
             }
-            Provider::Codex | Provider::Grok => {
-                Err(ProviderError::ResumeUnavailable(retired_worker(self.provider)))
-            }
+            Provider::Codex | Provider::Grok | Provider::Agy => Err(
+                ProviderError::ResumeUnavailable(retired_worker(self.provider)),
+            ),
             Provider::Pi => Err(ProviderError::ResumeUnavailable(
                 "pi resume requires the captured exact session path".to_string(),
             )),
@@ -653,9 +653,9 @@ impl ProviderAdapter for BasicProviderAdapter {
             Provider::Copilot => Err(ProviderError::CapabilityUnsupported(
                 "copilot CLI 无 fork 旗标,session-store 不支持 branched continuation".to_string(),
             )),
-            Provider::Codex | Provider::Grok => {
-                Err(ProviderError::CapabilityUnsupported(retired_worker(self.provider)))
-            }
+            Provider::Codex | Provider::Grok | Provider::Agy => Err(
+                ProviderError::CapabilityUnsupported(retired_worker(self.provider)),
+            ),
             Provider::Pi | Provider::GeminiCli | Provider::Fake => {
                 Err(ProviderError::CapabilityUnsupported(format!(
                     "{} does not support native session fork",
@@ -798,9 +798,7 @@ impl ProviderAdapter for BasicProviderAdapter {
 
 use crate::provider::wire::{command_name, provider_wire};
 
-/// Codex and Grok workers run only through their contract leaves
-/// (`provider: codex|grok`); their legacy worker builders were excised. Only a
-/// pre-upgrade state row can still name the legacy key.
+/// These provider keys are valid for leaders, never for legacy worker launches.
 fn retired_worker(provider: Provider) -> String {
     format!(
         "legacy {} worker runtime was excised; workers run only through the contract leaf",

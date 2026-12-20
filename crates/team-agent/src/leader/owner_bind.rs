@@ -288,8 +288,7 @@ mod claim_pi_carrier_tests {
     fn unattributed_command_binds_generic_external_cli_leader() {
         use crate::leader::provider_attribution::GENERIC_LEADER_PROVIDER;
         for command in [
-            "antigravity",
-            "agy",
+            "aider",
             "node",
             "bash",
             "zsh",
@@ -306,6 +305,10 @@ mod claim_pi_carrier_tests {
             super::super::attribute_command_provider("codex"),
             Some(Provider::Codex)
         );
+        // M34: Antigravity is adapted; its public command and native image are attributed.
+        for command in ["agy", "antigravity"] {
+            assert_eq!(super::super::attribute_command_provider(command), Some(Provider::Agy), "{command}");
+        }
         assert_eq!(
             crate::provider::wire::provider_wire(GENERIC_LEADER_PROVIDER),
             "claude"

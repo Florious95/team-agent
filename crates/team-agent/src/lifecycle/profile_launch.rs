@@ -515,9 +515,9 @@ fn provider_env_exports(
                 }
             }
         }
-        // Codex and Grok workers run only through their subscription-only
+        // Codex, Grok and Agy workers run only through their subscription-only
         // contract leaves; Pi retains its native subscription credentials.
-        Provider::Codex | Provider::Grok | Provider::Pi => {}
+        Provider::Codex | Provider::Grok | Provider::Agy | Provider::Pi => {}
         Provider::Fake => {}
     }
     exports
@@ -583,8 +583,8 @@ pub(crate) fn provider_env_unsets(provider: Provider, auth_mode: AuthMode) -> BT
         // C-7-1 cr verdict: 一期 subscription-only(已登录态),exports/unsets 空;
         // BYOK(COPILOT_PROVIDER_*)二期立项时单独 cr verdict 再开。
         Provider::Copilot => {}
-        // Grok has no provider-specific environment to unset.
-        Provider::Grok => {}
+        // Grok and Agy have no provider-specific environment to unset.
+        Provider::Grok | Provider::Agy => {}
         Provider::Pi => {
             unsets.extend(["PI_SESSION_FILE", "PI_SESSION_ID", "PI_MODEL"].map(str::to_owned));
         }
@@ -973,9 +973,9 @@ fn required_profile_keys(provider: Provider, auth_mode: AuthMode) -> &'static [&
         // C-7-1 cr verdict: copilot 一期 subscription-only,无 BYOK required key 集合;
         // 二期 BYOK 立项时填(向后兼容字段保留)。
         Provider::Copilot => &[],
-        // Codex/Grok worker 只走 subscription-only contract leaf;Pi 一期无 BYOK
+        // Codex/Grok/Agy worker 只走 subscription-only contract leaf;Pi 一期无 BYOK
         // required key 集合 (同 copilot 精神)。
-        Provider::Codex | Provider::Grok | Provider::Pi => &[],
+        Provider::Codex | Provider::Grok | Provider::Agy | Provider::Pi => &[],
         Provider::Fake => &[],
     }
 }

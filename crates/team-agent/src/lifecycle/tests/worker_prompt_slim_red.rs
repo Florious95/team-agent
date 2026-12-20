@@ -30,7 +30,7 @@ const S1_TAIL: &str =
 const S3: &str = "Reply only to actionable requests or task messages, never to pure ACKs, and go silent only after reporting.";
 const NOTICE: &str = "send_message and get_team_status are logical names; call them by the names your MCP client advertises.";
 const LOGICAL: (&str, &str) = ("send_message", "get_team_status");
-const PROVIDERS: [Provider; 8] = [
+const PROVIDERS: [Provider; 9] = [
     Provider::Claude,
     Provider::ClaudeCode,
     Provider::Codex,
@@ -38,6 +38,7 @@ const PROVIDERS: [Provider; 8] = [
     Provider::GeminiCli,
     Provider::Grok,
     Provider::Pi,
+    Provider::Agy,
     Provider::Fake,
 ];
 
@@ -52,7 +53,7 @@ fn names(provider: Provider) -> (&'static str, &'static str) {
             "team_orchestrator__get_team_status",
         ),
         Provider::Pi => LOGICAL,
-        Provider::Codex | Provider::Copilot | Provider::GeminiCli | Provider::Fake => (
+        Provider::Codex | Provider::Copilot | Provider::GeminiCli | Provider::Agy | Provider::Fake => (
             "team_orchestrator.send_message",
             "team_orchestrator.get_team_status",
         ),

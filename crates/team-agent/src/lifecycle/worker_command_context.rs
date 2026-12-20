@@ -159,8 +159,9 @@ fn mcp_tool_name(provider: Provider, server: &str, tool: &str) -> String {
         Provider::Grok => format!("{server}__{tool}"),
         // Pi's owned extension binds these logical operations to the observed MCP call surface.
         Provider::Pi => tool.to_string(),
-        // Codex / Copilot / GeminiCli / Fake: 未验证，沿用现状点号。
+        // Codex / Agy / Copilot / GeminiCli / Fake: 未验证，沿用现状点号。
         Provider::Codex
+        | Provider::Agy
         | Provider::Copilot
         | Provider::GeminiCli
         | Provider::Fake => format!("{server}.{tool}"),
@@ -213,7 +214,7 @@ mod tests {
                 "team_orchestrator__get_team_status",
             ),
             Provider::Pi => ("send_message", "get_team_status"),
-            Provider::Codex | Provider::Copilot | Provider::GeminiCli | Provider::Fake => (
+            Provider::Codex | Provider::Copilot | Provider::GeminiCli | Provider::Agy | Provider::Fake => (
                 "team_orchestrator.send_message",
                 "team_orchestrator.get_team_status",
             ),
