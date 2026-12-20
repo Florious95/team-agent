@@ -171,7 +171,7 @@ pub(crate) fn verify_renewal(
     Err(UNVERIFIED.into())
 }
 
-pub(crate) fn launch(workspace: &Path, args: &[String]) -> Result<(), String> {
+pub(crate) fn start_rpc_leader(workspace: &Path, args: &[String]) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--")
         || !crate::lifecycle::launch::pi_mcp::parse_pi_leader_args(args).is_ok_and(|args| args.rpc)
     {

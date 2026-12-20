@@ -120,7 +120,7 @@ pub fn cmd_leader_passthrough(
                     return Err("Pi --mode rpc cannot be combined with launcher flags".into());
                 }
                 let args = leader_launcher_args(provider_args).map_err(|e| e.to_string())?;
-                rpc::launch(cwd, &args.provider_args).map(|()| 0)
+                rpc::start_rpc_leader(cwd, &args.provider_args).map(|()| 0)
             };
             rpc::exit(launch());
         }
