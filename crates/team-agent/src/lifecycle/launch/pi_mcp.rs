@@ -447,32 +447,55 @@ fn write_pi_wrapper_for_launch(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PiLeaderArgs {
     pub rpc: bool,
+    /// Native leader tokens, in order. Append once after the managed argv.
+    pub passthrough: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<ProviderEffort>,
     pub session_dir: Option<PathBuf>,
 }
 
-/// ---
-/// purpose: 解析 Pi leader 的 native model/thinking/session-dir 输入
-/// returns: 调用方显式给出的 qualified model、effort 与 session directory
-/// errors: 重复、未知或 materializer-owned flag 时返回 ProviderError
-/// ---
+/// Parse only the leader flags handled by the materializer. The launcher
+/// normally removes its own "--"; do not guess the arity of native flags.
 pub(crate) fn parse_pi_leader_args(args: &[String]) -> Result<PiLeaderArgs, ProviderError> {
     let args = args.strip_prefix(&["--".to_string()]).unwrap_or(args);
     let mut model = None;
     let mut effort = None;
     let mut session_dir = None;
     let mut rpc = false;
+    let mut passthrough = Vec::new();
+    let owned = |token: &str| {
+        matches!(
+            token.split('=').next(),
+            Some("--model" | "--thinking" | "--session-dir" | "--mode" | "--cli-args")
+        )
+    };
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
-        let value = args.get(index + 1).ok_or_else(|| {
-            ProviderError::Command(format!("Pi leader argument {flag} requires a value"))
-        })?;
+        if flag == "--" {
+            passthrough.extend_from_slice(&args[index..]);
+            break;
+        }
+        if !owned(flag) {
+            passthrough.push(args[index].clone());
+            index += 1;
+            continue;
+        }
+        if flag.contains('=') || flag == "--cli-args" {
+            return Err(ProviderError::Command(format!(
+                "invalid Pi leader option at index {index}"
+            )));
+        }
+        let value = args
+            .get(index + 1)
+            .filter(|value| !value.is_empty() && *value != "--" && !owned(value))
+            .ok_or_else(|| {
+                ProviderError::Command(format!("Pi leader argument {flag} requires a value"))
+            })?;
         match flag {
             "--mode" if !rpc && value == "rpc" => rpc = true,
             "--model" if model.is_none() => model = Some(value.clone()),
-            "--session-dir" if session_dir.is_none() && !value.is_empty() && !value.starts_with('-') => {
+            "--session-dir" if session_dir.is_none() => {
                 session_dir = Some(PathBuf::from(value));
             }
             "--thinking" if effort.is_none() => {
@@ -503,6 +526,7 @@ pub(crate) fn parse_pi_leader_args(args: &[String]) -> Result<PiLeaderArgs, Prov
     }
     Ok(PiLeaderArgs {
         rpc,
+        passthrough,
         model,
         effort,
         session_dir,

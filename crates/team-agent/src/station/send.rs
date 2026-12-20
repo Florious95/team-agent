@@ -493,11 +493,11 @@ fn send_one(
         ));
     }
     let sink = effective_sink(req.presentation, req.envelope.is_some());
-    let push = (req.envelope.is_some() || !req.mailbox) && sink == PresentationSink::Leader;
+    let store_only = (req.envelope.is_none() && req.mailbox) || sink != PresentationSink::Leader;
     #[cfg(unix)]
     let rpc = crate::pi_rpc::selected(crate::pi_rpc::row(&directory.state, recipient));
     #[cfg(unix)]
-    if rpc && push {
+    if rpc && !store_only {
         if let Some(provenance) = crate::pi_rpc::provenance(directory, recipient) {
             record["provenance"]["pi_rpc"] = provenance;
         }
@@ -533,7 +533,7 @@ fn send_one(
             }
         }
     }
-    if !push { return Ok(result); }
+    if store_only { return Ok(result); }
     let observe_sender = || {
         let local = match authority {
             Authority::Seat { team, .. } if directory.team.as_deref() == Some(team)
