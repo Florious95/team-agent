@@ -171,7 +171,11 @@ class CodexLeader:
         if remote:
             self.commands["pair"] = ["team-agent", "pair-leader", "codex", "--team", "current", "--remote", remote]
             self.commands["unpair"] = ["team-agent", "unpair-leader", "--team", "current"]
-        self.expected = {step: shlex.join(cmd) + f" > ../{step}.json" for step, cmd in self.commands.items()}
+        # A paired conversation authorizes each command by matching its argv to the outstanding
+        # exec_command, so it runs the documented commands verbatim (no shell redirection; zsh
+        # execs a simple command in place) and the receipt is read from the tool output.
+        self.expected = {step: shlex.join(cmd) + ("" if remote else f" > ../{step}.json")
+                         for step, cmd in self.commands.items()}
         self.after = {"pair": "start", "start": "send1", "stop": "unpair" if remote else None}
         c.wire.script = self.script
 
@@ -183,8 +187,13 @@ class CodexLeader:
     def shell(self, step):
         return Reply(tool="exec_command", call_id=step, args=dict(cmd=self.expected[step], yield_time_ms=60000))
 
-    def receipt(self, step):
-        data = json.loads((self.c.root / (step + ".json")).read_text())
+    def receipt(self, step, output):
+        if self.remote:
+            text = output if isinstance(output, str) else json.dumps(output)
+            text = text.split("Output:\n", 1)[-1]
+            data = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
+        else:
+            data = json.loads((self.c.root / (step + ".json")).read_text())
         self.receipts[step] = data
         require(data["ok"], "failed " + step)
         return data
@@ -203,7 +212,7 @@ class CodexLeader:
                 require(worker, "reply result under the leader")
                 return Reply(text="REPLIED")
             require(not worker and "exited with code 0" in out, f"leader shell failed: {step}: {out[-400:]}")
-            self.receipt(step)
+            self.receipt(step, last["output"])
             if self.after.get(step):
                 return self.shell(self.after[step])
             if step == "send1":
@@ -311,8 +320,10 @@ def codex_pair_case(c):
     approval_free(c)
     sock = c.root / "t" / "a.sock"
     remote = f"unix://{sock}"
-    server = subprocess.Popen(["codex", "app-server", "--listen", remote], env=c.env, cwd=c.work,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # No login shell, as Team Agent launches Codex itself: path_helper would put the setuid
+    # /bin/ps (refused by seatbelt) ahead of the case's copy. Outside the sandbox it is moot.
+    server = subprocess.Popen(["codex", "-c", "allow_login_shell=false", "app-server", "--listen", remote],
+                              env=c.env, cwd=c.work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     app = None
     try:
         c.wait(sock.exists, "listening socket", 15)
