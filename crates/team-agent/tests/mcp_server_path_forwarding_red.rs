@@ -504,11 +504,12 @@ fn a_server_at_another_path_keeps_its_identity_for_calls_run_from_path() {
     assert!(session.finish().success());
 }
 
-/// #660 (controlled reproduction, not field-proven cause): the Leader saw every MCP call
-/// fail as "MCP tool worker failed" while doctor and CLI status passed, alongside `uv_cwd`
-/// ENOENT in the host. Here the server's inherited cwd is removed and recreated at the same
-/// path while its absolute `--workspace` stays valid. A server with an explicit workspace
-/// must not need its inherited cwd: calls keep their real result and captured identity.
+/// #660: the Leader saw every MCP call fail as "MCP tool worker failed" while doctor and CLI
+/// status passed. In the field the workspace volume was remounted under a long-lived server,
+/// so its inherited cwd stopped resolving (ENOENT). This controlled reproduction removes and
+/// recreates the server's inherited cwd at the same path while its absolute `--workspace`
+/// stays valid. A server with an explicit workspace must not need its inherited cwd: calls
+/// keep their real result and captured identity.
 #[test]
 #[serial_test::serial(env)]
 fn calls_keep_working_after_the_servers_inherited_cwd_is_replaced() {
