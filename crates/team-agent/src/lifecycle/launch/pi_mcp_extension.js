@@ -395,7 +395,10 @@ export default function teamAgentMcp(pi) {
     const base = wireSuffix && event.systemPrompt.endsWith(wireSuffix)
       ? event.systemPrompt.slice(0, -wireSuffix.length) : event.systemPrompt;
     wireSuffix = "\n\n# Team Agent MCP wire binding\n"
-      + "Use send_message exclusively for communication, using the binding below. Status lookup is optional. Do not pass sender, task_id or schema_version.\n"
+      + (agent_id === "leader"
+        ? "Use send_message (binding below) or `team-agent send`."
+        : "Use send_message exclusively for communication, using the binding below.")
+      + " Status lookup is optional. Do not pass sender, task_id or schema_version.\n"
       + examples.join("\n");
     return { systemPrompt: base + wireSuffix };
   });

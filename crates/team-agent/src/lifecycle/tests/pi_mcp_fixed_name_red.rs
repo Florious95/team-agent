@@ -264,7 +264,10 @@ fn a_pi_leader_seat_registers_the_same_fixed_team_tool_name() {
             assert_identical_wire(
                 "Pi leader",
                 &loads,
-                &[format!("mcp__{FIXED_NAME}__send_message")],
+                &[
+                    format!("mcp__{FIXED_NAME}__send_message"),
+                    "Use send_message (binding below) or `team-agent send`.".into(),
+                ],
             );
         },
     );
