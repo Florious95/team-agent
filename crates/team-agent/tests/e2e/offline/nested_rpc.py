@@ -35,12 +35,16 @@ current conversation: in case `restart` worker-a stops and restarts sub-echo (r1
 on the stale binding, and the repair doctor names (`claim-leader --confirm` from worker-a)
 must restore it (r2). On c6bd5d48 and f2c7409d alike r2 is refused `caller_not_leader_shaped`,
 after which worker-a can neither send to nor stop its own sub-team.
+M41 F2 (case `hints`): the sub-team's leader borrows worker-a's relay, and `structured attach` refuses
+a borrowed channel, so neither `locate` nor `leaders` may advertise an attach for it; worker-a's own
+`pi_rpc_attach` stays listed.
 """
 import errno
 import json
 import os
 import shlex
 import socket
+import subprocess
 import time
 from pathlib import Path
 
@@ -335,6 +339,34 @@ def restarts(c, n):
     return bad
 
 
+def hints(c, n):
+    """M41 F2: only the owner of a channel may advertise attaching to it."""
+    bad = []
+    locate = json.loads(c.call(*n.cli("locate")))
+    by = {(e.get("team"), e.get("agent")): e for e in locate["endpoints"]}
+    child = by.get(("sub-team", "leader"))
+    c.report["hint_locate"] = child
+    if child is None:
+        bad.append("(hints) locate lists no live sub-team leader")
+    elif child.get("attach") or child.get("pi_rpc_attach"):
+        bad.append(f"(hints) locate advertises {child.get('attach') or child.get('pi_rpc_attach')}")
+    if "pi-rpc attach" not in str(by.get(("top", "worker-a"), {}).get("pi_rpc_attach")):
+        bad.append("(hints control) locate lost worker-a's own pi_rpc_attach")
+    rows = json.loads(c.call("team-agent", "leaders", "--workspace", str(c.work), "--json"))["leaders"]
+    row = next((r for r in rows if r.get("team_key") == "sub-team"), {})
+    c.report["hint_leaders"] = {k: row.get(k) for k in ("status", "attach_command")}
+    if row.get("attach_command"):
+        bad.append(f"(hints) {row.get('status')} leaders row advertises {row['attach_command']}")
+    try:
+        attach = subprocess.run(["team-agent", "structured", "attach", "leader", "--team", "sub-team",
+                                 "--workspace", str(c.work)], env=c.env, cwd=c.work, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=10).returncode
+    except subprocess.TimeoutExpired:
+        attach = 0
+    require(attach != 0, "guard: a borrowed child channel accepted a standalone attach")
+    return bad
+
+
 def stop_clean(row):
     return row["ok"] and all(step["ok"] and step.get("session_closed") and not step.get("probe_degraded")
                              and step.get("residuals") == {"owned_files": [], "processes": [], "sessions": []}
@@ -367,6 +399,8 @@ def run(c):
     worker, sub = observe(c, n)
     # The parent's own doctor runs during teardown below; judge it there.
     failures = [x for x in verdicts(c, n, worker) if not x[4:].startswith("parent")]
+    if c.scenario == "hints":
+        failures += hints(c, n)
     if c.scenario in ("restart", "reclaim"):
         failures += restarts(c, n)
         worker, sub = seat(c, "top", "worker-a"), seat(c, "sub-team", "sub-echo")

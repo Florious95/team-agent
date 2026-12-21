@@ -186,8 +186,12 @@ def lane(name, args):
                  "faults", "tui-worker", "tui-leader", "tui-both"]
     elif name == "nested_rpc":
         # M40: a Pi RPC seat leads a sub-team; `tui-sub` keeps that leader but makes sub-echo a TUI;
-        # `restart` restarts the sub-team, `reclaim` restarts the parent seat and repairs the binding.
-        cases = ["rpc", "tui-sub", "restart", "reclaim"]
+        # `restart` restarts the sub-team, `reclaim` restarts the parent seat and repairs the binding;
+        # `hints` (M41) checks that the child's borrowed leader channel advertises no attach.
+        cases = ["rpc", "tui-sub", "restart", "reclaim", "hints"]
+    elif name == "renewal":
+        # M41: a tmux-hosted structured leader renews from its own pane (Codex subject, Pi control).
+        cases = ["codex-start", "codex-attached", "codex-retained", "pi-start", "pi-attached", "pi-retained"]
     else:
         cases = manifest.read_text().split() if manifest.exists() else ["smoke"]
     if not cases or len(cases) != len(set(cases)):
@@ -198,7 +202,7 @@ def lane(name, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--provider", choices=("pi", "pi_rpc", "nested_rpc", "claude", "codex", "codex_protocol", "structured", "all"))
+    mode.add_argument("--provider", choices=("pi", "pi_rpc", "nested_rpc", "renewal", "claude", "codex", "codex_protocol", "structured", "all"))
     mode.add_argument("--self-test", action="store_true")
     parser.add_argument("--bin", type=Path, help="exact candidate executable, never resolved via PATH")
     parser.add_argument("--tools", type=Path, help="private npm node_modules/.bin")
