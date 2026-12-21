@@ -6,7 +6,7 @@ pub mod catalog;
 pub mod descriptor;
 pub mod interaction;
 pub mod launcher;
-pub use descriptor::{CODEX_DESCRIPTOR, ID, UNVERIFIED};
+pub use descriptor::{CODEX_DESCRIPTOR, APP_SERVER_DESCRIPTOR, APP_SERVER, ID, UNVERIFIED};
 use std::{collections::{BTreeMap, BTreeSet}, ffi::OsString, path::PathBuf};
 use crate::contract::{descriptor::*, fork::*, hooks::*, plan::*, types::*};
 
@@ -74,13 +74,21 @@ pub fn server_key(owner: &InstanceIdentity) -> String {
 fn session_uuid(id: &str) -> bool {
     id.len() == 36 && id.bytes().enumerate().all(|(i, byte)| if [8, 13, 18, 23].contains(&i) { byte == b'-' } else { byte.is_ascii_hexdigit() })
 }
+fn profile(provider: &str) -> &'static crate::contract::delivery::InputProfile {
+    if provider == APP_SERVER {
+        &interaction::APP_PROFILES[0]
+    } else {
+        &interaction::PROFILES[0]
+    }
+}
 impl PlanHook for CodexAdapter {
     fn plan(&self, resolved: &ResolvedLaunch) -> Result<LaunchPlan, ContractError> {
         let r = resolved.request();
         let runtime = self.runtime.as_ref().ok_or(ContractError::Unverified { field: "Codex runtime installation", reason: UNVERIFIED })?;
-        if resolved.provider().as_str() != ID || r.native != runtime.native || r.paths.executable != runtime.engine
+        let structured=resolved.provider().as_str()==APP_SERVER;
+        if (!structured && resolved.provider().as_str() != ID) || r.native != runtime.native || r.paths.executable != runtime.engine
             || r.paths.launcher != runtime.launcher()
-            || !interaction::PROFILES[0].matches_native(&r.native) || r.channel != Channel::Tmux || r.mode != LaunchMode::FullWorker
+            || !profile(&r.provider).matches_native(&r.native) || r.channel != profile(&r.provider).channel || r.mode != LaunchMode::FullWorker
             || r.auth != AuthMode::NativeSubscription || self.mcp.executable != r.paths.candidate
             || !matches!(r.operation, Operation::Fresh | Operation::Resume | Operation::NativeNewSeat)
         { return Err(ContractError::Mismatch("Codex native launch identity")); }
@@ -90,7 +98,7 @@ impl PlanHook for CodexAdapter {
         let session = match resolved.expected_session() {
             ExpectedSession::CaptureAfterLaunch => None,
             ExpectedSession::Resume(binding) if session_uuid(binding.native_session.as_str()) => Some(("resume", binding.native_session.as_str())),
-            ExpectedSession::CaptureAfterNativeFork { parent } if session_uuid(parent.as_str()) => Some(("fork", parent.as_str())),
+            ExpectedSession::CaptureAfterNativeFork { parent } if !structured && session_uuid(parent.as_str()) => Some(("fork", parent.as_str())),
             _ => return Err(ContractError::Invalid("Codex fresh/current, exact resume or native fork only")),
         };
         // The update modal is disabled for this invocation; --no-daemon keeps
@@ -104,8 +112,18 @@ impl PlanHook for CodexAdapter {
         if r.operation == Operation::Resume {
             arguments.extend(["-c".into(), "tui.resume_cwd=\"current\"".into()]);
         }
+        if structured {
+            arguments = vec!["app-server".into()];
+        }
         let model = arguments.len();
-        arguments.extend(["--model".into(), resolved.model().ok_or(ContractError::Invalid("Codex exact model"))?.into()]);
+        let exact = resolved
+            .model()
+            .ok_or(ContractError::Invalid("Codex exact model"))?;
+        if structured {
+            arguments.extend(["-c".into(), format!("model={}", toml_string(exact)?).into()]);
+        } else {
+            arguments.extend(["--model".into(), exact.into()]);
+        }
         let prompt = arguments.len();
         arguments.extend([
             "-c".into(),
@@ -123,14 +141,25 @@ impl PlanHook for CodexAdapter {
         arguments.extend(["-c".into(), format!("projects={{{cwd}={{trust_level=\"trusted\"}}}}").into()]);
         // The native sandbox applies to the actual project CWD; approvals retain
         // the existing user policy when bypass is not requested.
-        let bypass = if r.bypass { let index = arguments.len(); arguments.push("--dangerously-bypass-approvals-and-sandbox".into()); CarrierUse::Specified(CarrierRef::Arguments(vec![index])) }
+        let bypass=if structured{
+            let index=arguments.len();
+            if r.bypass {
+                arguments.extend(["-c".into(),"approval_policy=\"never\"".into(),"-c".into(),"sandbox_mode=\"danger-full-access\"".into()]);
+                CarrierUse::Specified(CarrierRef::Arguments((index..arguments.len()).collect()))
+            }else{
+                arguments.extend(["-c".into(),"sandbox_mode=\"workspace-write\"".into()]);
+                CarrierUse::NotRequested
+            }
+        } else if r.bypass { let index = arguments.len(); arguments.push("--dangerously-bypass-approvals-and-sandbox".into()); CarrierUse::Specified(CarrierRef::Arguments(vec![index])) }
             else { arguments.extend(["--sandbox".into(), "workspace-write".into()]); CarrierUse::NotRequested };
         let effort = match resolved.effort() {
             EffortResolution::Unspecified => CarrierUse::NotRequested,
             EffortResolution::Pass(effort) => { let index = arguments.len(); arguments.extend(["-c".into(), format!("model_reasoning_effort={}", effort.as_str()).into()]); CarrierUse::Specified(CarrierRef::Arguments(vec![index, index + 1])) },
             EffortResolution::Ignored { reason, .. } => return Err(ContractError::EffortRejected(*reason)),
         };
-        arguments.extend(session.map(|(_, id)| OsString::from(id)));
+        if !structured {
+            arguments.extend(session.map(|(_, id)| OsString::from(id)));
+        }
         // The pane execs bare `codex` through PATH, so the user's wrapper runs and
         // keeps the name. The engine is only the image that route must exec into.
         Ok(LaunchPlan { executable: runtime.engine.clone(), launcher: r.paths.launcher.clone(), arguments, executable_inputs: vec![], cwd: r.paths.cwd.path.clone(),

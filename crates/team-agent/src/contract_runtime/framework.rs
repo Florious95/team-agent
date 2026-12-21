@@ -283,6 +283,20 @@ pub(crate) fn project_seat_with_row(
         return Err(BackendError::Metadata);
     }
     let carrier = seat.physical.as_ref().map(|target| &target.process.identity);
+    #[cfg(unix)]
+    let relay = (seat.provider.as_str() == "codex_app_server")
+        .then(|| super::app_server::carrier(&seat))
+        .flatten();
+    #[cfg(not(unix))]
+    let relay: Option<(u32, String, Value)> = None;
+    let pane_pid = relay
+        .as_ref()
+        .map(|v| v.0)
+        .or_else(|| carrier.map(|p| p.pid));
+    let pane_birth = relay
+        .as_ref()
+        .map(|v| &v.1)
+        .or_else(|| carrier.map(|p| &p.birth_identity));
     let alive = seat
         .physical
         .as_ref()
@@ -317,8 +331,7 @@ pub(crate) fn project_seat_with_row(
             .filter(|receipt| receipt.outcome == team_agent_contract::orchestration::store::Outcome::Committed)
             .and_then(|receipt| receipt.failure)
     } else { None };
-    Ok(
-        json!({"agent_id":id,"provider":super::registry::seat_label(seat.provider.as_str()),
+    let mut projected=json!({"agent_id":id,"provider":super::registry::seat_label(seat.provider.as_str()),
          "contract_provider":seat.provider,"status":status,"activity":activity,"health":health,"foreign_candidate":false,
          "candidate":"current", "action":null, "model":role.model,"effort":role.effort,
         "contract_prompt_sha256":team_agent_contract::host::digest_hex(role.prompt.sha256),
@@ -328,13 +341,14 @@ pub(crate) fn project_seat_with_row(
         "session_warning":session_warning,"native_recovery_required":needs_recovery,
         "session_id":seat.session.map(|session| session.native_session),
         "native_endpoint":seat.endpoint,"native_pane":seat.pane,
-        "pane_pid":carrier.map(|process| process.pid),
-        "pane_birth_identity":carrier.map(|process| &process.birth_identity),
+        "pane_pid":pane_pid,
+        "pane_birth_identity":pane_birth,
         "spawned_at":carrier.and_then(|process| crate::lifecycle::carrier::recorded_start_time(&process.birth_identity)).map(|time| time.to_rfc3339()),
         "pane_id":seat.pane,"tmux_endpoint":seat.endpoint,"window":null,"session_name":null,
         "mcp_binding":binding_status,"mcp_binding_source":binding_source,"mcp_tools":tools,
-        "bootstrap_used":seat.bootstrap_used}),
-    )
+        "bootstrap_used":seat.bootstrap_used});
+    if let Some((_,_,marker))=relay{projected["codex_app_server"]=marker;}
+    Ok(projected)
 }
 
 fn runtime_status(status: SeatStatus, alive: bool, needs_recovery: bool) -> &'static str {

@@ -90,6 +90,16 @@ impl RuntimeSnapshot {
             .filter(|team| !team.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| crate::state::projection::team_state_key(state));
+        #[cfg(unix)]
+        let leader_attach_command = if leader_receiver["host"] == "external" {
+            None
+        } else if crate::structured::managed(&leader_receiver) {
+            Some(crate::structured::attach_command(
+                workspace, &team_key, "leader",
+            ))
+        } else {
+            leader_attach_command
+        };
         let mut readiness = crate::cli::diagnose::scoped_readiness(&readiness_state, workspace, &team_key);
         if !team_key.is_empty() {
             let class = crate::lifecycle::launch::classify_leader_binding(workspace, &team_key);

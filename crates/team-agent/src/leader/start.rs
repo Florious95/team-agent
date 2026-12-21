@@ -244,7 +244,7 @@ fn leader_start_plan_with_ambient_authority(
         let first_key = teams.filter(|t| t.len() == 1 && !t.contains_key("current"))
             .and_then(|t| t.keys().next()).map(String::as_str).unwrap_or("current");
         let primary = teams.and_then(|t| t.get(first_key)).unwrap_or(raw);
-        let owner_live = primary["team_owner"]["pane_id"].is_string()
+        let owner_live = (primary["team_owner"].is_object() || primary["leader_receiver"]["status"]=="attached")
             && super::lease::observed_bound_leader_live(primary)? != Some(false);
         let retired = rpc
             && primary["status"]
@@ -401,7 +401,7 @@ fn leader_start_plan_with_ambient_authority(
     } else {
         provider_command_argv(provider, provider_args)
     };
-    if mode != LeaderStartMode::AttachExisting && !rpc {
+    if mode != LeaderStartMode::AttachExisting && (!rpc || provider == Provider::Codex) {
         if let Some(routed) = pi_routed_argv {
             provider_argv.splice(1..1, routed.into_iter().skip(1));
         } else {
@@ -465,7 +465,7 @@ fn leader_start_plan_with_ambient_authority(
     } else {
         session_name
     };
-    let plan_env = if mode == LeaderStartMode::ExecProvider {
+    let plan_env = if mode == LeaderStartMode::ExecProvider && !rpc {
         merged_exec_env(&leader_env)
     } else {
         leader_env.clone()

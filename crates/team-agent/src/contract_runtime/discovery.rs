@@ -90,7 +90,7 @@ pub fn discover(provider: &ProviderId, workspace: &Path) -> Result<Discovery, Di
         NativeProvider::Kiro => kiro::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
         NativeProvider::Cursor => cursor::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
         NativeProvider::GrokBuild => grok::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
-        NativeProvider::Codex => codex_catalog::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
+        NativeProvider::Codex | NativeProvider::CodexAppServer => codex_catalog::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
         NativeProvider::Pi => pi_catalog::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
         NativeProvider::Claude => claude_catalog::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
     };
@@ -136,7 +136,7 @@ pub fn discover(provider: &ProviderId, workspace: &Path) -> Result<Discovery, Di
                 .map_err(DiscoveryError::Contract)?;
             catalog_hook.discover(&request, &mut host)
         }
-        NativeProvider::Codex => {
+        NativeProvider::Codex | NativeProvider::CodexAppServer => {
             let mut host = codex_catalog::NativeCatalog::new(request.clone(), RealCommandRunner::default())
                 .map_err(DiscoveryError::Contract)?;
             catalog_hook.discover(&request, &mut host)
@@ -194,8 +194,11 @@ pub(super) fn discover_runtime(provider: &ProviderId, workspace: &Path) -> Resul
             cursor::probe_runtime(&discovery.command, &home()?, &mut RealCommandRunner::default(), bounds)?),
         NativeProvider::GrokBuild => NativeRuntime::GrokBuild(
             grok::probe_runtime(&discovery.command, &home()?, &mut RealCommandRunner::default(), bounds)?),
-        NativeProvider::Codex => NativeRuntime::Codex(
-            codex::probe_runtime(&discovery.command, &home()?, &mut RealCommandRunner::default(), bounds)?),
+        NativeProvider::Codex | NativeProvider::CodexAppServer => {
+            let mut runtime=codex::probe_runtime(&discovery.command,&home()?,&mut RealCommandRunner::default(),bounds)?;
+            if selected==NativeProvider::CodexAppServer{runtime.native.ui="app-server".into()}
+            NativeRuntime::Codex(runtime)
+        }
         NativeProvider::Pi => NativeRuntime::Pi(
             pi::probe_runtime(&discovery.command, &home()?, &mut RealCommandRunner::default(), bounds)?),
         NativeProvider::Claude => NativeRuntime::Claude(

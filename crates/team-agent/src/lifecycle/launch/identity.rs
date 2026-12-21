@@ -381,6 +381,14 @@ pub(super) fn is_quick_start_leader_bootstrap(state: &serde_json::Value) -> bool
     {
         return false;
     }
+    #[cfg(unix)]
+    if state["leader_receiver"].get("host").is_some() {
+        return crate::leader::start::rpc::process::valid(
+            state,
+            state["team_key"].as_str().unwrap_or_default(),
+            &state["leader_receiver"],
+        );
+    }
     let owner = state.get("team_owner");
     let receiver = state.get("leader_receiver");
     let owner_pane = owner.and_then(|owner| owner.get("pane_id")).and_then(serde_json::Value::as_str).filter(|pane| !pane.is_empty());

@@ -7,6 +7,28 @@ use crate::runtime::delivery::{ControlDefinition, ControlInputMode, ControlKind}
 use std::{path::Path, time::Duration};
 
 pub const PROFILE: &str = "codex-tui-v1";
+pub static APP_PROFILES: &[InputProfile] = &[InputProfile {
+    id: "codex-app-server-v1",
+    identity: ProfileIdentity::RuntimeCaptured,
+    harness: "codex",
+    ui: "app-server",
+    platform: Platform::MacOs,
+    channel: Channel::Acp,
+    policy_sha256: Digest([
+        212, 244, 249, 95, 7, 12, 133, 136, 140, 90, 231, 249, 104, 249, 158, 164, 17, 133, 130,
+        153, 19, 215, 182, 239, 150, 233, 241, 32, 229, 226, 131, 160,
+    ]),
+    operations: &[
+        Operation::FirstBusiness,
+        Operation::OrdinarySend,
+        Operation::SessionInspect,
+        Operation::Stop,
+    ],
+    policy: Support::Unsupported(Reason {
+        code: "structured-no-keys",
+        message: "Only the pinned thread queue can submit input",
+    }),
+}];
 pub const POLICY_RECIPE: &str = "codex-tui-v1/r1:runtime-native-image-or-env-node+wrapper;--no-alt-screen;--no-daemon;check_for_update_on_startup=false;private-non-git-cwd:no-trust-screen;owned-argv-server-ambient-coexistence;120x40;paste-bracketed;enter-once;retry-never;queue-preserve;composer:last-row-›|»;empty:Ask Codex to do anything;busy:row-ends-to-interrupt);starting:header-loading|resuming|forking|startup-footer;selection-row:startup-modal-or-unknown:no-key;fold:>1000-chars:[Pasted Content N chars]:empty-baseline+confirmed-paste+N<=bytes+attempt->confirmed-enter+empty-composer+token-in-history+busy-or-ready;inline:token-in-composer->token-in-history;session:passive-closed-composer+session-id-footer+live-cwd;exit:direct+/exit+native-exited+dead-pane-close;capture100ms;stable200ms;paste-floor100ms;deadline30s";
 pub const POLICY: Digest = Digest([84, 119, 105, 204, 165, 129, 130, 55, 172, 207, 106, 89, 92, 8, 74, 249, 8, 167, 87, 244, 240, 20, 217, 167, 157, 89, 7, 234, 214, 131, 190, 15]);
 const PLACEHOLDER: &str = "Ask Codex to do anything";
@@ -261,15 +283,18 @@ impl InteractionHook for CodexAdapter {
 }
 impl SessionHook for CodexAdapter {
     fn bind(&self, evidence: &ScopedSessionEvidence) -> Result<ResumeBinding, ContractError> {
-        if evidence.provider.as_str() != super::ID || !PROFILES[0].matches_native(&evidence.native)
+        if !matches!(evidence.provider.as_str(),super::ID|super::APP_SERVER) || !super::profile(evidence.provider.as_str()).matches_native(&evidence.native)
             || evidence.origin != CaptureOrigin::CurrentNativeSession || evidence.evidence_sha256 != crate::host::digest(&evidence.record)
         { return Err(ContractError::Mismatch("Codex session provenance")); }
         let text = std::str::from_utf8(&evidence.record).map_err(|_| ContractError::Invalid("Codex session UTF-8"))?;
         let lines = rows(text);
-        let native_session = composer(&lines).and_then(|(index, first)| {
+        let native_session=if evidence.provider.as_str()==super::APP_SERVER{
+            if !uuid(text){return Err(ContractError::Invalid("Codex app-server thread identity"))}
+            text
+        }else{composer(&lines).and_then(|(index, first)| {
             if !empty(&first) || starting(&lines, index) { return None; }
             session_footer(&lines, index)
-        }).ok_or(PENDING_NATIVE_SESSION)?;
+        }).ok_or(PENDING_NATIVE_SESSION)?};
         let native_session = NativeSessionId::new(native_session)?;
         Ok(ResumeBinding { provider: evidence.provider.clone(), native_session,
             storage: SessionStorage::Local, cwd: evidence.cwd.clone(), native: evidence.native.clone(),

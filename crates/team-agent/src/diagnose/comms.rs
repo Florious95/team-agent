@@ -97,10 +97,18 @@ fn receiver_binding_snapshot(workspace: &Path, team: Option<&TeamKey>) -> Value 
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let mut mismatches = receiver_binding_mismatches(&owner_pane_id, &caller_pane_id, &pane_id);
+    let structured = state["leader_receiver"].get("host").is_some();
+    let mut mismatches = if structured {
+        Vec::new()
+    } else {
+        receiver_binding_mismatches(&owner_pane_id, &caller_pane_id, &pane_id)
+    };
     #[cfg(unix)]
     {
-        if crate::pi_rpc::selected(&state["leader_receiver"])
+        if structured && !crate::leader::start::rpc::process::live(&selected.run_workspace,&state["leader_receiver"]){
+            mismatches.push(json!("leader_conversation_unverified"));
+        }
+        if !structured && crate::structured::managed(&state["leader_receiver"])
             && crate::pi_rpc::probe(&selected.run_workspace, &selected.team_key, "leader").is_err()
         {
             mismatches.push(json!("leader_pi_rpc_unverified"));
@@ -126,7 +134,7 @@ fn receiver_binding_snapshot(workspace: &Path, team: Option<&TeamKey>) -> Value 
     if receiver.is_none() {
         mismatches.push(json!("leader_receiver_missing"));
     }
-    if pane_id.as_str().filter(|s| !s.is_empty()).is_none() {
+    if !structured && pane_id.as_str().filter(|s| !s.is_empty()).is_none() {
         mismatches.push(json!("leader_receiver_pane_missing"));
     }
     if let (Some(socket), Some(pane)) = (tmux_socket.as_deref(), pane_id.as_str()) {

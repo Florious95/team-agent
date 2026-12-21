@@ -29,11 +29,23 @@ pub fn probe(workspace: &Path, team: &str, agent: &str) -> Result<Probe> {
 }
 
 pub fn attach(workspace: &Path, team: &str, agent: &str) -> Result<()> {
+    attach_stream(workspace, team, agent, false, true)
+}
+pub(super) fn attach_stream(
+    workspace: &Path,
+    team: &str,
+    agent: &str,
+    envelope: bool,
+    pi_only: bool,
+) -> Result<()> {
     let directory =
         crate::direct_delivery::directory(workspace, Some(team)).map_err(|_| INVALID)?;
     let target = Target::for_attach(&directory, agent)?;
     let proof = Proof::read(&target.scope.marker)?;
-    Client { target, proof }.attach()
+    if target.codex && pi_only {
+        return Err("pi-rpc attach requires Pi".into());
+    }
+    Client { target, proof }.stream(envelope)
 }
 
 impl Client {
@@ -134,15 +146,8 @@ impl Client {
     }
     pub fn ready(&self) -> Result<Probe> {
         let state = self.probe()?;
-        let s = &self.target.scope;
-        if !crate::mcp_server::readiness::scoped_carrier(
-            &s.workspace,
-            &s.team,
-            &s.agent,
-            state.pi_pid,
-        ) {
-            return Err("pi_rpc: scoped tools handshake not verified".into());
-        }
+        self.target
+            .ready_for_input(state.pi_pid, &self.target.current()?)?;
         self.verify(false)?;
         Ok(state)
     }
@@ -175,6 +180,14 @@ impl Client {
         serde_json::from_value(data["exit_code"].clone()).map_err(|_| INVALID.into())
     }
     pub fn attach(&self) -> Result<()> {
+        self.stream(false)
+    }
+    pub(crate) fn stream(&self, envelope: bool) -> Result<()> {
+        let state = if envelope && self.target.current().is_ok() {
+            Some(self.probe()?)
+        } else {
+            None
+        };
         let (_, mut reader) = self.request("attach", &nonce()?, None, None)?;
         reader
             .get_ref()
@@ -187,10 +200,34 @@ impl Client {
         });
         let mut stdout = io::stdout().lock();
         // BufReader owns any native bytes coalesced with the handshake.
+        let mut seq = 0;
+        if let Some(state) = state {
+            seq += 1;
+            protocol::send(
+                &mut stdout,
+                &super::envelope(
+                    if self.target.codex { "codex" } else { "pi" },
+                    &self.marker().generation,
+                    seq,
+                    &json!({"sessionId":state.session_id,"cwd":state.cwd,"model":state.model,"busy":!state.idle()}),
+                ),
+            )?;
+        }
         let result = (|| {
             while !reader.fill_buf().map_err(|_| FAILED)?.is_empty() {
                 let value = protocol::read(&mut reader, protocol::MAX)?;
-                protocol::send(&mut stdout, &value)?;
+                let output = if envelope {
+                    seq += 1;
+                    super::envelope(
+                        if self.target.codex { "codex" } else { "pi" },
+                        &self.marker().generation,
+                        seq,
+                        &value,
+                    )
+                } else {
+                    value
+                };
+                protocol::send(&mut stdout, &output)?;
             }
             Ok(())
         })();
@@ -203,6 +240,9 @@ pub(crate) fn provenance(
     directory: &crate::direct_delivery::Directory,
     agent: &str,
 ) -> Option<Value> {
+    if agent == "leader" && directory.state["leader_receiver"]["host"] == "external" {
+        return crate::leader::start::rpc::external::provenance(directory);
+    }
     Target::resolve(directory, agent)
         .ok()
         .map(|t| t.provenance())
@@ -214,8 +254,12 @@ pub(crate) fn inject(
     id: &str,
     reference: &str,
 ) -> Result<Value> {
+    if agent == "leader" && directory.state["leader_receiver"]["host"] == "external" {
+        return crate::leader::start::rpc::external::inject(directory, rid, id, reference);
+    }
     let client = Client::resolve(directory, agent)?;
     if agent == "leader"
+        && directory.state["leader_receiver"]["host"] != "process"
         && crate::direct_delivery::leader_target_is_sender(
             &directory.endpoint(agent)?,
             crate::tmux_backend::socket_name_from_tmux_env().as_deref(),

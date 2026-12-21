@@ -292,6 +292,19 @@ pub(crate) fn extend_protection_with_leader_panes(
 ) {
     extend_protection_with_unowned_carriers(protected, state, table);
     let mut leader_pane_pids: Vec<u32> = Vec::new();
+    #[cfg(unix)]
+    for row in std::iter::once(state).chain(
+        state["teams"]
+            .as_object()
+            .into_iter()
+            .flat_map(|v| v.values()),
+    ) {
+        use crate::leader::start::rpc::process;
+        let owner = &row["team_owner"];
+        if let Some(pid) = process::pid(owner).filter(|_| process::alive(owner) == Some(true)) {
+            leader_pane_pids.push(pid);
+        }
+    }
     let pane_targets = transport.list_targets().unwrap_or_default();
     // Source 1: session 前缀过滤(原 B5 实现)— per-workspace socket。
     leader_pane_pids.extend(

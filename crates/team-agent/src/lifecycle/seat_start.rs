@@ -184,7 +184,7 @@ pub fn resolve(
             .filter(|provider| known_provider(provider))
             .map(str::to_owned)
             .or_else(|| crate::state::caller::resolve(&request.workspace).ok()
-                .filter(|caller| caller.terminal.is_some())
+                .filter(|caller| caller.terminal.is_some() || caller.managed_team.is_some())
                 .map(|caller| crate::provider::wire::provider_wire(caller.launch_provider().0).to_string()))
             .unwrap_or_else(|| "pi".to_string());
         defaulted.push("provider");
@@ -943,6 +943,32 @@ fn converge(
 ) -> Result<Value, LifecycleError> {
     let declaration = resolve(request, selected)?;
     preflight(request, selected, &declaration)?;
+    // Restore the retained physical owner's receiver before the first worker
+    // changes shutdown to alive. Never admit an alive team on a bare anchor.
+    #[cfg(unix)]
+    let renewed;
+    #[cfg(unix)]
+    let selected = if let Some(s) = selected.filter(|s| {
+        !dry_run
+            && s.state["status"] == "shutdown"
+            && s.state["leader_receiver"].is_null()
+            && s.state["team_owner"]["host"].is_string()
+    }) {
+        crate::leader::start::rpc::process::renew(&s.run_workspace, &s.team_key)
+            .map_err(refused)?;
+        renewed = crate::state::selector::resolve_active_team_readonly(
+            &s.run_workspace,
+            Some(&s.team_key),
+            crate::state::selector::SelectorMode::RuntimeOnly,
+        )
+        .map_err(failed)?;
+        if renewed.state["team_owner"] != s.state["team_owner"] {
+            return Err(refused("leader owner changed during start"));
+        }
+        Some(&renewed)
+    } else {
+        selected
+    };
     let mut result = json!({"ok":true,"action":"start","agent_id":request.agent.as_str(),
         "defaulted":declaration.defaulted,"session_policy":request.session,"dry_run":dry_run});
     let row = selected.and_then(|s| s.state["agents"].get(request.agent.as_str()));

@@ -770,6 +770,9 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
     } else {
         target_socket.clone()
     }];
+    if agents.is_empty() && selected.state["leader_receiver"].get("host").is_some() {
+        endpoints.clear()
+    }
     for (agent, _) in agents.iter().filter(|(_, v)| running(v)) {
         if let Ok(endpoint) = directory.endpoint(agent) {
             endpoints.push(endpoint.socket);
@@ -798,7 +801,12 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
             Ok(_) => host_images(workspace, team, agents, &selected.state),
             Err(error) => ("WARN", error.clone(), None),
         };
-        links.push(Link::new(2, status, format!("{target_socket}: {message}")));
+        let host = if agents.is_empty() && selected.state["leader_receiver"].get("host").is_some() {
+            "structured leader only; no worker panes required".to_string()
+        } else {
+            format!("{target_socket}: {message}")
+        };
+        links.push(Link::new(2, status, host));
         if status == "FAIL" {
             fix = Some(restart_action(workspace, team, failed_seat.as_deref()));
         }
@@ -878,6 +886,16 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
                     continue;
                 }
             }
+        }
+        if state["contract_provider"] == "codex_app_server" {
+            if crate::contract_runtime::app_server::target(&directory, agent, true).is_ok()
+                && crate::structured::probe(workspace, team, agent).is_ok()
+            {
+                live += 1
+            } else {
+                unknown.push(format!("{agent}: Codex thread or tools unverified"))
+            }
+            continue;
         }
         if crate::pi_rpc::selected(state) {
             match crate::lifecycle::launch::rpc_worker::client(workspace, team, agent, state)
@@ -1001,7 +1019,15 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
         .map(|endpoint| address(&endpoint.pane_id, &endpoint.socket))
         .unwrap_or_else(|_| address("unbound", &receiver_socket(&selected.state)));
     let caller_address = address(field(&caller, "pane"), field(&caller, "socket"));
-    let return_link = match directory.probe("leader", Instant::now() + BUDGET) {
+    let receiver=&selected.state["leader_receiver"];
+    let return_link = if receiver.get("host").is_some(){
+        if caller_resolution.is_ok() && crate::leader::start::rpc::process::live(workspace,receiver){
+            Link::new(6,"PASS","current leader conversation reachable")
+        }else{
+            if fix.is_none(){fix=Some(Action::manual("Verify the owning leader conversation and registration".into()))}
+            Link::new(6,"FAIL","leader conversation or caller unverified")
+        }
+    }else{match directory.probe("leader", Instant::now() + BUDGET) {
         _ if caller_resolution.as_ref().is_err()
             || caller_resolution.as_ref().is_ok_and(|caller| {
                 caller.displaced && caller.leaders.is_empty() && caller.retained.is_empty()
@@ -1074,7 +1100,7 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
                 )
             }
         }
-    };
+    }};
     links.push(return_link);
     if fix.is_none() {
         fix = links.iter().find(|link| !link.pass()).map(|link| Action::manual(match link.id.as_str() {

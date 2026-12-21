@@ -74,7 +74,7 @@ pub fn validate_catalog_request(request: &CatalogRequest) -> Result<(), Contract
     request.bounds.validate()?;
     request.native.validate()?;
     require_absolute(&request.executable, "Codex catalog executable")?;
-    if request.provider.as_str() != super::ID || request.source != CATALOG_SOURCE
+    if !matches!(request.provider.as_str(),super::ID|super::APP_SERVER) || request.source != CATALOG_SOURCE
         || request.executable.file_name().is_none_or(|name| name != "codex")
         || request.native.harness != METADATA_HARNESS || request.native.ui != METADATA_UI
         || parse_version(format!("codex-cli {}", request.native.version).as_bytes()).is_err()

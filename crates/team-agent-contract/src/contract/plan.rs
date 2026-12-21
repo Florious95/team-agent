@@ -276,11 +276,25 @@ fn resolve_launch_inner(
             .input_profile
             .as_deref()
             .ok_or(ContractError::ProfileUnavailable)?;
+        if request.channel == Channel::Acp
+            && descriptor.identity.id == crate::providers::codex::APP_SERVER
+        {
+            let [profile] = *descriptor.input.profiles.require("structured profile")? else {
+                return Err(ContractError::ProfileUnavailable);
+            };
+            if profile.id != profile_id
+                || profile.channel != Channel::Acp
+                || !profile.matches_native(&request.native)
+            {
+                return Err(ContractError::ProfileUnavailable);
+            }
+        } else {
         hooks.interaction.require("H6 InteractionHook")?;
         for operation in [Operation::FirstBusiness, Operation::OrdinarySend] {
             descriptor
                 .input
                 .resolve(&request.native, profile_id, operation, request.channel)?;
+        }
         }
     }
     // Global installers require a separate authorization path not present in this package.

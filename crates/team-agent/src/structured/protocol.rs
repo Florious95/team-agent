@@ -1,10 +1,10 @@
-use super::{identity::Target, Result, FAILED, INVALID};
+use super::{identity::Target, Result, FAILED};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-pub(super) const MAX: usize = 16 * 1024 * 1024;
+pub(crate) const MAX: usize = 16 * 1024 * 1024;
 pub(super) const CONTROL: usize = 512 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -37,32 +37,9 @@ impl Probe {
     pub fn idle(&self) -> bool {
         !self.is_streaming && !self.is_compacting && self.pending_message_count == 0
     }
-
-    pub(super) fn decode(data: &Value, pi_pid: u32) -> Result<Self> {
-        let model = &data["model"];
-        let model = model["provider"]
-            .as_str()
-            .zip(model["id"].as_str())
-            .map(|(provider, id)| format!("{provider}/{id}"));
-        Ok(Self {
-            session_id: data["sessionId"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .ok_or(INVALID)?
-                .into(),
-            session_file: data["sessionFile"].as_str().map(PathBuf::from),
-            cwd: std::env::current_dir().map_err(|_| INVALID)?,
-            model,
-            is_streaming: data["isStreaming"].as_bool().ok_or(INVALID)?,
-            is_compacting: data["isCompacting"].as_bool().ok_or(INVALID)?,
-            pending_message_count: data["pendingMessageCount"].as_u64().ok_or(INVALID)?,
-            pi_pid,
-            relay_pid: std::process::id(),
-        })
-    }
 }
 
-pub(super) fn read(reader: &mut impl BufRead, limit: usize) -> Result<Value> {
+pub(crate) fn read(reader: &mut impl BufRead, limit: usize) -> Result<Value> {
     let mut bytes = Vec::new();
     loop {
         let buf = reader.fill_buf().map_err(|_| FAILED)?;
@@ -101,7 +78,7 @@ pub(super) fn frame(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn send(writer: &mut impl Write, value: &impl Serialize) -> Result<()> {
+pub(crate) fn send(writer: &mut impl Write, value: &impl Serialize) -> Result<()> {
     writer
         .write_all(&frame(value)?)
         .and_then(|()| writer.flush())

@@ -3,6 +3,8 @@
 //!
 //! Selection/preflight is read-only. Physical operations require a validated
 //! contract role and its real framework/native binding, not a provider guess.
+#[cfg(unix)]
+pub(crate) mod app_server;
 pub mod backend;
 pub mod commands;
 pub mod config;

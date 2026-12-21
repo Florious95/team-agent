@@ -183,10 +183,15 @@ pub(crate) fn canonical_identity_aligned(
         return false;
     };
     #[cfg(unix)]
-    if crate::pi_rpc::selected(receiver) || crate::pi_rpc::selected(&entry.channel) {
+    if crate::structured::managed(receiver) || crate::structured::managed(&entry.channel) {
         use crate::leader::start::rpc;
         if !rpc::matches_entry(entry, receiver) || !rpc::same_anchor(owner, receiver) {
             return false;
+        }
+        if receiver.get("host").is_some() {
+            return entry.team_key == team_key
+                && entry.workspace == workspace
+                && receiver["status"] == "attached";
         }
     }
     let owner_pane = owner.get("pane_id").and_then(serde_json::Value::as_str);
@@ -246,6 +251,20 @@ pub(crate) fn classify_leader_binding_at(
 ) -> LeaderBindingClass {
     let registry = registry_deliverability(workspace, team_key);
     let receiver = selected_team_leader_receiver(state, team_key);
+    #[cfg(unix)]
+    if let Some(r) = receiver.filter(|r| r.get("host").is_some()) {
+        let row = state
+            .get("teams")
+            .and_then(|t| t.get(team_key))
+            .unwrap_or(state);
+        return if crate::leader::start::rpc::process::valid(row, team_key, r)
+            && crate::leader::start::rpc::process::live(workspace, r)
+        {
+            LeaderBindingClass::Attached
+        } else {
+            LeaderBindingClass::Unknown
+        };
+    }
     let receiver_attached = receiver
         .and_then(|value| value.get("status"))
         .and_then(serde_json::Value::as_str)

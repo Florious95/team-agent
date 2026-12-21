@@ -296,6 +296,16 @@ fn activity(workspace: &Path, team: &str, id: &SeatId) -> Result<Activity, CliEr
             return Ok(Activity::Unverified(format!("native process state is unknown: {failure}")))
         }
     }
+    #[cfg(unix)]
+    if seat.provider.as_str() == "codex_app_server" {
+        return Ok(
+            match crate::structured::probe(workspace, team, id.as_str()) {
+                Ok(probe) if probe.idle() => Activity::Idle,
+                Ok(_) => busy(),
+                Err(error) => Activity::Unverified(error),
+            },
+        );
+    }
     // Starting stays until the first delivery; only the surface decides then.
     if seat.status == SeatStatus::Unknown {
         return Ok(Activity::Unverified("native seat is quarantined after an uncertain native effect".into()));

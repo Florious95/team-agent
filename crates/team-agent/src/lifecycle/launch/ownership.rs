@@ -62,6 +62,16 @@ pub(crate) fn ensure_owner_allowed_for_state(
     }) {
         return Ok(());
     }
+    #[cfg(unix)]
+    if state["team_owner"].get("host").is_some() {
+        if binding.member.is_none()
+            && (binding.managed_team.as_deref() == Some(&target_team)
+                || binding.retained.contains(&target_team))
+        {
+            return Ok(());
+        }
+        return Err(LifecycleError::OwnerRefused("team_owner_mismatch".into()));
+    }
     let mut caller = crate::state::identity::caller_identity_from_env(
         Some(state),
         &crate::state::identity::SystemEnv,

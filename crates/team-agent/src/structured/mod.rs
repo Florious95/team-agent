@@ -1,0 +1,109 @@
+//! Generation-scoped JSONL channels. Host proof is separate from native protocol.
+mod client;
+mod host;
+pub(crate) mod identity;
+mod lifecycle;
+pub(crate) mod protocol;
+pub(crate) mod queue;
+pub(crate) mod relay;
+
+pub use client::{attach, connect, probe, Client};
+pub(crate) use client::{inject, provenance};
+pub(crate) use identity::nonce;
+pub use identity::{prepare, Marker, Prepared};
+pub use protocol::Probe;
+pub use relay::run;
+use serde_json::Value;
+
+pub(crate) type Result<T> = std::result::Result<T, String>;
+pub(crate) const INVALID: &str = "pi_rpc: generation or identity not verified";
+pub(crate) const FAILED: &str = "pi_rpc: channel unavailable";
+pub(crate) const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub(crate) fn row<'a>(state: &'a Value, agent: &str) -> &'a Value {
+    if agent == "leader" {
+        &state["leader_receiver"]
+    } else {
+        &state["agents"][agent]
+    }
+}
+
+pub(crate) fn marker(row: &Value) -> &Value {
+    if row["provider"] == "codex" || row["contract_provider"] == "codex_app_server" {
+        &row["codex_app_server"]
+    } else {
+        &row["pi_rpc"]
+    }
+}
+
+pub(crate) fn attach_command(workspace: &std::path::Path, team: &str, agent: &str) -> String {
+    use crate::cli::shell_quote;
+    format!(
+        "team-agent structured attach {} --team {} --workspace {}",
+        shell_quote(agent),
+        shell_quote(team),
+        shell_quote(&workspace.to_string_lossy())
+    )
+}
+pub(crate) fn command(cwd: &std::path::Path, args: &[String]) -> Result<()> {
+    if args == ["pi-extension"] {
+        print!("{}", include_str!("../lifecycle/launch/pi-inbound.ts"));
+        return Ok(());
+    }
+    let [op, agent, rest @ ..] = args else {
+        return Err("expected structured attach AGENT --team TEAM".into());
+    };
+    if op != "attach" || agent.starts_with('-') {
+        return Err(INVALID.into());
+    }
+    let mut workspace = None;
+    let mut team = None;
+    let mut envelope = false;
+    let mut iter = rest.iter();
+    while let Some(key) = iter.next() {
+        match key.as_str() {
+            "--team" if team.is_none() => team = Some(iter.next().ok_or(INVALID)?),
+            "--workspace" if workspace.is_none() => {
+                workspace = Some(std::path::Path::new(iter.next().ok_or(INVALID)?))
+            }
+            "--jsonl-envelope" if !envelope => envelope = true,
+            _ => return Err(INVALID.into()),
+        }
+    }
+    client::attach_stream(
+        workspace.unwrap_or(cwd),
+        team.ok_or(INVALID)?,
+        agent,
+        envelope,
+        false,
+    )
+}
+
+pub(crate) fn managed(row: &Value) -> bool {
+    row["provider"] == "codex_app_server"
+        || row["contract_provider"] == "codex_app_server"
+        || row.get("codex_app_server").is_some()
+        || row.get("host").is_some()
+        || crate::pi_rpc::selected(row)
+}
+
+pub(crate) fn envelope(provider: &str, generation: &str, seq: u64, payload: &Value) -> Value {
+    let name = payload["method"]
+        .as_str()
+        .or_else(|| payload["type"].as_str())
+        .unwrap_or_default();
+    let kind = match name {
+        "error" | "turn/error" => "error",
+        _ if payload.get("error").is_some() || payload["success"] == false => "error",
+        "" if payload.get("id").is_some() && payload.get("result").is_some() => "response",
+        "response" => "response",
+        "extension_ui_request" => "request",
+        _ if payload.get("method").is_some() && payload.get("id").is_some() => "request",
+        "agent_end" | "turn_end" | "turn/completed" => "turn_complete",
+        "message_update" => "delta",
+        _ if name.ends_with("/delta") => "delta",
+        _ if name.starts_with("tool_") || name.starts_with("item/") => "tool",
+        _ => "activity",
+    };
+    serde_json::json!({"v":1,"provider":provider,"generation":generation,"seq":seq,"kind":kind,"payload":payload})
+}

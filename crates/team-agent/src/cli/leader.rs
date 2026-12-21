@@ -66,6 +66,85 @@ fn is_leader_launcher_flag(value: &str) -> bool {
     ) || value.starts_with("--attach-session=")
 }
 
+#[cfg(unix)]
+fn structured_launch(command: &str, values: &[String], cwd: &Path) -> Result<(), String> {
+    use crate::provider::Provider;
+    let provider = if command == "pi" {
+        Provider::Pi
+    } else {
+        Provider::Codex
+    };
+    let mut iter = values.iter();
+    let mut host = None;
+    let mut native = Vec::new();
+    let mut envelope = false;
+    let mut mode = None;
+    let mut after = false;
+    let mut model = false;
+    let mut effort = false;
+    let bad = "invalid structured leader arguments";
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--" if !after => after = true,
+            "--host" if !after && host.is_none() => {
+                host = Some(match iter.next().map(String::as_str) {
+                    Some("process") => true,
+                    Some("tmux") => false,
+                    _ => return Err(bad.into()),
+                })
+            }
+            "--jsonl-envelope" if !after && !envelope => envelope = true,
+            "--mode" if mode.is_none() => {
+                let value = iter.next().ok_or(bad)?;
+                if provider == Provider::Pi && value == "rpc" {
+                    native.extend([arg.clone(), value.clone()]);
+                } else if after || provider != Provider::Codex || value != "app-server" {
+                    return Err(bad.into());
+                }
+                mode = Some(after);
+            }
+            "--model" | "--thinking" | "--session-dir" if provider == Provider::Pi => {
+                native.extend([arg.clone(), iter.next().ok_or(bad)?.clone()]);
+            }
+            "--model" | "--thinking" if provider == Provider::Codex => {
+                let value = iter
+                    .next()
+                    .filter(|v| !v.is_empty() && !v.starts_with('-'))
+                    .ok_or(bad)?;
+                let key = if arg == "--model" && !model {
+                    model = true;
+                    "model"
+                } else if arg == "--thinking"
+                    && !effort
+                    && matches!(
+                        value.as_str(),
+                        "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
+                    )
+                {
+                    effort = true;
+                    "model_reasoning_effort"
+                } else {
+                    return Err(bad.into());
+                };
+                native.extend(["-c".into(), format!("{key}={}", serde_json::json!(value))]);
+            }
+            _ => return Err(bad.into()),
+        }
+    }
+    let legacy = mode.ok_or(bad)?;
+    if legacy && (host.is_some() || envelope) {
+        return Err(bad.into());
+    }
+    if provider == Provider::Codex {
+        native.push("app-server".into());
+    }
+    let process = !legacy
+        && host.unwrap_or_else(|| {
+            std::env::var_os("TMUX").is_none() && std::env::var_os("TMUX_PANE").is_none()
+        });
+    crate::leader::start::rpc::start_rpc_leader(cwd, provider, &native, process, envelope)
+}
+
 fn leader_launcher_json(values: &[String]) -> bool {
     values
         .iter()
@@ -100,37 +179,17 @@ pub fn cmd_leader_passthrough(
         return Ok(CmdResult::human(super::emit::command_help(Some(command))));
     }
     #[cfg(unix)]
-    if command == "pi" {
+    if matches!(command, "pi" | "codex") {
         use crate::leader::start::rpc;
         if let [op, team, args @ ..] = provider_args {
             if op == "__pi-rpc-relay" {
                 rpc::exit(rpc::host(cwd, team, args));
             }
         }
-        if provider_args
-            .iter()
-            .any(|arg| arg == "--mode" || arg.starts_with("--mode="))
-        {
-            // The ordinary result emitter always writes a line. This stream
-            // belongs exclusively to Pi, including on validation failures.
-            let launch = || {
-                if leader_launcher_json(provider_args)
-                    || provider_args.iter().any(|arg| is_leader_launcher_flag(arg))
-                {
-                    return Err("Pi --mode rpc cannot be combined with launcher flags".into());
-                }
-                let args = leader_launcher_args(provider_args).map_err(|e| e.to_string())?;
-                rpc::start_rpc_leader(cwd, &args.provider_args).map(|()| 0)
-            };
-            rpc::exit(launch());
-        }
-        if provider_args
-            .iter()
-            .any(|arg| arg == "--cli-args" || arg.starts_with("--cli-args="))
-        {
-            return Err(CliError::Usage(
-                "Pi leader does not accept --cli-args".into(),
-            ));
+        if provider_args.iter().any(|arg| {
+            matches!(arg.split('=').next(), Some("--mode" | "--host" | "--jsonl-envelope" | "--cli-args"))
+        }) {
+            rpc::exit(structured_launch(command, provider_args, cwd).map(|()| 0));
         }
     }
     let as_json = leader_launcher_json(provider_args);

@@ -1,8 +1,8 @@
-use super::{row, Result, FAILED, INVALID};
-use crate::direct_delivery::{directory, Directory};
+//! Private generation directory, IPC and actual native process proof.
+pub(crate) use super::host::Target;
+use super::{Result, FAILED, INVALID};
 use crate::lifecycle::carrier;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -11,7 +11,6 @@ use std::os::unix::{
     net::UnixStream,
 };
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,7 +80,7 @@ fn socket_path(generation: &str) -> Result<PathBuf> {
     Ok(tmp.join(name).join("rpc"))
 }
 
-pub(super) type Stamp = (u64, u64);
+pub(crate) type Stamp = (u64, u64);
 fn stamp(m: &fs::Metadata) -> Stamp {
     (m.dev(), m.ino())
 }
@@ -93,7 +92,7 @@ fn metadata(path: &Path, mode: u32) -> Result<fs::Metadata> {
     Ok(m)
 }
 
-pub(super) fn create(path: &Path, value: &impl Serialize) -> Result<Stamp> {
+pub(crate) fn create(path: &Path, value: &impl Serialize) -> Result<Stamp> {
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -131,7 +130,7 @@ pub(super) fn remove(path: &Path, expected: Stamp) -> bool {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Scope {
+pub(crate) struct Scope {
     pub workspace: PathBuf,
     pub team: String,
     pub agent: String,
@@ -179,7 +178,7 @@ pub fn prepare(workspace: &Path, team: &str, agent: &str) -> Result<Prepared> {
 
 impl Prepared {
     pub fn wrap(&self, argv: &mut Vec<String>) -> Result<()> {
-        if argv.first().is_none_or(|s| s != "pi") {
+        if !matches!(argv.first().map(String::as_str), Some("pi" | "codex")) {
             return Err("pi_rpc requires bare pi".into());
         }
         let exe = std::env::current_exe().map_err(|_| INVALID)?;
@@ -238,173 +237,8 @@ impl Drop for Prepared {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Target {
-    pub scope: Scope,
-    binding: Value,
-    pane: String,
-    tmux: String,
-    pid: u32,
-    birth: String,
-}
-
-fn field<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
-    row[key]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| INVALID.into())
-}
-
-impl Target {
-    pub fn resolve(d: &Directory, agent: &str) -> Result<Self> {
-        let r = row(&d.state, agent);
-        if agent == "leader" && r["status"] != "attached" {
-            return Err(INVALID.into());
-        }
-        let endpoint = d.endpoint(agent)?;
-        Self::from_record(d, agent, r, endpoint.pane_id, endpoint.socket)
-    }
-
-    // A stopped team has no delivery receiver. Only the frontend can remain
-    // attached to the original launch, never to a stale or malformed receiver.
-    fn retained(d: &Directory, agent: &str) -> bool {
-        agent == "leader" && d.state["status"] == "shutdown" && d.state["leader_receiver"].is_null()
-    }
-
-    pub fn for_attach(d: &Directory, agent: &str) -> Result<Self> {
-        if !Self::retained(d, agent) {
-            return Self::resolve(d, agent);
-        }
-        let owner = &d.state["team_owner"];
-        let pane = field(owner, "pane_id")?;
-        let socket = field(owner, "tmux_socket")?;
-        let launch = &d.state["leader_client"];
-        if !launch.is_null()
-            && (launch["leader_session_uuid"] != owner["leader_session_uuid"]
-                || launch["pane_id"] != pane
-                || carrier::pane_pid(launch) != carrier::pane_pid(owner)
-                || launch["pane_birth_identity"] != owner["pane_birth_identity"]
-                || !crate::topology::same_endpoint(field(launch, "tmux_socket")?, socket))
-        {
-            return Err(INVALID.into());
-        }
-        Self::from_record(d, agent, owner, pane.into(), socket.into())
-    }
-
-    fn from_record(
-        d: &Directory,
-        agent: &str,
-        r: &Value,
-        pane: String,
-        tmux: String,
-    ) -> Result<Self> {
-        if r["provider"] != "pi" {
-            return Err(INVALID.into());
-        }
-        let marker: Marker = serde_json::from_value(r["pi_rpc"].clone()).map_err(|_| INVALID)?;
-        marker.dir()?;
-        let binding = if agent == "leader" {
-            let uuid = field(r, "leader_session_uuid")?;
-            let epoch = r["owner_epoch"]
-                .as_u64()
-                .filter(|e| *e > 0)
-                .ok_or(INVALID)?;
-            let owner = &d.state["team_owner"];
-            if (!owner["leader_session_uuid"].is_null() && owner["leader_session_uuid"] != uuid)
-                || (!owner["owner_epoch"].is_null() && owner["owner_epoch"] != epoch)
-                || (!d.state["owner_epoch"].is_null() && d.state["owner_epoch"] != epoch)
-            {
-                return Err(INVALID.into());
-            }
-            json!({"leader_session_uuid":uuid,"owner_epoch":epoch,"nonce":r["nonce"]})
-        } else {
-            if !crate::pi_args::validate(&crate::pi_args::from_row(r)?)?
-                || !r["pi_editor_generation"].is_null()
-            {
-                return Err(INVALID.into());
-            }
-            json!({"station_instance_id":field(r,"station_instance_id")?})
-        };
-        let scope = Scope {
-            workspace: d.workspace.clone(),
-            team: d.team.clone().ok_or(INVALID)?,
-            agent: agent.into(),
-            marker,
-        };
-        Ok(Self {
-            scope,
-            binding,
-            pane,
-            tmux,
-            pid: carrier::pane_pid(r).ok_or(INVALID)?,
-            birth: field(r, "pane_birth_identity")?.into(),
-        })
-    }
-
-    pub fn verify_attach(&self, proof: &Proof, deadline: Instant) -> Result<()> {
-        let s = &self.scope;
-        if Proof::read(&s.marker)? != *proof {
-            return Err(INVALID.into());
-        }
-        let d = directory(&s.workspace, Some(&s.team)).map_err(|_| INVALID)?;
-        // Includes the original marker, logical session, epoch, pane and carrier.
-        if Self::for_attach(&d, &s.agent)? != *self {
-            return Err(INVALID.into());
-        }
-        if Self::retained(&d, &s.agent) {
-            d.verify_retained_pi_frontend(&self.tmux, &self.pane, self.pid, deadline)
-                .map_err(|_| INVALID)?;
-        } else {
-            d.verify_pi_rpc(&s.agent, self.pid, deadline)
-                .map_err(|_| INVALID)?;
-        }
-        self.carrier(proof.relay)
-    }
-
-    pub fn current(&self) -> Result<Directory> {
-        let s = &self.scope;
-        let d = directory(&s.workspace, Some(&s.team)).map_err(|_| INVALID)?;
-        if Self::resolve(&d, &s.agent)? != *self {
-            return Err(INVALID.into());
-        }
-        Ok(d)
-    }
-    pub fn verify(&self, relay: u32, deadline: Instant) -> Result<Directory> {
-        let d = self.current()?;
-        d.verify_pi_rpc(&self.scope.agent, self.pid, deadline)
-            .map_err(|_| INVALID)?;
-        self.carrier(relay)?;
-        Ok(d)
-    }
-    pub fn carrier(&self, relay: u32) -> Result<()> {
-        if carrier::birth_identity(self.pid).as_deref() != Some(&self.birth)
-            || !descendant(relay, self.pid)
-        {
-            return Err(INVALID.into());
-        }
-        Ok(())
-    }
-    pub fn provenance(&self) -> Value {
-        json!({"v":1,"generation":self.scope.marker.generation,"binding":self.binding})
-    }
-}
-
-fn descendant(mut pid: u32, ancestor: u32) -> bool {
-    for _ in 0..64 {
-        if pid == ancestor {
-            return true;
-        }
-        if pid <= 1 {
-            return false;
-        }
-        pid = crate::platform::argv::parent_pid(pid).unwrap_or(0);
-    }
-    false
-}
-
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
-pub(super) struct Proof {
+pub(crate) struct Proof {
     pub relay: u32,
     pub pi: u32,
     relay_birth: String,
@@ -442,7 +276,7 @@ impl Proof {
     }
 }
 
-pub(super) fn peer(stream: &UnixStream) -> Result<u32> {
+pub(crate) fn peer(stream: &UnixStream) -> Result<u32> {
     let fd = stream.as_raw_fd();
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let (pid, uid) = unsafe {

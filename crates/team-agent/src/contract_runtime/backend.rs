@@ -625,16 +625,23 @@ pub(super) fn request(
     // Metadata-only discovery cannot authorize a native-subscription worker.
     descriptor.auth.subscription.require("native subscription launch")?;
     let profiles = descriptor.input.profiles.require("native input profiles")?;
+    let channel = if role.provider.as_str() == "codex_app_server" {
+        Channel::Acp
+    } else {
+        Channel::Tmux
+    };
     let mut matches = profiles.iter().filter(|profile| {
         profile.matches_native(&discovered.native)
-            && profile.channel == Channel::Tmux
+            && profile.channel == channel
             && profile.operations.contains(&Operation::FirstBusiness)
     });
     let profile = matches.next().ok_or(ContractError::ProfileUnavailable)?;
     if matches.next().is_some() {
         return Err(ContractError::AmbiguousProfile.into());
     }
-    profile.policy.require("native submit policy")?;
+    if channel == Channel::Tmux {
+        profile.policy.require("native submit policy")?;
+    }
     // The worker execs exactly the public command its runtime route was probed on.
     let launcher = discovered.runtime.as_ref()
         .ok_or(ContractError::Invalid("native runtime installation"))?
@@ -658,7 +665,7 @@ pub(super) fn request(
             cwd: binding.workspace.clone(),
             runtime_root: binding.transport_root.clone(),
         },
-        channel: Channel::Tmux,
+        channel,
         input_profile: Some(profile.id.into()),
         evidence_kind: EvidenceKind::Native,
         preassigned_session: None,
@@ -793,6 +800,9 @@ pub(crate) fn validate_delivery_target_with(binding: &Binding, seat: &SeatRecord
 /// semantic reader. Never infer activity from a live PID or expose pane text.
 pub(super) fn observe_activity(binding: &Binding, seat: &SeatRecord) -> Result<Option<team_agent_contract::contract::probe::SemanticEvidence>, BackendError> {
     use team_agent_contract::contract::probe::ProbeOutcome;
+    if seat.provider.as_str() == "codex_app_server" {
+        return Ok(None);
+    }
     let target = seat.physical_target()?;
     let budget = Duration::from_millis(500);
     let clock = RealClock::new();
@@ -1322,6 +1332,9 @@ fn observe_before_restart(workspace: &Path, team: &str, seat: &SeatRecord) -> Re
     let passive_pane_absent = |error: &Error| matches!(error, Error::HostDiagnostic(host)
         if host.kind == team_agent_contract::host::HostErrorKind::PaneAbsent)
         && !selected.controls().iter().any(|c| c.profile_id == current.profile && c.operation == Operation::SessionInspect);
+    if current.provider.as_str() == "codex_app_server" {
+        return Ok(());
+    }
     let surface = match physical.surface(&current) {
         Err(error) if passive_pane_absent(&error) => return Ok(()),
         result => result?.0,
@@ -1598,6 +1611,9 @@ pub(super) fn policy_evidence(
     for profile in profiles.iter().filter(|profile| profile.matches_native(native)) {
         // Unknown submit recipes never produce Native evidence, even when the
         // provider has a readable catalog or a recognizable TUI surface.
+        if profile.channel == Channel::Acp {
+            continue;
+        }
         profile.policy.require("native submit policy")?;
         let binding_sha256 = digest(
             format!(
@@ -2101,6 +2117,24 @@ pub(super) fn stop_with_budget(workspace: &Path, team: &str, seat: &SeatId, budg
             .filter(|record| record.outcome == Outcome::Compensated && record.target.status == SeatStatus::Stopped)
             .ok_or_else(|| Error::Invalid("unknown native seat").into());
     };
+    #[cfg(unix)]
+    if target.provider.as_str() == "codex_app_server" {
+        crate::kill_audit::pre_kill_audit_scoped(
+            &crate::event_log::EventLog::new(workspace),
+            &crate::transport_factory::tmux_endpoint_transport(&target.endpoint),
+            "contract-stop",
+            "kill-pane",
+            std::slice::from_ref(&target.pane),
+            workspace,
+            Some(team),
+            Some(target.identity.instance.as_str()),
+            "native child and relay receipt",
+            "stop app-server worker",
+        )
+        .map_err(|_| BackendError::Fence {
+            reason: "stop audit unavailable",
+        })?;
+    }
     let nonce = backend.store.propose_identity(seat)?.instance;
     let operation = OperationId::new(format!("stop-{}", nonce.as_str()))?;
     let selected = registry::provider(target.provider.as_str())?;

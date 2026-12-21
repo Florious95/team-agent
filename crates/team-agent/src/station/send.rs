@@ -257,6 +257,21 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 // An unbound operator's default label is not a seat identity.
                 // report_result routes implicitly to the leader, rather than
                 // accepting an explicit user-selected self target.
+                #[cfg(unix)]
+                if recipient == "leader" && !req.mailbox && req.envelope.is_none() {
+                    let r = &directory.state["leader_receiver"];
+                    if crate::codex_app_server::receiver_is_app_server(r) {
+                        return Err(AddressError::new(
+                            "mailbox_required",
+                            "legacy app-server attachment accepts --mailbox only",
+                        ));
+                    }
+                    if crate::structured::managed(r)
+                        && crate::leader::start::rpc::process::native(r, &crate::state::caller::ancestors())
+                    {
+                        return Err(AddressError::new("self_target", "same native conversation"));
+                    }
+                }
                 let implicit_target = broadcast || req.envelope.is_some() && recipient == "leader";
                 if !implicit_target && recipient == &sender
                     && !matches!(authority, Authority::Operator { sender }
@@ -338,8 +353,8 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
             if framing == Framing::Bare {
                 if first == "leader" { return Err("--bare requires a non-leader worker".into()); }
                 #[cfg(unix)]
-                if crate::pi_rpc::selected(crate::pi_rpc::row(&directory.state, first)) {
-                    return Err("--bare is not supported for Pi RPC seats".into());
+                if crate::structured::managed(crate::structured::row(&directory.state, first)) {
+                    return Err("--bare is not supported for structured seats".into());
                 }
                 crate::direct_delivery::validate_bare_dialect(&directory.endpoint(first)?.dialect)?;
             }
@@ -370,7 +385,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
     }
     let sent = results
         .iter()
-        .filter(|r| r["delivery"] == "physical" || r["route"] == "pi_rpc" && r["live"] == true)
+        .filter(|r| r["delivery"] == "physical" || r["disposition"].is_string() && r["live"] == true)
         .count();
     let stored = results.iter().filter(|r| r["stored"] == true).count();
     let failed = results
@@ -494,10 +509,10 @@ fn send_one(
     }
     let sink = effective_sink(req.presentation, req.envelope.is_some());
     #[cfg(unix)]
-    let rpc = crate::pi_rpc::selected(crate::pi_rpc::row(&directory.state, recipient));
+    let rpc = crate::structured::managed(crate::structured::row(&directory.state, recipient));
     #[cfg(unix)]
     if rpc && (req.envelope.is_some() || !req.mailbox) && sink == PresentationSink::Leader {
-        if let Some(provenance) = crate::pi_rpc::provenance(directory, recipient) {
+        if let Some(provenance) = crate::structured::provenance(directory, recipient) {
             record["provenance"]["pi_rpc"] = provenance;
         }
     }
@@ -776,14 +791,21 @@ fn rpc_delivery(
     stored: &crate::inbox_store::StoredRecord,
     result: &mut SendReceipt,
 ) {
-    use crate::{inbox_store, pi_rpc};
+    use crate::{inbox_store, structured};
     let id = stored.record["message_id"].as_str().unwrap_or_default();
-    let rid = pi_rpc::nonce();
+    let row = structured::row(&directory.state, recipient);
+    result.rpc_route = match (row["provider"].as_str(), row["host"].as_str()) {
+        (Some("codex"), Some("external")) => "codex_queue",
+        (Some("codex" | "codex_app_server"), _) => "codex_app_server",
+        (_, Some("external")) => "pi_bridge",
+        _ => "pi_rpc",
+    };
+    let rid = structured::nonce();
     let reply = rid.as_ref().map_err(Clone::clone).and_then(|rid| {
         if stored.record["provenance"]["pi_rpc"].is_null() {
-            return Err("pi_rpc: missing generation or recipient not running".into());
+            return Err(format!("{}: missing generation or recipient not running", result.rpc_route));
         }
-        pi_rpc::inject(directory, recipient, rid, id, &stored.reference.token())
+        structured::inject(directory, recipient, rid, id, &stored.reference.token())
     });
     // The relay is the sole writer. A disconnected caller can still distinguish
     // its own durable ack from an earlier sender's receipt for the same record.
@@ -805,9 +827,9 @@ fn rpc_delivery(
     }
     if phase == "uncertain" {
         result.note(Diagnostic::NoRetry);
-        result.note(Diagnostic::DeliveryError("uncertain: pi_rpc confirmation unavailable; do not replay".into()));
+        result.note(Diagnostic::DeliveryError(format!("uncertain: {} confirmation unavailable; do not replay", result.rpc_route)));
     } else if phase == "not_attempted" {
-        result.note(Diagnostic::DeliveryError(reply.err().unwrap_or_else(|| "pi_rpc: not attempted".into())));
+        result.note(Diagnostic::DeliveryError(reply.err().unwrap_or_else(|| format!("{}: not attempted", result.rpc_route))));
     }
 }
 

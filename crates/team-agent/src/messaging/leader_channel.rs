@@ -15,6 +15,8 @@ pub(crate) const FRESH_CALLER_SCOPE_AUTHORITY: &str = "fresh_caller";
 pub enum LiveLeaderChannel {
     DirectTmux(DirectTmuxLeaderChannel),
     CodexAppServer(AppServerBinding),
+    #[cfg(unix)]
+    Structured,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +81,15 @@ pub fn resolve_live_leader_channel(
         return LeaderChannelResolution::Unbound(LeaderChannelUnbound::TransportConflict);
     }
     #[cfg(unix)]
-    if crate::pi_rpc::selected(receiver) && receiver["mode"] != "direct_tmux" {
+    if receiver.get("host").is_some() {
+        return if crate::leader::start::rpc::process::live(workspace, receiver) {
+            LeaderChannelResolution::Live(LiveLeaderChannel::Structured)
+        } else {
+            LeaderChannelResolution::ProbeFailed("structured leader not verified".into())
+        };
+    }
+    #[cfg(unix)]
+    if crate::structured::managed(receiver) && receiver["mode"] != "direct_tmux" {
         return LeaderChannelResolution::Unbound(LeaderChannelUnbound::TransportConflict);
     }
     if crate::codex_app_server::receiver_is_app_server(receiver) {
@@ -138,7 +148,7 @@ pub fn resolve_live_leader_channel(
         }
     }
     #[cfg(unix)]
-    if crate::pi_rpc::selected(receiver) {
+    if crate::structured::managed(receiver) {
         if observed.pane_pid != crate::lifecycle::carrier::pane_pid(receiver)
             || !string_field(receiver, "binding_nonce").is_some_and(|nonce| {
                 observed

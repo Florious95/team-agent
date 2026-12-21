@@ -21,6 +21,8 @@ pub(crate) struct Binding {
     pub agent: String,
     pub session: Option<String>,
     generation: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex_thread: Option<String>,
 }
 
 #[derive(Default)]
@@ -36,7 +38,7 @@ pub(crate) struct Caller {
     rechecking: bool,
 }
 
-fn ancestors() -> Vec<u32> {
+pub(crate) fn ancestors() -> Vec<u32> {
     let mut chain = vec![std::process::id()];
     let mut parent = crate::platform::process::current_parent_pid();
     while let Some(pid) = parent.filter(|pid| *pid > 1 && !chain.contains(pid)) {
@@ -223,6 +225,11 @@ fn endpoint(team: &Value, row: &Value) -> Option<String> {
 impl Binding {
     /// Recheck only the captured team, never rediscover a caller or select a
     /// new foreground team on an established connection.
+    pub(crate) fn thread_matches(&self, meta: &Value) -> bool {
+        self.codex_thread
+            .as_deref()
+            .is_none_or(|thread| self.agent == "leader" && meta["threadId"] == thread)
+    }
     pub fn is_current(&self, workspace: &Path, state: &Value) -> bool {
         let team = match state["teams"].as_object() {
             Some(teams) if !teams.is_empty() => &state["teams"][&self.team],
@@ -243,6 +250,14 @@ impl Binding {
 
 impl Caller {
     fn matches(&mut self, team: &Value, row: &Value, chain: &[u32]) -> Result<bool, &'static str> {
+        #[cfg(unix)]
+        if row.get("host").is_some() {
+            use crate::leader::start::rpc::process;
+            if !process::pid(row).is_some_and(|pid| chain.contains(&pid)) {
+                return Ok(false);
+            }
+            return Ok(process::native(row, chain));
+        }
         // A pane address can outlive both its process and its tmux server.
         // Discard unrelated lifetimes before consulting any binding metadata.
         let Some(pid) = carrier::pane_pid(row).filter(|pid| chain.contains(pid)) else {
@@ -309,7 +324,10 @@ impl Caller {
                 return Err(CONFLICT);
             }
             if row["runtime_family"] != "contract"
-                || !matches!(row["provider"].as_str(), Some("kiro" | "cursor"))
+                || !matches!(
+                    row["provider"].as_str(),
+                    Some("kiro" | "cursor" | "codex_app_server")
+                )
             {
                 self.record_provider(row)?;
             }
@@ -317,6 +335,7 @@ impl Caller {
                 team: key.to_string(),
                 agent: id.clone(),
                 session: None,
+                codex_thread: None,
                 generation: json!([
                     endpoint(team, row),
                     row["pane_id"],
@@ -343,6 +362,19 @@ impl Caller {
             self.displaced |= launched;
             return Ok(());
         }
+        #[cfg(unix)]
+        if crate::structured::managed(record) {
+            use crate::leader::start::rpc;
+            if record["pi_rpc_team"] != key
+                || !rpc::same_anchor(owner, record)
+                || record["owner_epoch"] != team["owner_epoch"]
+                || !rpc::process::native(record, chain)
+                || !retained && !rpc::valid(team, key, record)
+            {
+                return Err(CONFLICT);
+            }
+        }
+        let launched = launched || record["host"].is_string();
         if self.member.as_ref().is_some_and(|m| m.team == key)
             || owner["pane_id"].is_string() && owner["pane_id"] != record["pane_id"]
             || owner["leader_session_uuid"].is_string()
@@ -355,7 +387,10 @@ impl Caller {
         {
             return Err(CONFLICT);
         }
-        if launched && client["leader_session_uuid"] != record["leader_session_uuid"] {
+        if launched
+            && !record["host"].is_string()
+            && client["leader_session_uuid"] != record["leader_session_uuid"]
+        {
             return Err(CONFLICT);
         }
         if record["provider_attribution"] == "attributed" || launched {
@@ -370,14 +405,27 @@ impl Caller {
                 team: key.to_string(),
                 agent: "leader".into(),
                 session: record["leader_session_uuid"].as_str().map(str::to_owned),
+                codex_thread: record["external"]["session"]
+                    .as_str()
+                    .filter(|_| record["provider"] == "codex")
+                    .map(str::to_owned),
                 generation: json!([
-                    endpoint(team, record),
+                    if record["host"].is_string() {
+                        None
+                    } else {
+                        endpoint(team, record)
+                    },
                     record["pane_id"],
                     record["provider"],
                     record["pane_pid"],
                     record["pane_birth_identity"],
                     record["binding_nonce"],
-                    record["owner_epoch"]
+                    record["owner_epoch"],
+                    record["host"],
+                    record["host_pid"],
+                    record["host_birth"],
+                    record["nonce"],
+                    record["external"]["session"]
                 ]),
             };
             if launched {

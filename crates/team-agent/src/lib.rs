@@ -85,6 +85,8 @@ pub mod provider;
 pub mod pi_args;
 #[cfg(unix)]
 pub mod pi_rpc;
+#[cfg(unix)]
+pub(crate) mod structured;
 mod redaction;
 /// unit-6 (Stage 2) compat shim. Physical home is now
 /// `crate::provider::session::capture`; this re-export keeps every

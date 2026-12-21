@@ -378,14 +378,23 @@ fn leader_ownership(
             .map(|entry| &entry.channel));
     let mut by_endpoint = BTreeMap::<&str, Vec<&Value>>::new();
     by_endpoint.entry(&socket).or_default();
+    let mut owned_pids = BTreeSet::new();
     for record in records {
+        #[cfg(unix)]
+        if record.get("host").is_some() {
+            use crate::leader::start::rpc::process;
+            if let Some(pid) = process::pid(record).filter(|_| process::alive(record) == Some(true)) {
+                owned_pids.extend(crate::platform::process_table::process_tree_from_table(
+                    pid, parents,
+                ));
+            }
+        }
         if let Some(endpoint) = record["tmux_socket"].as_str().or(record["tmux_endpoint"].as_str())
             .filter(|s| !s.is_empty() && record["pane_birth_identity"].is_string()) {
             let key = if crate::topology::same_endpoint(endpoint, &socket) { &socket } else { endpoint };
             by_endpoint.entry(key).or_default().push(record);
         }
     }
-    let mut owned_pids = BTreeSet::new();
     let mut sessions = BTreeSet::new();
     let mut local = Vec::new();
     for (endpoint, anchors) in by_endpoint {

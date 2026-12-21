@@ -51,6 +51,7 @@ pub(crate) struct SendReceipt {
     bare: bool,
     pub(crate) ok: bool,
     pub(crate) contract_accepted: Option<bool>,
+    pub(crate) rpc_route:&'static str,
     pub(crate) rpc_disposition: Option<String>,
     pub(crate) lock_error: Option<String>,
     pub(crate) submission: Option<SubmissionPhase>,
@@ -75,7 +76,7 @@ impl SendReceipt {
             bare,
             ok: !bare,
             contract_accepted: None,
-            rpc_disposition: None,
+            rpc_route:"pi_rpc",rpc_disposition: None,
             lock_error: None,
             submission: None,
             delivery: None,
@@ -132,7 +133,7 @@ impl<R: ReportFields> Serialize for ReceiptWire<'_, R> {
         wire.serialize_entry("accepted", &r.accepted().then_some(true))?;
         if r.contract_accepted.is_some() { wire.serialize_entry("route", "contract_executor")?; }
         if let Some(disposition) = &r.rpc_disposition {
-            wire.serialize_entry("route", "pi_rpc")?;
+            wire.serialize_entry("route", r.rpc_route)?;
             wire.serialize_entry("disposition", disposition)?;
         }
         wire.serialize_entry("duplicate", &r.duplicate)?;

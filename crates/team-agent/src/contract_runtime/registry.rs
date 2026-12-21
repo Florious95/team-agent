@@ -21,7 +21,16 @@ use team_agent_contract::runtime::{
     native_panel::SessionPanelPolicy,
 };
 
-const DESCRIPTORS: &[&ProviderDescriptor] = &[&KIRO_DESCRIPTOR, &CURSOR_DESCRIPTOR, &GROK_BUILD_DESCRIPTOR, &CODEX_DESCRIPTOR, &PI_DESCRIPTOR, &CLAUDE_DESCRIPTOR, &AGY_DESCRIPTOR];
+const DESCRIPTORS: &[&ProviderDescriptor] = &[
+    &KIRO_DESCRIPTOR,
+    &CURSOR_DESCRIPTOR,
+    &GROK_BUILD_DESCRIPTOR,
+    &CODEX_DESCRIPTOR,
+    &codex::APP_SERVER_DESCRIPTOR,
+    &PI_DESCRIPTOR,
+    &CLAUDE_DESCRIPTOR,
+    &AGY_DESCRIPTOR,
+];
 /// Declaration names that select a leaf: Cursor's legacy key, its npm
 /// package/public command and its binary; the public names of Codex.
 /// `grok` and `agy` are runtime aliases. Compiled specs and new state carry
@@ -105,6 +114,7 @@ pub(super) enum NativeProvider {
     Cursor,
     GrokBuild,
     Codex,
+    CodexAppServer,
     Pi,
     Claude,
     Agy,
@@ -117,6 +127,7 @@ impl NativeProvider {
             Self::Cursor => &CURSOR_DESCRIPTOR,
             Self::GrokBuild => &GROK_BUILD_DESCRIPTOR,
             Self::Codex => &CODEX_DESCRIPTOR,
+            Self::CodexAppServer=>&codex::APP_SERVER_DESCRIPTOR,
             Self::Pi => &PI_DESCRIPTOR,
             Self::Claude => &CLAUDE_DESCRIPTOR,
             Self::Agy => &AGY_DESCRIPTOR,
@@ -126,7 +137,16 @@ impl NativeProvider {
     pub fn action_budget(self) -> std::time::Duration {
         // Kiro's existing budget is unchanged; Cursor's measured cold-ready
         // path needs a larger finite bound, not an unbounded readiness wait.
-        std::time::Duration::from_secs(match self { Self::Kiro => 30, Self::Cursor | Self::GrokBuild | Self::Codex | Self::Pi | Self::Claude | Self::Agy => 90 })
+        std::time::Duration::from_secs(match self {
+            Self::Kiro => 30,
+            Self::Cursor
+            | Self::GrokBuild
+            | Self::Codex
+            | Self::CodexAppServer
+            | Self::Pi
+            | Self::Claude
+            | Self::Agy => 90,
+        })
     }
 
     pub fn controls(self) -> &'static [ControlDefinition] {
@@ -135,6 +155,7 @@ impl NativeProvider {
             Self::Cursor => cursor::interaction::CONTROLS,
             Self::GrokBuild => grok_build::interaction::CONTROLS,
             Self::Codex => codex::interaction::CONTROLS,
+            Self::CodexAppServer=>&[],
             Self::Pi => pi::interaction::CONTROLS,
             Self::Claude => claude::interaction::CONTROLS,
             Self::Agy => agy::CONTROLS,
@@ -145,12 +166,22 @@ impl NativeProvider {
     /// These providers use the separately fenced native tool-roundtrip ledger,
     /// never a guessed neutral tools panel or another provider's inspector.
     pub fn uses_tool_roundtrips(self) -> bool {
-        matches!(self, Self::Cursor | Self::GrokBuild | Self::Codex | Self::Pi | Self::Claude | Self::Agy)
+        matches!(
+            self,
+            Self::Cursor
+                | Self::GrokBuild
+                | Self::Codex
+                | Self::CodexAppServer
+                | Self::Pi
+                | Self::Claude
+                | Self::Agy
+        )
     }
 
     pub fn startup(self) -> Option<&'static StartupDefinition> {
         match self {
             Self::GrokBuild => Some(&grok_build::interaction::STARTUP),
+            Self::CodexAppServer=>None,
             Self::Kiro | Self::Cursor | Self::Codex | Self::Pi | Self::Claude | Self::Agy => None,
         }
     }
@@ -158,6 +189,7 @@ impl NativeProvider {
     pub fn session_panel(self) -> Option<&'static SessionPanelPolicy> {
         match self {
             Self::GrokBuild => Some(&grok_build::interaction::SESSION_PANEL),
+            Self::CodexAppServer=>None,
             // `/status` and `/session` print history cards, not modals: nothing to close.
             Self::Kiro | Self::Cursor | Self::Codex | Self::Pi | Self::Claude | Self::Agy => None,
         }
@@ -167,7 +199,7 @@ impl NativeProvider {
     pub fn server_key_for(self, identity: &InstanceIdentity) -> Result<String, ContractError> {
         match self {
             Self::GrokBuild => Ok(grok_build::server_key(identity)),
-            Self::Codex => Ok(codex::server_key(identity)),
+            Self::Codex | Self::CodexAppServer => Ok(codex::server_key(identity)),
             Self::Pi => Ok(pi::server_key(identity)),
             Self::Claude => Ok(claude::server_key(identity)),
             Self::Agy => Ok(agy::server_name(identity)),
@@ -198,7 +230,7 @@ impl NativeProvider {
             Self::GrokBuild => GrokAdapter::new(grok_build::McpStdio {
                 executable, arguments, environment,
             }).map(NativeAdapter::GrokBuild),
-            Self::Codex => CodexAdapter::new(codex::McpStdio {
+            Self::Codex | Self::CodexAppServer => CodexAdapter::new(codex::McpStdio {
                 executable, arguments, environment,
             }).map(NativeAdapter::Codex),
             Self::Pi => PiAdapter::new(pi::McpStdio {
@@ -316,6 +348,7 @@ pub(super) fn provider(key: &str) -> Result<NativeProvider, ContractError> {
         "cursor" => Ok(NativeProvider::Cursor),
         "grok_build" => Ok(NativeProvider::GrokBuild),
         "codex_tui" => Ok(NativeProvider::Codex),
+        codex::APP_SERVER=>Ok(NativeProvider::CodexAppServer),
         "pi_tui" => Ok(NativeProvider::Pi),
         "claude_tui" => Ok(NativeProvider::Claude),
         agy::ID => Ok(NativeProvider::Agy),

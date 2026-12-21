@@ -1,4 +1,4 @@
-//! One writer owns Pi stdin. stdout never waits for that writer, a frontend,
+//! One writer owns native stdin. stdout never waits for that writer, a frontend,
 //! the filesystem, tmux, or a control request to finish.
 use super::{protocol, Result, FAILED, TIMEOUT};
 use serde_json::{json, Value};
@@ -84,6 +84,7 @@ struct State {
     session: Option<String>,
     failed: bool,
     capture: bool,
+    codex: bool,
 }
 impl State {
     fn detach(&mut self) {
@@ -114,7 +115,28 @@ impl State {
         self.pending.clear();
     }
     fn dispatch(&mut self, mut v: Value) {
-        let response = v["type"] == "response";
+        let response = if self.codex {
+            if v.get("method").is_some() {
+                if let Some(id) = v["params"]["threadId"].as_str() {
+                    if self
+                        .session
+                        .as_deref()
+                        .is_some_and(|expected| expected != id)
+                    {
+                        self.fail();
+                        return;
+                    }
+                }
+                self.emit(&v);
+                return;
+            }
+            if v.get("result").is_some() == v.get("error").is_some() {
+                return;
+            }
+            true
+        } else {
+            v["type"] == "response"
+        };
         let bash = v["type"] == "bash_execution_update";
         if !response && !bash {
             if matches!(
@@ -137,7 +159,9 @@ impl State {
         let Some(pending) = self.pending.get(&id) else {
             return;
         };
-        if (response && v["command"] != pending.command) || (bash && pending.command != "bash") {
+        if (response && !self.codex && v["command"] != pending.command)
+            || (bash && pending.command != "bash")
+        {
             return;
         }
         if response && pending.command == "get_state" && v["success"] == true {
@@ -194,7 +218,7 @@ impl State {
 }
 
 #[derive(Clone)]
-pub(super) struct Pipe {
+pub(crate) struct Pipe {
     state: Arc<Mutex<State>>,
     writes: SyncSender<WriteOp>,
     bytes: Arc<AtomicUsize>,
@@ -206,10 +230,13 @@ impl Pipe {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub fn start(mut input: ChildStdin, output: ChildStdout, prefix: String) -> Self {
+    pub fn start(mut input: ChildStdin, output: ChildStdout, prefix: String, codex: bool) -> Self {
         let (writes, rx) = mpsc::sync_channel(256);
         let this = Self {
-            state: Arc::default(),
+            state: Arc::new(Mutex::new(State {
+                codex,
+                ..State::default()
+            })),
             writes,
             bytes: Arc::default(),
             prefix,
@@ -239,6 +266,11 @@ impl Pipe {
                         }
                         continue;
                     }
+                } else if frame
+                    .before
+                    .is_some_and(|check| Instant::now() >= frame.expires || check().is_err())
+                {
+                    continue;
                 }
                 if input
                     .write_all(&frame.packet.bytes)
@@ -253,9 +285,14 @@ impl Pipe {
             }
         });
         let state = this.state.clone();
+        let reject = this.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(output);
             while let Ok(v) = protocol::read(&mut reader, protocol::MAX) {
+                if codex && v.get("method").is_some() && v.get("id").is_some() &&
+                    reject.notify(json!({"id":v["id"],"error":{"code":-32601,"message":"unattended request refused"}})).is_err(){
+                        break
+                    }
                 if let Ok(mut s) = state.lock() {
                     s.dispatch(v)
                 }
@@ -270,11 +307,18 @@ impl Pipe {
 
     fn enqueue(&self, mut value: Value, origin: Origin, before: Option<Before>) -> Result<String> {
         let mut s = self.lock();
-        let command = value["type"].as_str().ok_or(FAILED)?.to_owned();
+        let command = value[if s.codex { "method" } else { "type" }]
+            .as_str()
+            .ok_or(FAILED)?
+            .to_owned();
         if s.failed
             || s.pending.len() >= MAX_PENDING
             || command.len() > 128
-            || (s.frozen && !matches!(command.as_str(), "get_state" | "abort" | "clear_queue"))
+            || (s.frozen
+                && !matches!(
+                    command.as_str(),
+                    "get_state" | "abort" | "clear_queue" | "thread/read" | "thread/queue/list"
+                ))
         {
             return Err(FAILED.into());
         }
@@ -304,6 +348,24 @@ impl Pipe {
         Ok(id)
     }
 
+    pub(crate) fn notify(&self, v: Value) -> Result<()> {
+        let packet = Packet::new(&v, &self.bytes)?;
+        self.writes
+            .try_send(WriteOp::Frame(Frame {
+                packet,
+                id: None,
+                before: None,
+                expires: Instant::now() + TIMEOUT,
+            }))
+            .map_err(|_| FAILED.into())
+    }
+    pub(crate) fn pin(&self, id: &str) -> Result<()> {
+        let mut s = self.lock();
+        if s.session.get_or_insert_with(|| id.to_string()) != id {
+            return Err(FAILED.into());
+        }
+        Ok(())
+    }
     pub fn call(&self, value: Value, before: Option<Before>) -> Result<Value> {
         let (tx, rx) = mpsc::sync_channel(1);
         let id = self.enqueue(value, Origin::Internal(tx), before)?;
@@ -365,8 +427,15 @@ impl Pipe {
             s.detach()
         }
     }
-    pub fn frontend(&self, connection: u64, value: Value) -> Result<()> {
-        let command = value["type"].as_str().ok_or(FAILED)?;
+    pub fn frontend(&self, connection: u64, value: Value, before: Before) -> Result<()> {
+        let codex = self.lock().codex;
+        let command = value[if codex { "method" } else { "type" }]
+            .as_str()
+            .ok_or(FAILED)?;
+        if codex {
+            let s = self.lock();
+            crate::codex_app_server::check_front(&value, s.session.as_deref().ok_or(FAILED)?)?;
+        }
         let original = value.get("id").cloned();
         if original
             .as_ref()
@@ -405,15 +474,18 @@ impl Pipe {
                 return Ok(());
             }
         }
-        self.enqueue(value, Origin::Front(connection, original), None)?;
+        self.enqueue(value, Origin::Front(connection, original), Some(before))?;
         Ok(())
     }
     pub fn freeze(&self, discard: bool) -> Result<()> {
         let mut s = self.lock();
         if !discard
-            && s.pending
-                .values()
-                .any(|p| !matches!(p.command.as_str(), "get_state" | "get_messages"))
+            && s.pending.values().any(|p| {
+                !matches!(
+                    p.command.as_str(),
+                    "get_state" | "get_messages" | "thread/read" | "thread/queue/list"
+                )
+            })
         {
             return Err("pi_rpc: pending input".into());
         }

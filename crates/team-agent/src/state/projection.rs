@@ -331,6 +331,11 @@ fn team_has_live_leader_binding(team: &Value) -> bool {
 }
 
 fn team_has_attached_leader_receiver(team: &Value) -> bool {
+    if team["leader_receiver"]["status"] == "attached"
+        && team["leader_receiver"]["host"].is_string()
+    {
+        return true;
+    }
     let Some(receiver) = team.get("leader_receiver").and_then(Value::as_object) else {
         return false;
     };
@@ -434,6 +439,9 @@ pub fn read_owner<'a>(state: &'a Value, team_key: Option<&str>) -> Option<&'a Va
         Some(team) => team_entry_from_state(state, team).and_then(|entry| entry.get("team_owner")),
         None => state.get("team_owner"),
     }?;
+    if owner.get("host").is_some() || owner["transport_kind"] == "codex_app_server" {
+        return Some(owner);
+    }
     let pane_id = owner.get("pane_id").and_then(Value::as_str)?;
     if !valid_owner_pane_id(pane_id) {
         return None;

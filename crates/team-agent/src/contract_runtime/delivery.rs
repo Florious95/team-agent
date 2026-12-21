@@ -18,6 +18,9 @@ pub(crate) fn send(binding: &Binding, seat: &SeatRecord, id: &str, sender: &str,
     let seat = backend.store.assert_current(&seat.identity).map_err(|e| format!("identity_mismatch: {e}"))?;
     backend::validate_delivery_target(binding, &seat, deadline.saturating_duration_since(Instant::now()))
         .map_err(|e| format!("identity_mismatch: {e}"))?;
+    if seat.provider.as_str() == "codex_app_server" {
+        return Err("structured inbox reference required".into());
+    }
     let selected = registry::provider(seat.provider.as_str()).map_err(|e| e.to_string())?;
     let descriptor = selected.descriptor();
     let bridge = !seat.bootstrap_used && descriptor.prompt.carrier == Support::Supported(PromptCarrier::RuntimeBridge);

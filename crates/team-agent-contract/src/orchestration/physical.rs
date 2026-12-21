@@ -148,6 +148,9 @@ impl<'a> PhysicalRuntime<'a> {
 
     fn surface_scoped(&self, seat: &SeatRecord, stop: bool) -> Result<(crate::contract::probe::Probe<crate::contract::probe::PaneReadyEvidence>, Digest), Error> {
         let target = self.target(seat)?;
+        if target.provider.as_str() == crate::providers::codex::APP_SERVER {
+            return Err(Error::Invalid("structured channel has no terminal surface"));
+        }
         let deadline = self.deadline()?;
         let mut host = self.reopen_scoped(target, deadline, stop)?;
         let capture = host
@@ -501,6 +504,26 @@ impl LifecycleHost for PhysicalRuntime<'_> {
         let mut host = self.reopen_scoped(&target, deadline, true)?;
         let receipt = host.close_owned_pane(&target, self.clock, deadline);
         confirm_close(receipt, target.shared_endpoint)?;
+        if target.provider.as_str() == crate::providers::codex::APP_SERVER {
+            let receipt: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(target.directory.path.join("relay-native")).map_err(|_| Error::Fence)?,
+            )?;
+            let socket =
+                std::path::Path::new(receipt["marker"]["socket"].as_str().ok_or(Error::Fence)?);
+            while !std::fs::symlink_metadata(socket)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                if self.clock.now() >= deadline {
+                    return Err(Error::Host("app-server endpoint cleanup unverified"));
+                }
+                self.clock.sleep(self.settings.limits.poll_interval)
+            }
+            self.stop_receipt = Some(StopReceipt {
+                method: "close_owned_relay".into(),
+                owned_process_absent: true,
+                owned_target_replaced: false,
+            });
+        }
         self.quiescent = Some(seat.clone());
         // The host removed only its receipt-matched dead socket. Preserve attempt
         // journals/diagnostics; never kill-server, remove a shared cwd, or recurse.
@@ -608,6 +631,45 @@ impl LifecycleHost for PhysicalRuntime<'_> {
             scope, provider: seat.provider.clone(), native: seat.native.clone(), cwd: seat.cwd.clone(),
             origin, evidence_kind: seat.evidence_kind, evidence_sha256: digest(&record), record,
         };
+        if seat.provider.as_str() == crate::providers::codex::APP_SERVER {
+            // The verified child has been published; only now start its native thread.
+            host.validate_target(&target, self.clock, deadline)
+                .map_err(host_error)?;
+            if seat.session.is_none() {
+                host.directory()
+                    .create_file("relay-open", target.binding.as_bytes())
+                    .map_err(|_| Error::Fence)?;
+            }
+            loop {
+                if self.clock.now() >= deadline {
+                    return Err(Error::Host("app-server thread not confirmed"));
+                }
+                if let Ok(bytes) = std::fs::read(target.directory.path.join("relay-session")) {
+                    let receipt: serde_json::Value = serde_json::from_slice(&bytes)?;
+                    if receipt["pid"] != target.process.identity.pid
+                        || receipt["binding"] != target.binding
+                        || receipt["cwd"] != serde_json::json!(seat.cwd.path)
+                        || !receipt["model"].is_string()
+                    {
+                        return Err(Error::Fence);
+                    }
+                    host.validate_target(&target, self.clock, deadline)
+                        .map_err(host_error)?;
+                    let scope =
+                        target.scope(0, self.clock.now(), self.settings.freshness, "codex-thread");
+                    return Ok(scoped(
+                        scope,
+                        receipt["thread"]
+                            .as_str()
+                            .ok_or(Error::Fence)?
+                            .as_bytes()
+                            .to_vec(),
+                        CaptureOrigin::CurrentNativeSession,
+                    ));
+                }
+                self.clock.sleep(self.settings.limits.poll_interval)
+            }
+        }
         let capture = |host: &mut TmuxHost<RealCommandRunner>| {
             host.capture(&target, self.clock, deadline, self.settings.freshness)
         };

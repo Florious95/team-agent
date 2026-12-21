@@ -1,0 +1,272 @@
+//! Hosting policy. Only a pane host resolves a tmux endpoint. A process
+//! leader still needs a live lease, a matching proof and a native child.
+use super::{
+    identity::{Marker, Proof, Scope},
+    row, Result, INVALID,
+};
+use crate::{
+    direct_delivery::{directory, Directory},
+    lifecycle::carrier,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::Instant;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Target {
+    pub scope: Scope,
+    binding: Value,
+    pub codex: bool,
+    pane: String,
+    tmux: String,
+    pid: u32,
+    birth: String,
+}
+
+fn field<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
+    row[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| INVALID.into())
+}
+
+impl Target {
+    pub(crate) fn contract(scope: Scope, observation: &Value) -> Result<Self> {
+        let pid = observation["pane_pid"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or(INVALID)?;
+        Ok(Self {
+            scope,
+            codex: true,
+            pane: field(observation, "pane")?.into(),
+            tmux: field(observation, "endpoint")?.into(),
+            pid,
+            birth: carrier::birth_identity(pid).ok_or(INVALID)?,
+            binding: json!({"instance":observation["directory"]["owner"],"grant":observation["binding"]}),
+        })
+    }
+
+    pub fn resolve(d: &Directory, agent: &str) -> Result<Self> {
+        let r = row(&d.state, agent);
+        if agent != "leader"
+            && (r["provider"] == "codex_app_server" || r["contract_provider"] == "codex_app_server")
+        {
+            return crate::contract_runtime::app_server::target(d, agent, false);
+        }
+        if agent == "leader" && r["status"] != "attached" {
+            return Err(INVALID.into());
+        }
+        if agent == "leader"
+            && (r.get("host").is_some() || r["provider"] == "codex")
+            && !crate::leader::start::rpc::valid(&d.state, d.team.as_deref().ok_or(INVALID)?, r)
+        {
+            return Err(INVALID.into());
+        }
+        if r["host"] == "process" && agent == "leader" {
+            return Self::from_record(d, agent, r, String::new(), String::new());
+        }
+        let endpoint = d.endpoint(agent)?;
+        Self::from_record(d, agent, r, endpoint.pane_id, endpoint.socket)
+    }
+
+    // A stopped team has no delivery receiver. Only the frontend can remain
+    // attached to the original launch, never to a stale or malformed receiver.
+    fn retained(d: &Directory, agent: &str) -> bool {
+        agent == "leader" && d.state["status"] == "shutdown" && d.state["leader_receiver"].is_null()
+    }
+
+    pub fn for_attach(d: &Directory, agent: &str) -> Result<Self> {
+        if !Self::retained(d, agent) {
+            return Self::resolve(d, agent);
+        }
+        let owner = &d.state["team_owner"];
+        if owner["host"] == "process" && !d.state["leader_client"].is_object() {
+            return Self::from_record(d, agent, owner, String::new(), String::new());
+        }
+        let pane = field(owner, "pane_id")?;
+        let socket = field(owner, "tmux_socket")?;
+        let launch = &d.state["leader_client"];
+        if !launch.is_null()
+            && (launch["leader_session_uuid"] != owner["leader_session_uuid"]
+                || launch["pane_id"] != pane
+                || carrier::pane_pid(launch) != carrier::pane_pid(owner)
+                || launch["pane_birth_identity"] != owner["pane_birth_identity"]
+                || !crate::topology::same_endpoint(field(launch, "tmux_socket")?, socket))
+        {
+            return Err(INVALID.into());
+        }
+        Self::from_record(d, agent, owner, pane.into(), socket.into())
+    }
+
+    fn from_record(
+        d: &Directory,
+        agent: &str,
+        r: &Value,
+        pane: String,
+        tmux: String,
+    ) -> Result<Self> {
+        let codex = r["provider"] == "codex";
+        let process = r["host"] == "process";
+        if process && (r.get("pane_id").is_some() || r.get("tmux_socket").is_some())
+            || (!codex && r["provider"] != "pi")
+        {
+            return Err(INVALID.into());
+        }
+        let marker: Marker =
+            serde_json::from_value(super::marker(r).clone()).map_err(|_| INVALID)?;
+        marker.dir()?;
+        let binding = if agent == "leader" {
+            let uuid = field(r, "leader_session_uuid")?;
+            let epoch = r["owner_epoch"]
+                .as_u64()
+                .filter(|e| *e > 0)
+                .ok_or(INVALID)?;
+            let owner = &d.state["team_owner"];
+            if (!owner["leader_session_uuid"].is_null() && owner["leader_session_uuid"] != uuid)
+                || (!owner["owner_epoch"].is_null() && owner["owner_epoch"] != epoch)
+                || (!d.state["owner_epoch"].is_null() && d.state["owner_epoch"] != epoch)
+            {
+                return Err(INVALID.into());
+            }
+            if (process || codex) && !crate::leader::start::rpc::same_anchor(owner, r) {
+                return Err(INVALID.into());
+            }
+            json!({"leader_session_uuid":uuid,"owner_epoch":epoch,"nonce":r["nonce"]})
+        } else {
+            if !crate::pi_args::validate(&crate::pi_args::from_row(r)?)?
+                || !r["pi_editor_generation"].is_null()
+            {
+                return Err(INVALID.into());
+            }
+            json!({"station_instance_id":field(r,"station_instance_id")?})
+        };
+        let scope = Scope {
+            workspace: d.workspace.clone(),
+            team: d.team.clone().ok_or(INVALID)?,
+            agent: agent.into(),
+            marker,
+        };
+        Ok(Self {
+            scope,
+            binding,
+            codex,
+            pane,
+            tmux,
+            pid: if process {
+                r["host_pid"]
+                    .as_u64()
+                    .and_then(|n| n.try_into().ok())
+                    .filter(|n: &u32| *n > 1)
+            } else {
+                carrier::pane_pid(r)
+            }
+            .ok_or(INVALID)?,
+            birth: field(
+                r,
+                if process {
+                    "host_birth"
+                } else {
+                    "pane_birth_identity"
+                },
+            )?
+            .into(),
+        })
+    }
+
+    pub fn verify_attach(&self, proof: &Proof, deadline: Instant) -> Result<()> {
+        let s = &self.scope;
+        if Proof::read(&s.marker)? != *proof {
+            return Err(INVALID.into());
+        }
+        let d = directory(&s.workspace, Some(&s.team)).map_err(|_| INVALID)?;
+        // Includes the original marker, logical session, epoch, pane and carrier.
+        if Self::for_attach(&d, &s.agent)? != *self {
+            return Err(INVALID.into());
+        }
+        if self.pane.is_empty() || self.codex && s.agent != "leader" {
+            return self.carrier(proof.relay);
+        }
+        if Self::retained(&d, &s.agent) {
+            d.verify_retained_pi_frontend(&self.tmux, &self.pane, self.pid, deadline)
+                .map_err(|_| INVALID)?;
+        } else {
+            d.verify_pi_rpc(&s.agent, self.pid, deadline)
+                .map_err(|_| INVALID)?;
+        }
+        self.carrier(proof.relay)
+    }
+
+    pub fn current(&self) -> Result<Directory> {
+        let s = &self.scope;
+        let d = directory(&s.workspace, Some(&s.team)).map_err(|_| INVALID)?;
+        if Self::resolve(&d, &s.agent)? != *self {
+            return Err(INVALID.into());
+        }
+        Ok(d)
+    }
+    pub fn verify(&self, relay: u32, deadline: Instant) -> Result<Directory> {
+        let d = self.current()?;
+        if !(self.pane.is_empty() || self.codex && self.scope.agent != "leader") {
+            d.verify_pi_rpc(&self.scope.agent, self.pid, deadline)
+                .map_err(|_| INVALID)?;
+        }
+        self.carrier(relay)?;
+        Ok(d)
+    }
+    pub fn carrier(&self, relay: u32) -> Result<()> {
+        if carrier::birth_identity(self.pid).as_deref() != Some(&self.birth)
+            || self.pane.is_empty() && relay != self.pid
+            || !descendant(relay, self.pid)
+        {
+            return Err(INVALID.into());
+        }
+        Ok(())
+    }
+    pub(super) fn ready_for_input(
+        &self,
+        pid: u32,
+        d: &crate::direct_delivery::Directory,
+    ) -> Result<()> {
+        let s = &self.scope;
+        if self.codex && s.agent != "leader" {
+            if crate::contract_runtime::app_server::target(d, &s.agent, true)? != *self {
+                return Err(INVALID.into());
+            }
+        } else if !crate::mcp_server::readiness::scoped_carrier(
+            &s.workspace,
+            &s.team,
+            &s.agent,
+            pid,
+        ) {
+            return Err("scoped tools handshake missing".into());
+        }
+        if s.agent == "leader"
+            && !crate::leader::start::rpc::process::registered(
+                &s.workspace,
+                &d.state["leader_receiver"],
+            )
+        {
+            return Err(INVALID.into());
+        }
+        Ok(())
+    }
+
+    pub fn provenance(&self) -> Value {
+        json!({"v":1,"generation":self.scope.marker.generation,"binding":self.binding})
+    }
+}
+
+fn descendant(mut pid: u32, ancestor: u32) -> bool {
+    for _ in 0..64 {
+        if pid == ancestor {
+            return true;
+        }
+        if pid <= 1 {
+            return false;
+        }
+        pid = crate::platform::argv::parent_pid(pid).unwrap_or(0);
+    }
+    false
+}

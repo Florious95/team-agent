@@ -315,7 +315,7 @@ fn write_entry_best_effort_with_receipt(
 ) -> Option<RegistryWriteReceipt> {
     with_registry_lock(|dir| {
         #[cfg(unix)]
-        if crate::pi_rpc::selected(&entry.channel) {
+        if crate::structured::managed(&entry.channel) {
             // A delayed refresh must not recreate an index after shutdown.
             let state =
                 crate::state::persist::load_runtime_state_without_migrations(&entry.workspace)
@@ -636,11 +636,11 @@ pub(crate) fn snapshots() -> Vec<LeaderRegistryEntry> {
     #[cfg(unix)]
     let entries = entries.filter(|entry| {
         let Ok(state) = crate::direct_delivery::snapshot(&entry.workspace) else {
-            return !crate::pi_rpc::selected(&entry.channel);
+            return !crate::structured::managed(&entry.channel);
         };
         let team = &state["teams"][&entry.team_key];
         let receiver = &team["leader_receiver"];
-        if crate::pi_rpc::selected(&entry.channel) || crate::pi_rpc::selected(receiver) {
+        if crate::structured::managed(&entry.channel) || crate::structured::managed(receiver) {
             // The alias resolver probes the single selected candidate before
             // sending. Here, also pin its registry identity to the owner.
             return super::start::rpc::valid(team, &entry.team_key, receiver)
@@ -714,9 +714,16 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Prob
         return stale("leader_pane_dead");
     }
     #[cfg(unix)]
-    if crate::pi_rpc::selected(receiver) || crate::pi_rpc::selected(&entry.channel) {
+    if crate::structured::managed(receiver) || crate::structured::managed(&entry.channel) {
         if !super::start::rpc::matches_entry(entry, receiver) {
             return stale("leader_identity_mismatch");
+        }
+        if receiver.get("host").is_some() {
+            return if super::start::rpc::process::live(&entry.workspace, receiver) {
+                ("LIVE", None)
+            } else {
+                stale("leader_probe_unavailable")
+            };
         }
         let Some(socket) = receiver["tmux_socket"].as_str() else {
             return stale("leader_locator_missing");
@@ -732,7 +739,12 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Prob
         };
     }
     match receiver.get("transport_kind").and_then(Value::as_str).unwrap_or(&entry.transport_kind) {
-        "codex_app_server" => return ("LIVE", None), // This binding has no tmux pane.
+        "codex_app_server" => {
+            return if entry.channel==*receiver && crate::codex_app_server::binding_from_receiver(receiver)
+                .and_then(|b|crate::codex_app_server::attach_probe(&b.socket,&b.thread_id).map(|p|b.session_id==p.session_id && b.cwd==p.cwd))==Ok(true){
+                    ("LIVE",None)
+                }else{stale("leader_probe_unavailable")}
+        }
         "direct_tmux" => {}
         _ => return stale("leader_transport_unknown"),
     }

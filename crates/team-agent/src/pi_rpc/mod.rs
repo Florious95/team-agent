@@ -1,25 +1,88 @@
-//! Per-generation Pi JSONL relay. The tmux pane is a lifetime and identity
-//! anchor only; it never carries protocol bytes.
-mod client;
-mod identity;
-mod lifecycle;
-mod protocol;
-mod queue;
-mod relay;
+//! Pi native adapter. Keep the M36 API and attach stream unchanged.
+pub use crate::structured::{
+    attach, connect, prepare, probe, run, Client, Marker, Prepared, Probe,
+};
+pub(crate) use crate::structured::{nonce, row, Result};
+use crate::structured::{queue::Pipe, FAILED, INVALID};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
-pub use client::{attach, connect, probe, Client};
-pub(crate) use client::{inject, provenance};
-pub(crate) use identity::nonce;
-pub use identity::{prepare, Marker, Prepared};
-pub use protocol::Probe;
-pub use relay::run;
-use serde_json::Value;
-use std::path::Path;
+impl Probe {
+    pub(crate) fn decode(data: &Value, pi_pid: u32) -> Result<Self> {
+        let model = &data["model"];
+        let model = model["provider"]
+            .as_str()
+            .zip(model["id"].as_str())
+            .map(|(provider, id)| format!("{provider}/{id}"));
+        Ok(Self {
+            session_id: data["sessionId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or(INVALID)?
+                .into(),
+            session_file: data["sessionFile"].as_str().map(PathBuf::from),
+            cwd: std::env::current_dir().map_err(|_| INVALID)?,
+            model,
+            is_streaming: data["isStreaming"].as_bool().ok_or(INVALID)?,
+            is_compacting: data["isCompacting"].as_bool().ok_or(INVALID)?,
+            pending_message_count: data["pendingMessageCount"].as_u64().ok_or(INVALID)?,
+            pi_pid,
+            relay_pid: std::process::id(),
+        })
+    }
+}
 
-pub(crate) type Result<T> = std::result::Result<T, String>;
-const INVALID: &str = "pi_rpc: generation or identity not verified";
-const FAILED: &str = "pi_rpc: channel unavailable";
-const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) fn read_state(
+    pipe: &Pipe,
+    pid: u32,
+    agent: &str,
+    verify: impl FnOnce() -> Result<crate::direct_delivery::Directory>,
+) -> Result<Probe> {
+    let response = pipe.call(json!({"type":"get_state"}), None)?;
+    if response["success"] != true {
+        return Err(FAILED.into());
+    }
+    let data = &response["data"];
+    let probe = Probe::decode(data, pid)?;
+    let d = verify()?;
+    let r = row(&d.state, agent);
+    if ["session_id", "expected_session_id", "_pending_session_id"]
+        .iter()
+        .any(|key| r[key].as_str().is_some_and(|id| id != probe.session_id))
+        && agent != "leader"
+        || r["rollout_path"]
+            .as_str()
+            .is_some_and(|p| probe.session_file.as_deref() != Some(Path::new(p)))
+        || data["cwd"]
+            .as_str()
+            .is_some_and(|p| Path::new(p) != probe.cwd)
+    {
+        pipe.close();
+        return Err(INVALID.into());
+    }
+    Ok(probe)
+}
+
+pub(crate) fn follow_up(text: &str) -> Value {
+    json!({"type":"prompt","message":text,"streamingBehavior":"followUp"})
+}
+
+pub(crate) fn disposition(response: &Value) -> Option<&str> {
+    if response["success"] != true {
+        return None;
+    }
+    response["data"]
+        .get("disposition")
+        .or_else(|| response.get("disposition"))
+        .and_then(Value::as_str)
+        .filter(|v| matches!(*v, "started" | "queued"))
+}
+
+pub(crate) fn discard(pipe: &Pipe) {
+    for command in ["clear_queue", "abort"] {
+        let _ = pipe.call(json!({"type":command}), None);
+    }
+}
 
 /// A malformed or missing marker must never downgrade a declared RPC seat.
 pub fn selected(row: &Value) -> bool {
@@ -29,14 +92,6 @@ pub fn selected(row: &Value) -> bool {
             && crate::pi_args::from_row(row)
                 .and_then(|args| crate::pi_args::validate(&args))
                 .unwrap_or(true)
-}
-
-pub(crate) fn row<'a>(state: &'a Value, agent: &str) -> &'a Value {
-    if agent == "leader" {
-        &state["leader_receiver"]
-    } else {
-        &state["agents"][agent]
-    }
 }
 
 pub fn attach_command(workspace: &Path, team: &str, agent: &str) -> String {

@@ -4,7 +4,7 @@ use super::{
     lifecycle::{Action, Intent},
     protocol::{self, Probe, Request},
     queue::Pipe,
-    row, Result, FAILED, INVALID, TIMEOUT,
+    Result, FAILED, INVALID, TIMEOUT,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufReader};
@@ -12,7 +12,7 @@ use std::os::unix::{
     net::{UnixListener, UnixStream},
     process::ExitStatusExt,
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -31,6 +31,7 @@ struct Relay {
     target: Target,
     proof: Proof,
     pipe: Pipe,
+    codex: Option<crate::codex_app_server::Conversation>,
     lifecycle: Mutex<()>,
     stop: SyncSender<(UnixStream, Request)>,
     connections: AtomicUsize,
@@ -46,29 +47,14 @@ impl Relay {
     }
 
     fn probe(&self) -> Result<Probe> {
-        let response = self.pipe.call(json!({"type":"get_state"}), None)?;
-        if response["success"] != true {
-            return Err(FAILED.into());
+        if let Some(codex) = &self.codex {
+            let probe = codex.probe(&self.pipe, self.proof.pi)?;
+            self.verify()?;
+            return Ok(probe);
         }
-        let data = &response["data"];
-        let probe = Probe::decode(data, self.proof.pi)?;
-        let d = self.verify()?;
-        let r = row(&d.state, &self.target.scope.agent);
-        if ["session_id", "expected_session_id", "_pending_session_id"]
-            .iter()
-            .any(|key| r[key].as_str().is_some_and(|id| id != probe.session_id))
-            && self.target.scope.agent != "leader"
-            || r["rollout_path"]
-                .as_str()
-                .is_some_and(|p| probe.session_file.as_deref() != Some(Path::new(p)))
-            || data["cwd"]
-                .as_str()
-                .is_some_and(|p| Path::new(p) != probe.cwd)
-        {
-            self.pipe.close();
-            return Err(INVALID.into());
-        }
-        Ok(probe)
+        crate::pi_rpc::read_state(&self.pipe, self.proof.pi, &self.target.scope.agent, || {
+            self.verify()
+        })
     }
 
     fn inject(self: &Arc<Self>, request: &Request) -> Result<Value> {
@@ -77,13 +63,18 @@ impl Relay {
         let id = request.message_id.as_deref().ok_or(INVALID)?;
         let reference = request.record_ref.as_deref().ok_or(INVALID)?;
         let agent = &self.target.scope.agent;
+        self.target.ready_for_input(self.proof.pi, &d)?;
         let provenance = self.target.provenance();
         let Some(submit) =
             crate::station::send::rpc_submission(&d, agent, id, reference, &provenance)?
         else {
             return Ok(json!({"prior":true}));
         };
-        let prompt = json!({"type":"prompt","message":submit.text,"streamingBehavior":"followUp"});
+        self.probe()?;
+        let prompt = match &self.codex {
+            Some(codex) => codex.follow_up(&submit.text, &request.rid),
+            None => crate::pi_rpc::follow_up(&submit.text),
+        };
         let submit = Arc::new(submit);
         let check = submit.clone();
         let owner = self.clone();
@@ -91,7 +82,9 @@ impl Relay {
         let response = self.pipe.call(
             prompt,
             Some(Box::new(move || {
-                owner.verify()?;
+                owner
+                    .target
+                    .ready_for_input(owner.proof.pi, &owner.verify()?)?;
                 if Instant::now() >= deadline || owner.pipe.frozen() {
                     return Err(FAILED.into());
                 }
@@ -99,18 +92,23 @@ impl Relay {
             })),
         )?;
         self.verify().map_err(|_| "uncertain")?;
-        if response["success"] == false {
-            submit.reject()?;
-            return Err("rejected".into());
-        }
-        let disposition = response["data"]
-            .get("disposition")
-            .or_else(|| response.get("disposition"))
-            .and_then(Value::as_str);
-        if response["success"] != true || !matches!(disposition, Some("started" | "queued")) {
-            return Err("uncertain".into());
-        }
-        submit.accept(&request.rid, disposition.ok_or("uncertain")?)?;
+        let disposition = if self.codex.is_some() {
+            if response.get("error").is_some() {
+                submit.reject()?;
+                return Err("rejected".into());
+            }
+            if !crate::codex_app_server::queued(&response, &request.rid) {
+                return Err("uncertain".into());
+            }
+            "queued"
+        } else {
+            if response["success"] == false {
+                submit.reject()?;
+                return Err("rejected".into());
+            }
+            crate::pi_rpc::disposition(&response).ok_or("uncertain")?
+        };
+        submit.accept(&request.rid, disposition)?;
         Ok(json!({"disposition":disposition}))
     }
 
@@ -147,10 +145,8 @@ impl Relay {
                 return Ok(Some(json!(state?)));
             }
         }
-        if discard {
-            for command in ["clear_queue", "abort"] {
-                let _ = self.pipe.call(json!({"type":command}), None);
-            }
+        if discard && self.codex.is_none() {
+            crate::pi_rpc::discard(&self.pipe);
         }
         self.stop
             .try_send((stream.try_clone().map_err(|_| FAILED)?, request))
@@ -199,7 +195,22 @@ impl Relay {
                     loop {
                         let value = protocol::read(&mut reader, protocol::MAX)?;
                         verify()?;
-                        self.pipe.frontend(connection, value)?;
+                        if self.target.codex
+                            && self.target.scope.agent != "leader"
+                            && value["method"] != "thread/read"
+                        {
+                            return Err(INVALID.into());
+                        }
+                        let owner = self.clone();
+                        self.pipe.frontend(
+                            connection,
+                            value,
+                            Box::new(move || {
+                                owner
+                                    .target
+                                    .verify_attach(&owner.proof, Instant::now() + TIMEOUT)
+                            }),
+                        )?;
                     }
                 })();
                 self.pipe.disconnect(connection);
@@ -236,6 +247,8 @@ fn supervise(
     child: &mut Child,
     target: Target,
     proof: Proof,
+    params: Value,
+    worker: Option<&crate::contract_runtime::app_server::Worker>,
 ) -> Result<i32> {
     let stderr = child.stderr.take().ok_or(FAILED)?;
     thread::spawn(move || {
@@ -245,12 +258,23 @@ fn supervise(
         child.stdin.take().ok_or(FAILED)?,
         child.stdout.take().ok_or(FAILED)?,
         identity::nonce()?,
+        target.codex,
     );
+    let codex = if target.codex {
+        let conversation = crate::codex_app_server::Conversation::open(&pipe, params)?;
+        if let Some(worker) = worker {
+            worker.session(&conversation.probe(&pipe, proof.pi)?)?;
+        }
+        Some(conversation)
+    } else {
+        None
+    };
     let (stop, finish) = mpsc::sync_channel(1);
     let relay = Arc::new(Relay {
         target,
         proof,
         pipe,
+        codex,
         lifecycle: Mutex::new(()),
         stop,
         connections: AtomicUsize::new(0),
@@ -360,7 +384,7 @@ pub fn run(args: &[String]) -> Result<i32> {
     let [socket, generation, separator, command, tail @ ..] = args else {
         return Err(INVALID.into());
     };
-    if separator != "--" || command != "pi" {
+    if separator != "--" || !matches!(command.as_str(), "pi" | "codex") {
         return Err(INVALID.into());
     }
     let marker = Marker {
@@ -372,10 +396,20 @@ pub fn run(args: &[String]) -> Result<i32> {
     let d = crate::direct_delivery::directory(&scope.workspace, Some(&scope.team))
         .map_err(|_| INVALID)?;
     let target = Target::resolve(&d, &scope.agent)?;
-    if target.scope != scope {
+    if target.scope != scope || target.codex != (command == "codex") {
         return Err(INVALID.into());
     }
     target.verify(std::process::id(), Instant::now() + TIMEOUT)?;
+    serve_native(target, command, tail, None)
+}
+
+pub(crate) fn serve_native(
+    target: Target,
+    command: &str,
+    tail: &[String],
+    worker: Option<&crate::contract_runtime::app_server::Worker>,
+) -> Result<i32> {
+    let marker = target.scope.marker.clone();
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         unsafe {
             libc::signal(signal, stop as *const () as libc::sighandler_t);
@@ -403,7 +437,19 @@ pub fn run(args: &[String]) -> Result<i32> {
             let proof = Proof::new(&marker, child.id())?;
             let path = marker.dir()?.join("proof");
             let file = identity::create(&path, &proof)?;
-            let result = supervise(listener, &mut child, target, proof);
+            let params = if target.codex {
+                crate::codex_app_server::thread_options(tail)?
+            } else {
+                Value::Null
+            };
+            let result = (|| {
+                let params = if let Some(w) = worker {
+                    w.release(&proof, &marker, params)?
+                } else {
+                    params
+                };
+                supervise(listener, &mut child, target, proof, params, worker)
+            })();
             if marker.stamp() == Ok(socket) {
                 identity::remove(&path, file);
             }

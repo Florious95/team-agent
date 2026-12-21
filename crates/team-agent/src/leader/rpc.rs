@@ -15,6 +15,11 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[path = "external.rs"]
+pub(crate) mod external;
+#[path = "process.rs"]
+pub(crate) mod process;
+
 const UNVERIFIED: &str = "pi_rpc: leader publication not verified";
 
 pub(crate) fn exit(result: Result<i32, String>) -> ! {
@@ -37,28 +42,43 @@ const ANCHOR: &[&str] = &[
     "leader_session_uuid",
     "owner_epoch",
     "pi_rpc_team",
-    "pi_rpc_mode",
-    "pi_rpc",
 ];
 
 pub(crate) fn anchor_owner(owner: &mut Value, receiver: &Value) {
     for &key in ANCHOR {
         owner[key] = receiver[key].clone();
     }
-    owner["native_session"] = receiver["native_session"].clone();
+    for key in [
+        "pi_rpc_mode",
+        "pi_rpc",
+        "codex_app_server",
+        "native_session",
+    ] {
+        if let Some(value) = receiver.get(key) {
+            owner[key] = value.clone();
+        }
+    }
 }
 
 pub(crate) fn same_anchor(left: &Value, right: &Value) -> bool {
-    ANCHOR
-        .iter()
-        .all(|&key| !left[key].is_null() && left[key] == right[key])
+    if left["host"].is_string() || right["host"].is_string() {
+        return process::same(left, right);
+    }
+    crate::structured::marker(left).is_object()
+        && crate::structured::marker(left) == crate::structured::marker(right)
+        && ANCHOR
+            .iter()
+            .all(|&key| !left[key].is_null() && left[key] == right[key])
 }
 
 pub(crate) fn valid(state: &Value, team: &str, receiver: &Value) -> bool {
-    receiver["provider"] == "pi"
+    if receiver["host"].is_string() {
+        return process::valid(state, team, receiver);
+    }
+    ((receiver["provider"] == "pi" && receiver["pi_rpc_mode"] == true)
+        || (receiver["provider"] == "codex" && receiver["codex_app_server"].is_object()))
         && receiver["status"] == "attached"
         && receiver["mode"] == "direct_tmux"
-        && receiver["pi_rpc_mode"] == true
         && receiver["pi_rpc_team"] == team
         && receiver["owner_epoch"]
             .as_u64()
@@ -70,6 +90,14 @@ pub(crate) fn valid(state: &Value, team: &str, receiver: &Value) -> bool {
 }
 
 pub(crate) fn matches_entry(entry: &registry::LeaderRegistryEntry, receiver: &Value) -> bool {
+    if receiver["host"].is_string() {
+        return entry.status == "attached"
+            && entry.channel == *receiver
+            && entry.team_key == receiver["pi_rpc_team"]
+            && entry.transport_kind == receiver["transport_kind"]
+            && entry.owner_epoch == receiver["owner_epoch"]
+            && entry.workspace_hash == registry::workspace_hash(&entry.workspace);
+    }
     entry.status == "attached"
         && entry.transport_kind == "direct_tmux"
         && entry.channel["status"] == "attached"
@@ -96,6 +124,12 @@ pub(crate) fn verify_caller(workspace: &Path, team: &str, receiver: &Value) -> R
     if receiver["pi_rpc_team"] != team {
         return Err(UNVERIFIED.into());
     }
+    if receiver.get("host").is_some() {
+        return (process::live(workspace, receiver)
+            && process::native(receiver, &crate::state::caller::ancestors()))
+        .then_some(())
+        .ok_or_else(|| UNVERIFIED.into());
+    }
     let pi = probe(workspace, receiver)?.pi_pid;
     let mut pid = std::process::id();
     for _ in 0..64 {
@@ -118,9 +152,12 @@ pub(crate) fn retained_metadata(owner: &Value) -> Value {
         "pi_rpc_mode",
         "pi_rpc_team",
         "pi_rpc",
+        "codex_app_server",
         "native_session",
     ] {
-        metadata[key] = owner[key].clone();
+        if let Some(value) = owner.get(key) {
+            metadata[key] = value.clone();
+        }
     }
     metadata
 }
@@ -171,15 +208,23 @@ pub(crate) fn verify_renewal(
     Err(UNVERIFIED.into())
 }
 
-pub(crate) fn start_rpc_leader(workspace: &Path, args: &[String]) -> Result<(), String> {
+pub(crate) fn start_rpc_leader(
+    workspace: &Path,
+    provider: Provider,
+    args: &[String],
+    process: bool,
+    envelope: bool,
+) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--")
-        || !crate::lifecycle::launch::pi_mcp::parse_pi_leader_args(args).is_ok_and(|args| args.rpc)
+        || provider == Provider::Pi
+            && !crate::lifecycle::launch::pi_mcp::parse_pi_leader_args(args)
+                .is_ok_and(|args| args.rpc)
     {
         return Err("invalid Pi leader arguments; use one --mode rpc".into());
     }
     let reservation = persist::reserve_leader_launch(workspace).map_err(|e| e.to_string())?;
     let mut plan = super::leader_start_plan_with_ambient_authority(
-        Provider::Pi,
+        provider,
         args,
         workspace,
         false,
@@ -187,14 +232,17 @@ pub(crate) fn start_rpc_leader(workspace: &Path, args: &[String]) -> Result<(), 
         None,
         LeaderStartRoute {
             external_leader: false,
-            in_tmux: false,
+            in_tmux: process,
             managed_client_attach_mode: Some(ManagedClientAttachMode::PiRpc),
-            managed_exec_provider: false,
+            managed_exec_provider: process,
             allow_nested_attach: false,
             independent: true,
         },
     )
     .map_err(|e| e.to_string())?;
+    if process {
+        return process::launch(plan, reservation, envelope);
+    }
     let identity = plan.identity.as_ref().ok_or(UNVERIFIED)?;
     let team = identity.team_id.as_str();
     let workspace = &plan.workspace;
@@ -249,8 +297,8 @@ pub(crate) fn start_rpc_leader(workspace: &Path, args: &[String]) -> Result<(), 
         {
             return Err(UNVERIFIED.to_owned());
         }
-        let metadata = json!({"pi_rpc":marker, "pi_rpc_mode":true, "pi_rpc_team":team,
-                              "nonce":nonce, "binding_nonce":nonce});
+        let mut metadata = json!({"pi_rpc_team":team,"nonce":nonce,"binding_nonce":nonce});
+        process::mark(&mut metadata, provider, marker);
         publication = super::persist_managed_leader_binding_with_metadata(
             &plan, workspace, &spawned, metadata,
         )
@@ -260,7 +308,7 @@ pub(crate) fn start_rpc_leader(workspace: &Path, args: &[String]) -> Result<(), 
         transport
             .publish_worker(&marker.generation)
             .map_err(|_| UNVERIFIED)?;
-        let client = wait_ready(workspace, team, marker, &transport, &spawned)?;
+        let client = wait_ready(workspace, team, marker, &transport, &spawned, provider)?;
         verify_publication(workspace, team, marker, grant, &spawned, &nonce)?;
         Ok(client)
     })();
@@ -292,10 +340,15 @@ pub(crate) fn start_rpc_leader(workspace: &Path, args: &[String]) -> Result<(), 
     // From here on, even an occupied socket or a broken stdout is only a
     // client failure. Never retry the launch or tear down the published pane.
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-        eprintln!("{}", pi_rpc::attach_command(workspace, team, "leader"));
+        let hint = if provider == Provider::Pi {
+            pi_rpc::attach_command(workspace, team, "leader")
+        } else {
+            crate::structured::attach_command(workspace, team, "leader")
+        };
+        eprintln!("{hint}");
         Ok(())
     } else {
-        client.attach()
+        client.stream(envelope)
     }
 }
 
@@ -328,7 +381,7 @@ fn verify_publication(
     if !valid(&d.state, team, r)
         || !matches_entry(&entry, r)
         || entry.workspace != workspace
-        || r["pi_rpc"] != json!(marker)
+        || crate::structured::marker(r) != &json!(marker)
         || r["nonce"] != nonce
         || r["pane_id"] != spawned.pane_id.as_str()
         || carrier::pane_pid(r) != spawned.child_pid
@@ -365,6 +418,7 @@ fn wait_ready(
     marker: &Marker,
     transport: &dyn Transport,
     spawned: &SpawnResult,
+    provider: Provider,
 ) -> Result<Client, String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
@@ -377,8 +431,15 @@ fn wait_ready(
             }
         }
         if !marker.socket.parent().is_some_and(Path::is_dir)
-            || super::leader_provider_health(transport, &spawned.pane_id, "pi")
-                != super::LeaderProviderHealth::Alive
+            || super::leader_provider_health(
+                transport,
+                &spawned.pane_id,
+                if provider == Provider::Pi {
+                    "pi"
+                } else {
+                    "codex"
+                },
+            ) != super::LeaderProviderHealth::Alive
         {
             break;
         }
@@ -395,12 +456,14 @@ pub(crate) fn host(workspace: &Path, team: &str, args: &[String]) -> Result<i32,
     };
     let d = crate::direct_delivery::directory(workspace, Some(team))?;
     let r = &d.state["leader_receiver"];
-    let marker: Marker = serde_json::from_value(r["pi_rpc"].clone()).map_err(|_| UNVERIFIED)?;
-    let caller = crate::state::caller::resolve(workspace).map_err(|_| UNVERIFIED)?;
+    let marker: Marker =
+        serde_json::from_value(crate::structured::marker(r).clone()).map_err(|_| UNVERIFIED)?;
+    let chain = crate::state::caller::ancestors();
     if separator != "--"
-        || program != "pi"
+        || r["provider"] != program.as_str()
         || !valid(&d.state, team, r)
-        || caller.managed_team.as_deref() != Some(team)
+        || !carrier::pane_pid(r).is_some_and(|pid| chain.contains(&pid))
+        || !process::registered(workspace, r)
         || marker.generation != *generation
         || marker.socket != Path::new(socket)
         || marker.socket.try_exists().map_err(|_| UNVERIFIED)?
@@ -430,7 +493,7 @@ fn rollback(
         persist::load_runtime_state_without_migrations(workspace).map_err(|e| e.to_string())?;
     let row = &state["teams"][team];
     let receiver = &row["leader_receiver"];
-    if receiver["pi_rpc"] != json!(marker)
+    if crate::structured::marker(receiver) != &json!(marker)
         || receiver["nonce"] != nonce
         || !valid(row, team, receiver)
     {
@@ -469,7 +532,15 @@ fn release(workspace: &Path, team: &str, launched: &Value) -> Result<(), String>
         }
         row["leader_receiver"]["status"] = json!("exited");
     }
+    if owner.get("host").is_some() {
+        row["team_owner"]["status"] = json!("exited");
+    }
     for key in [
+        "host",
+        "host_birth",
+        "host_pid",
+        "codex_app_server",
+        "external",
         "pane_id",
         "pane",
         "pane_pid",

@@ -7,6 +7,8 @@ requires_team_agent: ">=0.5.0"
 
 Use the authorized **Leader's** native tool context for lifecycle operations. Workers report through their team-scoped MCP tools; loading this skill does not promote a worker to Leader. Operate in the workspace root, not inside another team's role directory.
 
+For an external Leader, run `team-agent pair-leader codex` in Codex App or `team-agent pair-leader pi` in Pi RPC, then `team-agent start reviewer --provider pi`. Codex queues follow-ups; desktop polling is unverified. For Pi, first export `team-agent structured pi-extension > ./pi-inbound.ts` and launch `pi --mode rpc -e ./pi-inbound.ts`; direct MCP tools need `"exposure":"direct"` in mcp.json.
+
 ## Do not poll
 
 Do not run `inbox`, `status` or `doctor` repeatedly: no loops, sleep/retry loops or repeated tool calls. Team Agent pushes live messages directly to terminals. Finish the current work, stop issuing tool calls, and wait for the next incoming message. Check again only after a new event, relevant state-changing action or explicit user request; an empty inbox or busy status is not a reason. Mailbox-only messages require deliberate history review.

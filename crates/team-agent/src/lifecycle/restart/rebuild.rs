@@ -2133,6 +2133,11 @@ fn try_autobind_leader_after_restart(
     let team_key = team.unwrap_or("");
     let persisted = load_restart_bind_state(workspace, team_key);
     let state = persisted.as_ref().unwrap_or(state);
+    #[cfg(unix)]
+    if state["team_owner"].get("host").is_some(){
+        crate::leader::start::rpc::process::renew(workspace,team_key).map_err(|error|RestartAttachFailure{reason:"structured_owner_unverified".into(),error})?;
+        return Ok((None,None))
+    }
     let (bound, reason) = restart_bind_status(workspace, team_key, state);
     let caller_socket = crate::tmux_backend::socket_name_from_tmux_env();
     let caller_pane = std::env::var("TMUX_PANE").ok();

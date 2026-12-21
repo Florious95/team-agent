@@ -127,6 +127,21 @@ pub fn handle_mcp(
         })),
         RpcMethod::ToolsCall => {
             let params = request.get("params").unwrap_or(&Value::Null);
+            if tools
+                .binding
+                .as_ref()
+                .is_ok_and(|b| !b.thread_matches(&params["_meta"]))
+            {
+                return Ok(Some(RpcResponse {
+                    jsonrpc: "2.0".into(),
+                    id,
+                    result: Some(tool_call_result_value(
+                        true,
+                        &serde_json::json!({"ok":false,"reason":"caller_thread_mismatch"}),
+                    )),
+                    error: None,
+                }));
+            }
             let body = match dispatch(tools, params) {
                 Ok(ok) => {
                     let value = Value::Object(ok.fields);

@@ -695,8 +695,28 @@ impl<R: CommandRunner> TmuxHost<R> {
                 HostErrorKind::Ownership,
             ));
         }
+        let relay = target.provider.as_str() == crate::providers::codex::APP_SERVER;
+        if relay && !pane.dead {
+            let parent = target.process.parent;
+            let grant = std::fs::read(target.directory.path.join("relay-grant"))
+                .ok()
+                .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok())
+                .ok_or_else(|| HostError::new("relay grant", HostErrorKind::Ownership))?;
+            let identity = super::process::process_parent_birth(parent).ok();
+            if identity
+                .as_ref()
+                .is_none_or(|(_, birth)| grant["observation"]["birth_identity"] != birth.as_str())
+                || grant["observation"]["binding"] != target.binding
+                || grant["observation"]["pane_pid"] != parent
+                || super::process::process_parent_birth(target.process.identity.pid)
+                    .ok()
+                    .is_none_or(|(p, _)| p != parent)
+            {
+                return Err(HostError::new("relay replaced", HostErrorKind::Ownership));
+            }
+        }
         check_bound_process(
-            target.process.identity.pid,
+            if relay {target.process.parent}else{target.process.identity.pid},
             pane.address.pid,
             pane.dead,
             require_alive,
@@ -884,7 +904,16 @@ impl<R: CommandRunner> TmuxHost<R> {
                 })?);
             }
         }
-        let script = launch_script(plan, &inherited_identity_keys)?;
+        let relay = descriptor.identity.id == crate::providers::codex::APP_SERVER;
+        let script = if relay {
+            super::shell::launch_with_relay(
+                plan,
+                &inherited_identity_keys,
+                Some((&candidate, &self.directory.receipt().path)),
+            )?
+        } else {
+            launch_script(plan, &inherited_identity_keys)?
+        };
         if script.len() > self.limits.max_script_bytes {
             return Err(HostError::new(
                 "launch script limit",
@@ -1007,6 +1036,30 @@ impl<R: CommandRunner> TmuxHost<R> {
         // Persist attribution before native identity polling. A callback failure
         // stops all further effects; it never authorizes replay of the spawn.
         observe(&observation)?;
+        if relay {
+            let until = remaining(clock, deadline)
+                .ok_or_else(|| HostError::new("relay spawn deadline", HostErrorKind::Deadline))?;
+            let relay_process = capture_process(pid, &candidate, candidate_sha256, until)?;
+            if observation.birth_identity.as_deref() != Some(&relay_process.identity.birth_identity) {
+                return Err(HostError::new(
+                    "relay process incarnation",
+                    HostErrorKind::Ownership,
+                ));
+            }
+            // Grant only after F3 has durably attributed the actual pane and process.
+            let resume = if let crate::contract::plan::ExpectedSession::Resume(session) =
+                &plan.expected_session
+            {
+                Some(session.native_session.as_str())
+            } else {
+                None
+            };
+            let grant=serde_json::to_vec(&serde_json::json!({"observation":observation,"resume":resume,"model":resolved.model(),"bypass":resolved.request().bypass}))
+                    .map_err(|_|HostError::new("app-server grant",HostErrorKind::Invalid))?;
+            self.directory
+                .create_file("relay-grant", &grant)
+                .map_err(|_| HostError::new("app-server grant", HostErrorKind::Ownership))?;
+        }
         loop {
             let pane = self.query_pane(&initial.address.pane, clock, deadline)?;
             if pane.address.session != initial.address.session
@@ -1026,8 +1079,18 @@ impl<R: CommandRunner> TmuxHost<R> {
             let budget = remaining(clock, deadline).ok_or_else(|| {
                 HostError::new("native identity deadline", HostErrorKind::Deadline)
             })?;
+            let native_pid = if relay {
+                std::fs::read(observation.directory.path.join("relay-native"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .and_then(|r| r["pid"].as_u64())
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(0)
+            } else {
+                pid
+            };
             if let Ok(mut process) = capture_process(
-                pid,
+                native_pid,
                 &plan.executable,
                 resolved.request().native.executable_sha256,
                 budget,
@@ -1038,9 +1101,16 @@ impl<R: CommandRunner> TmuxHost<R> {
                         HostErrorKind::Deadline,
                     ));
                 }
-                if owner.as_ref().is_none_or(|(parent, birth)| {
-                    *parent != process.parent || *birth != process.identity.birth_identity
-                }) {
+                let matches = if relay {
+                    process.parent == pid && owner.is_some()
+                        && super::process::process_parent_birth(pid).ok() == owner
+                        && super::process::process_cwd_matches(native_pid, &plan.cwd)
+                } else {
+                    owner.as_ref().is_some_and(|(parent, birth)| {
+                        *parent == process.parent && *birth == process.identity.birth_identity
+                    })
+                };
+                if !matches {
                     return Err(HostError::new("spawn process incarnation", HostErrorKind::Ownership));
                 }
                 verify_executable_inputs(&inputs)?;
@@ -1144,9 +1214,24 @@ impl<R: CommandRunner> TmuxHost<R> {
                 Ok(None)
             }
             ProcessState::Alive if !pane.dead => {
-                let mut process = capture_process(observation.pane_pid, &observation.executable,
+                let relay = observation.provider.as_str() == crate::providers::codex::APP_SERVER;
+                let pid = if relay {
+                    std::fs::read(observation.directory.path.join("relay-native"))
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                        .and_then(|r| r["pid"].as_u64())
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| HostError::new("native receipt missing", HostErrorKind::Ownership))?
+                } else {
+                    observation.pane_pid
+                };
+                let mut process = capture_process(pid, &observation.executable,
                     observation.native.executable_sha256, remaining(clock, deadline).unwrap_or_default())?;
-                if Some(process.identity.birth_identity.as_str()) != observation.birth_identity.as_deref() {
+                if relay && process.parent != observation.pane_pid
+                    || !relay
+                        && Some(process.identity.birth_identity.as_str())
+                            != observation.birth_identity.as_deref()
+                {
                     return Err(HostError::new("spawn recovery process incarnation", HostErrorKind::Ownership));
                 }
                 verify_executable_inputs(&observation.inputs)?;

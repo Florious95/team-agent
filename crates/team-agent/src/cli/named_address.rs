@@ -973,7 +973,7 @@ fn resolve_leader(
             err
         })?;
     #[cfg(unix)]
-    if crate::pi_rpc::selected(receiver) && receiver["pi_rpc_team"] != team {
+    if crate::structured::managed(receiver) && receiver["pi_rpc_team"] != team {
         return Err(NamedAddressError::new(
             NamedAddressErrorKind::NameNotLive,
             "Pi RPC leader scope mismatch",
@@ -1026,6 +1026,27 @@ fn resolve_leader(
         crate::messaging::LeaderChannelResolution::Live(
             crate::messaging::LiveLeaderChannel::CodexAppServer(_),
         ) => resolve_app_server_leader(sender_workspace, target_workspace, team, parsed, receiver),
+        #[cfg(unix)]
+        crate::messaging::LeaderChannelResolution::Live(
+            crate::messaging::LiveLeaderChannel::Structured,
+        ) => Ok(ResolvedNamedAddress {
+            raw_name: parsed.display_name(),
+            target_kind: NamedTargetKind::Leader,
+            sender_workspace: sender_workspace.to_path_buf(),
+            target_workspace: target_workspace.to_path_buf(),
+            team_key: Some(team.to_string()),
+            agent_id: None,
+            pane_id: String::new(),
+            session_name: None,
+            window_name: None,
+            tmux_endpoint: None,
+            transport_kind: string_field(receiver, "transport_kind").map(str::to_owned),
+            app_server: None,
+            state_pane_id: None,
+            state_pane_stale: false,
+            agent_status: None,
+            warning: None,
+        }),
         crate::messaging::LeaderChannelResolution::Unbound(reason) => {
             let pane_id = string_field(receiver, "pane_id");
             let mut err = leader_not_attached_third_party(

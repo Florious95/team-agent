@@ -31,6 +31,15 @@ pub fn launch_script(
     plan: &LaunchPlan,
     inherited_identity_keys: &BTreeSet<String>,
 ) -> Result<Vec<u8>, HostError> {
+    launch_with_relay(plan, inherited_identity_keys, None)
+}
+
+/// Structured seats exec the supervisor; the host separately verifies its child.
+pub(crate) fn launch_with_relay(
+    plan: &LaunchPlan,
+    inherited_identity_keys: &BTreeSet<String>,
+    relay: Option<(&std::path::Path, &std::path::Path)>,
+) -> Result<Vec<u8>, HostError> {
     plan.environment
         .validate()
         .map_err(|_| HostError::new("launch environment", HostErrorKind::Invalid))?;
@@ -87,6 +96,12 @@ unset TEAM_AGENT_HOST_NAMES TEAM_AGENT_HOST_KEY
     script.extend_from_slice(b"export PATH=");
     script.extend(quote(&plan.launcher.search_path)?);
     script.extend_from_slice(b"\nexec ");
+    if let Some((candidate, directory)) = relay {
+        script.extend(quote(candidate.as_os_str())?);
+        script.extend_from_slice(b" __codex-worker ");
+        script.extend(quote(directory.as_os_str())?);
+        script.push(b' ');
+    }
     script.extend(quote(std::ffi::OsStr::new(&plan.launcher.command))?);
     for argument in &plan.arguments {
         script.push(b' ');

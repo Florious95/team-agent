@@ -262,7 +262,16 @@ impl Directory {
     }
 
     #[cfg(unix)]
-    fn native_seat(&self, agent: &str) -> Result<Option<(crate::contract_runtime::backend::Binding, team_agent_contract::orchestration::store::SeatRecord)>, String> {
+    pub(crate) fn native_seat(
+        &self,
+        agent: &str,
+    ) -> Result<
+        Option<(
+            crate::contract_runtime::backend::Binding,
+            team_agent_contract::orchestration::store::SeatRecord,
+        )>,
+        String,
+    > {
         use team_agent_contract::{contract::types::SeatId, orchestration::store::SeatStatus};
         if agent == "leader" || !native_recipient(self.recipient(agent)?) { return Ok(None); }
         let team = self.team.as_deref().ok_or("native recipient has no team scope")?;
@@ -447,7 +456,7 @@ impl Directory {
     pub(crate) fn probe(&self, agent: &str, deadline: Instant) -> Result<Endpoint, String> {
         let endpoint = self.endpoint(agent)?;
         #[cfg(unix)]
-        if crate::pi_rpc::selected(self.recipient(agent)?) {
+        if crate::structured::managed(self.recipient(agent)?) {
             crate::pi_rpc::probe(&self.workspace, self.team.as_deref().ok_or("pi_rpc: team missing")?, agent)?;
             return Ok(endpoint);
         }
@@ -478,7 +487,7 @@ impl Directory {
         stored: Option<(&str, &str, &str, Option<&str>)>, submitted: impl FnOnce() -> Result<(), String>, capture: Option<&mut Option<followup::Target>>,
     ) -> Result<Value, String> {
         #[cfg(unix)]
-        if crate::pi_rpc::selected(self.recipient(agent)?) {
+        if crate::structured::managed(self.recipient(agent)?) {
             return Err("pi_rpc requires a stored record reference".into());
         }
         #[cfg(unix)]
@@ -1256,10 +1265,28 @@ pub fn locate(workspace: &Path, team: Option<&str>) -> Result<Value, String> {
     for team in selectors {
         let directory = directory(workspace, team.as_deref())?;
         for agent in std::iter::once("leader".to_string()).chain(directory.agents()) {
+            #[cfg(unix)]
+            if agent == "leader" && directory.state["leader_receiver"].get("host").is_some() {
+                let r = &directory.state["leader_receiver"];
+                if crate::leader::start::rpc::process::live(&directory.workspace, r) {
+                    let mut item = json!({"workspace":directory.workspace,"team":directory.team,"agent":agent,"provider":r["provider"],"host":r["host"],"transport_kind":r["mode"]});
+                    if r["host"] == "process" {
+                        item["attach"] = json!(crate::structured::attach_command(
+                            &directory.workspace,
+                            directory.team.as_deref().unwrap_or_default(),
+                            &agent
+                        ))
+                    }
+                    endpoints.push(item);
+                } else {
+                    unavailable.push(json!({"workspace":directory.workspace,"team":directory.team,"agent":agent,"delivery_error":"structured leader not verified"}))
+                }
+                continue;
+            }
             let live = (|| {
                 let endpoint = directory.endpoint(&agent)?;
                 #[cfg(unix)]
-                if crate::pi_rpc::selected(directory.recipient(&agent)?) {
+                if crate::structured::managed(directory.recipient(&agent)?) {
                     crate::pi_rpc::probe(&directory.workspace, directory.team.as_deref().ok_or("pi_rpc: team missing")?, &agent)?;
                     return Ok(endpoint);
                 }
@@ -1280,6 +1307,16 @@ pub fn locate(workspace: &Path, team: Option<&str>) -> Result<Value, String> {
                     #[cfg(unix)]
                     if crate::pi_rpc::selected(directory.recipient(&agent)?) {
                         item["pi_rpc_attach"] = json!(crate::pi_rpc::attach_command(&directory.workspace, directory.team.as_deref().unwrap_or_default(), &agent));
+                    }
+                    #[cfg(unix)]
+                    if crate::structured::managed(directory.recipient(&agent)?)
+                        && !crate::pi_rpc::selected(directory.recipient(&agent)?)
+                    {
+                        item["attach"] = json!(crate::structured::attach_command(
+                            &directory.workspace,
+                            directory.team.as_deref().unwrap_or_default(),
+                            &agent
+                        ))
                     }
                     endpoints.push(item);
                 }

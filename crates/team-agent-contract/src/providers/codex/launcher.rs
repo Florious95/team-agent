@@ -52,7 +52,10 @@ impl RuntimeInstallation {
     /// The pane execs bare `codex` through this PATH; `engine` is never exec'd.
     pub fn launcher(&self) -> LaunchEntrypoint { self.command.launch_entrypoint(self.launcher_native.executable_sha256) }
     pub fn bind_catalog(&self, catalog: &CatalogObservation) -> Result<CatalogObservation, ContractError> {
-        if catalog.provider.as_str() != super::ID || catalog.native != self.launcher_native || catalog.schema != CATALOG_SOURCE.schema {
+        if !matches!(catalog.provider.as_str(), super::ID | super::APP_SERVER)
+            || catalog.native != self.launcher_native
+            || catalog.schema != CATALOG_SOURCE.schema
+        {
             return Err(ContractError::Mismatch("Codex catalog/runtime installation"));
         }
         let mut result = catalog.clone(); result.native = self.native.clone(); Ok(result)

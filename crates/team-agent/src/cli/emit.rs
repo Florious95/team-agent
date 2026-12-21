@@ -103,6 +103,17 @@ fn run_scoped(argv: &[String], cwd: &Path) -> ExitCode {
     if command == "leader-role" {
         return super::leader_prompt::run(&argv[1..]);
     }
+    #[cfg(unix)]
+    {
+        use crate::leader::start::rpc;
+        match command {
+            "__codex-worker"=>rpc::exit(crate::contract_runtime::app_server::run(&argv[1..])),
+            "__structured-leader"=>rpc::exit(rpc::process::host(cwd,&argv[1..])),
+            "structured"=>rpc::exit(crate::structured::command(cwd,&argv[1..]).map(|()|0)),
+            "pair-leader"|"unpair-leader"=>rpc::exit(rpc::external::command(cwd,command,&argv[1..]).map(|()|0)),
+            _=>{}
+        }
+    }
     if is_leader_passthrough_command(command) {
         return match cmd_leader_passthrough(command, &argv[1..], cwd) {
             Ok(result) => emit_result(result),

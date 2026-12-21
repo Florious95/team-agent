@@ -578,7 +578,7 @@ pub(crate) fn incept_launched_leader(
         Some(&mut target), Some(observed), Some(team), Some(metadata), Some(&mut receipt),
     );
     #[cfg(unix)]
-    if crate::pi_rpc::selected(metadata) {
+    if crate::structured::managed(metadata) {
         // A concurrent claim can win between the state CAS and registration.
         // Its index receipt is never ours to restore.
         if let Some(receipt) = &receipt {
@@ -748,7 +748,7 @@ fn claim_lease_no_incident_with_target(
         });
     let self_renewal = restored.is_some();
     #[cfg(unix)]
-    let retained_rpc = if self_renewal && crate::pi_rpc::selected(&expected_owner) {
+    let retained_rpc = if self_renewal && crate::structured::managed(&expected_owner) {
         Some(super::start::rpc::retained_metadata(&expected_owner))
     } else {
         None
@@ -758,7 +758,8 @@ fn claim_lease_no_incident_with_target(
     }
     if bound_pane_id.as_deref() == Some(caller_pane.as_str()) && (self_renewal || (expected_receiver.is_object() && bound_endpoint_matches_caller)) {
         #[cfg(unix)]
-        if crate::pi_rpc::selected(&expected_receiver) || crate::pi_rpc::selected(&expected_owner) {
+        if crate::structured::managed(&expected_receiver) || crate::structured::managed(&expected_owner)
+        {
             if launch_metadata.is_some() || caller_pane_info.is_none() {
                 return Err(LeaderError::Validation(
                     "cannot replace a managed Pi RPC host in place".into(),
@@ -889,7 +890,11 @@ fn claim_lease_no_incident_with_target(
     // an explicit takeover at this same address.
     let same_retained_address = caller_target.as_deref().and_then(|target| target.endpoint.as_deref())
         .zip(caller_pane_info).is_some_and(|(endpoint, pane)| retained_owner_at(state, endpoint, pane));
-    let owner_live = if same_retained_address {
+    let owner_live = if state["team_owner"].get("host").is_some()
+        || state["team_owner"]["transport_kind"] == "codex_app_server"
+    {
+        observed_bound_leader_live(state)?.unwrap_or(true)
+    } else if same_retained_address {
         true
     } else if caller_target.as_deref().and_then(|target| target.endpoint.as_ref()).is_some() {
         // Unknown ownership is not proof of death; automatic inception is non-forcing.
@@ -935,7 +940,10 @@ fn claim_lease_no_incident_with_target(
             ));
         }
         let locked_bound_pane = bound_pane(&locked);
-        let locked_owner_live = if caller_target.as_deref().and_then(|target| target.endpoint.as_ref()).is_some() {
+        let locked_owner_live = if locked["team_owner"].get("host").is_some()
+            || locked["team_owner"]["transport_kind"] == "codex_app_server"
+            || caller_target.as_deref().and_then(|target| target.endpoint.as_ref()).is_some()
+        {
             observed_bound_leader_live(&locked)?.unwrap_or(true)
         } else {
             locked_bound_pane.as_deref().is_some_and(|pane| {
@@ -1570,7 +1578,31 @@ fn observed_bound_leader_live_with_budget(
     state: &Value,
     budget: std::time::Duration,
 ) -> Result<Option<bool>, LeaderError> {
-    let Some(pane) = bound_pane(state) else { return Ok(Some(false)); };
+    #[cfg(unix)]
+    if state["team_owner"].get("host").is_some() {
+        return Ok(super::start::rpc::process::alive(&state["team_owner"]));
+    }
+    if state["team_owner"]["transport_kind"] == "codex_app_server"
+        || crate::codex_app_server::receiver_is_app_server(&state["leader_receiver"])
+    {
+        let app = &state["leader_receiver"]["app_server"];
+        return Ok(app["socket"]
+            .as_str()
+            .zip(app["thread_id"].as_str())
+            .map(|(s, t)| crate::codex_app_server::recorded_thread_may_be_live(s, t)));
+    }
+    let Some(pane) = bound_pane(state) else {
+        return Ok(
+            if state["team_owner"].is_object()
+                && state["team_owner"]["status"] != "exited"
+                && state["leader_receiver"]["status"] != "exited"
+            {
+                None
+            } else {
+                Some(false)
+            },
+        );
+    };
     let anchor = state.get("leader_receiver").filter(|receiver| receiver.is_object())
         .unwrap_or(&state["team_owner"]);
     let Some((endpoint, _)) = crate::tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(anchor))
@@ -2520,7 +2552,7 @@ fn apply_launch_metadata(state: &mut Value, team_key: &str, metadata: Option<&Va
         }
     }
     #[cfg(unix)]
-    if crate::pi_rpc::selected(&receiver) {
+    if crate::structured::managed(&receiver) {
         let owner = &mut state["teams"][team_key]["team_owner"];
         super::start::rpc::anchor_owner(owner, &receiver);
     }

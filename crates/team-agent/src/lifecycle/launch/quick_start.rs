@@ -1211,6 +1211,14 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
         .map_err(|e| LifecycleError::Compile(e.to_string()))?;
     override_spec_workspace(&mut spec, &workspace);
     let explicit_team_key = quick_start_requested_team_key(team_id, name).map(str::to_string);
+    #[cfg(unix)]
+    let explicit_team_key = explicit_team_key.or_else(|| {
+        let team = crate::state::caller::resolve(&workspace)
+            .ok()?
+            .managed_team?;
+        let d = crate::direct_delivery::directory(&workspace, Some(&team)).ok()?;
+        d.state["leader_receiver"].get("host").map(|_| team)
+    });
     let canonical_team_key = explicit_team_key
         .clone()
         .or_else(|| spec_team_id(&spec).filter(|team| !team.is_empty()))
@@ -1326,7 +1334,34 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
     let session_name = spec_session_name(&spec);
     // team_key 已在入口由显式 id/name 或 compiled spec identity 单次确定。
     let state_team_key = canonical_team_key;
-    if let Some((summary, blockers, next_actions)) = preflight_fresh_leader_identity(&workspace, transport) {
+    let mut preflight = None;
+    #[cfg(unix)]
+    if let Some(r) = leader_bootstrap
+        .as_ref()
+        .map(|b| &b["leader_receiver"])
+        .filter(|r| r.get("host").is_some())
+    {
+        if crate::leader::start::rpc::verify_caller(&workspace, &state_team_key, r).is_err()
+            || transport.list_targets().is_err()
+                && !std::process::Command::new("tmux")
+                    .arg("-V")
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+        {
+            return Ok(QuickStartReport::PreflightBlocked {
+                summary:
+                    "quick-start refused before spawn: structured identity or tmux unavailable"
+                        .into(),
+                blockers: vec!["stage=strict_provider reason=invalid_caller_tuple".into()],
+                next_actions: vec!["verify the owning conversation and tmux worker host".into()],
+                attach_commands: Vec::new(),
+            });
+        }
+        preflight = Some(None);
+    }
+    if let Some((summary, blockers, next_actions)) =
+        preflight.unwrap_or_else(|| preflight_fresh_leader_identity(&workspace, transport))
+    {
         return Ok(QuickStartReport::PreflightBlocked {
             summary,
             blockers,
@@ -1443,10 +1478,22 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
         // Recheck at the original bind/commit point: preflight is not a lease
         // over the caller pane. A lost caller must not start a coordinator.
         let _ = take_fresh_bind_refusal();
-        launch.leader_receiver_attached = bind_fresh_quick_start_leader(
-            &workspace, &state_team_key, seeded_owner.as_ref(),
-            seeded_receiver.as_ref(), transport,
-        )?;
+        let mut attached = None;
+        #[cfg(unix)]
+        if let Some(r) = seeded_receiver.as_ref().filter(|r| r.get("host").is_some()) {
+            attached =
+                Some(crate::leader::start::rpc::verify_caller(&workspace, &state_team_key, r).is_ok());
+        }
+        launch.leader_receiver_attached = match attached {
+            Some(bound) => bound,
+            None => bind_fresh_quick_start_leader(
+                &workspace,
+                &state_team_key,
+                seeded_owner.as_ref(),
+                seeded_receiver.as_ref(),
+                transport,
+            )?,
+        };
         if !launch.leader_receiver_attached {
             if let Some((stage, reason)) = take_fresh_bind_refusal() {
                 launch.leader_bind_stage = Some(stage.to_string());

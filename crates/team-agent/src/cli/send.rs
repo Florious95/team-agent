@@ -196,7 +196,10 @@ fn read_host_leader_alias(name: &str) -> Result<crate::leader::registry::LeaderR
             #[cfg(unix)]
             if let Ok(directory) = crate::direct_delivery::directory(&entry.workspace, Some(&entry.team_key)) {
                 let receiver = &directory.state["leader_receiver"];
-                if crate::pi_rpc::selected(receiver)
+                if receiver.get("host").is_some() && !crate::leader::start::rpc::process::live(&entry.workspace,receiver){
+                    return Err(CliError::Runtime("leader conversation is unverified; nothing was sent".into()))
+                }
+                if crate::structured::managed(receiver) && receiver.get("host").is_none()
                     && (receiver["owner_epoch"] != entry.owner_epoch
                         || crate::pi_rpc::probe(&entry.workspace, &entry.team_key, "leader").is_err())
                 {
