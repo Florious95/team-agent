@@ -492,9 +492,42 @@ fn a_stalled_then_departed_gui_blocks_neither_delivery_nor_the_host() {
 
 #[test]
 fn the_host_stdout_carries_only_protocol_frames() {
+    use std::io::Write;
     let mut leader = Leader::new("stdout");
     leader.launch(true, &[]);
     leader.wait_ready();
+    // Raw mode has no attach signal and the host never replays (the launch is ready before
+    // its own frontend attaches). Prove the attach first: a pinned thread/read sent on the
+    // GUI's stdin is only answered through an attached frontend. Keep stdin open throughout.
+    let tid = leader
+        .log()
+        .iter()
+        .find_map(|e| e["thread"].as_str().map(str::to_owned))
+        .expect("the native thread id");
+    let mut gui = leader.host.as_mut().unwrap().stdin.take().unwrap();
+    writeln!(
+        gui,
+        "{}",
+        json!({"id": "m39-attach", "method": "thread/read", "params": {"threadId": tid}})
+    )
+    .unwrap();
+    gui.flush().unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    let attached = |lines: &[String]| {
+        lines.iter().any(|l| {
+            serde_json::from_str::<Value>(l)
+                .is_ok_and(|f| f["id"] == "m39-attach" && f.get("result").is_some())
+        })
+    };
+    while !attached(&leader.received()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        attached(&leader.received()),
+        "the raw frontend answers a pinned request: {:?}\n{}",
+        leader.received(),
+        leader.diagnostics()
+    );
     // Raw mode has no ready signal: a send racing the launch may be stored only, so retry
     // with fresh ids until one is queued (this case checks framing, not exactly-once).
     let mut receipt = Value::Null;
@@ -541,6 +574,7 @@ fn the_host_stdout_carries_only_protocol_frames() {
             "without opt-in the frames are raw native JSONL: {line}"
         );
     }
+    drop(gui);
 }
 
 #[test]

@@ -191,6 +191,7 @@ class Server:
             tid = params.get("threadId") or str(uuid.uuid4())
             cwd = params.get("cwd") or os.getcwd()
             self.threads[tid] = cwd
+            log(thread=tid)
             self.start_mcp(params.get("config"))
             if method == "thread/start":
                 self.note("thread/started", thread=self.thread(tid, cwd))
