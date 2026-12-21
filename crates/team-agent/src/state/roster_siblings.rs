@@ -58,11 +58,19 @@ pub(crate) fn captured_siblings_with_starter(workspace: &Path, state: &Value, te
             };
             let ownership = if same { "same_leader" } else if sibling.is_some_and(|sibling| registry.get_or_insert_with(||
                 crate::leader::registry::list_with_unreadable(Some(workspace), &mut Vec::new()))
-                .iter().any(|(entry, status, _)| *status == "LIVE" && match starter {
-                    None => entry.team_key == key,
-                    Some(_) => same_field(sibling, &entry.channel, "leader_session_uuid")
-                        || same_field(sibling, &entry.channel, "pane_id") && socket(sibling).zip(socket(&entry.channel))
-                            .is_none_or(|(a, b)| crate::topology::same_endpoint(a, b)),
+                .iter().any(|(entry, status, reason)| {
+                    if starter.is_none() {
+                        return *status == "LIVE" && entry.team_key == key;
+                    }
+                    // A legacy app-server registration can still block a restart hint
+                    // when its thread can't be probed. This never grants a live route.
+                    let legacy_claim = reason.as_deref() == Some("leader_probe_unavailable")
+                        && entry.channel.get("host").is_none()
+                        && entry.channel["transport_kind"].as_str().unwrap_or(&entry.transport_kind) == "codex_app_server";
+                    (*status == "LIVE" || legacy_claim)
+                        && (same_field(sibling, &entry.channel, "leader_session_uuid")
+                            || same_field(sibling, &entry.channel, "pane_id") && socket(sibling).zip(socket(&entry.channel))
+                                .is_none_or(|(a, b)| crate::topology::same_endpoint(a, b)))
                 })) {
                 "another_live_leader"
             } else { "none" };

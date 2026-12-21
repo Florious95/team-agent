@@ -208,6 +208,8 @@ pub(crate) fn verify_renewal(
     Err(UNVERIFIED.into())
 }
 
+pub(crate) const INVALID_PI_ARGS: &str = "invalid Pi leader arguments; use one --mode rpc";
+
 pub(crate) fn start_rpc_leader(
     workspace: &Path,
     provider: Provider,
@@ -220,7 +222,7 @@ pub(crate) fn start_rpc_leader(
             && !crate::lifecycle::launch::pi_mcp::parse_pi_leader_args(args)
                 .is_ok_and(|args| args.rpc)
     {
-        return Err("invalid Pi leader arguments; use one --mode rpc".into());
+        return Err(INVALID_PI_ARGS.into());
     }
     let reservation = persist::reserve_leader_launch(workspace).map_err(|e| e.to_string())?;
     let mut plan = super::leader_start_plan_with_ambient_authority(
@@ -241,7 +243,7 @@ pub(crate) fn start_rpc_leader(
     )
     .map_err(|e| e.to_string())?;
     if process {
-        return process::launch(plan, reservation, envelope);
+        return process::start_process_leader(plan, reservation, envelope);
     }
     let identity = plan.identity.as_ref().ok_or(UNVERIFIED)?;
     let team = identity.team_id.as_str();

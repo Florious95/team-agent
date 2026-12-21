@@ -271,7 +271,7 @@ pub(crate) fn renew(workspace: &Path, team: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn launch<G>(
+pub(super) fn start_process_leader<G>(
     mut plan: super::super::LeaderStartPlan,
     reservation: G,
     envelope: bool,

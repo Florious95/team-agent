@@ -13,9 +13,13 @@ team-agent --version
 team-agent claim-leader --confirm
 team-agent pi
 team-agent agy
+team-agent pair-leader codex
+team-agent pair-leader pi
+team-agent structured pi-extension > ./pi-inbound.ts
 team-agent start
 team-agent start AGENT --provider PROVIDER --model MODEL --session fresh
 team-agent start reviewer
+team-agent start reviewer --provider pi
 team-agent stop <agent>
 team-agent agent clone reviewer --as second-reviewer --workspace . --team project-team
 team-agent agent fork reviewer --as continued-reviewer --workspace . --team project-team

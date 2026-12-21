@@ -47,10 +47,15 @@ pub(super) fn attach_stream(
     (|| {
         let target = Target::for_attach(&directory, agent)?;
         let proof = Proof::read(&target.scope.marker)?;
-        if target.codex && pi_only {
-            return Err("pi-rpc attach requires Pi".into());
+        let client = Client { target, proof };
+        if pi_only {
+            if client.target.codex {
+                return Err("pi-rpc attach requires Pi".into());
+            }
+            client.attach()
+        } else {
+            client.stream(envelope)
         }
-        Client { target, proof }.stream(envelope)
     })()
     .map_err(|error| super::route_error(route, error))
 }

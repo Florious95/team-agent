@@ -82,7 +82,14 @@ fn structured_launch(command: &str, values: &[String], cwd: &Path) -> Result<(),
     let mut after = false;
     let mut model = false;
     let mut effort = false;
-    let bad = "invalid structured leader arguments";
+    let bad = if provider == Provider::Pi {
+        if leader_launcher_json(values) || values.iter().any(|arg| is_leader_launcher_flag(arg)) {
+            return Err("Pi --mode rpc cannot be combined with launcher flags".into());
+        }
+        crate::leader::start::rpc::INVALID_PI_ARGS
+    } else {
+        "invalid structured leader arguments"
+    };
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--" if !after => after = true,
@@ -192,10 +199,23 @@ pub fn cmd_leader_passthrough(
                 rpc::exit(rpc::host(cwd, team, args));
             }
         }
-        if provider_args.iter().any(|arg| {
-            matches!(arg.split('=').next(), Some("--mode" | "--host" | "--jsonl-envelope" | "--cli-args"))
-        }) {
+        let cli_args = provider_args
+            .iter()
+            .any(|arg| arg == "--cli-args" || arg.starts_with("--cli-args="));
+        if (command == "codex" && cli_args)
+            || provider_args.iter().any(|arg| {
+                matches!(
+                    arg.split('=').next(),
+                    Some("--mode" | "--host" | "--jsonl-envelope")
+                )
+            })
+        {
             rpc::exit(structured_launch(command, provider_args, cwd).map(|()| 0));
+        }
+        if cli_args {
+            return Err(CliError::Usage(
+                "Pi leader does not accept --cli-args".into(),
+            ));
         }
     }
     let as_json = leader_launcher_json(provider_args);

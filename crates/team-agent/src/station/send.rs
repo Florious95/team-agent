@@ -260,12 +260,6 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 #[cfg(unix)]
                 if recipient == "leader" && !req.mailbox && req.envelope.is_none() {
                     let r = &directory.state["leader_receiver"];
-                    if crate::codex_app_server::receiver_is_app_server(r) {
-                        return Err(AddressError::new(
-                            "mailbox_required",
-                            "legacy app-server attachment accepts --mailbox only",
-                        ));
-                    }
                     if crate::structured::managed(r)
                         && crate::leader::start::rpc::process::native(r, &crate::state::caller::ancestors())
                     {
