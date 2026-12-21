@@ -184,6 +184,9 @@ def lane(name, args):
         # Separate from the original 19-case / 21-flow matrix and its coverage guard.
         cases = ["cold-0", "cold-100", "cold-500", "instant", "busy", "reconnect", "restart",
                  "faults", "tui-worker", "tui-leader", "tui-both"]
+    elif name == "nested_rpc":
+        # M40: a Pi RPC seat leads a sub-team; `tui-sub` keeps that leader but makes sub-echo a TUI.
+        cases = ["rpc", "tui-sub"]
     else:
         cases = manifest.read_text().split() if manifest.exists() else ["smoke"]
     if not cases or len(cases) != len(set(cases)):
@@ -194,7 +197,7 @@ def lane(name, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--provider", choices=("pi", "pi_rpc", "claude", "codex", "codex_protocol", "structured", "all"))
+    mode.add_argument("--provider", choices=("pi", "pi_rpc", "nested_rpc", "claude", "codex", "codex_protocol", "structured", "all"))
     mode.add_argument("--self-test", action="store_true")
     parser.add_argument("--bin", type=Path, help="exact candidate executable, never resolved via PATH")
     parser.add_argument("--tools", type=Path, help="private npm node_modules/.bin")
