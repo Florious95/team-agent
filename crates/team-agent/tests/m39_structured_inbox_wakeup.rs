@@ -9,10 +9,15 @@
 //!   `turn/steer` or `thread/inject_items`, whether the thread is idle or busy;
 //! - duplicates and mailbox-only sends submit nothing; no tmux is ever used;
 //! - a GUI that never reads, then disconnects, blocks neither delivery nor the host;
-//! - the host's stdout carries only protocol frames.
+//! - the host's stdout carries only protocol frames; with `--jsonl-envelope` every line is a
+//!   v1 envelope opened by a state snapshot, and frontend requests are pinned to the bound
+//!   thread (only thread/read, thread/queue/list and thread/queue/add reach Codex);
+//! - the Team MCP reaches the native server without writing `$CODEX_HOME`, over stdio only.
 //!
-//! Launch spelling is from the sealed L2; receipt detail field names await CORE_API_CONTRACT.md,
-//! so only `stored`, `duplicate` and `live` are asserted.
+//! Spelling and fields follow CORE_API_CONTRACT.md (core 493e0fd8): `send leader --detail
+//! --json` reports `route: codex_app_server` and `disposition: queued`; the host is the
+//! detached process named by `leader_receiver.host_pid`/`host_birth`, which outlives its
+//! frontend and is closed here by SIGTERM to that pid.
 #![cfg(unix)]
 #![allow(dead_code, clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 #[path = "support/proc_guard.rs"]
@@ -25,6 +30,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const FAKE: &str = include_str!("fixtures/m39/fake_codex.py");
@@ -50,13 +56,41 @@ struct Leader {
     home: PathBuf,
     bin: PathBuf,
     host: Option<proc_guard::FixtureGroup>,
-    /// A stalled GUI keeps its read end open and never reads it.
-    stalled: Option<std::process::ChildStdout>,
+    /// A stalled GUI reads the opening snapshot, then keeps its read end open and never reads
+    /// again; dropping this sender closes that read end (the GUI departs).
+    stalled: Option<std::sync::mpsc::Sender<()>>,
+    /// Launched with `--jsonl-envelope`: its opening snapshot is the readiness signal.
+    envelope: bool,
+    /// What a reading GUI has received, line by line.
+    lines: Arc<Mutex<Vec<String>>>,
 }
 
 impl Drop for Leader {
     fn drop(&mut self) {
         self.host.take();
+        // The host detaches from the frontend's group: close it by its published pid, then
+        // sweep only processes whose argv names this case root (the scripted codex, its MCP).
+        if let Some(pid) = self.host_pid() {
+            let _ = Command::new("/bin/kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+            let end = Instant::now() + Duration::from_secs(10);
+            while self.pid_alive(pid) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let marker = self.root.to_string_lossy().into_owned();
+        if let Ok(out) = Command::new("/bin/ps")
+            .args(["-ww", "-axo", "pid=,command="])
+            .output()
+        {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let (pid, command) = line.trim_start().split_once(' ').unwrap_or_default();
+                if command.contains(&marker) && pid != std::process::id().to_string() {
+                    let _ = Command::new("/bin/kill").args(["-KILL", pid]).status();
+                }
+            }
+        }
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -84,6 +118,8 @@ impl Leader {
             root,
             host: None,
             stalled: None,
+            envelope: false,
+            lines: Arc::default(),
         }
     }
 
@@ -103,23 +139,40 @@ impl Leader {
         command
     }
 
-    /// The GUI: a parent holding the host's stdio. `read_stdout=false` models a stalled GUI.
-    fn launch(&mut self, gui_reads: bool) -> Option<std::process::ChildStdout> {
+    /// The GUI: a parent holding the frontend's stdio. `gui_reads=false` models a stalled GUI.
+    /// Raw mode has no public ready signal, so cases that deliver use `--jsonl-envelope` and
+    /// wait for its opening snapshot (the frontend is attached; the launch is over).
+    fn launch(&mut self, gui_reads: bool, extra: &[&str]) {
+        self.envelope = extra.contains(&"--jsonl-envelope");
         let mut command = self.command(Path::new(env!("CARGO_BIN_EXE_team-agent")));
         command
             .args(["codex", "--mode", "app-server", "--host", "process"])
+            .args(extra)
             .stdout(Stdio::piped())
             .stderr(fs::File::create(self.root.join("host.stderr")).unwrap());
         let mut host =
             proc_guard::FixtureGroup::spawn(&mut command, &self.root, Duration::from_secs(110));
-        let stdout = host.stdout.take();
+        let stdout = host.stdout.take().expect("GUI pipe");
         self.host = Some(host);
-        if gui_reads {
-            stdout
-        } else {
-            self.stalled = stdout;
-            None
+        let sink = Arc::clone(&self.lines);
+        let (depart, stall) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut lines = BufReader::new(stdout).lines().map_while(Result::ok);
+            for line in lines.by_ref() {
+                sink.lock().unwrap().push(line);
+                if !gui_reads {
+                    let _ = stall.recv(); // stall with the pipe open until the GUI departs
+                    return;
+                }
+            }
+        });
+        if !gui_reads {
+            self.stalled = Some(depart);
         }
+    }
+
+    fn received(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
     }
 
     fn log(&self) -> Vec<Value> {
@@ -155,20 +208,75 @@ impl Leader {
         )
     }
 
-    fn host_alive(&mut self) -> bool {
+    fn state(&self) -> Value {
+        fs::read(self.ws.join(".team/runtime/state.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(Value::Null)
+    }
+
+    fn receiver(&self) -> Value {
+        let state = self.state();
+        state["teams"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(_, t)| t["leader_receiver"].clone())
+            .find(|r| r["status"] == "attached")
+            .unwrap_or(Value::Null)
+    }
+
+    fn host_pid(&self) -> Option<u32> {
+        self.receiver()["host_pid"].as_u64().map(|p| p as u32)
+    }
+
+    fn pid_alive(&self, pid: u32) -> bool {
+        Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// The frontend this test launched (the GUI's direct child).
+    fn frontend_alive(&mut self) -> bool {
         self.host
             .as_mut()
             .is_some_and(|h| h.try_wait().unwrap().is_none())
     }
 
-    /// Ready = the native thread exists, the Team MCP handshake happened in its subtree,
-    /// and the team publishes an attached leader receiver.
+    /// The published process host, which is not the frontend.
+    fn host_alive(&self) -> bool {
+        let receiver = self.receiver();
+        receiver["host"] == "process"
+            && receiver["pane_id"].is_null()
+            && self.host_pid().is_some_and(|pid| self.pid_alive(pid))
+    }
+
+    /// `team-agent locate` lists the leader as a live process-hosted endpoint.
+    fn located(&self) -> bool {
+        let out = self
+            .command(Path::new(env!("CARGO_BIN_EXE_team-agent")))
+            .args(["locate", "--json"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).is_ok_and(|v| {
+            v["endpoints"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|e| e["agent"] == "leader" && e["host"] == "process")
+        })
+    }
+
+    /// Ready = the native thread exists, the Team MCP handshake happened in its subtree, the
+    /// team publishes an attached leader receiver, and `locate` reports that leader live.
     fn wait_ready(&mut self) {
         let end = Instant::now() + Duration::from_secs(30);
         while Instant::now() < end {
-            if !self.host_alive() {
+            if !self.frontend_alive() {
                 panic!(
-                    "the process host exited before readiness\n{}",
+                    "the frontend exited before readiness\n{}",
                     self.diagnostics()
                 );
             }
@@ -187,7 +295,8 @@ impl Leader {
                         .flatten()
                         .any(|(_, t)| t["leader_receiver"]["status"] == "attached")
                 });
-            if thread.is_some() && handshake && attached {
+            let streaming = !self.envelope || !self.received().is_empty();
+            if thread.is_some() && handshake && attached && streaming && self.located() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -201,7 +310,7 @@ impl Leader {
     fn send(&self, args: &[&str]) -> (Output, Value) {
         let out = self
             .command(Path::new(env!("CARGO_BIN_EXE_team-agent")))
-            .args(["send", "--to-leader", "--json"])
+            .args(["send", "leader", "--detail", "--json"])
             .args(args)
             .output()
             .unwrap();
@@ -234,6 +343,19 @@ impl Leader {
     }
 }
 
+fn delivered(receipt: &Value) {
+    assert_eq!(receipt["stored"], true, "stored first: {receipt}");
+    assert_eq!(
+        receipt["live"], true,
+        "submitted to the bound thread: {receipt}"
+    );
+    assert_eq!(receipt["route"], "codex_app_server", "{receipt}");
+    assert_eq!(
+        receipt["disposition"], "queued",
+        "queued, not consumed: {receipt}"
+    );
+}
+
 fn text(add: &Value) -> String {
     add["params"]["input"]
         .as_array()
@@ -247,7 +369,7 @@ fn text(add: &Value) -> String {
 #[test]
 fn a_teammate_message_is_queued_once_on_the_bound_thread_idle_or_busy() {
     let mut leader = Leader::new("queue");
-    let _gui = leader.launch(true);
+    leader.launch(true, &["--jsonl-envelope"]);
     leader.wait_ready();
     let init = leader.frames("initialize");
     assert!(
@@ -263,7 +385,7 @@ fn a_teammate_message_is_queued_once_on_the_bound_thread_idle_or_busy() {
     );
 
     let (_, idle) = leader.send(&["--message-id", "m39-idle", "M39_IDLE_MARK"]);
-    assert_eq!(idle["stored"], true, "stored before any submission: {idle}");
+    delivered(&idle);
     let adds = leader.wait_queue_adds(1, Duration::from_secs(10));
     assert_eq!(
         adds.len(),
@@ -290,6 +412,7 @@ fn a_teammate_message_is_queued_once_on_the_bound_thread_idle_or_busy() {
 
     fs::write(leader.bin.join("busy"), "").unwrap();
     let (_, busy) = leader.send(&["--message-id", "m39-busy", "M39_BUSY_MARK"]);
+    delivered(&busy);
     let adds = leader.wait_queue_adds(2, Duration::from_secs(10));
     assert_eq!(
         adds.len(),
@@ -311,6 +434,18 @@ fn a_teammate_message_is_queued_once_on_the_bound_thread_idle_or_busy() {
         "a process host uses no tmux: {}",
         leader.tmux_calls()
     );
+    assert!(
+        !leader.root.join("codex-home/config.toml").exists(),
+        "the Team MCP is handed over per launch; the user's CODEX_HOME is never written"
+    );
+    assert!(
+        !leader
+            .log()
+            .iter()
+            .any(|e| e.get("unsupported_listen").is_some()),
+        "the host speaks to its own native server over stdio\n{}",
+        leader.diagnostics()
+    );
 }
 
 #[test]
@@ -318,7 +453,7 @@ fn a_stalled_then_departed_gui_blocks_neither_delivery_nor_the_host() {
     let mut leader = Leader::new("slowgui");
     // Each turn floods 8 MiB of deltas toward a GUI that never reads its stdout.
     fs::write(leader.bin.join("flood"), (8 * 1024 * 1024).to_string()).unwrap();
-    leader.launch(false);
+    leader.launch(false, &["--jsonl-envelope"]);
     leader.wait_ready();
     for (i, mark) in ["M39_SLOW_1", "M39_SLOW_2"].iter().enumerate() {
         let started = Instant::now();
@@ -358,19 +493,42 @@ fn a_stalled_then_departed_gui_blocks_neither_delivery_nor_the_host() {
 #[test]
 fn the_host_stdout_carries_only_protocol_frames() {
     let mut leader = Leader::new("stdout");
-    let stdout = leader.launch(true).expect("GUI pipe");
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let sink = std::sync::Arc::clone(&lines);
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            sink.lock().unwrap().push(line);
-        }
-    });
+    leader.launch(true, &[]);
     leader.wait_ready();
-    let (_, receipt) = leader.send(&["--message-id", "m39-stdout", "M39_STDOUT_MARK"]);
+    // Raw mode has no ready signal: a send racing the launch may be stored only, so retry
+    // with fresh ids until one is queued (this case checks framing, not exactly-once).
+    let mut receipt = Value::Null;
+    for i in 0..10 {
+        receipt = leader
+            .send(&[
+                "--message-id",
+                &format!("m39-stdout-{i}"),
+                "M39_STDOUT_MARK",
+            ])
+            .1;
+        if receipt["live"] == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    delivered(&receipt);
     leader.wait_queue_adds(1, Duration::from_secs(10));
-    std::thread::sleep(Duration::from_millis(500));
-    for line in lines.lock().unwrap().iter() {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !leader
+        .received()
+        .iter()
+        .any(|l| l.contains("turn/completed"))
+        && Instant::now() < end
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let lines = leader.received();
+    assert!(
+        lines.iter().any(|l| l.contains("turn/completed")),
+        "the GUI sees the native turn: {lines:?}\n{}",
+        leader.diagnostics()
+    );
+    for line in &lines {
         let frame: Value = serde_json::from_str(line).unwrap_or_else(|_| {
             panic!("non-JSON on the GUI channel: {line:?} (receipt {receipt})")
         });
@@ -378,13 +536,146 @@ fn the_host_stdout_carries_only_protocol_frames() {
             frame.get("method").is_some() || frame.get("id").is_some(),
             "only protocol frames, never summaries or acknowledgements: {line}"
         );
+        assert!(
+            frame.get("kind").is_none() && frame.get("payload").is_none(),
+            "without opt-in the frames are raw native JSONL: {line}"
+        );
     }
+}
+
+#[test]
+fn an_enveloped_frontend_sees_a_snapshot_and_is_pinned_to_the_bound_thread() {
+    use std::io::Write;
+    let mut leader = Leader::new("envelope");
+    leader.launch(true, &["--jsonl-envelope"]);
+    leader.wait_ready();
+    let parsed = |lines: &[String]| -> Vec<Value> {
+        lines
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("non-JSON: {l:?}")))
+            .collect()
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while leader.received().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let first = parsed(&leader.received())
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no state snapshot\n{}", leader.diagnostics()));
+    assert!(
+        first["v"] == 1
+            && first["provider"] == "codex"
+            && first["seq"] == 1
+            && first["kind"] == "activity",
+        "a current binding starts with a state snapshot: {first}"
+    );
+    let tid = first["payload"]["sessionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        !tid.is_empty(),
+        "the snapshot names the bound thread: {first}"
+    );
+    let (_, receipt) = leader.send(&["--message-id", "m39-env", "M39_ENVELOPE_MARK"]);
+    delivered(&receipt);
+    let adds = leader.wait_queue_adds(1, Duration::from_secs(10));
+    assert_eq!(adds.len(), 1, "{receipt}");
+    assert_eq!(
+        adds[0]["params"]["threadId"],
+        tid.as_str(),
+        "the snapshot thread is the bound thread"
+    );
+
+    let input = |text: &str| json!([{"type": "text", "text": text, "text_elements": []}]);
+    let mut gui = leader.host.as_mut().unwrap().stdin.take().unwrap();
+    for frame in [
+        json!({"id": "m39-read", "method": "thread/read", "params": {"threadId": tid}}),
+        json!({"id": "m39-gui-q", "method": "thread/queue/add", "params": {"threadId": tid,
+            "clientUserMessageId": "m39-gui-q", "input": input("M39_GUI_QUEUE")}}),
+    ] {
+        writeln!(gui, "{frame}").unwrap();
+    }
+    gui.flush().unwrap();
+    let adds = leader.wait_queue_adds(2, Duration::from_secs(10));
+    assert!(
+        adds.iter()
+            .any(|a| text(a).contains("M39_GUI_QUEUE") && a["params"]["threadId"] == tid.as_str()),
+        "the frontend may queue on the pinned thread: {adds:?}\nGUI received: {:?}\n{}",
+        leader.received(),
+        leader.diagnostics()
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    let response = loop {
+        let found = parsed(&leader.received())
+            .into_iter()
+            .find(|e| e["payload"]["id"] == "m39-read" && e["payload"].get("result").is_some());
+        if found.is_some() || Instant::now() > end {
+            break found;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        response.is_some_and(|r| r["kind"] == "response"),
+        "a pinned thread/read is answered with its native id: {:?}\n{}",
+        leader.received(),
+        leader.diagnostics()
+    );
+    // Refused requests may end this frontend connection; they must never reach Codex.
+    for frame in [
+        json!({"id": "m39-start", "method": "turn/start", "params": {"threadId": tid, "input": input("M39_GUI_START")}}),
+        json!({"id": "m39-steer", "method": "turn/steer", "params": {"threadId": tid, "input": input("M39_GUI_STEER")}}),
+        json!({"id": "m39-other", "method": "thread/read", "params": {"threadId": "m39-not-bound"}}),
+    ] {
+        let _ = writeln!(gui, "{frame}");
+    }
+    let _ = gui.flush();
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(
+        leader.forbidden_frames().is_empty(),
+        "turn/start and turn/steer from the frontend never reach Codex: {:?}",
+        leader.forbidden_frames()
+    );
+    assert!(
+        !leader
+            .frames("thread/read")
+            .iter()
+            .any(|f| f["params"]["threadId"] == "m39-not-bound"),
+        "a request naming another thread never reaches Codex"
+    );
+    let all = parsed(&leader.received());
+    for (i, e) in all.iter().enumerate() {
+        assert!(
+            e["v"] == 1
+                && e["provider"] == "codex"
+                && e["generation"] == first["generation"]
+                && e["seq"] == (i + 1) as u64
+                && e.get("payload").is_some()
+                && [
+                    "activity",
+                    "delta",
+                    "tool",
+                    "request",
+                    "response",
+                    "turn_complete",
+                    "error"
+                ]
+                .contains(&e["kind"].as_str().unwrap_or_default()),
+            "every stdout line is a v1 envelope in order: {e}"
+        );
+    }
+    assert!(
+        first["generation"].as_str().is_some_and(|g| !g.is_empty()),
+        "{first}"
+    );
+    assert!(leader.host_alive(), "the host keeps running");
 }
 
 #[test]
 fn a_refused_queue_is_reported_and_never_rerouted() {
     let mut leader = Leader::new("noqueue");
-    let _gui = leader.launch(true);
+    leader.launch(true, &["--jsonl-envelope"]);
     leader.wait_ready();
     fs::write(leader.bin.join("noqueue"), "").unwrap();
     let (_, receipt) = leader.send(&["--message-id", "m39-noqueue", "M39_NOQUEUE_MARK"]);
@@ -395,6 +686,10 @@ fn a_refused_queue_is_reported_and_never_rerouted() {
     assert_ne!(
         receipt["live"], true,
         "a refused submission is not a delivery: {receipt}"
+    );
+    assert_ne!(
+        receipt["disposition"], "queued",
+        "a refused submission is not queued: {receipt}"
     );
     std::thread::sleep(Duration::from_millis(800));
     assert!(
@@ -420,7 +715,7 @@ fn a_refused_queue_is_reported_and_never_rerouted() {
 #[test]
 fn an_unanswered_approval_is_refused_within_a_bound_and_never_approved() {
     let mut leader = Leader::new("approval");
-    let _gui = leader.launch(true); // the GUI reads but never answers
+    leader.launch(true, &["--jsonl-envelope"]); // the GUI reads but never answers
     leader.wait_ready();
     fs::write(leader.bin.join("approval"), "").unwrap();
     leader.send(&["--message-id", "m39-approval", "M39_APPROVAL_MARK"]);
@@ -455,7 +750,7 @@ fn an_unanswered_approval_is_refused_within_a_bound_and_never_approved() {
 #[test]
 fn a_shell_outside_the_native_subtree_cannot_operate_the_team() {
     let mut leader = Leader::new("foreign");
-    let _gui = leader.launch(true);
+    leader.launch(true, &[]);
     leader.wait_ready();
     let before = fs::read(leader.ws.join(".team/runtime/state.json")).unwrap();
     // This test process shares the workspace and the GUI's parent, not the native subtree.

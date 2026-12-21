@@ -2,8 +2,9 @@
 
 Runs two lanes through run.py: `codex_protocol` pins the codex 0.179.0 / Pi 1.8.0 facts the
 channel depends on (a pass is not Team Agent evidence), and `structured` runs process-hosted
-Pi RPC and Codex app-server leaders with tmux workers. An independent app-server proves the
-external queue only; it says nothing about the Desktop App's polling or UI.
+Pi RPC and Codex app-server leaders, plus a paired plain Pi (bridge extension) and a paired
+listening app-server (`codex queue --remote`), each with a tmux worker. The app-server stands in
+for the Codex App's server only; it says nothing about the Desktop App's polling or UI.
 """
 import hashlib
 import json
@@ -15,7 +16,8 @@ import tempfile
 from unittest import SkipTest
 
 ORACLE = {"busy", "queue", "writer", "identity", "socket-uds", "pi-extension"}
-STRUCTURED = {"pi-process", "pi-busy", "codex-process-uds", "codex-busy-uds"}
+STRUCTURED = {"pi-process", "pi-busy", "codex-process", "codex-busy", "pi-pair", "codex-pair-uds"}
+PROCESS = {"pi-process", "pi-busy", "codex-process", "codex-busy"}
 
 
 def lane(script, provider, binary, tmp):
@@ -65,13 +67,21 @@ def test_e2e_offline_structured_inbox_wakeup():
     assert o["socket-uds"]["remote_queue_ms"] < 2000
     assert o["pi-extension"]["pi_idle_follow_starts"] and o["pi-extension"]["pi_steer_before_follow"]
     assert o["pi-extension"]["pi_direct_exposure"] and o["pi-extension"]["pi_eof_exit"] == 0
-    for scenario in STRUCTURED:
-        row = by[("structured", scenario)]
-        assert row["host"] == "process" and row["leader_pane"] is False and row["host_closed"], scenario
-        assert row["round_trips"] >= 1, scenario
-    assert by[("structured", "pi-busy")]["round_trips"] == 2
-    assert set(by[("structured", "pi-busy")]["queued"]) == {"leader", "echo"}
-    assert by[("structured", "codex-busy-uds")]["busy"] and by[("structured", "codex-busy-uds")]["new_turn"]
+    s = {name: by[("structured", name)] for name in STRUCTURED}
+    for name in PROCESS:
+        row = s[name]
+        assert row["host"] == "process" and row["leader_pane"] is False and row["host_closed"], name
+        assert row["frontend_closed_host_alive"] and row["round_trips"] >= 1, name
+    assert s["pi-busy"]["round_trips"] == 2
+    assert set(s["pi-busy"]["queued"]) == {"leader", "echo"}
+    for name in ("codex-process", "codex-busy"):
+        assert s[name]["route"] == "codex_app_server" and s[name]["new_turn"] and s[name]["envelopes"] >= 1, name
+    assert s["codex-busy"]["busy"]
+    for name, route in (("pi-pair", "pi_bridge"), ("codex-pair-uds", "codex_queue")):
+        row = s[name]
+        assert row["host"] == "external" and row["paired"] and row["unpaired"] and row["new_turn"], name
+        assert row["round_trips"] == 1 and row["route"] == route, name
+    assert s["pi-pair"]["disposition"] == "started"
     if "--json" in sys.argv:
         print(json.dumps(rows))
 
@@ -79,4 +89,4 @@ def test_e2e_offline_structured_inbox_wakeup():
 if __name__ == "__main__":
     test_e2e_offline_structured_inbox_wakeup()
     if "--json" not in sys.argv:
-        print("PASS test_e2e_offline_structured_inbox_wakeup: 6 oracle + 4 structured clean cases")
+        print("PASS test_e2e_offline_structured_inbox_wakeup: 6 oracle + 6 structured clean cases")

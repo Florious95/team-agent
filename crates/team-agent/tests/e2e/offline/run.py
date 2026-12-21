@@ -117,7 +117,8 @@ def launch(root, name, scenario, args):
     return report
 
 
-# codex 0.179.0 `app-server --listen` leaves <sha256>.lock files here (outside CODEX_HOME).
+# codex 0.179.0 `app-server --listen unix://P` makes P a symlink to a <sha256> socket here (outside
+# CODEX_HOME) plus a <sha256>.lock; a server killed after SIGTERM leaves its socket behind.
 DAEMON = f"/private/tmp/codex-daemon-{os.getuid()}"
 
 
@@ -133,7 +134,7 @@ def daemon_entries():
 
 
 def clean_daemon(before):
-    """Remove only the lock entries this case created; report anything else left behind."""
+    """Remove only the lock and socket entries this case created; report anything else left behind."""
     after = daemon_entries()
     if after is None:
         return 0, []
@@ -141,7 +142,7 @@ def clean_daemon(before):
     removed, left = 0, []
     for entry in created:
         path = Path(DAEMON) / entry
-        if entry.endswith(".lock") and path.is_file() and not path.is_symlink():
+        if not path.is_symlink() and (entry.endswith(".lock") and path.is_file() or path.is_socket()):
             path.unlink()
             removed += 1
         else:

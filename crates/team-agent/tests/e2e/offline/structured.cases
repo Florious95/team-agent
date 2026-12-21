@@ -1,1 +1,1 @@
-pi-process pi-busy codex-process-uds codex-busy-uds
+pi-process pi-busy codex-process codex-busy pi-pair codex-pair-uds

@@ -103,9 +103,23 @@ fn assert_reached_native_lookup(provider: &str, args: &[&str]) {
     );
 }
 
-/// A recording `codex` that never becomes ready, and a `tmux` that records any use.
-const RECORDER: &str =
-    "#!/bin/sh\nprintf '%s %s\\n' \"$(basename \"$0\")\" \"$*\" >> \"$M39_ARGV\"\nexit 3\n";
+/// A recording `codex` that never becomes ready, and a `tmux` that records any use. Each call
+/// is logged as `<tool> <subcommand>`: global `-c/--config/--enable/--disable K` pairs that
+/// precede the subcommand are skipped (Codex accepts them there), and any exact `--mode` or
+/// `--host` argument anywhere is logged as `LAUNCHER <flag>`.
+const RECORDER: &str = r#"#!/bin/sh
+sub=; bad=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -c|--config|--enable|--disable) if [ -z "$sub" ]; then shift; [ $# -gt 0 ] && shift; continue; fi ;;
+    --mode|--host) bad="$bad $1" ;;
+  esac
+  [ -z "$sub" ] && sub=$1
+  shift
+done
+printf '%s %s%s\n' "$(basename "$0")" "$sub" "${bad:+ LAUNCHER$bad}" >> "$M39_ARGV"
+exit 3
+"#;
 
 #[test]
 fn codex_app_server_mode_runs_the_native_server_and_a_process_host_needs_no_tmux() {
@@ -148,14 +162,19 @@ fn codex_app_server_mode_runs_the_native_server_and_a_process_host_needs_no_tmux
             !out.status.success(),
             "{args:?}: the recorder never becomes ready: {text}"
         );
+        // `--host tmux` keeps the server in a pane, so a refusing tmux stops it before Codex.
         assert!(
-            calls.lines().any(|l| l.starts_with("codex app-server")),
+            if tmux_allowed {
+                calls.lines().any(|l| l.starts_with("tmux"))
+            } else {
+                calls.lines().any(|l| l == "codex app-server")
+            },
             "{args:?}: the native child is `codex app-server`; calls={calls:?} out={text}"
         );
         assert!(
             !calls
                 .lines()
-                .any(|l| l.starts_with("codex") && (l.contains("--mode") || l.contains("--host"))),
+                .any(|l| l.starts_with("codex") && l.contains("LAUNCHER")),
             "{args:?}: launcher flags never reach Codex; calls={calls:?}"
         );
         if !tmux_allowed {

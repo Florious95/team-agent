@@ -5,7 +5,8 @@
 //! upgraded into an external-app delivery. Team Agent never writes into the user's Pi directory
 //! on its own; the plain-Pi extension is opt-in. The skill gives one concise pairing example and
 //! the Pi `"exposure":"direct"` requirement (STAGE1_CODEX_PROBE.md §6–§7).
-//! The pairing command itself awaits CORE_API_CONTRACT.md; positive pairing cases are not here.
+//! Spelling follows CORE_API_CONTRACT.md (core 493e0fd8). Positive pairing against real
+//! codex 0.179.0 / Pi 1.8.0 is the offline `structured` lane (`pi-pair`, `codex-pair-uds`).
 #![cfg(unix)]
 #![allow(dead_code, clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
@@ -138,15 +139,21 @@ fn an_inherited_codex_thread_id_is_not_a_pairing() {
     let out = case.cli(
         &[
             "send",
-            "--to-leader",
+            "leader",
             "--team",
             "t",
+            "--detail",
             "--json",
             "M39_ENV_ONLY",
         ],
         &env,
     );
     let receipt: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    assert!(
+        receipt.is_object() && !receipt.to_string().contains("usage error"),
+        "a real send outcome, not a usage error: {receipt} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_ne!(
         receipt["live"], true,
         "no pairing, no live delivery: {receipt}"
@@ -197,15 +204,21 @@ fn a_legacy_attach_is_not_upgraded_into_an_external_app_delivery() {
     let out = case.cli(
         &[
             "send",
-            "--to-leader",
+            "leader",
             "--team",
             "t",
+            "--detail",
             "--json",
             "M39_LEGACY_UPGRADE",
         ],
         &env,
     );
     let receipt: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    assert!(
+        receipt.is_object() && !receipt.to_string().contains("usage error"),
+        "a real send outcome, not a usage error: {receipt} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_ne!(receipt["live"], true, "{receipt}");
     assert!(
         !case.calls().lines().any(|l| l.starts_with("codex queue")),
@@ -233,6 +246,8 @@ fn team_agent_never_writes_into_the_users_pi_directories() {
     for args in [
         vec!["pi", "--mode", "rpc", "--host", "process"],
         vec!["pi", "--", "--mode", "rpc"],
+        vec!["structured", "pi-extension"],
+        vec!["pair-leader", "pi"],
         vec!["doctor", "--json"],
         vec!["leaders", "--json"],
         vec!["status", "--json"],
@@ -252,7 +267,6 @@ fn team_agent_never_writes_into_the_users_pi_directories() {
 
 #[test]
 fn the_skill_states_the_plain_pi_direct_exposure_boundary() {
-    // The pairing example's command spelling awaits CORE_API_CONTRACT.md; only the boundary is fixed.
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/team-agent/SKILL.md");
     let flat: String = fs::read_to_string(&path)
         .unwrap()
@@ -261,4 +275,15 @@ fn the_skill_states_the_plain_pi_direct_exposure_boundary() {
         .join(" ");
     assert!(flat.contains("\"exposure\":\"direct\"") || flat.contains("\"exposure\": \"direct\""),
         "plain Pi needs `\"exposure\":\"direct\"` in mcp.json for direct Team tools; codemode is not direct");
+    for spelling in [
+        "team-agent pair-leader codex",
+        "team-agent pair-leader pi",
+        "team-agent structured pi-extension > ./pi-inbound.ts",
+        "pi --mode rpc -e ./pi-inbound.ts",
+    ] {
+        assert!(
+            flat.contains(spelling),
+            "the skill gives the published spelling `{spelling}`"
+        );
+    }
 }

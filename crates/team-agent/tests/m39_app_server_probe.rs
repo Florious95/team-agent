@@ -285,13 +285,19 @@ fn a_legacy_attach_stores_only_and_never_drives_the_thread() {
     assert_eq!(value["status"], "claimed", "vacant team: payload={value}");
     let out = case.cli(&[
         "send",
-        "--to-leader",
+        "leader",
         "--team",
         TEAM,
+        "--detail",
         "--json",
         "M39_LEGACY_ATTACH",
     ]);
     let receipt: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    assert!(
+        receipt.is_object() && !receipt.to_string().contains("usage error"),
+        "a real send outcome, not a usage error: {receipt} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_ne!(
         receipt["live"], true,
         "a legacy attach is not a verified follow-up target: {receipt}"

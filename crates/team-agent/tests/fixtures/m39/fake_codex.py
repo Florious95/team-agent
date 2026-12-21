@@ -255,27 +255,36 @@ class Server:
             child.kill()
 
 
+def split(argv):
+    """codex [-c key=value ...] <subcommand> [args]: global overrides may precede the subcommand."""
+    i = 0
+    while i < len(argv) and argv[i] in ("-c", "--config", "--enable", "--disable"):
+        i += 2
+    return argv[:i], argv[i:]
+
+
 def main(argv):
     log(argv=argv, codex_home=os.environ.get("CODEX_HOME"), cwd=os.getcwd(),
         env_keys=sorted(k for k in os.environ if k.startswith(("CODEX_", "TEAM_AGENT_"))))
-    if argv[:1] == ["--version"]:
+    overrides, rest = split(argv)
+    if rest[:1] == ["--version"]:
         print("codex-cli 0.179.0")
         return 0
-    if argv[:2] == ["debug", "models"]:
+    if rest[:2] == ["debug", "models"]:
         print(json.dumps({"models": [{"slug": "gpt-5.5", "display_name": "GPT-5.5", "visibility": "list",
                                       "supported_reasoning_levels": [{"effort": e, "description": e}
                                                                      for e in ("low", "medium", "high")]}]}))
         return 0
-    if argv[:1] == ["queue"]:
-        args = dict(zip(argv[1::2], argv[2::2]))
+    if rest[:1] == ["queue"]:
+        args = dict(zip(rest[1::2], rest[2::2]))
         print(f"Queued message q-{uuid.uuid4()} for thread {args.get('--thread')}.")
         return 0
-    if "app-server" in argv[:1]:
-        listen = argv[argv.index("--listen") + 1] if "--listen" in argv else "stdio://"
+    if rest[:1] == ["app-server"]:
+        listen = rest[rest.index("--listen") + 1] if "--listen" in rest else "stdio://"
         if listen not in ("stdio://", ""):
             log(unsupported_listen=listen)
             return 2
-        Server(argv[1:]).serve()
+        Server(overrides + rest[1:]).serve()
         return 0
     return 2
 
