@@ -185,8 +185,9 @@ def lane(name, args):
         cases = ["cold-0", "cold-100", "cold-500", "instant", "busy", "reconnect", "restart",
                  "faults", "tui-worker", "tui-leader", "tui-both"]
     elif name == "nested_rpc":
-        # M40: a Pi RPC seat leads a sub-team; `tui-sub` keeps that leader but makes sub-echo a TUI.
-        cases = ["rpc", "tui-sub"]
+        # M40: a Pi RPC seat leads a sub-team; `tui-sub` keeps that leader but makes sub-echo a TUI;
+        # `restart` restarts the sub-team, `reclaim` restarts the parent seat and repairs the binding.
+        cases = ["rpc", "tui-sub", "restart", "reclaim"]
     else:
         cases = manifest.read_text().split() if manifest.exists() else ["smoke"]
     if not cases or len(cases) != len(set(cases)):

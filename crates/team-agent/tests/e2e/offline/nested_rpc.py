@@ -24,11 +24,17 @@ nested leader's pane, which is exactly the forbidden fallback when that pane is 
 
 Contract checked here, all through real Pi 1.8.0 tools against the loopback mock:
 (a) sub-team doctor L6 PASS from every caller (driver, parent, worker-a), never unbound and
-    never certifying worker-a's relay pane as a terminal receiver;
+    never certifying worker-a's relay pane while the receiver is a terminal (direct_tmux) one;
 (b) sub-team doctor L3 `1/1 running (sub-echo)` and L5 `1 routes` while sub-echo runs;
 (c) sub-echo's reply is a native pi_rpc delivery and a new model turn of worker-a without
     any inbox call, and no raw paste/keys reach worker-a's relay pane;
 (d) both teams stop cleanly and the fixture closes without forced cleanup.
+The binding must also follow both lifetimes, each reply again a native push into worker-a's
+current conversation: in case `restart` worker-a stops and restarts sub-echo (r1); in case
+`reclaim` the leader restarts worker-a (new relay generation, same session), doctor L6 must fail
+on the stale binding, and the repair doctor names (`claim-leader --confirm` from worker-a)
+must restore it (r2). On c6bd5d48 and f2c7409d alike r2 is refused `caller_not_leader_shaped`,
+after which worker-a can neither send to nor stop its own sub-team.
 """
 import errno
 import json
@@ -54,6 +60,9 @@ class Nested:
         self.boot, self.teardown = "BOOT" + t, "CONTROL_teardown" + t
         self.task, self.ping, self.reply = "TASK" + t, "PING" + t, "REPLY" + t
         self.halt, self.stopped = "TEARDOWN" + t, "SUBSTOPPED" + t
+        self.resub, self.reclaim = "RESTARTSUB" + t, "RECLAIM" + t
+        self.rounds = [("", self.ping, self.reply), ("B", "PINGB" + t, "REPLYB" + t),
+                       ("C", "PINGC" + t, "REPLYC" + t)]
         self.seen, self.texts = {}, {}
         self.sub_args = ARGS if c.scenario == "rpc" else ["--offline", "--no-skills"]
         c.report.update(campaign=t, sub_rpc=c.scenario == "rpc")
@@ -65,10 +74,10 @@ class Nested:
     def bash(self, step, line):
         return Reply(tool="bash", args={"command": line}, call_id=step)
 
-    def start(self, seat, team, role, args):
+    def start(self, seat, team, role, args, out=""):
         return shlex.join(self.cli("start", seat, "--team", team, "--provider", "pi", "--model",
                                    "m35/m35-chat", "--bypass", "true", "--role", role,
-                                   "--cli-args", json.dumps(args))) + f" > ../{seat}.start.json"
+                                   "--cli-args", json.dumps(args))) + f" > ../{seat}.start{out}.json"
 
     def send(self, step, seat, team, text):
         return shlex.join(self.cli("send", "--detail", seat, text, "--team", team)) + f" > ../{step}.json"
@@ -96,11 +105,11 @@ class Nested:
                 and all(names.count(t) == 1 for t in MCP), "invalid model, prompt or advertised tools")
         who = "worker-a" if self.role_a in system else "sub-echo" if self.role_s in system else "leader"
         turns = users(messages)
-        if who == "worker-a":
-            pushed = [x for x in turns if self.reply in x]
-            if pushed and "pushed" not in self.seen:
-                self.seen["pushed"] = request
-                self.texts["pushed"] = pushed[0]
+        for _, _, reply in self.rounds if who == "worker-a" else ():
+            pushed = [x for x in turns if reply in x]
+            if pushed and "pushed:" + reply not in self.seen:
+                self.seen["pushed:" + reply] = request
+                self.texts["pushed:" + reply] = pushed[0]
         last = messages[-1]
         # A queued follow-up can arrive on the same POST as the preceding tool result.
         result = messages[-2] if last["role"] == "user" and len(messages) > 1 else last
@@ -125,18 +134,37 @@ class Nested:
             return self.bash("startSub", self.start("sub-echo", "sub-team", self.role_s, self.sub_args))
         if who == "worker-a" and text == heading + "leader:\n\n" + self.halt:
             return self.bash("stopSub", self.stop("stopSub", "sub-team"))
-        if who == "worker-a" and self.reply in text:
+        if who == "leader" and text == "CONTROL_" + self.resub:
+            return self.bash("ctlResub", self.send("sendResub", "worker-a", "top", self.resub))
+        if who == "leader" and text == "CONTROL_" + self.reclaim:
+            restart = shlex.join(self.cli("agent", "restart", "worker-a", "--session", "preserve", "--team", "top"))
+            return self.bash("ctlReclaim", f"{restart} > ../restartA.json && {{ {self.doctor('stale')}; }} && "
+                             "cp .team/runtime/state.json ../state.stale.json && "
+                             + self.send("sendReclaim", "worker-a", "top", self.reclaim))
+        if who == "worker-a" and text == heading + "leader:\n\n" + self.resub:
+            return self.bash("restartSub", self.stop("stopSub1", "sub-team") + " && "
+                             + self.start("sub-echo", "sub-team", self.role_s, self.sub_args, "2") + " && "
+                             + self.send("sendSubB", "sub-echo", "sub-team", self.rounds[1][1]))
+        if who == "worker-a" and text == heading + "leader:\n\n" + self.reclaim:
+            # Exactly the repair doctor names for the stale binding.
+            claim = shlex.join(self.cli("claim-leader", "--team", "sub-team", "--confirm"))
+            return self.bash("reclaim", f"{claim} > ../claim.json; "
+                             + self.send("sendSubC", "sub-echo", "sub-team", self.rounds[2][1]))
+        if who == "worker-a" and any(reply in text for _, _, reply in self.rounds):
             return Reply(text="GOT")
-        if who == "sub-echo" and text.startswith(heading) and text.endswith(self.ping):
-            self.once("sub-echo", None)
-            self.texts["sub-echo"] = text
-            return Reply(tool=MCP[0], args={"to": "leader", "content": self.reply}, call_id="replySub")
+        for suffix, ping, reply in self.rounds:
+            if who == "sub-echo" and text.startswith(heading) and text.endswith(ping):
+                self.once("sub-echo:" + ping, None)
+                self.texts["sub-echo" + suffix] = text
+                return Reply(tool=MCP[0], args={"to": "leader", "content": reply}, call_id="replySub" + suffix)
         raise RuntimeError(f"unexpected {who} user message")
 
     def after(self, who, step, content):
         expected = {"startA": "leader", "sendA": "leader", "teardown": "leader", "stopTop": "leader",
                     "startSub": "worker-a", "sendSub": "worker-a", "doctorW": "worker-a",
-                    "stopSub": "worker-a", "replyStop": "worker-a", "replySub": "sub-echo"}
+                    "stopSub": "worker-a", "replyStop": "worker-a", "replySub": "sub-echo",
+                    "ctlResub": "leader", "ctlReclaim": "leader", "restartSub": "worker-a",
+                    "reclaim": "worker-a", "replySubB": "sub-echo", "replySubC": "sub-echo"}
         require(expected.get(step) == who, f"tool result {step} under {who}")
         if step == "startA":
             row = self.receipt("worker-a.start")
@@ -152,9 +180,10 @@ class Nested:
             return self.bash("doctorW", self.doctor("worker"))
         if step == "stopSub":
             return Reply(tool=MCP[0], args={"to": "leader", "content": self.stopped}, call_id="replyStop")
-        if step in ("replySub", "replyStop"):
+        if step.startswith("replySub") or step == "replyStop":
             self.texts[step] = json.loads(content)
-        return Reply(text={"stopTop": "STOPPED", "doctorW": "WAITING"}.get(step, "DONE"))
+        return Reply(text="STOPPED" if step == "stopTop" else
+                     "WAITING" if step in ("doctorW", "restartSub", "reclaim") else "DONE")
 
     def wait(self, step, timeout=60):
         return self.c.wait(lambda: self.seen.get(step), "missing Pi model step: " + step, timeout)
@@ -201,7 +230,7 @@ def observe(c, n):
     s = seat(c, "sub-team", "sub-echo")
     owner = team(c, "sub-team")
     c.report["sub_receiver"] = {k: (owner.get("leader_receiver") or {}).get(k) for k in
-                                ("mode", "status", "provider", "pane_id", "tmux_socket", "host")}
+                                ("mode", "status", "provider", "pane_id", "tmux_socket", "host", "nested_worker")}
     c.report["worker_a_pane"] = f'{w["pane"]}@{w["endpoint"].name}'
     for name, key in (("driver", "sub-team"), ("top", "top")):
         (c.root / f"doctor.{name}.json").write_text(c.call(*n.cli("doctor", "--team", key), check=False))
@@ -212,16 +241,24 @@ def observe(c, n):
     c.report["sub_leader_inbox"] = {k: v for k, v in record.items() if k != "content"}
     log = [line.split("\t") for line in (c.root / "op").read_text().splitlines()]
     c.report["audit_lines"] = len(log)
-    c.report["relay_pane_input"] = sorted({op for op, sock, target in log
-                                           if op not in ("display-message", "list-panes", "capture-pane")
-                                           and Path(sock or "/").name == w["endpoint"].name
-                                           and target.endswith(w["pane"])})
-    screen = c.tmux("capture-pane", "-p", "-J", "-S", "-400", "-t", w["pane"], endpoint=w["endpoint"], check=False)
-    c.report["relay_pane_raw_text"] = "Team Agent message from sub-echo" in screen or n.reply in screen
-    c.report["relay_pane_lines"] = [x for x in screen.splitlines() if "Team Agent" in x or n.reply in x][-4:]
+    c.report["relay_pane_input"], c.report["relay_pane_raw_text"], c.report["relay_pane_lines"] = relay_input(c, w)
     for name in ("driver", "worker", "top"):
         read_doctor(c, name)
     return w, s
+
+
+def relay_input(c, w):
+    """Business tmux input aimed at worker-a's relay pane, and any raw team text on its screen."""
+    log = [line.split("\t") for line in (c.root / "op").read_text().splitlines()]
+    ops = sorted({op for op, sock, target in log if op not in ("display-message", "list-panes", "capture-pane")
+                  and Path(sock or "/").name == w["endpoint"].name and target.endswith(w["pane"])})
+    screen = c.tmux("capture-pane", "-p", "-J", "-S", "-400", "-t", w["pane"], endpoint=w["endpoint"], check=False)
+    lines = [x for x in screen.splitlines() if "Team Agent" in x or "REPLY" in x]
+    return ops, "Team Agent message from sub-echo" in screen or "REPLY" in screen, lines[-4:]
+
+
+def native(row):
+    return bool(row.get("live") and row.get("delivery") == "native" and row.get("route") == "pi_rpc")
 
 
 def read_doctor(c, name):
@@ -232,18 +269,19 @@ def read_doctor(c, name):
 def verdicts(c, n, w):
     r = c.report
     bad = []
-    relay = f'leader {w["pane"]}@{w["endpoint"]} reachable'
+    # Naming the relay pane is a false PASS only while the receiver is a terminal one.
+    relay = f'leader {w["pane"]}@{w["endpoint"]} reachable' if r["sub_receiver"]["mode"] == "direct_tmux" else None
     for name in ("driver", "parent", "worker"):
-        d = r[f"doctor_{name}"] or {}
+        d = r.get(f"doctor_{name}") or {}
         l6, l3, l5 = d.get("L6", "missing"), d.get("L3", "missing"), d.get("L5", "missing")
-        if not l6.startswith("PASS") or "unbound" in l6 or "no tmux pane" in l6 or relay in l6:
+        if not l6.startswith("PASS") or "unbound" in l6 or "no tmux pane" in l6 or relay and relay in l6:
             bad.append(f"(a) {name} L6 {l6}")
         if not l3.startswith("PASS 1/1 running (sub-echo)"):
             bad.append(f"(b) {name} L3 {l3}")
         if not l5.startswith("PASS 1 routes:"):
             bad.append(f"(b) {name} L5 {l5}")
     reply = n.texts.get("replySub", {})
-    if not (reply.get("live") and reply.get("delivery") == "native" and reply.get("route") == "pi_rpc"):
+    if not native(reply):
         bad.append("(c) reply delivery " + json.dumps({k: reply.get(k) for k in (
             "status", "live", "delivery", "route", "submission", "pane_id", "delivery_error")}))
     if r["pushed_ms"] is None:
@@ -252,6 +290,48 @@ def verdicts(c, n, w):
     if r["relay_pane_input"] or r["relay_pane_raw_text"]:
         bad.append(f'(c) raw terminal fallback into relay {r["worker_a_pane"]}: ops={r["relay_pane_input"]} '
                    f'raw_text={r["relay_pane_raw_text"]}')
+    return bad
+
+
+def restarts(c, n):
+    """r1: worker-a restarts its sub-team. r2: the leader restarts worker-a, which then reclaims."""
+    bad, r = [], c.report
+    for step, control, wait in (("r1", "CONTROL_" + n.resub, "restartSub"),
+                                ("r2", "CONTROL_" + n.reclaim, "reclaim")):
+        if step != {"restart": "r1", "reclaim": "r2"}[c.scenario]:
+            continue
+        n.type(control)
+        n.wait("result:" + wait, 120)
+        suffix, _, reply = n.rounds[1 if step == "r1" else 2]
+        try:
+            n.wait("result:replySub" + suffix, 60)
+            n.wait("pushed:" + reply, PUSH_WAIT)
+        except TimeoutError as error:
+            bad.append(f"({step}) {error}")
+        receipt = n.texts.get("replySub" + suffix, {})
+        r[step] = {"reply": {k: receipt.get(k) for k in ("status", "live", "delivery", "route", "submission", "pane_id")},
+                   "pushed": "pushed:" + reply in n.seen}
+        if step == "r1":
+            r[step]["start"] = {k: n.receipt("sub-echo.start2")["steps"][0].get(k) for k in ("ok", "status", "leader_bind_ok")}
+        else:
+            read_doctor(c, "stale")
+            teams = n.receipt("state.stale")["teams"]
+            # Stale = the child still names the pre-restart relay generation of worker-a.
+            stale = (teams["sub-team"].get("leader_receiver") or {}).get("pi_rpc") != teams["top"]["agents"]["worker-a"].get("pi_rpc")
+            r[step].update(restart=n.receipt("restartA").get("ok"), stale=stale,
+                           stale_L6=(r["doctor_stale"] or {}).get("L6"),
+                           claim={k: v for k, v in n.receipt("claim").items() if k in ("ok", "status", "error", "reason")},
+                           fix=json.loads((c.root / "doctor.stale.json").read_text()).get("next_action"),
+                           send={k: n.receipt("sendSubC").get(k) for k in ("ok", "status", "live", "delivery", "route",
+                                                                           "submission", "error", "delivery_error")})
+            if stale and (r[step]["stale_L6"] or "PASS").startswith("PASS"):
+                bad.append(f"(r2) doctor L6 passed a stale binding: {r[step]['stale_L6']}")
+        if not (native(receipt) and r[step]["pushed"]):
+            bad.append(f"({step}) reply not pushed natively: {r[step]}")
+        w = seat(c, "top", "worker-a")
+        ops, raw, lines = relay_input(c, w)
+        if ops or raw:
+            bad.append(f"({step}) raw terminal input into relay {w['pane']}: ops={ops} lines={lines}")
     return bad
 
 
@@ -274,24 +354,29 @@ def run(c):
     n.wait("result:replySub", 90)
     sent = n.seen["result:replySub"]["at_ns"]
     try:
-        n.wait("pushed", PUSH_WAIT)
+        n.wait("pushed:" + n.reply, PUSH_WAIT)
     except TimeoutError:
         pass
     n.wait("result:doctorW", 60)
-    pushed = n.seen.get("pushed")
+    pushed = n.seen.get("pushed:" + n.reply)
     c.report["pushed_ms"] = pushed and round((pushed["at_ns"] - sent) / 1e6)
-    c.report["pushed_text"] = n.texts.get("pushed")
+    c.report["pushed_text"] = n.texts.get("pushed:" + n.reply)
     c.report["reply_receipt"] = {k: n.texts["replySub"].get(k) for k in (
         "ok", "status", "stored", "live", "delivery", "route", "submission", "disposition",
         "pane_id", "delivery_error", "rescue", "rescue_detail")}
     worker, sub = observe(c, n)
+    # The parent's own doctor runs during teardown below; judge it there.
+    failures = [x for x in verdicts(c, n, worker) if not x[4:].startswith("parent")]
+    if c.scenario in ("restart", "reclaim"):
+        failures += restarts(c, n)
+        worker, sub = seat(c, "top", "worker-a"), seat(c, "sub-team", "sub-echo")
 
     # (d) Teardown through the same real tools: the parent runs doctor from its own pane (as in
     # the field) and tells worker-a to stop its sub-team; worker-a reports; the leader stops top.
     n.type(n.teardown)
     n.wait("result:teardown", 60)
     read_doctor(c, "parent")
-    failures = verdicts(c, n, worker)
+    failures += [x for x in verdicts(c, n, worker) if x[4:].startswith("parent")]
     n.wait("result:stopTop", 120)
     c.wait(lambda: "STOPPED" in n.screen(), "leader stop confirmation")
     after = c.root / "doctor.after.json"
@@ -299,6 +384,7 @@ def run(c):
     c.report["doctor_after_stop"] = links(after)
     stops = {name: stop_clean(n.receipt(name)) for name in ("stopSub", "stopTop")}
     c.report["stops"] = stops
+    c.report["stop_errors"] = {name: n.receipt(name).get("error") for name, ok in stops.items() if not ok}
     try:
         c.wait(lambda: exited(c, worker) and exited(c, sub), "worker relays or RPC sockets survived stop")
     except TimeoutError as error:
