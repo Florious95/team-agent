@@ -1036,30 +1036,7 @@ impl<R: CommandRunner> TmuxHost<R> {
         // Persist attribution before native identity polling. A callback failure
         // stops all further effects; it never authorizes replay of the spawn.
         observe(&observation)?;
-        if relay {
-            let until = remaining(clock, deadline)
-                .ok_or_else(|| HostError::new("relay spawn deadline", HostErrorKind::Deadline))?;
-            let relay_process = capture_process(pid, &candidate, candidate_sha256, until)?;
-            if observation.birth_identity.as_deref() != Some(&relay_process.identity.birth_identity) {
-                return Err(HostError::new(
-                    "relay process incarnation",
-                    HostErrorKind::Ownership,
-                ));
-            }
-            // Grant only after F3 has durably attributed the actual pane and process.
-            let resume = if let crate::contract::plan::ExpectedSession::Resume(session) =
-                &plan.expected_session
-            {
-                Some(session.native_session.as_str())
-            } else {
-                None
-            };
-            let grant=serde_json::to_vec(&serde_json::json!({"observation":observation,"resume":resume,"model":resolved.model(),"bypass":resolved.request().bypass}))
-                    .map_err(|_|HostError::new("app-server grant",HostErrorKind::Invalid))?;
-            self.directory
-                .create_file("relay-grant", &grant)
-                .map_err(|_| HostError::new("app-server grant", HostErrorKind::Ownership))?;
-        }
+        let mut awaiting_relay = relay;
         loop {
             let pane = self.query_pane(&initial.address.pane, clock, deadline)?;
             if pane.address.session != initial.address.session
@@ -1079,6 +1056,60 @@ impl<R: CommandRunner> TmuxHost<R> {
             let budget = remaining(clock, deadline).ok_or_else(|| {
                 HostError::new("native identity deadline", HostErrorKind::Deadline)
             })?;
+            if awaiting_relay {
+                // tmux returns the pane PID before launch.sh has necessarily
+                // exec'd the supervisor. Wait on that same bound incarnation;
+                // only the full image capture below can authorize a grant.
+                if pane.address.pid != Some(pid)
+                    || owner.is_none()
+                    || super::process::process_parent_birth(pid).ok() != owner
+                {
+                    return Err(HostError::new(
+                        "relay process incarnation",
+                        HostErrorKind::Ownership,
+                    ));
+                }
+                if super::process::process_executable_path(pid)? != candidate {
+                    clock.sleep(self.limits.poll_interval.min(budget));
+                    continue;
+                }
+                let relay_process = capture_process(pid, &candidate, candidate_sha256, budget)?;
+                if owner.as_ref().is_none_or(|(parent, birth)| {
+                    *parent != relay_process.parent
+                        || *birth != relay_process.identity.birth_identity
+                }) {
+                    return Err(HostError::new(
+                        "relay process incarnation",
+                        HostErrorKind::Ownership,
+                    ));
+                }
+                if remaining(clock, deadline).is_none() {
+                    return Err(HostError::new(
+                        "relay spawn deadline",
+                        HostErrorKind::Deadline,
+                    ));
+                }
+                // Grant only after F3 has durably attributed the actual pane and process.
+                let resume = if let crate::contract::plan::ExpectedSession::Resume(session) =
+                    &plan.expected_session
+                {
+                    Some(session.native_session.as_str())
+                } else {
+                    None
+                };
+                let grant = serde_json::to_vec(&serde_json::json!({
+                    "observation": observation,
+                    "resume": resume,
+                    "model": resolved.model(),
+                    "bypass": resolved.request().bypass,
+                }))
+                .map_err(|_| HostError::new("app-server grant", HostErrorKind::Invalid))?;
+                self.directory
+                    .create_file("relay-grant", &grant)
+                    .map_err(|_| HostError::new("app-server grant", HostErrorKind::Ownership))?;
+                awaiting_relay = false;
+                continue;
+            }
             let native_pid = if relay {
                 std::fs::read(observation.directory.path.join("relay-native"))
                     .ok()

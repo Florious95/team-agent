@@ -138,6 +138,34 @@ fn workspace_matches(value: &str, workspace: &Path) -> bool {
     path.is_absolute() && path.canonicalize().ok().as_deref() == Some(workspace)
 }
 
+// A shell may exec the CLI in place, consuming output redirects. In that
+// case compare this process's entire argv, allowing only literal trailing
+// redirects. Pipelines and compound scripts need the exact shell -c text.
+fn direct_invocation(cmd: &str) -> bool {
+    static OUTPUT: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?:(?:[ \t]+[12]|[ \t]*&?)>>?[ \t]*", // optional fd, > or >>
+            r#"(?:&[12]|[-a-zA-Z0-9_./]+|'[^'\n]+'|"[^"$\\\n`]+")"#, // fd or literal file
+            r")+[ \t]*\z",
+        ))
+        .ok()
+    });
+    let cmd = cmd.trim();
+    if cmd.contains(['\r', '\n']) {
+        return false;
+    }
+    let command = OUTPUT
+        .as_ref()
+        .and_then(|re| re.find(cmd))
+        .map_or(cmd, |m| &cmd[..m.start()]);
+    let mut words = command.split_whitespace();
+    let mut args = std::env::args_os();
+    let (Some(program), Some(actual)) = (words.next(), args.next()) else {
+        return false;
+    };
+    crate::platform::argv::is_team_agent_argv0(program) && actual == program && words.eq(args)
+}
+
 fn codex(r: &Value, chain: Option<&[u32]>) -> Result<(), String> {
     let workspace = path(r, "workspace")?;
     let ext = &r["external"];
@@ -199,8 +227,10 @@ fn codex(r: &Value, chain: Option<&[u32]>) -> Result<(), String> {
     // A multiplexed host alone cannot identify a caller. Match the actual
     // shell invocation to an outstanding native function call in this rollout.
     let pid = process::pid(r).ok_or(UNVERIFIED)?;
+    let direct_child = chain.get(1) == Some(&pid);
     let args = chain
         .iter()
+        .skip(1)
         .take_while(|p| **p != pid)
         .filter_map(|p| crate::platform::argv::argv_tokens(*p))
         .collect::<Vec<_>>();
@@ -221,16 +251,9 @@ fn codex(r: &Value, chain: Option<&[u32]>) -> Result<(), String> {
                 };
                 if params["cmd"].as_str().is_some_and(|cmd| {
                     args.iter().any(|a| {
-                        let mut parts = cmd.split_whitespace();
                         a.windows(2)
                             .any(|v| matches!(v[0].as_str(), "-c" | "-lc") && v[1] == cmd)
-                            || a.first()
-                                .is_some_and(|v| crate::platform::argv::is_team_agent_argv0(v))
-                                && parts
-                                    .next()
-                                    .is_some_and(crate::platform::argv::is_team_agent_argv0)
-                                && parts.eq(a.iter().skip(1).map(String::as_str))
-                    })
+                    }) || direct_child && direct_invocation(cmd)
                 }) {
                     outstanding.insert(id.to_owned());
                 }
