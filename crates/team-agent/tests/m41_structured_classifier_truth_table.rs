@@ -162,12 +162,12 @@ fn leader_rows_cover_tmux_process_external_and_nested_structured_leaders() {
 }
 
 /// Only the exact `codex_app_server` id (as provider or contract provider) selects a relay worker:
-/// never another registry id, alias, near spelling or non-string value.
-/// Stage 4 hook: once the exact-ID predicate lands, also assert it directly over `ids` here.
+/// never another registry id, alias, near spelling or non-string value. The shared predicate
+/// must equal the literal comparison it replaced, and the gate must agree with it.
 #[test]
 fn only_the_exact_codex_app_server_id_selects_a_relay_worker() {
     use team_agent_contract::kiro::KIRO_DESCRIPTOR;
-    use team_agent_contract::providers::{agy, claude, codex, cursor, grok_build, pi};
+    use team_agent_contract::providers::{agy, claude, codex, cursor, grok_build, owned_relay_worker, pi};
     let descriptors = [&KIRO_DESCRIPTOR, &cursor::CURSOR_DESCRIPTOR, &grok_build::GROK_BUILD_DESCRIPTOR,
                        &codex::CODEX_DESCRIPTOR, &codex::APP_SERVER_DESCRIPTOR, &pi::PI_DESCRIPTOR,
                        &claude::CLAUDE_DESCRIPTOR, &agy::AGY_DESCRIPTOR];
@@ -179,6 +179,9 @@ fn only_the_exact_codex_app_server_id_selects_a_relay_worker() {
         .map(Value::from)
         .collect();
     assert!(ids.contains(&json!(codex::APP_SERVER)), "the registry lost the relay id");
+    for id in ids.iter().filter_map(Value::as_str).chain([""]) {
+        assert_eq!(owned_relay_worker(id), id == "codex_app_server", "owned_relay_worker({id:?})");
+    }
     ids.extend([json!(7), json!([codex::APP_SERVER]), json!({"id": codex::APP_SERVER})]);
     let mut rows = Vec::new();
     for id in &ids {
