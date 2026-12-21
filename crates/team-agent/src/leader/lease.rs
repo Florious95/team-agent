@@ -993,14 +993,42 @@ fn claim_lease_no_incident_with_target(
     // worker's tmux pane overwrites leader_receiver.pane_id with the worker's
     // pane → delivery routes worker messages to itself (loop) and the leader
     // loses its handle (the macmini "hand-handle mapping 灾难" truth source).
-    if let Some(caller_pane_info) = caller_pane_info.filter(|_| {
-        caller_target.as_deref().and_then(|target| target.endpoint.as_deref())
+    if let Some(pane) = caller_pane_info {
+        use crate::topology::WorkerPaneBindingMatch;
+        let endpoint = caller_target
+            .as_deref()
+            .and_then(|target| target.endpoint.as_deref());
+        let worker = if endpoint
             .zip(crate::tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(state)))
             .is_none_or(|(observed, (recorded, _))| tmux_endpoints_match(observed, &recorded))
-    }) {
-        match crate::topology::classify_registered_worker_for_observed_pane(state, caller_pane_info)
         {
-            crate::topology::WorkerPaneBindingMatch::LiveSameWorker { agent_id } => {
+            crate::topology::classify_registered_worker_for_observed_pane(state, pane)
+        } else {
+            WorkerPaneBindingMatch::NoMatch
+        };
+        // A relay can move independently of the child's worker endpoint.
+        // Fence it even if the legacy pane tuple no longer matches.
+        #[cfg(unix)]
+        let worker = if let Some((parent, agent)) = endpoint
+            .filter(|_| launch_metadata.is_none())
+            .and_then(|socket| crate::structured::nested::worker_on_endpoint(state, socket, pane))
+        {
+            let session = scoped_team.filter(|_| confirm).and_then(|team| {
+                crate::structured::nested::reclaim_session(workspace, state, team, parent, &agent)
+            });
+            if let Some((target, uuid)) = caller_target.as_deref_mut().zip(session) {
+                target.leader_session_uuid = Some(uuid);
+                target.provider = prior_provider(state);
+                target.attribution = ProviderAttribution::Attributed;
+                WorkerPaneBindingMatch::NoMatch
+            } else {
+                WorkerPaneBindingMatch::LiveSameWorker { agent_id: agent }
+            }
+        } else {
+            worker
+        };
+        match worker {
+            WorkerPaneBindingMatch::LiveSameWorker { agent_id } => {
                 emit_lease_refusal(
                     event_log,
                     LeaseReason::CallerNotLeaderShaped,
@@ -1020,7 +1048,7 @@ fn claim_lease_no_incident_with_target(
                     bound_pane_id.clone().map(PaneId::new),
                 ));
             }
-            crate::topology::WorkerPaneBindingMatch::Stale { agent_id, reason } => {
+            WorkerPaneBindingMatch::Stale { agent_id, reason } => {
                 event_log.write(
                     "leader_receiver.worker_pane_binding_ignored",
                     json!({
@@ -1030,7 +1058,7 @@ fn claim_lease_no_incident_with_target(
                     }),
                 )?;
             }
-            crate::topology::WorkerPaneBindingMatch::IncompleteLegacy { agent_id } => {
+            WorkerPaneBindingMatch::IncompleteLegacy { agent_id } => {
                 event_log.write(
                     "leader_receiver.worker_pane_binding_ignored",
                     json!({
@@ -1040,7 +1068,7 @@ fn claim_lease_no_incident_with_target(
                     }),
                 )?;
             }
-            crate::topology::WorkerPaneBindingMatch::NoMatch => {}
+            WorkerPaneBindingMatch::NoMatch => {}
         }
     }
     let reason = if bound_pane_id.is_some() && owner_live && confirm {
@@ -1124,6 +1152,9 @@ fn claim_lease_no_incident_with_target(
             observed_endpoint.as_deref(), Some(team_id.as_str()), caller_target.as_deref());
     }
     let publication = publish(state)?;
+    if state["teams"][team_id.as_str()]["leader_receiver"]["mode"] == "structured" {
+        receiver.mode = ReceiverMode::Structured;
+    }
     if let Some(receipt) = registry_receipt { *receipt = publication; }
     if converged {
         topology_convergence = verify_persisted_topology_convergence(

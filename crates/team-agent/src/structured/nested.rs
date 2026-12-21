@@ -23,6 +23,40 @@ pub(crate) fn worker_on_endpoint<'a>(
     })
 }
 
+/// A restarted worker can inherit only its own child's logical quick-start
+/// session. The old anchor must agree internally; bind() independently proves
+/// the caller, native process and new relay generation before publication.
+pub(crate) fn reclaim_session(
+    workspace: &Path,
+    state: &Value,
+    team: &str,
+    parent: &str,
+    agent: &str,
+) -> Option<crate::model::ids::LeaderSessionUuid> {
+    let child = &state["teams"][team];
+    let r = &child["leader_receiver"];
+    let parent_row = &state["teams"][parent];
+    let worker = &parent_row["agents"][agent];
+    let identity = crate::leader::leader_identity_context(workspace, Some(team), None).ok()?;
+    for path in [
+        &child["workspace"],
+        &parent_row["workspace"],
+        &r["authorized_team_workspace"],
+    ] {
+        if Path::new(path.as_str()?).canonicalize().ok()? != identity.workspace_abspath {
+            return None;
+        }
+    }
+    (parent != team
+        && child["parent_team_key"] == parent
+        && r["nested_worker"]["team"] == parent
+        && r["nested_worker"]["agent"] == agent
+        && r["leader_session_uuid"] == identity.leader_session_uuid.as_str()
+        && super::route(r) == super::route(worker)
+        && rpc::valid(child, team, r))
+    .then_some(identity.leader_session_uuid)
+}
+
 /// Upgrade the canonical tmux observation before publishing the lease CAS.
 /// A pane match is a fence, never permission to inherit a channel.
 pub(crate) fn bind(

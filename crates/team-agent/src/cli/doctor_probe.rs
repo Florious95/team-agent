@@ -1019,7 +1019,14 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
         .map(|endpoint| address(&endpoint.pane_id, &endpoint.socket))
         .unwrap_or_else(|_| address("unbound", &receiver_socket(&selected.state)));
     let caller_address = address(field(&caller, "pane"), field(&caller, "socket"));
-    let receiver=&selected.state["leader_receiver"];
+    let receiver = &selected.state["leader_receiver"];
+    #[cfg(unix)]
+    let registered = if receiver.get("nested_worker").is_some() {
+        let route = crate::structured::route(receiver);
+        format!("{route} structured channel at {registered}")
+    } else {
+        registered
+    };
     let return_link = if receiver.get("host").is_some(){
         if caller_resolution.is_ok() && crate::leader::start::rpc::process::live(workspace,receiver){
             Link::new(6,"PASS","current leader conversation reachable")
