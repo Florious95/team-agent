@@ -1,0 +1,21 @@
+(version 1)
+; pin.sb plus the minimum codex 0.179.0 `app-server --listen` needs (STAGE1_CODEX_PROBE.md):
+; unix-socket bind/accept/connect are local only; IP egress stays pinned to the mock port,
+; IP bind and DNS stay denied, and writes stay limited to the case plus the per-uid
+; /tmp/codex-daemon-<uid> lock directory that run.py cleans up after every case.
+(allow default)
+(deny file-read-data (subpath (param "REAL")))
+(allow file-read-data (subpath (param "BASE")) (subpath (param "TOOLS"))
+    (subpath (param "PYTHON")))
+(deny file-write*)
+(allow file-write* (subpath (param "BASE")) (subpath (param "DAEMON"))
+    (literal "/dev/null") (literal "/dev/ptmx") (literal "/dev/tty")
+    (regex #"^/dev/ttys[0-9]+$"))
+(deny network-outbound (remote ip))
+(deny network-bind (local ip))
+(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder"))
+    (remote unix-socket (path-literal "/var/run/mDNSResponder")))
+(allow network-outbound (remote tcp (param "DEST")))
+(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.SecurityServer")
+    (global-name "com.apple.securityd.xpc") (global-name "com.apple.mDNSResponder")
+    (global-name "com.apple.mDNSResponder.dnsproxy") (global-name "com.apple.dnssd.service"))

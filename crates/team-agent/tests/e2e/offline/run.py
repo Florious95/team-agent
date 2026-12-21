@@ -49,7 +49,7 @@ def launch(root, name, scenario, args):
     for d in ("h", "w", "t", "bin", "code", "agenda", "pi", "claude", "codex"):
         (root / d).mkdir(mode=0o700)
     source = Path(__file__).resolve().parent
-    for path in [source / "pin.sb", *source.glob("*.py")]:
+    for path in [*source.glob("*.sb"), *source.glob("*.py")]:
         shutil.copyfile(path, root / "code" / path.name)
     # Seatbelt refuses setuid /bin/ps. Same system binary, strictly fewer privileges.
     for src, dest in [("/bin/ps", "ps"), (args.bin, "team-agent")]:
@@ -80,10 +80,15 @@ def launch(root, name, scenario, args):
             raise RuntimeError("Python read grant would expose the home directory")
         params = dict(BASE=root, REAL=home,
                       PYTHON=py.parent.parent, TOOLS=tools.parent, DEST=f"localhost:{port}")
+        profile = "code/pin.sb"
+        if uds(name, scenario):
+            # Only `--listen` cases get the local-UDS delta; stdio cases keep strict pin.sb.
+            params["DAEMON"] = DAEMON
+            profile = "code/pin-uds.sb"
         cmd = ["/usr/bin/sandbox-exec"]
         for key, value in params.items():
             cmd.extend(["-D", f"{key}={value}"])
-        cmd.extend(["-f", "code/pin.sb", str(py), "-BsES", "code/core.py", name, str(listener.fileno()), scenario])
+        cmd.extend(["-f", profile, str(py), "-BsES", "code/core.py", name, str(listener.fileno()), scenario])
         child = subprocess.Popen(cmd, cwd=root, env=env, pass_fds=(listener.fileno(),),
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, start_new_session=True)
@@ -112,9 +117,44 @@ def launch(root, name, scenario, args):
     return report
 
 
+# codex 0.179.0 `app-server --listen` leaves <sha256>.lock files here (outside CODEX_HOME).
+DAEMON = f"/private/tmp/codex-daemon-{os.getuid()}"
+
+
+def uds(name, scenario):
+    return scenario.endswith("-uds")
+
+
+def daemon_entries():
+    try:
+        return {p.name for p in Path(DAEMON).iterdir()}
+    except FileNotFoundError:
+        return None
+
+
+def clean_daemon(before):
+    """Remove only the lock entries this case created; report anything else left behind."""
+    after = daemon_entries()
+    if after is None:
+        return 0, []
+    created = sorted(after - (before or set()))
+    removed, left = 0, []
+    for entry in created:
+        path = Path(DAEMON) / entry
+        if entry.endswith(".lock") and path.is_file() and not path.is_symlink():
+            path.unlink()
+            removed += 1
+        else:
+            left.append(entry)
+    if before is None and not any(Path(DAEMON).iterdir()):
+        Path(DAEMON).rmdir()
+    return removed, left
+
+
 def run(name, scenario, args):
     started = time.monotonic()
     result = {"ok": False}
+    daemon_before = daemon_entries() if uds(name, scenario) else None
     try:
         with tempfile.TemporaryDirectory(prefix="m35-", dir=args.scratch) as temp:
             root = Path(temp).resolve()
@@ -127,6 +167,11 @@ def run(name, scenario, args):
                     result.update(ok=False, cleanup="forced cleanup required")
     except Exception as error:
         result.update(ok=False, error=str(error))
+    if uds(name, scenario):
+        removed, left = clean_daemon(daemon_before)
+        result.update(daemon_locks_removed=removed, daemon_residue=left)
+        if left:
+            result.update(ok=False, cleanup="daemon residue: " + ",".join(left))
     result.update(lane=name, scenario=scenario, seconds=round(time.monotonic() - started, 3))
     return result
 
@@ -148,7 +193,7 @@ def lane(name, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--provider", choices=("pi", "pi_rpc", "claude", "codex", "all"))
+    mode.add_argument("--provider", choices=("pi", "pi_rpc", "claude", "codex", "codex_protocol", "structured", "all"))
     mode.add_argument("--self-test", action="store_true")
     parser.add_argument("--bin", type=Path, help="exact candidate executable, never resolved via PATH")
     parser.add_argument("--tools", type=Path, help="private npm node_modules/.bin")
