@@ -13,9 +13,6 @@ team-agent --version
 team-agent claim-leader --confirm
 team-agent pi
 team-agent agy
-team-agent pair-leader codex
-team-agent pair-leader pi
-team-agent structured pi-extension > ./pi-inbound.ts
 team-agent start
 team-agent start AGENT --provider PROVIDER --model MODEL --session fresh
 team-agent start reviewer
@@ -69,6 +66,19 @@ team-agent team restart --session preserve --workspace . --team project-team
 team-agent team restart --workspace . --team project-team
 team-agent team restart --workspace . --team project-team --json
 ```
+
+### External Leader pairing
+In Codex App, run:
+
+    team-agent pair-leader codex
+
+For Pi, export the optional bridge:
+
+    team-agent structured pi-extension > ./pi-inbound.ts
+
+Launch `pi --mode rpc -e ./pi-inbound.ts`, then run in that session:
+
+    team-agent pair-leader pi
 
 ### Supplemental canonical forms and negative probes — NOT blanket execution authorization
 The following forms supplement the daily recipes. Intentionally invalid flag combinations remain negative probes, not supported operational advice. Historical compatibility evidence is not renamed to claim coverage for canonical spellings; new forms require their own evidence.
