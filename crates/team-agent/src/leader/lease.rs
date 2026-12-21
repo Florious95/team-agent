@@ -275,8 +275,8 @@ pub(crate) fn attach_leader_to_state_with_target_and_controls(
     if let (Some(target), Some(row)) = (caller_target, receiver_value.as_object_mut()) {
         crate::lifecycle::carrier::record(row, target.pane_pid);
     }
-    let mut write = crate::state::ownership::OwnershipWrite::new()
-        .with_leader_receiver(receiver_value.clone());
+    let mut write =
+        crate::state::ownership::OwnershipWrite::new().with_leader_receiver(receiver_value);
     if !has_owner || receiver.provider_attribution.is_some() {
         let mut owner = if has_owner {
             state["team_owner"].clone()
@@ -297,16 +297,21 @@ pub(crate) fn attach_leader_to_state_with_target_and_controls(
         }
         write = write.with_team_owner(owner);
     }
-    // Freeze the exact CAS payload. Re-projecting the team or serializing
-    // LeaderReceiver later can lose the owner or its carrier evidence.
-    let grant = AppliedLeaderGrant {
-        owner: write
-            .team_owner
-            .clone()
-            .unwrap_or_else(|| state["team_owner"].clone()),
-        receiver: receiver_value,
-    };
     crate::state::ownership::write_owner(state, &key, write);
+    #[cfg(unix)]
+    if let Some(target) = caller_target.filter(|_| matches!(source, LeaseSource::QuickStart)) {
+        crate::structured::nested::bind(workspace, state, &key, target)
+            .map_err(LeaderError::Validation)?;
+    }
+    // Freeze the exact CAS payload, including any inherited worker channel.
+    let row = &state["teams"][&key];
+    let grant = AppliedLeaderGrant {
+        owner: row
+            .get("team_owner")
+            .unwrap_or(&state["team_owner"])
+            .clone(),
+        receiver: row["leader_receiver"].clone(),
+    };
     if let (Some(expected_owner), Some(expected_receiver)) = (expected_owner, expected_receiver) {
         // Fresh quick-start owns rollback and publishes its registry entry only
         // after post-save work succeeds, retaining the exact write receipt.
@@ -683,10 +688,21 @@ fn claim_lease_no_incident_with_target(
     launch_metadata: Option<&Value>,
     mut registry_receipt: Option<&mut Option<super::registry::RegistryWriteReceipt>>,
 ) -> Result<LeaseResult, LeaderError> {
-    let _ = team;
     let pre_epoch = current_owner_epoch(state);
     let expected_owner = state.get("team_owner").cloned().unwrap_or(Value::Null);
     let expected_receiver = state.get("leader_receiver").cloned().unwrap_or(Value::Null);
+    let expected = caller_target
+        .is_some()
+        .then_some((&expected_owner, &expected_receiver));
+    let publish = |state: &mut Value| {
+        apply_launch_metadata(state, team_id.as_str(), launch_metadata);
+        #[cfg(unix)]
+        if let Some(pane) = caller_pane_info.filter(|_| launch_metadata.is_none()) {
+            crate::structured::nested::bind(workspace, state, team_id.as_str(), pane)
+                .map_err(LeaderError::Validation)?;
+        }
+        write_claim_state(workspace, state, scoped_team, team, expected)
+    };
     let bound_pane_id = bound_pane(state);
     if caller_pane.as_str().is_empty() {
         emit_lease_refusal(
@@ -748,7 +764,10 @@ fn claim_lease_no_incident_with_target(
         });
     let self_renewal = restored.is_some();
     #[cfg(unix)]
-    let retained_rpc = if self_renewal && crate::structured::managed(&expected_owner) {
+    let retained_rpc = if self_renewal
+        && crate::structured::managed(&expected_owner)
+        && expected_owner.get("nested_worker").is_none()
+    {
         Some(super::start::rpc::retained_metadata(&expected_owner))
     } else {
         None
@@ -770,7 +789,11 @@ fn claim_lease_no_incident_with_target(
                     .map_err(LeaderError::Validation)?;
             }
             if let Some(target) = caller_target.as_deref_mut() {
-                target.provider = Provider::Pi;
+                target.provider = if expected_owner.get("nested_worker").is_some() {
+                    prior_provider(state)
+                } else {
+                    Provider::Pi
+                };
                 target.attribution = ProviderAttribution::Attributed;
                 // Keep the canonical socket spelling pinned by the live relay.
                 target.endpoint = expected_owner["tmux_socket"].as_str().map(str::to_owned);
@@ -823,9 +846,7 @@ fn claim_lease_no_incident_with_target(
             super::start::rpc::verify_retained(workspace, team_id.as_str(), state, &expected_owner)
                 .map_err(LeaderError::Validation)?;
         }
-        apply_launch_metadata(state, team_id.as_str(), launch_metadata);
-        let publication = write_claim_state(workspace, state, scoped_team, team,
-            caller_target.is_some().then_some((&expected_owner, &expected_receiver)))?;
+        let publication = publish(state)?;
         #[cfg(unix)]
         if retained_rpc.is_some() {
             super::start::rpc::verify_renewal(
@@ -1102,9 +1123,7 @@ fn claim_lease_no_incident_with_target(
         refresh_already_bound_receiver_observation(state, observed,
             observed_endpoint.as_deref(), Some(team_id.as_str()), caller_target.as_deref());
     }
-    apply_launch_metadata(state, team_id.as_str(), launch_metadata);
-    let publication = write_claim_state(workspace, state, scoped_team, team,
-        caller_target.is_some().then_some((&expected_owner, &expected_receiver)))?;
+    let publication = publish(state)?;
     if let Some(receipt) = registry_receipt { *receipt = publication; }
     if converged {
         topology_convergence = verify_persisted_topology_convergence(

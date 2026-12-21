@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn mark(receiver: &mut Value, provider: Provider, marker: &Marker) {
+pub(crate) fn mark(receiver: &mut Value, provider: Provider, marker: &Marker) {
     if provider == Provider::Pi {
         receiver["pi_rpc"] = json!(marker);
         receiver["pi_rpc_mode"] = json!(true);

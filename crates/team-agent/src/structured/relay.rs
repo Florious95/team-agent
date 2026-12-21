@@ -62,11 +62,15 @@ impl Relay {
         let d = self.verify()?;
         let id = request.message_id.as_deref().ok_or(INVALID)?;
         let reference = request.record_ref.as_deref().ok_or(INVALID)?;
-        let agent = &self.target.scope.agent;
         self.target.ready_for_input(self.proof.pi, &d)?;
-        let provenance = self.target.provenance();
+        let child = request.leader_team.clone();
+        let (inbox, agent) = match &child {
+            Some(team) => (super::nested::inbox(&self.target, team)?, "leader"),
+            None => (d, self.target.scope.agent.as_str()),
+        };
+        let provenance = self.target.provenance(&inbox);
         let Some(submit) =
-            crate::station::send::rpc_submission(&d, agent, id, reference, &provenance)?
+            crate::station::send::rpc_submission(&inbox, agent, id, reference, &provenance)?
         else {
             return Ok(json!({"prior":true}));
         };
@@ -89,6 +93,12 @@ impl Relay {
                 owner
                     .target
                     .ready_for_input(owner.proof.pi, &owner.verify()?)?;
+                if let Some(team) = &child {
+                    let inbox = super::nested::inbox(&owner.target, team)?;
+                    if owner.target.provenance(&inbox) != provenance {
+                        return Err(INVALID.into());
+                    }
+                }
                 if Instant::now() >= deadline || owner.pipe.frozen() {
                     return Err(FAILED.into());
                 }
@@ -174,7 +184,9 @@ impl Relay {
             || request.rid.is_empty()
             || request.rid.len() > 128
             || (request.op != "inject"
-                && (request.message_id.is_some() || request.record_ref.is_some()))
+                && (request.message_id.is_some()
+                    || request.record_ref.is_some()
+                    || request.leader_team.is_some()))
             || crate::lifecycle::carrier::birth_identity(pid).as_ref() != Some(&birth)
             || identity::peer(&stream)? != pid
         {

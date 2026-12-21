@@ -89,6 +89,13 @@ pub fn resolve_live_leader_channel(
         };
     }
     #[cfg(unix)]
+    if receiver.get("nested_worker").is_some() {
+        return match crate::leader::start::rpc::probe(workspace, receiver) {
+            Ok(_) => LeaderChannelResolution::Live(LiveLeaderChannel::Structured),
+            Err(error) => LeaderChannelResolution::ProbeFailed(error),
+        };
+    }
+    #[cfg(unix)]
     if crate::structured::managed(receiver) && receiver["mode"] != "direct_tmux" {
         return LeaderChannelResolution::Unbound(LeaderChannelUnbound::TransportConflict);
     }

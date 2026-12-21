@@ -17,11 +17,12 @@ use crate::transport::{PaneId, SessionName, WindowName};
 // ENUMS (§19 散字符串态 → 穷尽 enum;serde rename 到精确 Python 字符串,字节对齐)
 // ===========================================================================
 
-/// `receiver.mode`(card §22)。现只一种;留 enum 防 transport 扩展。
+/// `receiver.mode`(card §22)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReceiverMode {
     DirectTmux,
+    Structured,
 }
 
 /// `receiver.status`(card §23)。§19 散字符串 → enum。

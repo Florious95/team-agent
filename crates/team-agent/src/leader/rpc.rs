@@ -52,6 +52,7 @@ pub(crate) fn anchor_owner(owner: &mut Value, receiver: &Value) {
         "pi_rpc_mode",
         "pi_rpc",
         "codex_app_server",
+        "nested_worker",
         "native_session",
     ] {
         if let Some(value) = receiver.get(key) {
@@ -66,6 +67,7 @@ pub(crate) fn same_anchor(left: &Value, right: &Value) -> bool {
     }
     crate::structured::marker(left).is_object()
         && crate::structured::marker(left) == crate::structured::marker(right)
+        && left["nested_worker"] == right["nested_worker"]
         && ANCHOR
             .iter()
             .all(|&key| !left[key].is_null() && left[key] == right[key])
@@ -78,7 +80,11 @@ pub(crate) fn valid(state: &Value, team: &str, receiver: &Value) -> bool {
     ((receiver["provider"] == "pi" && receiver["pi_rpc_mode"] == true)
         || (receiver["provider"] == "codex" && receiver["codex_app_server"].is_object()))
         && receiver["status"] == "attached"
-        && receiver["mode"] == "direct_tmux"
+        && if receiver.get("nested_worker").is_some() {
+            receiver["mode"] == "structured" && receiver["transport_kind"] == "structured"
+        } else {
+            receiver["mode"] == "direct_tmux"
+        }
         && receiver["pi_rpc_team"] == team
         && receiver["owner_epoch"]
             .as_u64()
@@ -90,7 +96,7 @@ pub(crate) fn valid(state: &Value, team: &str, receiver: &Value) -> bool {
 }
 
 pub(crate) fn matches_entry(entry: &registry::LeaderRegistryEntry, receiver: &Value) -> bool {
-    if receiver["host"].is_string() {
+    if receiver["host"].is_string() || receiver.get("nested_worker").is_some() {
         return entry.status == "attached"
             && entry.channel == *receiver
             && entry.team_key == receiver["pi_rpc_team"]
@@ -108,7 +114,7 @@ pub(crate) fn matches_entry(entry: &registry::LeaderRegistryEntry, receiver: &Va
         && same_anchor(&entry.channel, receiver)
 }
 
-pub(crate) fn probe(workspace: &Path, receiver: &Value) -> Result<pi_rpc::Probe, String> {
+pub(crate) fn probe(workspace: &Path, receiver: &Value) -> Result<u32, String> {
     let team = receiver["pi_rpc_team"].as_str().ok_or(UNVERIFIED)?;
     let d = crate::direct_delivery::directory(workspace, Some(team))?;
     if d.team.as_deref() != Some(team)
@@ -117,7 +123,7 @@ pub(crate) fn probe(workspace: &Path, receiver: &Value) -> Result<pi_rpc::Probe,
     {
         return Err(UNVERIFIED.into());
     }
-    Client::resolve(&d, "leader")?.probe()
+    Client::delivery(&d, "leader")?.leader_pid()
 }
 
 pub(crate) fn verify_caller(workspace: &Path, team: &str, receiver: &Value) -> Result<(), String> {
@@ -130,7 +136,7 @@ pub(crate) fn verify_caller(workspace: &Path, team: &str, receiver: &Value) -> R
         .then_some(())
         .ok_or_else(|| UNVERIFIED.into());
     }
-    let pi = probe(workspace, receiver)?.pi_pid;
+    let pi = probe(workspace, receiver)?;
     let mut pid = std::process::id();
     for _ in 0..64 {
         if pid == pi {

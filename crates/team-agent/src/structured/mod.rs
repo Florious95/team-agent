@@ -3,6 +3,7 @@ mod client;
 mod host;
 pub(crate) mod identity;
 mod lifecycle;
+pub(crate) mod nested;
 pub(crate) mod protocol;
 pub(crate) mod queue;
 pub(crate) mod relay;
@@ -110,6 +111,7 @@ pub(crate) fn managed(row: &Value) -> bool {
         || row["contract_provider"] == "codex_app_server"
         || row.get("codex_app_server").is_some()
         || row.get("host").is_some()
+        || row.get("nested_worker").is_some()
         || crate::pi_rpc::selected(row)
 }
 

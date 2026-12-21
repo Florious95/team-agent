@@ -331,6 +331,12 @@ impl Directory {
                     self.workspace.canonicalize().is_ok_and(|workspace| owned == workspace)))
     }
 
+    #[cfg(unix)]
+    pub(crate) fn requires_structured(&self, agent: &str) -> bool {
+        crate::structured::managed(crate::structured::row(&self.state, agent))
+            || agent == "leader" && self.state["team_owner"].get("nested_worker").is_some()
+    }
+
     fn verify_endpoint(&self, agent: &str, expected: &Endpoint, deadline: Instant) -> Result<(), String> {
         self.verify_endpoint_with_client(agent, expected, deadline, &mut None)
     }
@@ -358,6 +364,18 @@ impl Directory {
             }
             if let Some(worker) = crate::topology::active_worker_on_endpoint(&latest.state, &expected.socket, &observed) {
                 return Err(format!("leader_identity_worker_collision: registered pane belongs to active worker {worker}"));
+            }
+            // A pre-upgrade receiver can lack every channel field. Check the
+            // actual pane across teams before either L6 or a physical submit.
+            #[cfg(unix)]
+            if crate::structured::nested::worker_on_endpoint(
+                &snapshot(&self.workspace)?,
+                &expected.socket,
+                &observed,
+            )
+            .is_some()
+            {
+                return Err("leader_identity_mismatch: structured worker requires a verified return channel".into());
             }
         }
         #[cfg(unix)]
@@ -456,7 +474,7 @@ impl Directory {
     pub(crate) fn probe(&self, agent: &str, deadline: Instant) -> Result<Endpoint, String> {
         let endpoint = self.endpoint(agent)?;
         #[cfg(unix)]
-        if crate::structured::managed(self.recipient(agent)?) {
+        if self.requires_structured(agent) {
             crate::pi_rpc::probe(&self.workspace, self.team.as_deref().ok_or("pi_rpc: team missing")?, agent)?;
             return Ok(endpoint);
         }
@@ -487,7 +505,7 @@ impl Directory {
         stored: Option<(&str, &str, &str, Option<&str>)>, submitted: impl FnOnce() -> Result<(), String>, capture: Option<&mut Option<followup::Target>>,
     ) -> Result<Value, String> {
         #[cfg(unix)]
-        if crate::structured::managed(self.recipient(agent)?) {
+        if self.requires_structured(agent) {
             return Err("pi_rpc requires a stored record reference".into());
         }
         #[cfg(unix)]

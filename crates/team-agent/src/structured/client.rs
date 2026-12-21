@@ -26,7 +26,7 @@ pub fn connect(workspace: &Path, team: &str, agent: &str) -> Result<Client> {
 
 pub fn probe(workspace: &Path, team: &str, agent: &str) -> Result<Probe> {
     let d = crate::direct_delivery::directory(workspace, Some(team)).map_err(|_| INVALID)?;
-    Client::resolve(&d, agent)
+    Client::delivery(&d, agent)
         .and_then(|client| client.probe())
         .map_err(|error| super::route_error(super::route(super::row(&d.state, agent)), error))
 }
@@ -65,7 +65,15 @@ impl Client {
         directory: &crate::direct_delivery::Directory,
         agent: &str,
     ) -> Result<Self> {
-        let target = Target::resolve(directory, agent)?;
+        Self::from_target(Target::resolve(directory, agent)?)
+    }
+    pub(crate) fn delivery(
+        directory: &crate::direct_delivery::Directory,
+        agent: &str,
+    ) -> Result<Self> {
+        Self::from_target(Target::delivery(directory, agent)?)
+    }
+    fn from_target(target: Target) -> Result<Self> {
         let proof = Proof::read(&target.scope.marker)?;
         Ok(Self { target, proof })
     }
@@ -89,7 +97,7 @@ impl Client {
         &self,
         op: &str,
         rid: &str,
-        inject: Option<(&str, &str)>,
+        inject: Option<(&str, &str, Option<&str>)>,
         action: Option<Action>,
     ) -> Result<(Value, BufReader<UnixStream>)> {
         let verify = || {
@@ -122,6 +130,7 @@ impl Client {
             target: self.target.clone(),
             message_id: inject.map(|v| v.0.into()),
             record_ref: inject.map(|v| v.1.into()),
+            leader_team: inject.and_then(|v| v.2.map(str::to_owned)),
         };
         let _intent = action
             .map(|a| Intent::publish(&self.target, rid, a))
@@ -148,6 +157,19 @@ impl Client {
         }
         Ok((reply["data"].clone(), reader))
     }
+    pub(crate) fn leader_pid(&self) -> Result<u32> {
+        // During nested start/claim the native worker may be synchronously
+        // waiting for this command. Verify its lifetime without calling back
+        // into its event loop. Independent probes (including doctor) use RPC.
+        if self.target.scope.agent != "leader"
+            && crate::state::caller::ancestors().contains(&self.proof.pi)
+        {
+            self.verify(false)?;
+            return Ok(self.proof.pi);
+        }
+        Ok(self.probe()?.pi_pid)
+    }
+
     pub fn probe(&self) -> Result<Probe> {
         let data = self.request("probe", &nonce()?, None, None)?.0;
         let probe: Probe = serde_json::from_value(data).map_err(|_| INVALID)?;
@@ -162,10 +184,6 @@ impl Client {
             .ready_for_input(state.pi_pid, &self.target.current()?)?;
         self.verify(false)?;
         Ok(state)
-    }
-    pub(crate) fn inject(&self, rid: &str, id: &str, reference: &str) -> Result<Value> {
-        self.request("inject", rid, Some((id, reference)), None)
-            .map(|v| v.0)
     }
     pub fn freeze(&self) -> Result<Probe> {
         let data = self
@@ -255,9 +273,9 @@ pub(crate) fn provenance(
     if agent == "leader" && directory.state["leader_receiver"]["host"] == "external" {
         return crate::leader::start::rpc::external::provenance(directory);
     }
-    Target::resolve(directory, agent)
+    Target::delivery(directory, agent)
         .ok()
-        .map(|t| t.provenance())
+        .map(|t| t.provenance(directory))
 }
 pub(crate) fn inject(
     directory: &crate::direct_delivery::Directory,
@@ -269,7 +287,7 @@ pub(crate) fn inject(
     if agent == "leader" && directory.state["leader_receiver"]["host"] == "external" {
         return crate::leader::start::rpc::external::inject(directory, rid, id, reference);
     }
-    let client = Client::resolve(directory, agent)?;
+    let client = Client::delivery(directory, agent)?;
     if agent == "leader"
         && directory.state["leader_receiver"]["host"] != "process"
         && crate::direct_delivery::leader_target_is_sender(
@@ -280,7 +298,13 @@ pub(crate) fn inject(
     {
         return Err("leader_identity_self_collision: target is the sender's own pane".into());
     }
-    client.inject(rid, id, reference)
+    let child = directory
+        .team
+        .as_deref()
+        .filter(|team| *team != client.target.scope.team);
+    client
+        .request("inject", rid, Some((id, reference, child)), None)
+        .map(|v| v.0)
 }
 
 pub(super) fn reply(request: &Request, result: Result<Value>) -> Value {

@@ -48,6 +48,26 @@ impl Target {
         })
     }
 
+    pub(super) fn matches_pane(&self, r: &Value) -> bool {
+        r["pane_id"] == self.pane
+            && r["tmux_socket"]
+                .as_str()
+                .is_some_and(|socket| crate::topology::same_endpoint(socket, &self.tmux))
+            && carrier::pane_pid(r) == Some(self.pid)
+            && r["pane_birth_identity"] == self.birth
+    }
+
+    // A child lease may deliver and probe, never attach or drain the parent.
+    pub(super) fn delivery(d: &Directory, agent: &str) -> Result<Self> {
+        if agent == "leader"
+            && (d.state["leader_receiver"].get("nested_worker").is_some()
+                || d.state["team_owner"].get("nested_worker").is_some())
+        {
+            return super::nested::resolve(d);
+        }
+        Self::resolve(d, agent)
+    }
+
     pub fn resolve(d: &Directory, agent: &str) -> Result<Self> {
         let r = row(&d.state, agent);
         if agent != "leader"
@@ -107,6 +127,9 @@ impl Target {
         pane: String,
         tmux: String,
     ) -> Result<Self> {
+        if r.get("nested_worker").is_some() {
+            return Err(INVALID.into());
+        }
         let codex = r["provider"] == "codex";
         let process = r["host"] == "process";
         if process && (r.get("pane_id").is_some() || r.get("tmux_socket").is_some())
@@ -253,8 +276,15 @@ impl Target {
         Ok(())
     }
 
-    pub fn provenance(&self) -> Value {
-        json!({"v":1,"generation":self.scope.marker.generation,"binding":self.binding})
+    pub fn provenance(&self, inbox: &Directory) -> Value {
+        let mut value =
+            json!({"v":1,"generation":self.scope.marker.generation,"binding":self.binding});
+        if inbox.team.as_deref() != Some(&self.scope.team) {
+            let r = &inbox.state["leader_receiver"];
+            value["leader"] = json!({"leader_session_uuid":r["leader_session_uuid"],
+                "owner_epoch":r["owner_epoch"],"nonce":r["nonce"]});
+        }
+        value
     }
 }
 

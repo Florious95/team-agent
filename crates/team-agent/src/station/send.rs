@@ -503,7 +503,7 @@ fn send_one(
     }
     let sink = effective_sink(req.presentation, req.envelope.is_some());
     #[cfg(unix)]
-    let rpc = crate::structured::managed(crate::structured::row(&directory.state, recipient));
+    let rpc = directory.requires_structured(recipient);
     #[cfg(unix)]
     if rpc && (req.envelope.is_some() || !req.mailbox) && sink == PresentationSink::Leader {
         if let Some(provenance) = crate::structured::provenance(directory, recipient) {

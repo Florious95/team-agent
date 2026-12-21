@@ -18,6 +18,8 @@ pub(super) struct Request {
     pub message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader_team: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
