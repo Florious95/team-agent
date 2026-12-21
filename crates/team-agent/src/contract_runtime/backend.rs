@@ -23,6 +23,7 @@ use team_agent_contract::host::{
     transport::PhysicalTransport,
 };
 use team_agent_contract::orchestration::{lifecycle::*, physical::*, store::*, Error};
+use team_agent_contract::providers::owned_relay_worker;
 use thiserror::Error as ThisError;
 
 use crate::transport::Transport;
@@ -625,7 +626,7 @@ pub(super) fn request(
     // Metadata-only discovery cannot authorize a native-subscription worker.
     descriptor.auth.subscription.require("native subscription launch")?;
     let profiles = descriptor.input.profiles.require("native input profiles")?;
-    let channel = if role.provider.as_str() == "codex_app_server" {
+    let channel = if owned_relay_worker(role.provider.as_str()) {
         Channel::Acp
     } else {
         Channel::Tmux
@@ -800,7 +801,7 @@ pub(crate) fn validate_delivery_target_with(binding: &Binding, seat: &SeatRecord
 /// semantic reader. Never infer activity from a live PID or expose pane text.
 pub(super) fn observe_activity(binding: &Binding, seat: &SeatRecord) -> Result<Option<team_agent_contract::contract::probe::SemanticEvidence>, BackendError> {
     use team_agent_contract::contract::probe::ProbeOutcome;
-    if seat.provider.as_str() == "codex_app_server" {
+    if owned_relay_worker(seat.provider.as_str()) {
         return Ok(None);
     }
     let target = seat.physical_target()?;
@@ -1332,7 +1333,7 @@ fn observe_before_restart(workspace: &Path, team: &str, seat: &SeatRecord) -> Re
     let passive_pane_absent = |error: &Error| matches!(error, Error::HostDiagnostic(host)
         if host.kind == team_agent_contract::host::HostErrorKind::PaneAbsent)
         && !selected.controls().iter().any(|c| c.profile_id == current.profile && c.operation == Operation::SessionInspect);
-    if current.provider.as_str() == "codex_app_server" {
+    if owned_relay_worker(current.provider.as_str()) {
         return Ok(());
     }
     let surface = match physical.surface(&current) {
@@ -2118,7 +2119,7 @@ pub(super) fn stop_with_budget(workspace: &Path, team: &str, seat: &SeatId, budg
             .ok_or_else(|| Error::Invalid("unknown native seat").into());
     };
     #[cfg(unix)]
-    if target.provider.as_str() == "codex_app_server" {
+    if owned_relay_worker(target.provider.as_str()) {
         crate::kill_audit::pre_kill_audit_scoped(
             &crate::event_log::EventLog::new(workspace),
             &crate::transport_factory::tmux_endpoint_transport(&target.endpoint),

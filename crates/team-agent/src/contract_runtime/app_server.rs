@@ -15,7 +15,9 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use team_agent_contract::{contract::types::SeatId, host::process::process_parent_birth};
+use team_agent_contract::{
+    contract::types::SeatId, host::process::process_parent_birth, providers::owned_relay_worker,
+};
 
 fn wait(path: &Path) -> Result<Vec<u8>, String> {
     let until = Instant::now() + Duration::from_secs(30);
@@ -98,7 +100,9 @@ pub(crate) fn run(args: &[String]) -> Result<i32, String> {
     let pid = std::process::id();
     let birth = process_parent_birth(pid).map_err(|_| INVALID)?.1;
     let cwd = std::env::current_dir().map_err(|_| INVALID)?;
-    if observation["provider"] != "codex_app_server"
+    if !observation["provider"]
+        .as_str()
+        .is_some_and(owned_relay_worker)
         || observation["pane_pid"] != pid
         || observation["birth_identity"] != birth
         || observation["directory"]["path"] != json!(dir)
@@ -184,7 +188,7 @@ pub(crate) fn target(
     let physical = seat.physical_target().map_err(|_| INVALID)?;
     let row = &d.state["agents"][agent];
     let session = seat.session.as_ref().ok_or(INVALID)?;
-    if seat.provider.as_str() != "codex_app_server"
+    if !owned_relay_worker(seat.provider.as_str())
         || row["contract_instance"] != seat.identity.instance.as_str()
         || row["contract_scope"] != seat.identity.scope.as_str()
         || row["generation"] != seat.identity.generation.0

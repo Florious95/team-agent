@@ -15,6 +15,7 @@ pub use identity::{prepare, Marker, Prepared};
 pub use protocol::Probe;
 pub use relay::run;
 use serde_json::Value;
+use team_agent_contract::providers::owned_relay_worker;
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
 pub(crate) const INVALID: &str = "pi_rpc: generation or identity not verified";
@@ -56,7 +57,11 @@ pub(crate) fn route_error(route: &str, error: String) -> String {
 }
 
 pub(crate) fn marker(row: &Value) -> &Value {
-    if row["provider"] == "codex" || row["contract_provider"] == "codex_app_server" {
+    if row["provider"] == "codex"
+        || row["contract_provider"]
+            .as_str()
+            .is_some_and(owned_relay_worker)
+    {
         &row["codex_app_server"]
     } else {
         &row["pi_rpc"]
@@ -107,8 +112,10 @@ pub(crate) fn command(cwd: &std::path::Path, args: &[String]) -> Result<()> {
 }
 
 pub(crate) fn managed(row: &Value) -> bool {
-    row["provider"] == "codex_app_server"
-        || row["contract_provider"] == "codex_app_server"
+    row["provider"].as_str().is_some_and(owned_relay_worker)
+        || row["contract_provider"]
+            .as_str()
+            .is_some_and(owned_relay_worker)
         || row.get("codex_app_server").is_some()
         || row.get("host").is_some()
         || row.get("nested_worker").is_some()

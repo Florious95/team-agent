@@ -277,7 +277,7 @@ fn resolve_launch_inner(
             .as_deref()
             .ok_or(ContractError::ProfileUnavailable)?;
         if request.channel == Channel::Acp
-            && descriptor.identity.id == crate::providers::codex::APP_SERVER
+            && crate::providers::owned_relay_worker(descriptor.identity.id)
         {
             let [profile] = *descriptor.input.profiles.require("structured profile")? else {
                 return Err(ContractError::ProfileUnavailable);

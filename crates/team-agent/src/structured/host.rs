@@ -11,6 +11,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Instant;
+use team_agent_contract::providers::owned_relay_worker;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -71,7 +72,10 @@ impl Target {
     pub fn resolve(d: &Directory, agent: &str) -> Result<Self> {
         let r = row(&d.state, agent);
         if agent != "leader"
-            && (r["provider"] == "codex_app_server" || r["contract_provider"] == "codex_app_server")
+            && (r["provider"].as_str().is_some_and(owned_relay_worker)
+                || r["contract_provider"]
+                    .as_str()
+                    .is_some_and(owned_relay_worker))
         {
             return crate::contract_runtime::app_server::target(d, agent, false);
         }

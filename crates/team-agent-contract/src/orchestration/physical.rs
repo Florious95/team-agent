@@ -148,7 +148,7 @@ impl<'a> PhysicalRuntime<'a> {
 
     fn surface_scoped(&self, seat: &SeatRecord, stop: bool) -> Result<(crate::contract::probe::Probe<crate::contract::probe::PaneReadyEvidence>, Digest), Error> {
         let target = self.target(seat)?;
-        if target.provider.as_str() == crate::providers::codex::APP_SERVER {
+        if crate::providers::owned_relay_worker(target.provider.as_str()) {
             return Err(Error::Invalid("structured channel has no terminal surface"));
         }
         let deadline = self.deadline()?;
@@ -504,7 +504,7 @@ impl LifecycleHost for PhysicalRuntime<'_> {
         let mut host = self.reopen_scoped(&target, deadline, true)?;
         let receipt = host.close_owned_pane(&target, self.clock, deadline);
         confirm_close(receipt, target.shared_endpoint)?;
-        if target.provider.as_str() == crate::providers::codex::APP_SERVER {
+        if crate::providers::owned_relay_worker(target.provider.as_str()) {
             let receipt: serde_json::Value = serde_json::from_slice(
                 &std::fs::read(target.directory.path.join("relay-native")).map_err(|_| Error::Fence)?,
             )?;
@@ -631,7 +631,7 @@ impl LifecycleHost for PhysicalRuntime<'_> {
             scope, provider: seat.provider.clone(), native: seat.native.clone(), cwd: seat.cwd.clone(),
             origin, evidence_kind: seat.evidence_kind, evidence_sha256: digest(&record), record,
         };
-        if seat.provider.as_str() == crate::providers::codex::APP_SERVER {
+        if crate::providers::owned_relay_worker(seat.provider.as_str()) {
             // The verified child has been published; only now start its native thread.
             host.validate_target(&target, self.clock, deadline)
                 .map_err(host_error)?;

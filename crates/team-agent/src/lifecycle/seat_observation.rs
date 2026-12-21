@@ -215,10 +215,14 @@ fn observe_row(selected: &SelectedTeam, id: &str, row: &Value) -> Result<SeatObs
         let Ok(target) = seat.physical_target() else {
             return Ok(SeatObservation::Unknown);
         };
-        let relay=(seat.provider.as_str()=="codex_app_server").then(||crate::contract_runtime::app_server::carrier(&seat)).flatten();
+        let is_relay = team_agent_contract::providers::owned_relay_worker(seat.provider.as_str());
+        let relay = is_relay
+            .then(|| crate::contract_runtime::app_server::carrier(&seat))
+            .flatten();
         let pid=relay.as_ref().map_or(target.process.identity.pid,|v|v.0);
         let birth=relay.as_ref().map_or(&target.process.identity.birth_identity,|v|&v.1);
-        if seat.provider.as_str()=="codex_app_server" && relay.is_none() || row["pane_id"].as_str() != Some(target.pane.as_str())
+        if is_relay && relay.is_none()
+            || row["pane_id"].as_str() != Some(target.pane.as_str())
             || row["tmux_endpoint"].as_str() != target.endpoint.to_str()
             || (!row["pane_pid"].is_null() && super::carrier::pane_pid(row) != Some(pid))
             || (!row["pane_birth_identity"].is_null() && row["pane_birth_identity"] != birth.as_str())

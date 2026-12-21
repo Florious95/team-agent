@@ -182,11 +182,13 @@ fn row_json(row: &LeaderRow) -> Value {
     #[cfg(unix)]
     if row.status == "LIVE" && crate::pi_rpc::selected(receiver) {
         value["pi_rpc"] = receiver["pi_rpc"].clone();
-        value["attach_command"] = json!(crate::pi_rpc::attach_command(
-            &row.entry.workspace,
-            &row.entry.team_key,
-            "leader",
-        ));
+        if receiver.get("nested_worker").is_none() {
+            value["attach_command"] = json!(crate::pi_rpc::attach_command(
+                &row.entry.workspace,
+                &row.entry.team_key,
+                "leader",
+            ));
+        }
     }
     if let Some(reason) = &row.stale_reason {
         value["stale_reason"] = json!(reason);

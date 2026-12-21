@@ -284,7 +284,7 @@ pub(crate) fn project_seat_with_row(
     }
     let carrier = seat.physical.as_ref().map(|target| &target.process.identity);
     #[cfg(unix)]
-    let relay = (seat.provider.as_str() == "codex_app_server")
+    let relay = team_agent_contract::providers::owned_relay_worker(seat.provider.as_str())
         .then(|| super::app_server::carrier(&seat))
         .flatten();
     #[cfg(not(unix))]

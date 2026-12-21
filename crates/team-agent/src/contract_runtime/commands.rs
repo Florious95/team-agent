@@ -10,6 +10,7 @@ use team_agent_contract::contract::types::{Digest, Operation, OperationId, SeatI
 use team_agent_contract::host::{clock::RealClock, process::{sample_process, ProcessState}};
 use team_agent_contract::orchestration::physical::{PhysicalRuntime, Registration};
 use team_agent_contract::orchestration::store::{Outcome, SeatStatus};
+use team_agent_contract::providers::owned_relay_worker;
 
 use crate::cli::CliError;
 use crate::lifecycle::lock::{acquire_seat_lifecycle_lock, LifecycleLockRequest};
@@ -297,7 +298,7 @@ fn activity(workspace: &Path, team: &str, id: &SeatId) -> Result<Activity, CliEr
         }
     }
     #[cfg(unix)]
-    if seat.provider.as_str() == "codex_app_server" {
+    if owned_relay_worker(seat.provider.as_str()) {
         return Ok(
             match crate::structured::probe(workspace, team, id.as_str()) {
                 Ok(probe) if probe.idle() => Activity::Idle,

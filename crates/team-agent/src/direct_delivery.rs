@@ -1323,18 +1323,24 @@ pub fn locate(workspace: &Path, team: Option<&str>) -> Result<Value, String> {
                     let mut item = json!({"workspace":directory.workspace,"team":directory.team,
                         "agent":endpoint.agent,"socket":endpoint.socket,"pane_id":endpoint.pane_id,"dialect":endpoint.dialect});
                     #[cfg(unix)]
-                    if crate::pi_rpc::selected(directory.recipient(&agent)?) {
-                        item["pi_rpc_attach"] = json!(crate::pi_rpc::attach_command(&directory.workspace, directory.team.as_deref().unwrap_or_default(), &agent));
-                    }
-                    #[cfg(unix)]
-                    if crate::structured::managed(directory.recipient(&agent)?)
-                        && !crate::pi_rpc::selected(directory.recipient(&agent)?)
                     {
-                        item["attach"] = json!(crate::structured::attach_command(
-                            &directory.workspace,
-                            directory.team.as_deref().unwrap_or_default(),
-                            &agent
-                        ))
+                        let recipient = directory.recipient(&agent)?;
+                        if recipient.get("nested_worker").is_none() {
+                            let team = directory.team.as_deref().unwrap_or_default();
+                            if crate::pi_rpc::selected(recipient) {
+                                item["pi_rpc_attach"] = json!(crate::pi_rpc::attach_command(
+                                    &directory.workspace,
+                                    team,
+                                    &agent
+                                ));
+                            } else if crate::structured::managed(recipient) {
+                                item["attach"] = json!(crate::structured::attach_command(
+                                    &directory.workspace,
+                                    team,
+                                    &agent
+                                ));
+                            }
+                        }
                     }
                     endpoints.push(item);
                 }

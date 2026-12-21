@@ -91,7 +91,10 @@ impl RuntimeSnapshot {
             .map(str::to_string)
             .unwrap_or_else(|| crate::state::projection::team_state_key(state));
         #[cfg(unix)]
-        let leader_attach_command = if leader_receiver["host"] == "external" {
+        let leader_attach_command = if leader_receiver["host"] == "external"
+            || leader_receiver.get("nested_worker").is_some()
+            || state["team_owner"].get("nested_worker").is_some()
+        {
             None
         } else if crate::structured::managed(&leader_receiver) {
             Some(crate::structured::attach_command(

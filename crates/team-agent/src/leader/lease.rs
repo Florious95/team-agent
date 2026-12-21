@@ -789,11 +789,8 @@ fn claim_lease_no_incident_with_target(
                     .map_err(LeaderError::Validation)?;
             }
             if let Some(target) = caller_target.as_deref_mut() {
-                target.provider = if expected_owner.get("nested_worker").is_some() {
-                    prior_provider(state)
-                } else {
-                    Provider::Pi
-                };
+                // The pane hosts a relay; keep the receiver or retained owner's provider.
+                target.provider = prior_provider(state);
                 target.attribution = ProviderAttribution::Attributed;
                 // Keep the canonical socket spelling pinned by the live relay.
                 target.endpoint = expected_owner["tmux_socket"].as_str().map(str::to_owned);

@@ -5,6 +5,7 @@ use team_agent_contract::{
     host::{clock::{Clock, RealClock}, digest, digest_hex},
     orchestration::{physical::{deferred_mcp_deadline, prepare_business_envelope, PhysicalRuntime, Registration},
         store::SeatRecord, supervisor::{DeliveryHost, DeliveryJob}},
+    providers::owned_relay_worker,
 };
 
 /// The returned text is the exact physical payload, not the inbox copy.
@@ -18,7 +19,7 @@ pub(crate) fn send(binding: &Binding, seat: &SeatRecord, id: &str, sender: &str,
     let seat = backend.store.assert_current(&seat.identity).map_err(|e| format!("identity_mismatch: {e}"))?;
     backend::validate_delivery_target(binding, &seat, deadline.saturating_duration_since(Instant::now()))
         .map_err(|e| format!("identity_mismatch: {e}"))?;
-    if seat.provider.as_str() == "codex_app_server" {
+    if owned_relay_worker(seat.provider.as_str()) {
         return Err("structured inbox reference required".into());
     }
     let selected = registry::provider(seat.provider.as_str()).map_err(|e| e.to_string())?;

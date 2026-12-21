@@ -695,7 +695,7 @@ impl<R: CommandRunner> TmuxHost<R> {
                 HostErrorKind::Ownership,
             ));
         }
-        let relay = target.provider.as_str() == crate::providers::codex::APP_SERVER;
+        let relay = crate::providers::owned_relay_worker(target.provider.as_str());
         if relay && !pane.dead {
             let parent = target.process.parent;
             let grant = std::fs::read(target.directory.path.join("relay-grant"))
@@ -904,7 +904,7 @@ impl<R: CommandRunner> TmuxHost<R> {
                 })?);
             }
         }
-        let relay = descriptor.identity.id == crate::providers::codex::APP_SERVER;
+        let relay = crate::providers::owned_relay_worker(descriptor.identity.id);
         let script = if relay {
             super::shell::launch_with_relay(
                 plan,
@@ -1245,7 +1245,7 @@ impl<R: CommandRunner> TmuxHost<R> {
                 Ok(None)
             }
             ProcessState::Alive if !pane.dead => {
-                let relay = observation.provider.as_str() == crate::providers::codex::APP_SERVER;
+                let relay = crate::providers::owned_relay_worker(observation.provider.as_str());
                 let pid = if relay {
                     std::fs::read(observation.directory.path.join("relay-native"))
                         .ok()

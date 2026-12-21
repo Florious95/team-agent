@@ -887,7 +887,7 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
                 }
             }
         }
-        if state["contract_provider"] == "codex_app_server" {
+        if team_agent_contract::providers::owned_relay_worker(field(state, "contract_provider")) {
             if crate::contract_runtime::app_server::target(&directory, agent, true).is_ok()
                 && crate::structured::probe(workspace, team, agent).is_ok()
             {
