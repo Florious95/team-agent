@@ -933,7 +933,7 @@ fn preflight_fresh_leader_identity(
     }
     if target.current_path.as_ref().is_none_or(|path| path.as_os_str().is_empty()) {
         return refusal("caller_pane", "caller_cwd_unobservable",
-            "inspect the intended Leader pane workspace before retrying start");
+            "Leader pane cwd may no longer exist; relaunch the Leader from the workspace");
     }
     None
 }
