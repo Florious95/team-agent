@@ -25,7 +25,10 @@ pub fn connect(workspace: &Path, team: &str, agent: &str) -> Result<Client> {
 }
 
 pub fn probe(workspace: &Path, team: &str, agent: &str) -> Result<Probe> {
-    connect(workspace, team, agent)?.probe()
+    let d = crate::direct_delivery::directory(workspace, Some(team)).map_err(|_| INVALID)?;
+    Client::resolve(&d, agent)
+        .and_then(|client| client.probe())
+        .map_err(|error| super::route_error(super::route(super::row(&d.state, agent)), error))
 }
 
 pub fn attach(workspace: &Path, team: &str, agent: &str) -> Result<()> {
@@ -40,12 +43,16 @@ pub(super) fn attach_stream(
 ) -> Result<()> {
     let directory =
         crate::direct_delivery::directory(workspace, Some(team)).map_err(|_| INVALID)?;
-    let target = Target::for_attach(&directory, agent)?;
-    let proof = Proof::read(&target.scope.marker)?;
-    if target.codex && pi_only {
-        return Err("pi-rpc attach requires Pi".into());
-    }
-    Client { target, proof }.stream(envelope)
+    let route = super::route(super::row(&directory.state, agent));
+    (|| {
+        let target = Target::for_attach(&directory, agent)?;
+        let proof = Proof::read(&target.scope.marker)?;
+        if target.codex && pi_only {
+            return Err("pi-rpc attach requires Pi".into());
+        }
+        Client { target, proof }.stream(envelope)
+    })()
+    .map_err(|error| super::route_error(route, error))
 }
 
 impl Client {

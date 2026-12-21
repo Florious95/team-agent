@@ -794,12 +794,7 @@ fn rpc_delivery(
     use crate::{inbox_store, structured};
     let id = stored.record["message_id"].as_str().unwrap_or_default();
     let row = structured::row(&directory.state, recipient);
-    result.rpc_route = match (row["provider"].as_str(), row["host"].as_str()) {
-        (Some("codex"), Some("external")) => "codex_queue",
-        (Some("codex" | "codex_app_server"), _) => "codex_app_server",
-        (_, Some("external")) => "pi_bridge",
-        _ => "pi_rpc",
-    };
+    result.rpc_route = structured::route(row);
     let rid = structured::nonce();
     let reply = rid.as_ref().map_err(Clone::clone).and_then(|rid| {
         if stored.record["provenance"]["pi_rpc"].is_null() {
@@ -829,7 +824,11 @@ fn rpc_delivery(
         result.note(Diagnostic::NoRetry);
         result.note(Diagnostic::DeliveryError(format!("uncertain: {} confirmation unavailable; do not replay", result.rpc_route)));
     } else if phase == "not_attempted" {
-        result.note(Diagnostic::DeliveryError(reply.err().unwrap_or_else(|| format!("{}: not attempted", result.rpc_route))));
+        let error = reply
+            .err()
+            .map(|error| structured::route_error(result.rpc_route, error))
+            .unwrap_or_else(|| format!("{}: not attempted", result.rpc_route));
+        result.note(Diagnostic::DeliveryError(error));
     }
 }
 

@@ -100,7 +100,11 @@ pub(crate) fn live(workspace: &Path, r: &Value) -> bool {
     if r["host"] == "external" {
         super::external::probe(r).is_ok()
     } else {
-        super::probe(workspace, r).is_ok_and(|s| s.cwd == workspace)
+        // The host must be registered before the provider can start. A
+        // responsive probe alone can precede the scoped tools handshake.
+        pi_rpc::Client::resolve(&d, "leader")
+            .and_then(|client| client.ready())
+            .is_ok_and(|s| s.cwd == workspace)
     }
 }
 
@@ -178,13 +182,20 @@ pub(super) fn publish(
         .map_err(|e| e.to_string())?;
     let index =
         registry::register_binding_from_state_best_effort(workspace, Some(team), "structured");
-    let verified = index.is_some_and(|i| i.status == "registered")
-        && registered(workspace, &r)
-        && crate::direct_delivery::directory(workspace, Some(team))
-            .is_ok_and(|d| valid(&d.state, team, &r) && d.state["leader_receiver"] == r);
-    if !verified {
+    let failure = if index.is_none_or(|i| i.status != "registered") {
+        Some("leader registry write failed")
+    } else if !registered(workspace, &r) {
+        Some("leader registry readback mismatch")
+    } else if !crate::direct_delivery::directory(workspace, Some(team))
+        .is_ok_and(|d| valid(&d.state, team, &r) && d.state["leader_receiver"] == r)
+    {
+        Some("owner/receiver publication mismatch")
+    } else {
+        None
+    };
+    if let Some(error) = failure {
         restore(workspace, team, old, &r)?;
-        return Err(UNVERIFIED.into());
+        return Err(error.into());
     }
     Ok(r)
 }

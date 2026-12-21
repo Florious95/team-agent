@@ -142,7 +142,13 @@ fn structured_launch(command: &str, values: &[String], cwd: &Path) -> Result<(),
         && host.unwrap_or_else(|| {
             std::env::var_os("TMUX").is_none() && std::env::var_os("TMUX_PANE").is_none()
         });
+    let route = if provider == Provider::Pi {
+        "pi_rpc"
+    } else {
+        "codex_app_server"
+    };
     crate::leader::start::rpc::start_rpc_leader(cwd, provider, &native, process, envelope)
+        .map_err(|error| crate::structured::route_error(route, error))
 }
 
 fn leader_launcher_json(values: &[String]) -> bool {

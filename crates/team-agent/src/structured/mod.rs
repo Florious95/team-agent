@@ -28,6 +28,32 @@ pub(crate) fn row<'a>(state: &'a Value, agent: &str) -> &'a Value {
     }
 }
 
+pub(crate) fn route(row: &Value) -> &'static str {
+    match (row["provider"].as_str(), row["host"].as_str()) {
+        (Some("codex"), Some("external")) => "codex_queue",
+        (Some("codex" | "codex_app_server"), _) => "codex_app_server",
+        (_, Some("external")) => "pi_bridge",
+        _ => "pi_rpc",
+    }
+}
+
+// The v1 transport retains M36's Pi diagnostics internally; report the
+// actual delivery route at the CLI and inbox boundaries.
+pub(crate) fn route_error(route: &str, error: String) -> String {
+    if route == "pi_rpc"
+        || error
+            .strip_prefix(route)
+            .is_some_and(|s| s.starts_with(':'))
+    {
+        return error;
+    }
+    let detail = error
+        .strip_prefix("pi_rpc: ")
+        .or_else(|| error.strip_prefix("structured: "))
+        .unwrap_or(&error);
+    format!("{route}: {detail}")
+}
+
 pub(crate) fn marker(row: &Value) -> &Value {
     if row["provider"] == "codex" || row["contract_provider"] == "codex_app_server" {
         &row["codex_app_server"]

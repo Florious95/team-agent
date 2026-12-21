@@ -70,9 +70,13 @@ impl Relay {
         else {
             return Ok(json!({"prior":true}));
         };
-        self.probe()?;
         let prompt = match &self.codex {
-            Some(codex) => codex.follow_up(&submit.text, &request.rid),
+            Some(codex) => {
+                // Reconfirm the writable thread/session and cwd, not idle state.
+                // Pi owns its follow-up queue; never wait for get_state before writing.
+                self.probe()?;
+                codex.follow_up(&submit.text, &request.rid)
+            }
             None => crate::pi_rpc::follow_up(&submit.text),
         };
         let submit = Arc::new(submit);

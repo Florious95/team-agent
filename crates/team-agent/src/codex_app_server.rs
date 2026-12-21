@@ -96,8 +96,7 @@ pub(crate) fn inspect_endpoint(
     thread_id: &str,
 ) -> Result<(AppServerBinding, Value), AppServerError> {
     let before = check_socket_ownership(endpoint)?;
-    let socket = socket_path(endpoint)?;
-    let mut client = AppServerClient::connect(&socket)?;
+    let mut client = AppServerClient::connect(&before.0)?;
     let peer = crate::structured::identity::peer(&client.stream)
         .map_err(AppServerError::SocketOwnershipInvalid)?;
     let birth = crate::lifecycle::carrier::birth_identity(peer)
@@ -125,7 +124,7 @@ pub(crate) fn inspect_endpoint(
             cli_version: user_agent,
             bound_at: chrono::Utc::now().to_rfc3339(),
         },
-        json!([before, peer, birth]),
+        json!([before.1, peer, birth]),
     ))
 }
 
@@ -184,30 +183,67 @@ fn required_str<'a>(value: &'a Value, field: &str) -> Result<&'a str, AppServerE
 }
 
 #[cfg(unix)]
-fn check_socket_ownership(endpoint: &str) -> Result<(u64, u64), AppServerError> {
+fn check_socket_ownership(endpoint: &str) -> Result<(PathBuf, Value), AppServerError> {
+    use AppServerError::SocketOwnershipInvalid as Invalid;
     let path = socket_path(endpoint)?;
     let meta = std::fs::symlink_metadata(&path)
         .map_err(|e| AppServerError::SocketUnreachable(format!("{}:{e}", path.display())))?;
-    if !meta.file_type().is_socket() {
-        return Err(AppServerError::SocketOwnershipInvalid(format!(
-            "not a unix socket: {}",
-            path.display()
+    let uid = unsafe { libc::geteuid() };
+    if meta.uid() != uid {
+        return Err(Invalid(format!(
+            "socket owner uid {} != current uid {uid}",
+            meta.uid()
         )));
     }
-    if meta.uid() != unsafe { libc::geteuid() } {
-        return Err(AppServerError::SocketOwnershipInvalid(format!(
-            "socket owner uid {} != current uid {}",
-            meta.uid(),
-            unsafe { libc::geteuid() }
-        )));
+    if meta.file_type().is_symlink() {
+        // Codex publishes a short daemon socket through an owned alias.
+        // Pin both inodes across connect/inspect, and never dial through a link.
+        let parent = |p: &Path| {
+            p.parent()
+                .and_then(|dir| dir.canonicalize().ok())
+                .filter(|dir| {
+                    std::fs::symlink_metadata(dir).is_ok_and(|m| {
+                        m.is_dir()
+                            && ((m.uid() == uid && m.mode() & 0o022 == 0)
+                                || (m.uid() == 0 && m.mode() & 0o1000 != 0))
+                    })
+                })
+                .ok_or_else(|| Invalid("unsafe socket directory".into()))
+        };
+        parent(&path)?;
+        let target =
+            std::fs::read_link(&path).map_err(|_| Invalid("cannot read socket alias".into()))?;
+        if !target.is_absolute() {
+            return Err(Invalid("relative socket alias".into()));
+        }
+        let resolved = parent(&target)?.join(
+            target
+                .file_name()
+                .ok_or_else(|| Invalid("missing socket name".into()))?,
+        );
+        let actual = std::fs::symlink_metadata(&resolved)
+            .map_err(|_| Invalid("socket alias target missing".into()))?;
+        if !actual.file_type().is_socket() || actual.uid() != uid || actual.mode() & 0o7777 != 0o600
+        {
+            return Err(Invalid(
+                "expected owned 0600 Unix socket behind alias".into(),
+            ));
+        }
+        return Ok((
+            resolved,
+            json!([meta.dev(), meta.ino(), actual.dev(), actual.ino()]),
+        ));
+    }
+    if !meta.file_type().is_socket() {
+        return Err(Invalid(format!("not a unix socket: {}", path.display())));
     }
     if meta.permissions().mode() & 0o002 != 0 {
-        return Err(AppServerError::SocketOwnershipInvalid(format!(
+        return Err(Invalid(format!(
             "socket is world-writable: {}",
             path.display()
         )));
     }
-    Ok((meta.dev(), meta.ino()))
+    Ok((path, json!([meta.dev(), meta.ino()])))
 }
 
 #[cfg(unix)]

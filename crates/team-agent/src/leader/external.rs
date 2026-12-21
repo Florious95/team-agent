@@ -1,5 +1,5 @@
 //! Pair an already-running conversation, never its GUI or the shell's environment.
-use super::{persist, process, UNVERIFIED};
+use super::{persist, process};
 use crate::structured::{self, identity::peer, protocol};
 use serde_json::{json, Value};
 use std::{
@@ -13,6 +13,8 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+const UNVERIFIED: &str = "external conversation not verified";
 
 fn path<'a>(v: &'a Value, key: &str) -> Result<&'a Path, String> {
     v[key]
@@ -30,29 +32,42 @@ fn private(path: &Path, mode: u32) -> Result<fs::Metadata, String> {
     Ok(m)
 }
 
+fn bridge_stamp(socket: &Path) -> Result<Value, String> {
+    let dir = socket.parent().ok_or(UNVERIFIED)?;
+    if !private(dir, 0o700)?.is_dir() || dir.canonicalize().ok().as_deref() != Some(dir) {
+        return Err("unsafe bridge directory".into());
+    }
+    let m = private(socket, 0o600)?;
+    if !m.file_type().is_socket() {
+        return Err("invalid bridge socket".into());
+    }
+    Ok(json!([m.dev(), m.ino()]))
+}
+
 fn bridge(r: &Value, op: &str, body: Value) -> Result<Value, String> {
+    let socket = path(&r["external"], "socket")?;
+    if bridge_stamp(socket)? != r["external"]["stamp"] {
+        return Err("bridge socket replaced".into());
+    }
+    let stream = UnixStream::connect(socket).map_err(|_| "bridge unavailable")?;
+    bridge_request(r, stream, op, body)
+}
+
+fn bridge_request(
+    r: &Value,
+    mut stream: UnixStream,
+    op: &str,
+    body: Value,
+) -> Result<Value, String> {
     let ext = &r["external"];
     let socket = path(ext, "socket")?;
     let dir = socket.parent().ok_or(UNVERIFIED)?;
-    if !private(dir, 0o700)?.is_dir() || dir.canonicalize().ok().as_deref() != Some(dir) {
-        return Err(UNVERIFIED.into());
-    }
-    let stamp = || -> Result<Value, String> {
-        let m = private(socket, 0o600)?;
-        if !m.file_type().is_socket() {
-            return Err(UNVERIFIED.into());
-        }
-        Ok(json!([m.dev(), m.ino()]))
-    };
-    let before = stamp()?;
-    let mut stream = UnixStream::connect(socket).map_err(|_| UNVERIFIED)?;
     let pid = peer(&stream)?;
     if process::pid(r) != Some(pid)
         || process::alive(r) != Some(true)
-        || before != stamp()?
-        || before != ext["stamp"]
+        || bridge_stamp(socket)? != ext["stamp"]
     {
-        return Err(UNVERIFIED.into());
+        return Err("bridge peer or socket identity changed".into());
     }
     stream
         .set_read_timeout(Some(structured::TIMEOUT))
@@ -73,11 +88,12 @@ fn bridge(r: &Value, op: &str, body: Value) -> Result<Value, String> {
     if reply["rid"] != nonce
         || reply["v"] != 1
         || reply["pid"] != pid
+        || (op == "probe" && reply["disposition"] != "observed")
         || reply["cwd"] != r["workspace"]
         || reply["session"].as_str().is_none_or(|s| s.is_empty())
         || (!ext["session"].is_null() && reply["session"] != ext["session"])
         || process::alive(r) != Some(true)
-        || stamp()? != before
+        || bridge_stamp(socket)? != ext["stamp"]
     {
         return Err(UNVERIFIED.into());
     }
@@ -114,14 +130,20 @@ fn rollout(home: &Path, id: &str) -> Result<PathBuf, String> {
         }
         dirs = next;
     }
-    found.ok_or_else(|| UNVERIFIED.into())
+    found.ok_or_else(|| "thread rollout not found in CODEX_HOME".into())
+}
+
+fn workspace_matches(value: &str, workspace: &Path) -> bool {
+    let path = Path::new(value);
+    path.is_absolute() && path.canonicalize().ok().as_deref() == Some(workspace)
 }
 
 fn codex(r: &Value, chain: Option<&[u32]>) -> Result<(), String> {
+    let workspace = path(r, "workspace")?;
     let ext = &r["external"];
     let home = path(ext, "home")?;
     let log = path(ext, "rollout")?;
-    let meta = fs::symlink_metadata(log).map_err(|_| UNVERIFIED)?;
+    let meta = fs::symlink_metadata(log).map_err(|_| "thread rollout unavailable")?;
     if !meta.is_file()
         || meta.uid() != unsafe { libc::geteuid() }
         || meta.nlink() != 1
@@ -129,16 +151,22 @@ fn codex(r: &Value, chain: Option<&[u32]>) -> Result<(), String> {
         || !log.starts_with(home.join("sessions"))
         || ext["stamp"] != json!([meta.dev(), meta.ino()])
     {
-        return Err(UNVERIFIED.into());
+        return Err("thread rollout ownership or identity changed".into());
     }
-    let file = fs::File::open(log).map_err(|_| UNVERIFIED)?;
+    let file = fs::File::open(log).map_err(|_| "cannot open thread rollout")?;
     let mut reader = BufReader::new(file);
-    let header = protocol::read(&mut reader, protocol::MAX)?;
-    if header["type"] != "session_meta"
-        || header["payload"]["id"] != ext["session"]
-        || header["payload"]["cwd"] != r["workspace"]
+    let header =
+        protocol::read(&mut reader, protocol::MAX).map_err(|_| "invalid thread rollout header")?;
+    if header["type"] != "session_meta" || header["payload"]["id"] != ext["session"] {
+        return Err("rollout thread mismatch".into());
+    }
+    // Codex preserves the lexical cwd (notably /tmp on macOS); the lease
+    // stores the physical workspace. Compare both on the same basis.
+    if !header["payload"]["cwd"]
+        .as_str()
+        .is_some_and(|cwd| workspace_matches(cwd, workspace))
     {
-        return Err(UNVERIFIED.into());
+        return Err("rollout workspace mismatch".into());
     }
     if let Some(remote) = ext["remote"].as_str() {
         let (actual, proof) = crate::codex_app_server::inspect_endpoint(
@@ -146,11 +174,11 @@ fn codex(r: &Value, chain: Option<&[u32]>) -> Result<(), String> {
             ext["session"].as_str().ok_or(UNVERIFIED)?,
         )
         .map_err(|e| e.to_string())?;
-        if ext["remote_proof"] != proof
-            || actual.cwd != r["workspace"]
-            || actual.session_id != ext["native_session"]
-        {
-            return Err(UNVERIFIED.into());
+        if !workspace_matches(&actual.cwd, workspace) {
+            return Err("remote thread workspace mismatch".into());
+        }
+        if ext["remote_proof"] != proof || actual.session_id != ext["native_session"] {
+            return Err("remote peer or native session changed".into());
         }
     }
     let Some(chain) = chain else { return Ok(()) };
@@ -158,11 +186,10 @@ fn codex(r: &Value, chain: Option<&[u32]>) -> Result<(), String> {
         || std::env::var_os("CODEX_HOME")
             .is_some_and(|h| Path::new(&h).canonicalize().ok().as_deref() != Some(home))
     {
-        return Err(UNVERIFIED.into());
+        return Err("native thread or CODEX_HOME mismatch".into());
     }
     // MCP captures a single established lease only at startup. Every request
     // separately checks _meta.threadId against that unchanged binding.
-    let workspace = path(r, "workspace")?;
     if chain
         .iter()
         .any(|p| crate::platform::argv::names_workspace_mcp_server(*p, workspace))
@@ -179,7 +206,8 @@ fn codex(r: &Value, chain: Option<&[u32]>) -> Result<(), String> {
         .collect::<Vec<_>>();
     let mut outstanding = std::collections::HashSet::new();
     while !reader.fill_buf().map_err(|_| UNVERIFIED)?.is_empty() {
-        let row = protocol::read(&mut reader, protocol::MAX)?;
+        let row = protocol::read(&mut reader, protocol::MAX)
+            .map_err(|_| "invalid thread rollout entry")?;
         let p = &row["payload"];
         let Some(id) = p["call_id"].as_str() else {
             continue;
@@ -214,7 +242,7 @@ fn codex(r: &Value, chain: Option<&[u32]>) -> Result<(), String> {
         }
     }
     if outstanding.len() != 1 {
-        return Err(UNVERIFIED.into());
+        return Err("expected one outstanding exec_command matching this invocation".into());
     }
     Ok(())
 }
@@ -241,6 +269,15 @@ pub(crate) fn caller(r: &Value, chain: &[u32]) -> bool {
 }
 
 pub(crate) fn command(workspace: &Path, command: &str, args: &[String]) -> Result<(), String> {
+    let route = match (command, args.first().map(String::as_str)) {
+        ("pair-leader", Some("codex")) => "codex_queue",
+        ("pair-leader", Some("pi")) => "pi_bridge",
+        _ => "external",
+    };
+    pair_command(workspace, command, args).map_err(|error| structured::route_error(route, error))
+}
+
+fn pair_command(workspace: &Path, command: &str, args: &[String]) -> Result<(), String> {
     let workspace = workspace.canonicalize().map_err(|_| UNVERIFIED)?;
     let workspace = workspace.as_path();
     let _guard = persist::reserve_leader_launch(workspace).map_err(|e| e.to_string())?;
@@ -308,40 +345,46 @@ pub(crate) fn command(workspace: &Path, command: &str, args: &[String]) -> Resul
     {
         return Err("force_confirm_required".into());
     }
-    let pid = chain
-        .iter()
-        .copied()
-        .skip(1)
-        .find(|pid| {
-            let Some(a) = crate::platform::argv::argv_tokens(*pid) else {
-                return false;
-            };
-            let Ok(exe) = team_agent_contract::host::process::process_executable_path(*pid) else {
-                return false;
-            };
-            let name = exe.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-            match provider {
-                "pi" => {
-                    matches!(name, "pi" | "node" | "bun")
-                        && a.windows(2).any(|v| v == ["--mode", "rpc"])
-                }
-                "codex" => name == "codex" && a.iter().any(|v| v == "app-server"),
-                _ => false,
-            }
-        })
-        .ok_or("run pair-leader inside the native conversation")?;
-    let mut r = json!({"host":"external","mode":"external_conversation","host_pid":pid,"host_birth":crate::lifecycle::carrier::birth_identity(pid).ok_or(UNVERIFIED)?,
+    let mut r = json!({"host":"external","mode":"external_conversation",
         "provider":provider,"workspace":workspace,"leader_session_uuid":structured::nonce()?});
+    let mut bind_host = |pid: u32| -> Result<(), String> {
+        if !chain[1..].contains(&pid) {
+            return Err("native host is not a caller ancestor".into());
+        }
+        r["host_pid"] = json!(pid);
+        r["host_birth"] = json!(crate::lifecycle::carrier::birth_identity(pid)
+            .ok_or("native host birth unavailable")?);
+        Ok(())
+    };
     if provider == "pi" {
+        // Pi sets process.title, so argv loses --mode. Use the peer of the
+        // very stream on which the authenticated session reply is obtained.
         let socket = PathBuf::from(
             std::env::var_os("TEAM_AGENT_PI_BRIDGE")
                 .ok_or("enable the Team Agent Pi bridge extension")?,
         );
-        let meta = private(&socket, 0o600)?;
-        r["external"] = json!({"socket":socket,"stamp":[meta.dev(),meta.ino()]});
-        let session = bridge(&r, "probe", Value::Null)?["session"].clone();
-        r["external"]["session"] = session;
-    } else {
+        let stamp = bridge_stamp(&socket)?;
+        let stream = UnixStream::connect(&socket).map_err(|_| "bridge unavailable")?;
+        bind_host(peer(&stream)?)?;
+        r["external"] = json!({"socket":socket,"stamp":stamp});
+        let reply = bridge_request(&r, stream, "probe", Value::Null)?;
+        r["external"]["session"] = reply["session"].clone();
+    } else if provider == "codex" {
+        let pid = chain
+            .iter()
+            .copied()
+            .skip(1)
+            .find(|pid| {
+                let Ok(exe) = team_agent_contract::host::process::process_executable_path(*pid)
+                else {
+                    return false;
+                };
+                exe.file_stem().is_some_and(|name| name == "codex")
+                    && crate::platform::argv::argv_tokens(*pid)
+                        .is_some_and(|a| a.iter().any(|v| v == "app-server"))
+            })
+            .ok_or("run pair-leader inside the native conversation")?;
+        bind_host(pid)?;
         let home = PathBuf::from(std::env::var_os("CODEX_HOME").ok_or("CODEX_HOME missing")?)
             .canonicalize()
             .map_err(|_| UNVERIFIED)?;
@@ -354,14 +397,20 @@ pub(crate) fn command(workspace: &Path, command: &str, args: &[String]) -> Resul
             })
             .transpose()?;
         r["external"] = json!({"home":home,"session":id,"rollout":log,"stamp":[m.dev(),m.ino()],"remote":remote,"native_session":inspection.as_ref().map(|i|&i.0.session_id),"remote_proof":inspection.as_ref().map(|i|&i.1)});
+        codex(&r, Some(&chain))?;
+    } else {
+        return Err("pair-leader pi|codex [--team TEAM]".into());
     }
-    if !caller(&r, &chain) {
-        return Err(UNVERIFIED.into());
+    if process::alive(&r) != Some(true) {
+        return Err("native host changed before publication".into());
     }
     let bound = process::publish(workspace, team, &before, r)?;
     if !process::live(workspace, &bound) {
+        let reason = probe(&bound)
+            .err()
+            .unwrap_or_else(|| "owner/receiver registry changed after publication".into());
         process::restore(workspace, team, old, &bound)?;
-        return Err(UNVERIFIED.into());
+        return Err(reason);
     }
     println!(
         "{}",
