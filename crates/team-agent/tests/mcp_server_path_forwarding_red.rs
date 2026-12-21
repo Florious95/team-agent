@@ -280,13 +280,11 @@ fn a_path_without_team_agent_fails_only_that_call() {
     session.open();
 
     let frame = session.rpc(3, "tools/call", status_call());
-    assert_eq!(
-        (frame["error"].clone(), frame.get("result").is_some()),
-        (
-            json!({"code": -32603, "message": "MCP tool worker failed"}),
-            false
-        ),
-        "no runnable `team-agent` on PATH must fail that call, not use the server's own image: {frame}"
+    assert_worker_failure(
+        &frame,
+        "spawn",
+        ("not_attempted", json!(false)),
+        rig.env.root(),
     );
     let list = session.rpc(4, "tools/list", json!({}));
     assert!(
@@ -297,6 +295,68 @@ fn a_path_without_team_agent_fails_only_that_call() {
         session.finish().success(),
         "stdin EOF still ends the session cleanly"
     );
+}
+
+/// #660: a bare "MCP tool worker failed" told the Leader neither where the call broke nor
+/// whether a send may already be stored. The frame keeps its id and -32603, names the stage
+/// in the message (a host may drop `data`), and never echoes PATH or fixture paths.
+fn assert_worker_failure(
+    frame: &Value,
+    stage: &str,
+    (delivery, stored): (&str, Value),
+    root: &Path,
+) {
+    let error = &frame["error"];
+    let message = error["message"].as_str().unwrap_or_default();
+    assert!(
+        frame.get("result").is_none()
+            && error["code"] == json!(-32603)
+            && message.starts_with("MCP tool worker failed")
+            && message.contains(stage),
+        "a worker failure stays -32603 and names stage {stage}: {frame}"
+    );
+    assert_eq!(
+        (
+            &error["data"]["stage"],
+            &error["data"]["delivery"],
+            error["data"].get("stored")
+        ),
+        (&json!(stage), &json!(delivery), Some(&stored)),
+        "the frame reports stage and storage/delivery state: {frame}"
+    );
+    for root in [root.to_path_buf(), root.canonicalize().unwrap()] {
+        assert!(
+            !frame.to_string().contains(root.to_str().unwrap()),
+            "no PATH or fixture path in the frame: {frame}"
+        );
+    }
+}
+
+#[test]
+#[serial_test::serial(env)]
+fn a_worker_that_exits_abnormally_reports_an_unknown_delivery() {
+    let rig = Unbound::new("fwd-exit");
+    let shim = rig.shims.join("team-agent");
+    std::fs::write(&shim, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut session = rig.start(&search_path(&[&rig.shims]));
+    session.open();
+
+    let frame = session.rpc(
+        3,
+        "tools/call",
+        json!({"name": "send_message",
+        "arguments": {"to": "peer-c", "content": "maybe stored", "mailbox": true}}),
+    );
+    // The worker may have committed the send before exiting: unknown, never replayed.
+    assert_worker_failure(&frame, "exit", ("unknown", Value::Null), rig.env.root());
+    assert_eq!(frame["error"]["data"]["exit_code"], json!(1), "{frame}");
+    let list = session.rpc(4, "tools/list", json!({}));
+    assert!(
+        list["result"]["tools"].is_array(),
+        "the session keeps serving: {list}"
+    );
+    assert!(session.finish().success());
 }
 
 /// A member whose terminal carrier is recorded, so a server it starts captures `worker-a`.
@@ -440,6 +500,65 @@ fn a_server_at_another_path_keeps_its_identity_for_calls_run_from_path() {
     assert!(
         stored.contains("served from PATH") && stored.contains("worker-a"),
         "{stored}"
+    );
+    assert!(session.finish().success());
+}
+
+/// #660 (controlled reproduction, not field-proven cause): the Leader saw every MCP call
+/// fail as "MCP tool worker failed" while doctor and CLI status passed, alongside `uv_cwd`
+/// ENOENT in the host. Here the server's inherited cwd is removed and recreated at the same
+/// path while its absolute `--workspace` stays valid. A server with an explicit workspace
+/// must not need its inherited cwd: calls keep their real result and captured identity.
+#[test]
+#[serial_test::serial(env)]
+fn calls_keep_working_after_the_servers_inherited_cwd_is_replaced() {
+    let seat = Seat::new("fwd-stale-cwd");
+    let image = private_server(seat.term.root());
+    let shims = seat.term.root().join("path");
+    std::fs::create_dir_all(&shims).unwrap();
+    let log = seat.term.root().join("calls.log");
+    install_shim(&shims, "v1", &log);
+    let tools = tools(seat.term.root());
+    let host_cwd = seat.term.root().join("host-cwd");
+    std::fs::create_dir_all(&host_cwd).unwrap();
+
+    let mut command = seat.in_terminal(&image);
+    command
+        .args(["mcp-server", "--workspace"])
+        .arg(&seat.ws)
+        .current_dir(&host_cwd)
+        .env("PATH", search_path(&[&shims, &tools]));
+    let mut session = Session::start(command);
+    session.open();
+    // Same path, new directory: the running server still holds the removed one.
+    std::fs::remove_dir(&host_cwd).unwrap();
+    std::fs::create_dir(&host_cwd).unwrap();
+
+    let status = session.rpc(6, "tools/call", status_call());
+    assert_eq!(
+        (status.get("error"), status["result"]["isError"].clone()),
+        (None, json!(false)),
+        "get_team_status after the inherited cwd was replaced: {status}"
+    );
+    let sent = session.rpc(
+        7,
+        "tools/call",
+        json!({"name": "send_message",
+               "arguments": {"to": "peer-c", "content": "after cwd replaced", "mailbox": true}}),
+    );
+    assert_eq!(
+        (sent.get("error"), sent["result"]["isError"].clone()),
+        (None, json!(false)),
+        "send_message after the inherited cwd was replaced: {sent}"
+    );
+    let worker = format!("v1 mcp-tool-once --workspace {}", seat.ws.display());
+    assert_eq!(calls(&log), [worker.clone(), worker]);
+    let messages = seat.inbox("peer-c");
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    let stored = messages[0].to_string();
+    assert!(
+        stored.contains("after cwd replaced") && stored.contains("worker-a"),
+        "the send keeps the identity captured at start: {stored}"
     );
     assert!(session.finish().success());
 }
