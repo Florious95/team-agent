@@ -186,7 +186,7 @@ fn serve<R: BufRead, W: Write>(
     // pipe; the transient worker owns the full workspace snapshot and probes.
     let (tools, capture) = if let Some(exe) = capture_exe {
         let mut receipt = Vec::new();
-        if run_call(&exe, workspace, None, &mut receipt)? {
+        if run_call(&exe, workspace, None, &mut receipt).map_err(std::io::Error::other)? {
             return Err(std::io::Error::other("MCP binding capture failed").into());
         }
         let binding = read_capture(&receipt)?;
@@ -253,12 +253,15 @@ fn run_session<R: BufRead, W: Write>(
                         writer.write_all(&frame_buf)?;
                         error_frame
                     }
-                    Err(_) => {
+                    Err(failure) => {
                         // A tool may already have committed a send: never retry the call.
                         #[derive(serde::Deserialize)]
-                        struct RequestId { id: RpcId }
-                        let id = serde_json::from_str::<RequestId>(line).map_or(RpcId::Null, |r| r.id);
-                        let error = error_response_value(id, -32603, "MCP tool worker failed".into());
+                        struct RequestId {
+                            id: RpcId,
+                        }
+                        let id =
+                            serde_json::from_str::<RequestId>(line).map_or(RpcId::Null, |r| r.id);
+                        let error = failure.response(id, report.requests_read);
                         serde_json::to_writer(&mut *writer, &error)?;
                         writer.write_all(b"\n")?;
                         true
@@ -294,12 +297,61 @@ fn run_session<R: BufRead, W: Write>(
 // Separate a well-formed error response from a worker/transport failure.
 const ERROR_FRAME: i32 = 2;
 
+#[derive(Debug, thiserror::Error)]
+enum WorkerFailure {
+    #[error("MCP tool worker {0}: {1}")]
+    Io(&'static str, std::io::Error),
+    #[error("MCP tool worker: {0}")]
+    Exit(std::process::ExitStatus),
+    #[error("incomplete MCP worker frame")]
+    Frame,
+}
+
+impl WorkerFailure {
+    fn response(self, id: RpcId, request_seq: u64) -> Value {
+        // Never forward raw errors, worker output or a caller-supplied id into the message.
+        let (stage, errno, exit) = match self {
+            Self::Io(stage, error) => (stage, error.raw_os_error(), None),
+            Self::Exit(status) => ("exit", None, Some(status)),
+            Self::Frame => ("frame", None, None),
+        };
+        let not_started = stage == "spawn";
+        let (delivery, hint) = if not_started {
+            (
+                "not_attempted",
+                "Check team-agent on the MCP server's PATH before retrying.",
+            )
+        } else {
+            (
+                "unknown",
+                "A send may be stored; check the recipient inbox before resending.",
+            )
+        };
+        // Some hosts expose only the message, not JSON-RPC error.data.
+        let message = format!(
+            "MCP tool worker failed: stage={stage} request_seq={request_seq} delivery={delivery}. {hint}"
+        );
+        let mut response = error_response_value(id, -32603, message);
+        response["error"]["data"] = serde_json::json!({
+            "stage": stage, "request_seq": request_seq,
+            "errno": errno, "exit_code": exit.and_then(|s| s.code()),
+            "stored": not_started.then_some(false), "delivery": delivery,
+            "retryable": not_started, "hint": hint
+        });
+        #[cfg(unix)]
+        if let Some(signal) = exit.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s)) {
+            response["error"]["data"]["signal"] = Value::from(signal);
+        }
+        response
+    }
+}
+
 fn run_call(
     exe: &Path,
     workspace: &Path,
     call: Option<(&[u8], &str)>,
     frame: &mut Vec<u8>,
-) -> std::io::Result<bool> {
+) -> Result<bool, WorkerFailure> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut command = Command::new(exe);
@@ -310,7 +362,8 @@ fn run_call(
         .arg(workspace)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(|e| WorkerFailure::Io("spawn", e))?;
     let input = child
         .stdin
         .take()
@@ -331,16 +384,16 @@ fn run_call(
         .take()
         .ok_or_else(|| std::io::Error::other("missing worker stdout"))
         .and_then(|mut stdout| stdout.read_to_end(frame));
-    let status = child.wait()?;
-    input?;
-    read?;
+    let status = child.wait().map_err(|e| WorkerFailure::Io("wait", e))?;
     let error_frame = match status.code() {
         Some(0) => false,
         Some(ERROR_FRAME) => true,
-        _ => return Err(std::io::Error::other(format!("MCP tool worker: {status}"))),
+        _ => return Err(WorkerFailure::Exit(status)),
     };
+    input.map_err(|e| WorkerFailure::Io("write", e))?;
+    read.map_err(|e| WorkerFailure::Io("read", e))?;
     if !frame.ends_with(b"\n") {
-        return Err(std::io::Error::other("incomplete MCP worker frame"));
+        return Err(WorkerFailure::Frame);
     }
     Ok(error_frame)
 }

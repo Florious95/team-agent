@@ -75,7 +75,8 @@ fn main() -> anyhow::Result<()> {
                 other => return Err(anyhow::anyhow!("unknown mcp-server argument: {other}")),
             }
         }
-        let workspace = workspace.unwrap_or(std::env::current_dir()?);
+        // A resident server can outlive its cwd; its explicit workspace still applies.
+        let workspace = workspace.map_or_else(std::env::current_dir, Ok)?;
         if command.as_deref() == Some("mcp-tool-once") {
             std::process::exit(team_agent::mcp_server::tool_once(&workspace)?);
         } else {
