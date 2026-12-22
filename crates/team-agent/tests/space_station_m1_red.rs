@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 
 #[path = "support/hermetic.rs"]
 mod hermetic;
+#[path = "support/pi_host.rs"]
+mod pi_host;
 
 use hermetic::HermeticTestEnv;
 use serde_json::{json, Value};
@@ -156,14 +158,17 @@ impl Station {
     }
 
     fn spawn(&mut self, name: &str, script: &str) -> Pane {
+        // `receiver.py` stands in for Pi seats; a seat's process runs in its workspace.
+        let host = if script == "receiver.py" { pi_host::PI_HOST } else { "" };
         let program = format!(
-            "python3 '{}' '{name}' '{}'",
+            "exec {host}python3 '{}' '{name}' '{}'",
             self.root.join(script).display(),
             self.root.display()
         );
         let output = if self.started {
             self.tmux()
-                .args(["new-window", "-d", "-t", "m1", "-P", "-F", "#{pane_id} #{pane_pid}"])
+                .args(["new-window", "-d", "-t", "m1", "-P", "-F", "#{pane_id} #{pane_pid}", "-c"])
+                .arg(&self.root)
                 .arg(program)
                 .output()
                 .unwrap()
@@ -172,8 +177,9 @@ impl Station {
                 .tmux()
                 .args([
                     "new-session", "-d", "-x", "120", "-y", "40", "-s", "m1", "-P", "-F",
-                    "#{pane_id} #{pane_pid}",
+                    "#{pane_id} #{pane_pid}", "-c",
                 ])
+                .arg(&self.root)
                 .arg(program)
                 .output()
                 .unwrap();

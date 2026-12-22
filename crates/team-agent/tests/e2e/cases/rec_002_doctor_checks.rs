@@ -2,6 +2,10 @@
 
 use crate::framework::*;
 
+#[cfg(unix)]
+#[path = "../../support/pi_host.rs"]
+mod pi_host;
+
 #[test]
 fn rec_002_doctor_checks() {
     let team_id = "rec002";
@@ -88,14 +92,20 @@ fn pi_worker_with_live_mcp_passes_doctor() {
 
     let ws = TestWorkspace::new("rec002pi").with_owned_caller();
     let pi = ws.path().join("pi");
-    fs::write(&pi, r#"#!/usr/bin/env python3
-import json, os, subprocess, sys
+    let script = ws.path().join("pi.py");
+    fs::write(&pi, format!("#!/bin/sh\nexec {}python3 '{}' \"$@\"\n", pi_host::PI_HOST, script.display())).unwrap();
+    fs::write(&script, r#"import json, os, subprocess, sys, termios
 
 if sys.argv[1] == "--version":
     print("0.84.4")
 elif sys.argv[1] == "--list-models":
     print("provider model\nfixture test-model")
 else:
+    # The terminal state of a Pi editor: bracketed paste on, no canonical input line.
+    mode = termios.tcgetattr(0)
+    mode[3] &= ~termios.ICANON
+    termios.tcsetattr(0, termios.TCSANOW, mode)
+    print("\x1b[?2004h", end="", flush=True)
     with open(sys.argv[sys.argv.index("-e") + 1]) as extension:
         server = json.loads(extension.readline().split("=", 1)[1].strip().rstrip(";"))
     # Start on first load, without waiting for a runtime state file.

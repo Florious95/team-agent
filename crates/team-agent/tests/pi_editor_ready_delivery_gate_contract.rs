@@ -17,6 +17,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "support/pi_host.rs"]
+mod pi_host;
+
 const TEAM: &str = "alpha";
 const GENERATION: &str = "hf1b-team-generation-1";
 /// The seat's current incarnation, as its runtime entry publishes it.
@@ -196,7 +199,8 @@ impl Rig {
     }
 
     fn spawn(&mut self, name: &str, dialect: &str) -> Seat {
-        let command = format!("exec python3 '{}' '{}' '{name}' {dialect} 0", self.script.display(), self.root.display());
+        let host = if dialect == "pi" { pi_host::PI_HOST } else { "" };
+        let command = format!("exec {host}python3 '{}' '{}' '{name}' {dialect} 0", self.script.display(), self.root.display());
         let spawned_at = (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
         let target = format!("{}:", self.session);
         let cwd = self.root.display().to_string();

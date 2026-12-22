@@ -6,6 +6,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[path = "pi_host.rs"]
+mod pi_host;
+
 pub struct DirectFixture {
     pub root: PathBuf,
     pub socket: String,
@@ -19,6 +22,15 @@ pub struct DirectFixture {
 
 impl DirectFixture {
     pub fn new() -> Self {
+        Self::with_host("")
+    }
+
+    /// As `new`, with the worker receiver running as a Pi process.
+    pub fn pi() -> Self {
+        Self::with_host(pi_host::PI_HOST)
+    }
+
+    fn with_host(host: &str) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ta-oracle-{}-{}-{}",
@@ -59,8 +71,10 @@ with (root / name).open('ab', buffering=0) as out:
                 "#{pane_id}",
                 "-s",
                 "oracle",
+                "-c",
             ])
-            .arg(format!("python3 '{}' received", script.display()))
+            .arg(&root)
+            .arg(format!("exec {host}python3 '{}' received", script.display()))
             .output()
             .unwrap();
         assert!(

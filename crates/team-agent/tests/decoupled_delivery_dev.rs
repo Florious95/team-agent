@@ -22,7 +22,14 @@ impl std::ops::Deref for Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let fixture = Self(direct_fixture::DirectFixture::new());
+        Self::on(direct_fixture::DirectFixture::new())
+    }
+    /// The worker receiver is a Pi process.
+    fn pi() -> Self {
+        Self::on(direct_fixture::DirectFixture::pi())
+    }
+    fn on(fixture: direct_fixture::DirectFixture) -> Self {
+        let fixture = Self(fixture);
         assert_ne!(fixture.pane, fixture.leader_pane);
         assert!(Command::new("tmux")
             .args(["-S", &fixture.socket, "rename-session", "-t", "oracle", "direct-test"])
@@ -544,7 +551,7 @@ sys.exit(status)
     ];
     for (provider, configured, expected, floor_ms, enter_count) in cases {
         // Each row starts without a backend; no prior row's authority can satisfy the negative.
-        let fixture = Fixture::new();
+        let fixture = if expected == "pi" { Fixture::pi() } else { Fixture::new() };
         let state_path = fixture.root.join(".team/runtime/state.json");
         let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
         let worker = &mut state["teams"]["alpha"]["agents"]["worker"];

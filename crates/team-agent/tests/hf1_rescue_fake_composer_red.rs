@@ -31,6 +31,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "support/pi_host.rs"]
+mod pi_host;
 #[path = "send/input_sources.rs"]
 mod send_input_sources;
 
@@ -419,11 +421,12 @@ impl Rig {
     }
 
     fn composer_command(&self, name: &str, dialect: &str, swallow: u32, prefill: Option<&str>) -> String {
-        let mut command = format!("exec python3 '{}' '{}' '{name}' {dialect} {swallow}", self.script.display(), self.root.display());
+        let host = if dialect.starts_with("pi") { pi_host::PI_HOST } else { "" };
+        let mut command = format!("exec {host}python3 '{}' '{}' '{name}' {dialect} {swallow}", self.script.display(), self.root.display());
         if let Some(prefill) = prefill {
             let path = self.root.join(format!("{name}.prefill"));
             std::fs::write(&path, prefill).unwrap();
-            command = format!("exec python3 '{}' '{}' '{name}' {dialect} {swallow} \"$(cat '{}')\"",
+            command = format!("exec {host}python3 '{}' '{}' '{name}' {dialect} {swallow} \"$(cat '{}')\"",
                 self.script.display(), self.root.display(), path.display());
         }
         command

@@ -2,6 +2,8 @@
 
 #[path = "e2e/framework.rs"]
 pub mod framework;
+#[path = "support/pi_host.rs"]
+mod pi_host;
 
 use framework::{quick_start_workers_available, run_ta_env, TestWorkspace};
 use serde_json::Value as JsonValue;
@@ -32,7 +34,8 @@ impl ProviderShims {
         fs::write(&pi_tty, include_str!("support/pi_tty_shim.py"))
             .expect("install controlled Pi TTY fixture");
         let pi_script = format!(
-            "#!/bin/sh\nset -eu\ncase \"${{1:-}}\" in\n  --version) echo 'pi-test-target 1.0.0'; exit 0 ;;\n  --list-models) printf 'provider model\\nopenai-codex gpt-6-luna\\n'; exit 0 ;;\n  list) exit 64 ;;\nesac\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nprintf '%s\\0' 'pi' \"$@\" > \"$PWD/.role-config-launch/$seat.argv\"\nexec python3 {} {} \"$PWD\" \"$seat\"\n",
+            "#!/bin/sh\nset -eu\ncase \"${{1:-}}\" in\n  --version) echo 'pi-test-target 1.0.0'; exit 0 ;;\n  --list-models) printf 'provider model\\nopenai-codex gpt-6-luna\\n'; exit 0 ;;\n  list) exit 64 ;;\nesac\n[ -n \"${{TMUX_PANE:-}}\" ] || exit 0\nseat=$(tmux display-message -p -t \"$TMUX_PANE\" '#{{window_name}}')\nprintf '%s\\0' 'pi' \"$@\" > \"$PWD/.role-config-launch/$seat.argv\"\nexec {}python3 {} {} \"$PWD\" \"$seat\"\n",
+            pi_host::PI_HOST,
             shell_quote(&pi_tty.to_string_lossy()),
             binary,
         );
