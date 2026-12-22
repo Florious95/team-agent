@@ -56,6 +56,13 @@ fn emit_with_json_order(
 
 /// Reject malformed send input before lossy argv conversion can change the payload.
 pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>, cwd: &Path) -> ExitCode {
+    run_os_with_cwd(args, Some(cwd))
+}
+
+pub fn run_os_with_cwd(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    cwd: Option<&Path>,
+) -> ExitCode {
     let mut invalid_utf8 = false;
     let argv: Vec<_> = args
         .map(|arg| {
@@ -80,7 +87,21 @@ pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>, cwd: &Path) -> Exi
         let error = CliError::Usage("--cli-args requires valid UTF-8 JSON".into());
         return emit_parser_usage(&argv[0], &argv[1..], &error);
     }
-    run(&argv, cwd)
+    if let Some(cwd) = cwd {
+        return run(&argv, cwd);
+    }
+    let Some((command, args)) = argv.split_first() else {
+        return run(&argv, Path::new("."));
+    };
+    match unlinked_cwd_scope(command, args) {
+        Ok(base) if !invalid_utf8 => run(&argv, &base),
+        Ok(_) => emit_parser_usage(
+            command,
+            args,
+            &CliError::Usage("invalid UTF-8 arguments".into()),
+        ),
+        Err(error) => emit_parser_usage(command, args, &error),
+    }
 }
 
 ///
@@ -1182,6 +1203,43 @@ fn checked_workspace(path: &Path, cwd: &Path) -> Result<PathBuf, CliError> {
         return Err(CliError::Usage(format!("workspace is not a directory: {}", path.display())));
     }
     Ok(canonical)
+}
+
+/// The CLI itself can inherit the pane's unlinked cwd. Only an absolute,
+/// schema-validated workspace can then supply a base for caller resolution.
+fn unlinked_cwd_scope(command: &str, args: &[String]) -> Result<PathBuf, CliError> {
+    let (command, args) = match (command, args) {
+        ("agent", [sub, rest @ ..]) if sub == "add" => ("start", rest),
+        ("agent" | "team", [sub, rest @ ..]) => (sub.as_str(), rest),
+        _ => (command, args),
+    };
+    let command = super::intent::canonical_start_command(command);
+    if !matches!(command, "start" | "stop" | "send" | "doctor" | "status") {
+        return Err(CliError::Usage(
+            "current directory unavailable; relaunch from an existing directory".into(),
+        ));
+    }
+    let checked = super::arguments::parse(command, args)?;
+    let Some(path) = checked.workspace().filter(|p| p.is_absolute()) else {
+        return Err(CliError::Usage(
+            "caller_cwd_unobservable: current directory unavailable after deletion or an external disk remount; pass an absolute --workspace or relaunch from the workspace".into(),
+        ));
+    };
+    let workspace = checked_workspace(path, Path::new("."))?;
+    // Keep relative inputs (role files, roster paths, etc.) relative to the
+    // actual directory handle, never silently rebase them onto --workspace.
+    if command != "send" {
+        return Ok(PathBuf::from("."));
+    }
+    if parse_args(&checked.tokens)
+        .file
+        .is_some_and(|file| file.is_relative())
+    {
+        return Err(CliError::Usage(
+            "current directory unavailable; use an absolute --file".into(),
+        ));
+    }
+    Ok(workspace)
 }
 
 fn resolve_command_scope(command: &str, mut args: Vec<String>, cwd: &Path) -> Result<Vec<String>, CliError> {

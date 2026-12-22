@@ -347,6 +347,10 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
         explicit_agent,
         explicit_team,
     )?;
+    // A roster, cwd or enclosing team may also pin a workspace. Only carry the
+    // canonical --workspace the user supplied, before any scope redirection.
+    let explicit_workspace =
+        (verb == Verb::Start && checked.workspace().is_some()).then(|| intent.workspace.clone());
     if intent.verb == Verb::Start
         && matches!(intent.subject, Subject::Team { .. })
         && intent.session == SessionPolicy::Fresh
@@ -491,7 +495,9 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
     let team_receipt = matches!(plan.intent.subject, Subject::Team { .. }) && plan.intent.verb != Verb::Stop;
     let executed_start = plan.intent.verb == Verb::Start && !plan.intent.dry_run;
     let concise_start = executed_start && !plan.intent.json;
-    let mut result = execute_plan(plan, &mut |step| step.execute(), &mut runtime::recheck)?;
+    let mut result = crate::lifecycle::launch::with_start_workspace(explicit_workspace, || {
+        execute_plan(plan, &mut |step| step.execute(), &mut runtime::recheck)
+    })?;
     if upgrade {
         if let Err(error) = crate::coordinator::retire_legacy_coordinator(&upgrade_workspace) {
             if let CmdOutput::Json(value) = &mut result.output {

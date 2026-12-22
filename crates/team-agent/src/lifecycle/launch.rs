@@ -486,7 +486,9 @@ pub use quick_start::quick_start;
 pub use quick_start::quick_start_in_workspace_with_backend;
 #[cfg(test)]
 pub(crate) use quick_start::{quick_start_in_workspace, quick_start_with_transport};
-pub(crate) use quick_start::quick_start_with_transport_in_workspace;
+pub(crate) use quick_start::{
+    quick_start_with_transport_in_workspace, resolve_fresh_caller, with_start_workspace,
+};
 
 mod quick_start_transport;
 pub use quick_start_transport::annotate_runtime_transport;

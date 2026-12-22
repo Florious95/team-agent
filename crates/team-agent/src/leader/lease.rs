@@ -252,13 +252,18 @@ pub(crate) fn attach_leader_to_state_with_target_and_controls(
         None,
     );
     if matches!(source, LeaseSource::QuickStart) {
-        let caller = crate::state::caller::resolve(workspace)
+        let target = caller_target
+            .filter(|target| crate::state::caller::owns_process(target))
+            .ok_or_else(|| LeaderError::Validation(crate::state::caller::CONFLICT.into()))?;
+        let caller = crate::lifecycle::launch::resolve_fresh_caller(workspace, target)
             .map_err(|reason| LeaderError::Validation(reason.into()))?;
         let (observed_provider, attribution) = caller.launch_provider();
-        if observed_provider != provider || !caller_target.is_some_and(crate::state::caller::owns_process) {
+        if observed_provider != provider {
             return Err(LeaderError::Validation(crate::state::caller::CONFLICT.into()).into());
         }
-        receiver.pane_current_command = caller_target.and_then(|target| target.current_command.clone());
+        receiver
+            .pane_current_command
+            .clone_from(&target.current_command);
         receiver.provider_attribution = Some(attribution);
     }
     authorize_fresh_caller_receiver(
@@ -2095,9 +2100,8 @@ fn authorize_fresh_caller_receiver(
             "fresh caller pane observation does not match the bound pane".to_string(),
         ));
     }
-    if target.current_path.is_none() {
-        return Ok(());
-    }
+    // Quick-start already checked workspace admission. Bind the actual pane
+    // lifetime even when tmux cannot report its cwd after a volume remount.
     let Some(endpoint) = receiver
         .tmux_socket
         .as_deref()

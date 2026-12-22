@@ -238,6 +238,16 @@ pub(super) struct CheckedArgs {
     pub(super) help: bool,
 }
 
+impl CheckedArgs {
+    pub(super) fn workspace(&self) -> Option<&std::path::Path> {
+        self.tokens
+            .iter()
+            .take_while(|token| token.as_str() != "--")
+            .find_map(|token| token.strip_prefix("--workspace="))
+            .map(std::path::Path::new)
+    }
+}
+
 /// Validate only control tokens. Values retain everything after the first '='.
 /// A free --help wins before filesystem/owner checks; a consumed/literal one never does.
 pub(super) fn parse(command: &str, args: &[String]) -> Result<CheckedArgs, CliError> {

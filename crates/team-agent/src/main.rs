@@ -84,6 +84,7 @@ fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    let cwd = std::env::current_dir()?;
-    std::process::exit(team_agent::cli::run_os(std::env::args_os().skip(1), &cwd).code());
+    let cwd = std::env::current_dir();
+    let code = team_agent::cli::run_os_with_cwd(std::env::args_os().skip(1), cwd.as_deref().ok());
+    std::process::exit(code.code());
 }

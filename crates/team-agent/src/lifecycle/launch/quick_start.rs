@@ -129,14 +129,6 @@ impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<
             self.last_failure_reason = Some("caller_pane_not_live");
             return false;
         };
-        if caller_target
-            .current_path
-            .as_ref()
-            .is_none_or(|path| path.as_os_str().is_empty())
-        {
-            self.last_failure_reason = Some("caller_cwd_unobservable");
-            return false;
-        }
         if caller_target.current_command.is_none() {
             caller_target.current_command = self.observe_command(pane);
         }
@@ -177,6 +169,11 @@ impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<
                     "attach_cas_conflict"
                 } else {
                     match &error {
+                        crate::leader::LeaderError::Validation(reason)
+                            if reason == CALLER_CWD_UNOBSERVABLE =>
+                        {
+                            CALLER_CWD_UNOBSERVABLE
+                        }
                         crate::leader::LeaderError::Validation(_) => "attach_validation_failed",
                         crate::leader::LeaderError::Tmux(_) => "attach_transport_failed",
                         crate::leader::LeaderError::State(_) => "attach_state_failed",
@@ -293,6 +290,7 @@ impl FreshQuickStartLeaderBindingOps for RuntimeFreshQuickStartLeaderBindingOps<
 }
 
 const FRESH_BIND_REFUSAL_EVENT: &str = "quick_start.leader_bind_refused";
+const CALLER_CWD_UNOBSERVABLE: &str = "caller_cwd_unobservable";
 
 // The event log is already scoped to `workspace`; `team_key` keeps a
 // multi-team log unambiguous without copying paths or caller details.
@@ -884,6 +882,50 @@ fn list_caller_targets(
     }
 }
 
+// Scope the CLI's canonical --workspace to this synchronous start. Both the
+// roster and by-name adapters also serve callers that only have an inferred
+// workspace. A nested invocation must not inherit the outer one's selection.
+thread_local! {
+    static START_WORKSPACE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn with_start_workspace<T>(explicit: Option<PathBuf>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            START_WORKSPACE.set(self.0.take());
+        }
+    }
+    let _restore = Restore(START_WORKSPACE.replace(explicit));
+    run()
+}
+
+// Run at preflight and again inside the lease, immediately before authorization.
+pub(crate) fn resolve_fresh_caller(
+    workspace: &Path,
+    target: &crate::transport::PaneInfo,
+) -> Result<crate::state::caller::Caller, &'static str> {
+    let caller = crate::state::caller::resolve(workspace)?;
+    if target
+        .current_path
+        .as_ref()
+        .is_some_and(|path| !path.as_os_str().is_empty())
+    {
+        return Ok(caller);
+    }
+    if caller.other_worker_workspace.is_some() {
+        return Err("invalid_caller_tuple");
+    }
+    if START_WORKSPACE.with_borrow(|explicit| explicit.as_deref() == Some(workspace))
+        && workspace
+            .canonicalize()
+            .is_ok_and(|path| path == workspace && path.is_dir())
+    {
+        return Ok(caller);
+    }
+    Err(CALLER_CWD_UNOBSERVABLE)
+}
+
 fn preflight_fresh_leader_identity(
     workspace: &Path,
     transport: &dyn Transport,
@@ -927,13 +969,16 @@ fn preflight_fresh_leader_identity(
         return refusal("strict_provider", "invalid_caller_tuple",
             "The terminal does not own the calling process; retry from the actual leader terminal");
     }
-    if let Err(reason) = crate::state::caller::resolve(workspace) {
+    if let Err(reason) = resolve_fresh_caller(workspace, target) {
+        if reason == CALLER_CWD_UNOBSERVABLE {
+            return refusal(
+                "caller_pane",
+                reason,
+                "Leader pane cwd may no longer exist after an external disk remount; pass --workspace /path/to/workspace or relaunch the Leader from the workspace",
+            );
+        }
         return refusal("strict_provider", if reason == "provider_unresolved" { reason } else { "invalid_caller_tuple" },
             "The current terminal or binding could not be verified; retry from the actual leader terminal");
-    }
-    if target.current_path.as_ref().is_none_or(|path| path.as_os_str().is_empty()) {
-        return refusal("caller_pane", "caller_cwd_unobservable",
-            "Leader pane cwd may no longer exist; relaunch the Leader from the workspace");
     }
     None
 }
