@@ -19,13 +19,16 @@
 pub mod framework;
 use framework::hermetic_guard as hermetic;
 
-use framework::{run_ta_env, ta_binary, TaResult, TestWorkspace};
+use framework::{
+    run_ta_env, ta_binary, tmux_session_exists_on_socket, tmux_windows_on_socket, wait_for, TaResult, TestWorkspace,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use team_agent::messaging::{resolve_live_leader_channel, LeaderChannelResolution};
 use team_agent::tmux_backend::{RealCommandRunner, TmuxBackend};
 
@@ -51,18 +54,7 @@ impl Leader {
         let socket = env_value(&env, "TMUX").split(',').next().unwrap().to_string();
         let pane = env_value(&env, "TMUX_PANE");
         let elsewhere = caller.workspace("elsewhere");
-        let bin = caller.root().join("blind-bin");
-        fs::create_dir_all(&bin).unwrap();
-        let cwd = "#{pane_current_path}";
-        let name = Path::new(&socket).file_name().unwrap().to_str().unwrap();
-        let blind = format!("#{{?#{{m:*/{name},#{{socket_path}}}},#{{?#{{==:#{{pane_id}},{pane}}},,{cwd}}},{cwd}}}");
-        let tmux = bin.join("tmux");
-        fs::write(&tmux, format!(
-            "#!/bin/bash\nneedle='{cwd}'\nblind='{blind}'\nargs=()\nfor arg in \"$@\"; do args+=(\"${{arg//\"$needle\"/$blind}}\"); done\nexec '{}' \"${{args[@]}}\"\n",
-            hermetic::fixture_tmux_binary().display(),
-        )).unwrap();
-        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
-        let blind_path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let (tmux, blind_path) = blind_tmux(&caller.root().join("blind-bin"), &socket, &pane);
 
         // The wrapper must create exactly the incident's observation.
         let row = |tmux: &Path| {
@@ -89,6 +81,16 @@ impl Leader {
         self.finish(run_ta_env(&self.ws, args, &env))
     }
 
+    /// As `blind`, and the command itself inherits a directory that is gone.
+    fn stranded(&self, args: &[&str]) -> TaResult {
+        let gone = self.ws.caller.as_ref().unwrap().root().join("gone");
+        let mut argv = vec!["/bin/sh", "-c", r#"mkdir "$0" && cd "$0" && rmdir "$0" && exec "$@""#, gone.to_str().unwrap()];
+        let binary = ta_binary();
+        argv.push(binary.to_str().unwrap());
+        argv.extend_from_slice(args);
+        self.blind_env(&self.elsewhere, args, &[("PANE_TEST_ARGV", &json!(argv).to_string())])
+    }
+
     /// The same leader while tmux can still report its cwd.
     fn sighted(&self, cwd: &Path, args: &[&str]) -> TaResult {
         self.finish(run_ta_env(&self.ws, args, &[("PANE_TEST_CWD", cwd.to_str().unwrap())]))
@@ -102,6 +104,22 @@ impl Leader {
     fn registry(&self) -> Vec<Value> {
         self.ws.caller.as_ref().unwrap().registry_entries().into_iter().map(|(_, entry)| entry).collect()
     }
+}
+
+/// A PATH whose `tmux` reports no cwd for `pane` of `socket`, and the truth otherwise.
+fn blind_tmux(bin: &Path, socket: &str, pane: &str) -> (PathBuf, String) {
+    fs::create_dir_all(bin).unwrap();
+    let cwd = "#{pane_current_path}";
+    let name = Path::new(socket).file_name().unwrap().to_str().unwrap();
+    let blind = format!("#{{?#{{m:*/{name},#{{socket_path}}}},#{{?#{{==:#{{pane_id}},{pane}}},,{cwd}}},{cwd}}}");
+    let tmux = bin.join("tmux");
+    fs::write(&tmux, format!(
+        "#!/bin/bash\nneedle='{cwd}'\nblind='{blind}'\nargs=()\nfor arg in \"$@\"; do args+=(\"${{arg//\"$needle\"/$blind}}\"); done\nexec '{}' \"${{args[@]}}\"\n",
+        hermetic::fixture_tmux_binary().display(),
+    )).unwrap();
+    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    (tmux, path)
 }
 
 fn caller_env(caller: &hermetic::HermeticTestEnv) -> Vec<(String, String)> {
@@ -310,6 +328,50 @@ fn creating_a_team_and_joining_one_agree_when_the_caller_cwd_is_unobservable() {
     assert!(state(first)["teams"].get("next").is_none(), "teams stay in their own workspace");
 }
 
+/// The command inherits the lost directory too. An absolute workspace is enough
+/// to create the team and then to operate it.
+#[test]
+fn an_absolute_workspace_operates_a_team_when_the_command_directory_is_gone() {
+    let leader = Leader::new("m43-stranded");
+    let workspace = leader.ws.path();
+    let scope = ["--team", "fresh", "--workspace", workspace.to_str().unwrap()];
+    let run = |verb: &[&str]| leader.stranded(&[verb, &scope, &["--json"]].concat());
+
+    // Nothing may be guessed from a directory that no longer exists.
+    let before = files(workspace);
+    for (what, tail) in [("omitted", &["--team", "fresh"][..]), ("relative", &["--team", "fresh", "--workspace", "."])] {
+        refused(&leader.stranded(&start("worker-1", tail)), "caller_cwd_unobservable", what);
+        assert_untouched(&leader, &before, what);
+    }
+
+    ok(&leader.stranded(&start("worker-1", &scope)), "start the team");
+    ok(&leader.stranded(&start("worker-2", &scope)), "add a worker");
+    assert_seat(workspace, "fresh", "worker-1");
+    assert_seat(workspace, "fresh", "worker-2");
+    assert_leads(&leader, workspace, "fresh");
+
+    ok(&run(&["send", "worker-1", "M43-STRANDED"]), "send");
+    let team = state(workspace)["teams"]["fresh"].clone();
+    let (socket, session) = (team["tmux_socket"].as_str().unwrap(), team["session_name"].as_str().unwrap());
+    let screen = || {
+        let out = Command::new(hermetic::fixture_tmux_binary())
+            .args(["-S", socket, "capture-pane", "-p", "-J", "-S", "-200", "-t", &format!("{session}:worker-1")])
+            .output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(
+        wait_for(|| screen().contains("M43-STRANDED"), Duration::from_secs(15), Duration::from_millis(100)),
+        "the message never reached worker-1: {}", screen()
+    );
+
+    let doctor = ok(&run(&["doctor"]), "doctor");
+    assert_eq!(doctor["workspace"].as_str().map(Path::new), Some(workspace), "{doctor}");
+    ok(&run(&["stop", "worker-2"]), "stop one worker");
+    assert!(tmux_windows_on_socket(socket, session).iter().any(|window| window == "worker-1"), "worker-1 must survive");
+    ok(&run(&["stop"]), "stop the team");
+    assert!(!tmux_session_exists_on_socket(socket, session), "team session survived stop");
+}
+
 // ---- controls (GREEN before and after) -------------------------------------
 
 #[test]
@@ -428,4 +490,61 @@ fn an_explicit_workspace_does_not_take_over_a_team_another_leader_owns() {
     }
     assert!(after["agents"].get("worker-2").is_none(), "intruder added a seat: {after}");
     assert!(intruder.registry().is_empty(), "{:?}", intruder.registry());
+}
+
+/// A process inside one team's worker session names a different workspace.
+/// With its cwd unreadable, the explicit path must not lift it out of its own.
+#[test]
+fn an_explicit_workspace_does_not_let_a_worker_process_leave_its_own_workspace() {
+    let leader = Leader::new("m43-worker");
+    let home = leader.ws.path();
+    let args = ["--team", "home", "--workspace", home.to_str().unwrap()];
+    ok(&leader.sighted(home, &start("worker-1", &args)), "worker's own team");
+    let team = state(home)["teams"]["home"].clone();
+    let (socket, session) = (team["tmux_socket"].as_str().unwrap(), team["session_name"].as_str().unwrap());
+
+    // A real process of the worker's session, not copied coordinates.
+    let channel = leader.ws.tmux_root.path().join("worker.sock");
+    let mut window = Command::new(hermetic::fixture_tmux_binary());
+    window.args(["-S", socket, "new-window", "-d", "-t", &format!("{session}:"), "-c", home.to_str().unwrap()]);
+    let binary = ta_binary();
+    let pane = hermetic::HermeticTestEnv::start_driver(&mut window, &channel, binary.to_str().unwrap());
+
+    let caller = leader.ws.caller.as_ref().unwrap();
+    let (_, blind_path) = blind_tmux(&caller.root().join("worker-bin"), socket, &pane);
+    let sighted_path = std::env::var("PATH").unwrap();
+    let run = |path: &str, target: &Path| {
+        let mut command = hermetic::HermeticTestEnv::driver_client(&channel, &start("inner", &["--team", "away"]), target);
+        let out = command
+            .env("PATH", hermetic::path_with_test_binary(Some(path.into())))
+            .env("HOME", caller.home())
+            .env("TMUX_TMPDIR", leader.ws.tmux_root.path())
+            .env("TMUX", format!("{socket},0,0"))
+            .env("TMUX_PANE", &pane)
+            .output().unwrap();
+        own_worker_socket(&leader.ws, target);
+        out
+    };
+
+    // Control: this same process may open its own sub-team while its cwd is
+    // readable, so only the unreadable cwd explains the refusal below.
+    let open = caller.workspace("open");
+    let out = run(&sighted_path, &open);
+    assert!(out.status.success(), "readable control: {out:?}");
+    assert_seat(&open, "away", "inner");
+
+    let fenced = caller.workspace("fenced");
+    let before = state(home);
+    let out = run(&blind_path, &fenced);
+    assert!(!out.status.success(), "a worker process left its workspace: {out:?}");
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|error| panic!("{error}: {out:?}"));
+    assert!(reply["blockers"].to_string().contains("reason="), "must be an identity refusal: {reply}");
+    let written: Vec<_> = files(&fenced).into_iter()
+        .filter(|path| !path.is_dir() && path.extension().is_none_or(|ext| ext != "lock")).collect();
+    assert!(written.is_empty(), "refusal wrote {written:?}");
+    assert!(
+        leader.registry().iter().all(|entry| entry["workspace"].as_str().map(Path::new) != Some(fenced.as_path())),
+        "refusal registered a leader: {:?}", leader.registry()
+    );
+    assert_eq!(state(home), before, "the worker's own team changed");
 }
