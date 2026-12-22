@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 mod pi_host;
 
 const TEAM: &str = "alpha";
+/// The session the Pi worker's launch command names.
+const SESSION: &str = "00000000-0000-4000-8000-000000000001";
 const GENERATION: &str = "hf1b-team-generation-1";
 /// The seat's current incarnation, as its runtime entry publishes it.
 const EDITOR_NOW: &str = "hf1b-editor-generation-2";
@@ -199,7 +201,7 @@ impl Rig {
     }
 
     fn spawn(&mut self, name: &str, dialect: &str) -> Seat {
-        let host = if dialect == "pi" { pi_host::PI_HOST } else { "" };
+        let host = if dialect == "pi" { pi_host::pi_host(SESSION) } else { String::new() };
         let command = format!("exec {host}python3 '{}' '{}' '{name}' {dialect} 0", self.script.display(), self.root.display());
         let spawned_at = (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
         let target = format!("{}:", self.session);
@@ -235,7 +237,7 @@ impl Rig {
     /// Legacy-runtime team with one Pi worker (optionally publishing `pi_editor_generation`) and a plain leader pane.
     fn write_state(&self, worker: &Seat, editor_generation: Option<&str>, leader: &Seat) {
         let mut row = json!({
-            "provider": "pi", "status": "running", "pane_id": worker.pane,
+            "provider": "pi", "status": "running", "pane_id": worker.pane, "session_id": SESSION,
             "pane_pid": worker.pid, "window": worker.name, "spawned_at": worker.spawned_at,
         });
         if let Some(generation) = editor_generation { row["pi_editor_generation"] = json!(generation); }

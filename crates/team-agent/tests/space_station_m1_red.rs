@@ -46,6 +46,8 @@ const QUIET: Duration = Duration::from_millis(1500);
 struct Pane {
     id: String,
     pid: u32,
+    /// The Pi session its launch command names.
+    session: String,
 }
 
 struct Station {
@@ -159,7 +161,9 @@ impl Station {
 
     fn spawn(&mut self, name: &str, script: &str) -> Pane {
         // `receiver.py` stands in for Pi seats; a seat's process runs in its workspace.
-        let host = if script == "receiver.py" { pi_host::PI_HOST } else { "" };
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let session = format!("00000000-0000-4000-8000-{:012x}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let host = if script == "receiver.py" { pi_host::pi_host(&session) } else { String::new() };
         let program = format!(
             "exec {host}python3 '{}' '{name}' '{}'",
             self.root.join(script).display(),
@@ -198,6 +202,7 @@ impl Station {
         let pane = Pane {
             id: parts.next().unwrap().to_string(),
             pid: parts.next().unwrap().parse().unwrap(),
+            session,
         };
         let ready = self.root.join(format!("ready-{name}"));
         self.wait_for("receiver ready", || ready.exists());
@@ -349,6 +354,8 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 fn row(pane: Option<&Pane>, provider: &str) -> Value {
     match pane {
+        Some(pane) if provider == "pi" => json!({"pane_id": pane.id, "pane_pid": pane.pid, "provider": provider,
+            "status": "running", "session_id": pane.session}),
         Some(pane) => json!({"pane_id": pane.id, "pane_pid": pane.pid, "provider": provider, "status": "running"}),
         None => json!({"pane_id": DEAD_PANE, "pane_pid": 999_999, "provider": provider, "status": "running"}),
     }

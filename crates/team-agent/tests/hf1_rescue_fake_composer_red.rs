@@ -286,6 +286,8 @@ struct Seat {
     spawned_at: String,
     /// The seat's own native session, once session capture has recorded it on the seat row.
     session: Option<NativeSession>,
+    /// Pi: the session id its launch command names.
+    launch_session: String,
 }
 
 /// A provider's own session file, written where and how the provider writes it (Pi: `~/.pi/agent/sessions`,
@@ -307,8 +309,8 @@ fn fake_uuid() -> String {
 }
 
 impl NativeSession {
-    fn create(root: &Path, provider: &str) -> Self {
-        let id = fake_uuid();
+    fn create(root: &Path, provider: &str, launch_session: &str) -> Self {
+        let id = if provider == "pi" { launch_session.to_string() } else { fake_uuid() };
         let cwd = root.display().to_string();
         let home = root.join("home");
         let now = chrono::Utc::now();
@@ -396,7 +398,8 @@ impl Rig {
     }
 
     fn spawn(&mut self, name: &str, dialect: &str, swallow: u32, prefill: Option<&str>) -> Seat {
-        let command = self.composer_command(name, dialect, swallow, prefill);
+        let launch_session = fake_uuid();
+        let command = self.composer_command(name, dialect, swallow, prefill, &launch_session);
         let spawned_at = (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
         let target = format!("{}:", self.session);
         let cwd = self.root.display().to_string();
@@ -417,11 +420,11 @@ impl Rig {
         self.wait_ready(name);
         let pane = String::from_utf8(output.stdout).unwrap();
         let pane = pane.split_whitespace().next().unwrap().to_string();
-        Seat { name: name.into(), pid: self.pane_pid(&pane), pane, spawned_at, session: None }
+        Seat { name: name.into(), pid: self.pane_pid(&pane), pane, spawned_at, session: None, launch_session }
     }
 
-    fn composer_command(&self, name: &str, dialect: &str, swallow: u32, prefill: Option<&str>) -> String {
-        let host = if dialect.starts_with("pi") { pi_host::PI_HOST } else { "" };
+    fn composer_command(&self, name: &str, dialect: &str, swallow: u32, prefill: Option<&str>, session: &str) -> String {
+        let host = if dialect.starts_with("pi") { pi_host::pi_host(session) } else { String::new() };
         let mut command = format!("exec {host}python3 '{}' '{}' '{name}' {dialect} {swallow}", self.script.display(), self.root.display());
         if let Some(prefill) = prefill {
             let path = self.root.join(format!("{name}.prefill"));
@@ -461,6 +464,8 @@ impl Rig {
                 let generation = fake_uuid();
                 std::fs::write(dir.join("editor-submit-ready"), &generation).unwrap();
                 row["pi_editor_generation"] = json!(generation);
+                // The launch plan's session, until session capture records it.
+                row["_pending_session_id"] = json!(seat.launch_session);
             }
             if let Some(session) = &seat.session {
                 row.as_object_mut().unwrap().extend(session.row().as_object().unwrap().clone());
@@ -484,6 +489,7 @@ impl Rig {
             "window_name": seat.name, "spawned_at": seat.spawned_at,
         });
         if let Some(provider) = provider { record["provider"] = json!(provider); }
+        if provider == Some("pi") { record["session_id"] = json!(seat.launch_session); }
         if let Some(attribution) = attribution { record["provider_attribution"] = attribution; }
         record
     }
@@ -597,7 +603,7 @@ impl Rig {
 
     /// Session capture has recorded the seat's native session (call before `write_state`).
     fn capture_session(&self, seat: &mut Seat, provider: &str) {
-        seat.session = Some(NativeSession::create(&self.root, provider));
+        seat.session = Some(NativeSession::create(&self.root, provider, &seat.launch_session));
     }
 
     /// The exact text the delivery pasted into the seat's input box.
@@ -1202,7 +1208,7 @@ fn rescue_changed_carrier_reads_silent_unconfirmed_carrier_changed_and_never_key
     rig.delivered("worker", "swallowed");
     // Same pane, new carrier process whose input box still shows the same text.
     let text = rig.enters("worker")[0]["input"].as_str().unwrap().to_string();
-    let command = rig.composer_command("respawned", "pi", 0, Some(&text));
+    let command = rig.composer_command("respawned", "pi", 0, Some(&text), &worker.launch_session);
     let cwd = rig.root.display().to_string();
     assert!(rig.tmux(&["respawn-pane", "-k", "-c", &cwd, "-t", &worker.pane, &command]).status.success(), "fixture: respawn-pane");
     rig.wait_ready("respawned");

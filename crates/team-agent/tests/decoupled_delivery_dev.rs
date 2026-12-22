@@ -556,6 +556,7 @@ sys.exit(status)
         let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
         let worker = &mut state["teams"]["alpha"]["agents"]["worker"];
         worker["provider"] = json!(provider);
+        if expected == "pi" { worker["session_id"] = json!(direct_fixture::DirectFixture::PI_SESSION); }
         if provider == "pi" {
             let editor = fixture.root.join(".team/runtime/pi/alpha/worker");
             fs::create_dir_all(&editor).unwrap();

@@ -21,13 +21,16 @@ pub struct DirectFixture {
 }
 
 impl DirectFixture {
+    /// The session named by the launch command of a `pi` worker receiver.
+    pub const PI_SESSION: &'static str = "00000000-0000-4000-8000-000000000001";
+
     pub fn new() -> Self {
         Self::with_host("")
     }
 
     /// As `new`, with the worker receiver running as a Pi process.
     pub fn pi() -> Self {
-        Self::with_host(pi_host::PI_HOST)
+        Self::with_host(&pi_host::pi_host(Self::PI_SESSION))
     }
 
     fn with_host(host: &str) -> Self {
