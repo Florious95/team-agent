@@ -228,6 +228,12 @@ impl Target {
             let changed = (CHANGED, "registration_changed");
             let dir = directory(workspace, Some(team)).map_err(|_| changed)?;
             #[cfg(unix)]
+            if self.provider == "pi" {
+                let pi = pi_pane::observe(endpoint, deadline).map_err(|_| changed)?;
+                if pi.rpc { return Err(changed); }
+                pi.verify_bound(&dir, endpoint, deadline).map_err(|_| changed)?;
+            }
+            #[cfg(unix)]
             if let Some(native) = &self.native {
                 let (_, seat) = dir.native_seat(&endpoint.agent).map_err(|_| changed)?.ok_or(changed)?;
                 let carrier = &seat.physical_target().map_err(|_| changed)?.process.identity;

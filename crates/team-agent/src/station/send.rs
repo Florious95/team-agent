@@ -350,7 +350,13 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 if crate::structured::managed(crate::structured::row(&directory.state, first)) {
                     return Err("--bare is not supported for structured seats".into());
                 }
-                crate::direct_delivery::validate_bare_dialect(&directory.endpoint(first)?.dialect)?;
+                let endpoint = directory.endpoint(first)?;
+                crate::direct_delivery::validate_bare_dialect(&endpoint.dialect)?;
+                #[cfg(unix)]
+                if directory.state["agents"][first]["provider"] == "pi" && crate::direct_delivery::pi_pane::observe(&endpoint,
+                    std::time::Instant::now() + std::time::Duration::from_secs(3))?.rpc {
+                    return Err("--bare is not supported for Pi RPC".into());
+                }
             }
             if let Err(error) = crate::coordinator::retire_legacy_coordinator(&directory.workspace)
             {
@@ -604,7 +610,7 @@ fn send_one(
     }
     let mut followup = None;
     let content = text.get(body_at..).unwrap_or("");
-    match directory.send_with_framing(recipient, &text, framing, Some((id, &source_sender, content, req.task_id)), || {
+    match directory.send_with_framing(recipient, &text, framing, Some((&stored, &source_sender, content, req.task_id)), || {
         if req.envelope.is_none() {
             if let Some(task) = req.task_id {
                 remember_task(directory, recipient, task, id)?;
@@ -618,7 +624,13 @@ fn send_one(
         if let Some(error) = delivery["delivery_error"].as_str() { Err(error.to_owned()) } else { Ok(delivery) }
     }) {
         Ok(delivery) => {
-            result.delivered(Delivery::Physical, req.envelope.is_some());
+            if delivery["route"] == "pi_tmux_rpc" {
+                result.delivered(Delivery::Native, req.envelope.is_some());
+                result.rpc_route = "pi_tmux_rpc";
+                result.rpc_disposition = delivery["disposition"].as_str().map(str::to_owned);
+            } else {
+                result.delivered(Delivery::Physical, req.envelope.is_some());
+            }
             if framing == Framing::Bare {
                 result.note(Diagnostic::SessionNotReobserved);
             } else {
@@ -641,7 +653,9 @@ fn send_one(
                 result.ok = false;
             }
             result.submission = Some(if uncertain { SubmissionPhase::Uncertain } else { SubmissionPhase::NotAttempted });
-            if framing == Framing::Bare && uncertain { result.note(Diagnostic::NoRetry); }
+            if uncertain && (framing == Framing::Bare || error.starts_with("uncertain: Pi RPC")) {
+                result.note(Diagnostic::NoRetry);
+            }
             if let Some(action) = directory.recovery_action(recipient, &error) {
                 result.note(Diagnostic::RecoveryAction(action));
             }

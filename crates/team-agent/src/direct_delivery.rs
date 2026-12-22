@@ -8,6 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) mod followup;
+#[cfg(unix)]
+pub(crate) mod pi_pane;
+#[cfg(unix)]
+mod pi_frame;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -515,7 +519,7 @@ impl Directory {
     }
 
     pub(crate) fn send_with_framing(&self, agent: &str, text: &str, framing: Framing,
-        stored: Option<(&str, &str, &str, Option<&str>)>, submitted: impl FnOnce() -> Result<(), String>, capture: Option<&mut Option<followup::Target>>,
+        stored: Option<(&crate::inbox_store::StoredRecord, &str, &str, Option<&str>)>, submitted: impl FnOnce() -> Result<(), String>, capture: Option<&mut Option<followup::Target>>,
     ) -> Result<Value, String> {
         #[cfg(unix)]
         if self.requires_structured(agent) {
@@ -529,7 +533,36 @@ impl Directory {
             }).map_err(|e| format!("recipient_lifecycle_busy: {e}"))?)
         } else { None };
         let (endpoint, legacy) = self.resolved_endpoint(agent)?;
-        let info = self.recipient(agent)?;
+        #[cfg(unix)]
+        let mut rebound = None;
+        #[cfg(unix)]
+        let pi = if legacy && (endpoint.dialect == "pi" || self.recipient(agent)?["provider"] == "pi") {
+            if agent == "leader" && leader_target_is_sender(&endpoint,
+                crate::tmux_backend::socket_name_from_tmux_env().as_deref(),
+                std::env::var("TMUX_PANE").ok().as_deref()) {
+                return Err("leader_identity_self_collision: target is the sender's own pane".into());
+            }
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let pi = pi_pane::Observation::settled(&endpoint, deadline)?;
+            if pi.bind(self, &endpoint, None)? {
+                rebound = Some(directory(&self.workspace, self.team.as_deref())?);
+            }
+            let d = rebound.as_ref().unwrap_or(self);
+            if pi.rpc {
+                let (record, ..) = stored.filter(|_| framing == Framing::Framed)
+                    .ok_or("Pi RPC requires a stored framed inbox record")?;
+                let delivery = pi_frame::send(d, &endpoint, &pi, record, text)?;
+                submitted().map_err(|e| format!("uncertain: submission receipt failed: {e}; do not replay"))?;
+                return Ok(delivery);
+            }
+            pi.verify_bound(d, &endpoint, deadline)?;
+            Some(pi)
+        } else { None };
+        #[cfg(unix)]
+        let bound = rebound.as_ref().unwrap_or(self);
+        #[cfg(not(unix))]
+        let bound = self;
+        let info = bound.recipient(agent)?;
         let target = if !legacy {
             DirectTarget::Native
         } else if is_claude(info, &endpoint) {
@@ -541,7 +574,8 @@ impl Directory {
         // Bare input uses the same guarded, ownership-checked actuator as legacy seats.
         #[cfg(unix)]
         if target == DirectTarget::Native && framing == Framing::Framed {
-            if let Some((id, sender, content, task)) = stored {
+            if let Some((record, sender, content, task)) = stored {
+                let id = record.record["message_id"].as_str().ok_or("missing message ID")?;
                 let native = || -> Result<Value, String> {
                     let deadline = Instant::now() + Duration::from_secs(60);
                     let tmux_client = crate::contract_runtime::backend::current_tmux().map_err(|e| e.to_string())?;
@@ -582,7 +616,10 @@ impl Directory {
                         .join("editor-submit-ready");
                     wait_for_pi_editor(&ready, expected, &endpoint, deadline)?;
                 }
-                self.verify_endpoint_with_client(agent, &endpoint, deadline, &mut client)
+                bound.verify_endpoint_with_client(agent, &endpoint, deadline, &mut client)?;
+                #[cfg(unix)]
+                if let Some(pi) = &pi { pi.verify_bound(bound, &endpoint, deadline)?; }
+                Ok(())
             }).map_err(|error| {
                 if agent == "leader" && ["identity_mismatch", "pane_gone", "recipient_provider_exited"]
                     .iter().any(|prefix| error.starts_with(prefix)) {

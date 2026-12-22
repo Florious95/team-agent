@@ -38,7 +38,8 @@ fn paths_equal(left: &Path, right: &Path) -> bool {
 }
 
 fn read_header(path: &Path) -> Option<PiSessionHeader> {
-    let file = std::fs::File::open(path).ok()?;
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?.take(64 * 1024);
     let mut first_line = String::new();
     let bytes = std::io::BufReader::new(file)
         .read_line(&mut first_line)
@@ -48,6 +49,15 @@ fn read_header(path: &Path) -> Option<PiSessionHeader> {
     }
     let header: PiSessionHeader = serde_json::from_str(first_line.trim_end()).ok()?;
     (header.record_type == "session" && header.version == 3).then_some(header)
+}
+
+/// Read only the exact --session file, not a directory or a filename guess.
+#[cfg(unix)]
+pub(crate) fn session_in(path: &Path, cwd: &Path) -> Option<String> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() { return None; }
+    let header = read_header(path)?;
+    header_matches_spawn(&header, cwd, None).then_some(header.id)
 }
 
 fn header_matches_spawn(header: &PiSessionHeader, spawn_cwd: &Path, spawned_at: Option<&str>) -> bool {

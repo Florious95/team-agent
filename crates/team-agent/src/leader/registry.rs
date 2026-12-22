@@ -581,7 +581,8 @@ pub(crate) fn unregister_rpc(workspace: &Path, team: &str, receiver: &Value) -> 
         };
         let entry: LeaderRegistryEntry =
             serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if entry.workspace == workspace && super::start::rpc::matches_entry(&entry, receiver) {
+        if entry.workspace == workspace && (super::start::rpc::matches_entry(&entry, receiver)
+            || receiver["paired_pi_pane"] == true && entry.team_key == team && entry.channel == *receiver) {
             std::fs::remove_file(path).map_err(|e| e.to_string())?;
         }
         Ok(())

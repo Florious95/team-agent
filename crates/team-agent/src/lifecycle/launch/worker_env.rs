@@ -312,6 +312,7 @@ pub(super) fn persist_started_agent_plan_state(
     state: &mut serde_json::Map<String, serde_json::Value>,
     started_agent: &StartedAgent,
 ) {
+    state.remove("pi_occupant");
     if let Some(generation) = &started_agent.pi_editor_generation {
         state.insert("pi_editor_generation".into(), serde_json::json!(generation));
     }
@@ -356,6 +357,7 @@ pub(crate) fn persist_command_plan_state(
     plan: &crate::provider::CommandPlan,
     profile_launch: &crate::provider::ProviderProfileLaunch,
 ) {
+    state.remove("pi_occupant");
     if let Some(generation) = &plan.pi_editor_generation {
         state.insert("pi_editor_generation".into(), serde_json::json!(generation));
     } else {

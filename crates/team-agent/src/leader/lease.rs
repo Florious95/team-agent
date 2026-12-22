@@ -280,6 +280,10 @@ pub(crate) fn attach_leader_to_state_with_target_and_controls(
     if let (Some(target), Some(row)) = (caller_target, receiver_value.as_object_mut()) {
         crate::lifecycle::carrier::record(row, target.pane_pid);
     }
+    #[cfg(unix)]
+    if matches!(source, LeaseSource::QuickStart) {
+        crate::direct_delivery::pi_pane::stamp_caller(&mut receiver_value);
+    }
     let mut write =
         crate::state::ownership::OwnershipWrite::new().with_leader_receiver(receiver_value);
     if !has_owner || receiver.provider_attribution.is_some() {
@@ -345,6 +349,16 @@ pub fn claim_leader(
     workspace: &Path,
     team: Option<&str>,
     confirm: bool,
+) -> Result<LeaseResult, LeaderError> {
+    claim_from_terminal(workspace, team, confirm, None)
+}
+
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
+pub(crate) fn claim_from_terminal(
+    workspace: &Path,
+    team: Option<&str>,
+    confirm: bool,
+    pi_pair: Option<&Value>,
 ) -> Result<LeaseResult, LeaderError> {
     let caller = std::env::var("TMUX_PANE")
         .ok()
@@ -458,11 +472,12 @@ pub fn claim_leader(
             target.binding_nonce = Some(nonce);
         }
     }
-    let scoped_team = (allocate || team_id.as_str() == active_team
+    let new_pair = pi_pair.is_some() && teams.is_none_or(|rows| !rows.contains_key(team_id.as_str()));
+    let scoped_team = (allocate || new_pair || team_id.as_str() == active_team
         || teams.is_some_and(|rows| rows.contains_key(team_id.as_str()))).then_some(team_id.as_str());
-    let mut state = if allocate {
+    let mut state = if allocate || new_pair {
         json!({"team_key": team_id, "active_team_key": team_id, "workspace": workspace,
-               "agents": {}, "teams": raw_state["teams"]})
+               "agents": {}, "teams": teams.cloned().unwrap_or_default()})
     } else if let Some(team) = scoped_team {
         if raw_state
             .get("teams")
@@ -476,6 +491,17 @@ pub fn claim_leader(
     } else {
         raw_state
     };
+    if let Some(metadata) = pi_pair {
+        let target = caller_target.as_mut().ok_or_else(|| LeaderError::Validation("Pi pane not found".into()))?;
+        if metadata["pane_pid"] != json!(caller_pane_info.and_then(|p| p.pane_pid))
+            || metadata["pi_occupant"]["pane"] != caller
+            || !target.endpoint.as_deref().zip(metadata["pi_occupant"]["socket"].as_str())
+                .is_some_and(|(a, b)| tmux_endpoints_match(a, b)) {
+            return Err(LeaderError::Validation("Pi pane changed".into()));
+        }
+        target.provider = Provider::Pi;
+        target.attribution = ProviderAttribution::Attributed;
+    }
     let liveness = AnyPaneLiveness::from_claim_targets(&targets);
     let mut result = claim_lease_no_incident_with_target(
         workspace,
@@ -489,7 +515,7 @@ pub fn claim_leader(
         caller_target.as_mut(),
         caller_pane_info,
         scoped_team.map(|_| team_id.as_str()),
-        None,
+        pi_pair,
         None,
     )?;
     if allocate && result.ok { result.resolved_team = Some(team_id); }
@@ -703,6 +729,7 @@ fn claim_lease_no_incident_with_target(
         apply_launch_metadata(state, team_id.as_str(), launch_metadata);
         #[cfg(unix)]
         if let Some(pane) = caller_pane_info.filter(|_| launch_metadata.is_none()) {
+            crate::direct_delivery::pi_pane::stamp_caller(&mut state["teams"][team_id.as_str()]["leader_receiver"]);
             crate::structured::nested::bind(workspace, state, team_id.as_str(), pane)
                 .map_err(LeaderError::Validation)?;
         }

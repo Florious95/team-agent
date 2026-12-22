@@ -107,6 +107,8 @@ pub(crate) fn resolve_sender(workspace: &Path) -> Result<Caller, &'static str> {
     let state = read_state(workspace).unwrap_or(Value::Null);
     let chain = ancestors();
     let terminal = env_pane().and_then(|pane| locate_terminal(&pane, &chain));
+    #[cfg(unix)]
+    let state = refresh_pi(workspace, state, terminal.as_ref(), &chain)?;
     let mut caller = match_records(&state, &chain, terminal).map_err(|_| CONFLICT)?;
     caller.other_worker_workspace = session_workspace(&caller)
         .unwrap_or(None)
@@ -125,8 +127,60 @@ fn read_state(workspace: &Path) -> Result<Value, CaptureFailure> {
     }
 }
 
+// A new MCP server can be the first caller after a toggle. Refresh only
+// the pane actually containing this invocation, before capturing authority.
+#[cfg(unix)]
+fn refresh_pi(
+    workspace: &Path,
+    state: Value,
+    terminal: Option<&(String, PaneInfo)>,
+    chain: &[u32],
+) -> Result<Value, &'static str> {
+    let Some((socket, pane)) = terminal else {
+        return Ok(state);
+    };
+    let mut changed = false;
+    for (key, team) in state["teams"].as_object().into_iter().flatten() {
+        let workers = team["agents"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(id, row)| (id.as_str(), row));
+        for (id, row) in workers.chain([("leader", &team["leader_receiver"])]) {
+            if row["provider"] != "pi"
+                || crate::structured::managed(row)
+                || row["pane_id"] != pane.pane_id.as_str()
+                || !endpoint(team, row).is_some_and(|bound| same_endpoint(&bound, socket))
+            {
+                continue;
+            }
+            let d =
+                crate::direct_delivery::directory(workspace, Some(key)).map_err(|_| CONFLICT)?;
+            let e = d.endpoint(id).map_err(|_| CONFLICT)?;
+            if e.pane_id != pane.pane_id.as_str() || !same_endpoint(&e.socket, socket) {
+                return Err(CONFLICT);
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let pi =
+                crate::direct_delivery::pi_pane::observe(&e, deadline).map_err(|_| CONFLICT)?;
+            changed |= pi.bind(&d, &e, Some(chain)).map_err(|_| CONFLICT)?;
+        }
+    }
+    if changed {
+        read_state(workspace).map_err(|_| CONFLICT)
+    } else {
+        Ok(state)
+    }
+}
+
 fn resolve_state(workspace: &Path, state: Value) -> Result<Caller, &'static str> {
-    let mut caller = from_state(&state)?;
+    let chain = ancestors();
+    let terminal = env_pane()
+        .map(|pane| locate_terminal(&pane, &chain).ok_or(CONFLICT))
+        .transpose()?;
+    #[cfg(unix)]
+    let state = refresh_pi(workspace, state, terminal.as_ref(), &chain)?;
+    let mut caller = match_records(&state, &chain, terminal)?;
     if let Some(owner) = session_workspace(&caller).map_err(|_| CONFLICT)? {
         // Session ownership is a fence, not a credential. A lost worker row
         // on our own server cannot turn its live process into an operator.
@@ -267,6 +321,21 @@ impl Caller {
             let expected = recorded.as_str().ok_or(CONFLICT)?;
             if carrier::birth_identity(pid).ok_or(CONFLICT)? != expected {
                 return Ok(false);
+            }
+        }
+        if let Some(pi) = row.get("pi_occupant") {
+            let pid = chain
+                .iter()
+                .copied()
+                .find(|&p| pi["pid"] == p)
+                .ok_or(CONFLICT)?;
+            if carrier::birth_identity(pid).ok_or(CONFLICT)? != pi["birth"]
+                || std::env::var("PI_SESSION_ID")
+                    .ok()
+                    .zip(pi["session"].as_str())
+                    .is_some_and(|(current, bound)| current != bound)
+            {
+                return Err(CONFLICT);
             }
         }
         if self.rechecking {

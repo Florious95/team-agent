@@ -294,6 +294,9 @@ pub(crate) fn caller(r: &Value, chain: &[u32]) -> bool {
 pub(crate) fn command(workspace: &Path, command: &str, args: &[String]) -> Result<(), String> {
     let route = match (command, args.first().map(String::as_str)) {
         ("pair-leader", Some("codex")) => "codex_queue",
+        ("pair-leader", Some("pi")) if std::env::var_os("TEAM_AGENT_PI_BRIDGE").is_none() => {
+            "pi_tmux_rpc"
+        }
         ("pair-leader", Some("pi")) => "pi_bridge",
         _ => "external",
     };
@@ -304,8 +307,6 @@ fn pair_command(workspace: &Path, command: &str, args: &[String]) -> Result<(), 
     let workspace = workspace.canonicalize().map_err(|_| UNVERIFIED)?;
     let workspace = workspace.as_path();
     let _guard = persist::reserve_leader_launch(workspace).map_err(|e| e.to_string())?;
-    let before =
-        persist::load_runtime_state_without_migrations(workspace).map_err(|e| e.to_string())?;
     let mut iter = args.iter();
     let pair = command == "pair-leader";
     let provider = if pair {
@@ -330,6 +331,13 @@ fn pair_command(workspace: &Path, command: &str, args: &[String]) -> Result<(), 
             _ => return Err("invalid pairing arguments".into()),
         }
     }
+    let caller_identity = crate::state::caller::resolve(workspace).map_err(|_| UNVERIFIED)?;
+    if caller_identity.member.is_some() {
+        return Err("member cannot pair".into());
+    }
+    // Resolving the verified caller can renew a toggled Pi before this CAS.
+    let before =
+        persist::load_runtime_state_without_migrations(workspace).map_err(|e| e.to_string())?;
     let default = crate::state::projection::team_state_key(&before);
     let team = team.unwrap_or(&default);
     if team.is_empty()
@@ -342,19 +350,31 @@ fn pair_command(workspace: &Path, command: &str, args: &[String]) -> Result<(), 
     }
     let old = process::previous(&before, team);
     let chain = crate::state::caller::ancestors();
-    if crate::state::caller::resolve(workspace)
-        .map_err(|_| UNVERIFIED)?
-        .member
-        .is_some()
-    {
-        return Err("member cannot pair".into());
-    }
     if !pair {
         let r = if old["status"] == "shutdown" && old["leader_receiver"].is_null() {
             &old["team_owner"]
         } else {
             &old["leader_receiver"]
         };
+        if r["paired_pi_pane"] == true
+            && caller_identity.leaders.iter().any(|b| {
+                b.team == team && b.session.as_deref() == r["leader_session_uuid"].as_str()
+            })
+        {
+            super::StateRepository::new(workspace)
+                .save(
+                    super::StateWriteIntent::ClearExactTeamOwnerAndReceiver {
+                        team_key: team,
+                        seed: &old["team_owner"],
+                        expected_receiver: r,
+                    },
+                    &before,
+                )
+                .map_err(|e| e.to_string())?;
+            super::registry::unregister_rpc(workspace, team, r)?;
+            println!("{}", json!({"ok":true,"team":team,"status":"unpaired"}));
+            return Ok(());
+        }
         if r["host"] != "external" || !process::valid(old, team, r) || !caller(r, &chain) {
             return Err(UNVERIFIED.into());
         }
@@ -367,6 +387,53 @@ fn pair_command(workspace: &Path, command: &str, args: &[String]) -> Result<(), 
             != Some(false)
     {
         return Err("force_confirm_required".into());
+    }
+    if provider == "pi" && std::env::var_os("TEAM_AGENT_PI_BRIDGE").is_none() {
+        let (socket, pane) = caller_identity
+            .terminal
+            .ok_or("run pair-leader inside a tmux-hosted Pi conversation")?;
+        let e = crate::direct_delivery::Endpoint {
+            agent: "leader".into(),
+            socket,
+            pane_id: pane.pane_id.as_str().into(),
+            dialect: "pi".into(),
+        };
+        let deadline = Instant::now() + structured::TIMEOUT;
+        let pi = crate::direct_delivery::pi_pane::observe(&e, deadline)?;
+        let occupant = pi.caller(&chain)?;
+        if occupant["cwd"] != json!(workspace) {
+            return Err(UNVERIFIED.into());
+        }
+        let mut metadata = json!({"paired_pi_pane":true});
+        pi.stamp(&mut metadata, occupant);
+        pi.verify(&e, deadline)?;
+        let result = super::super::super::lease::claim_from_terminal(
+            workspace,
+            Some(team),
+            confirm,
+            Some(&metadata),
+        )
+        .map_err(|e| e.to_string())?;
+        if !result.ok {
+            return Err(format!("Pi pairing refused: {:?}", result.reason));
+        }
+        let d = crate::direct_delivery::directory(workspace, Some(team))?;
+        let bound = &d.state["leader_receiver"];
+        if bound["pi_occupant"] != metadata["pi_occupant"]
+            || bound["paired_pi_pane"] != true
+            || crate::direct_delivery::pi_pane::observe(&e, deadline)?.caller(&chain)?
+                != bound["pi_occupant"]
+            || !super::registry::snapshots().iter().any(|entry| {
+                entry.workspace == workspace && entry.team_key == team && entry.channel == *bound
+            })
+        {
+            return Err(UNVERIFIED.into());
+        }
+        println!(
+            "{}",
+            json!({"ok":true,"status":"paired","team":team,"provider":provider,"owner_epoch":bound["owner_epoch"]})
+        );
+        return Ok(());
     }
     let mut r = json!({"host":"external","mode":"external_conversation",
         "provider":provider,"workspace":workspace,"leader_session_uuid":structured::nonce()?});

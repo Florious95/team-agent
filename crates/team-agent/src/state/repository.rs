@@ -192,6 +192,82 @@ impl<'a> StateRepository<'a> {
         Ok(())
     }
 
+    /// Rebind only the verified terminal occupant, never grant a new lease.
+    /// The caller observed the process outside the state lock.
+    #[cfg(unix)]
+    pub(crate) fn commit_pi_occupant(
+        &self,
+        team: &str,
+        agent: &str,
+        expected: &Value,
+        updated: &Value,
+    ) -> Result<(), StateError> {
+        let leader = agent == "leader";
+        let targets = [(team, agent)];
+        super::persist::update_runtime_state_with_authority(
+            self.workspace,
+            if leader { &[] } else { &targets },
+            None,
+            leader.then_some(team),
+            Some((team, &[], super::persist::SeatMerge::Standard)),
+            |latest| {
+                let mut selected = bounded_team_view(latest, Some(team))?;
+                let row = crate::structured::row(&selected, agent);
+                let fields = ["pane_pid", "pane_birth_identity", "pi_occupant"];
+                let observed = fields.iter().all(|&k| row[k] == updated[k]);
+                if [
+                    "pane_id",
+                    "provider",
+                    "owner_epoch",
+                    "binding_nonce",
+                    "leader_session_uuid",
+                    "status",
+                    "session_id",
+                    "_pending_session_id",
+                    "pi_editor_generation",
+                    "spawn_epoch",
+                    "explicit_stop",
+                    "tmux_socket",
+                    "tmux_endpoint",
+                    "native_endpoint",
+                ]
+                .iter()
+                .any(|&k| row[k] != expected[k])
+                    || crate::structured::managed(row)
+                    || !observed && fields.iter().any(|&k| row[k] != expected[k])
+                {
+                    return Err(StateError::SaveConflict("Pi binding changed".into()));
+                }
+                if observed {
+                    return Ok(latest.clone());
+                }
+                let stamp = |row: &mut Value| {
+                    for k in fields {
+                        row[k] = updated[k].clone();
+                    }
+                };
+                if leader {
+                    stamp(&mut selected["leader_receiver"]);
+                    for k in ["team_owner", "leader_client"] {
+                        if selected[k]["pane_id"] == expected["pane_id"]
+                            && selected[k]["leader_session_uuid"] == expected["leader_session_uuid"]
+                        {
+                            stamp(&mut selected[k]);
+                        }
+                    }
+                } else {
+                    stamp(&mut selected["agents"][agent]);
+                }
+                Ok(if latest["teams"][team].is_object() {
+                    super::projection::merge_committed_team(latest, &selected, team)
+                } else {
+                    selected
+                })
+            },
+        )?;
+        Ok(())
+    }
+
     /// Atomically replace only the fork target row in the selected team.
     pub(crate) fn commit_fork_agent(
         &self,
