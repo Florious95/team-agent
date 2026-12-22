@@ -60,6 +60,30 @@ one case, so separate invocations can run in parallel; `dialog-rescue`,
   team, or a stopped seat started again. `start` must not report success.
 - `brief-consumed`: a delivered multi-line brief must be recognised as consumed.
 
+## Pi in a GUI-owned tmux pane (M44)
+
+`--provider pi_frame --timeout 300` is a separate lane, not part of `all`. A GUI runs
+the pane: it starts Pi as TUI or `--mode rpc`, bridges the RPC pane (ICANON/ECHO off,
+one `pipe-pane` reader, `paste-buffer -r`), and flips modes with SIGTERM and a restart
+in the same pane. The fixture sets no private pane option. `--case` runs one case.
+
+- `leader-idle`, `leader-busy`: one native turn per message, sent as one inert JSONL
+  frame of at most 1000 bytes. The GUI reader, termios and running tool are untouched.
+- `hostile-*`: Pi exits just before the paste, so a shell receives the frame.
+  Nothing may execute. Each case ends by proving that ordinary JSON does execute there.
+- `prompt-*`: an idle shell prompt gets no bytes. The message waits for Pi.
+- `tui-regular`, `startup`, `stale-flags`: terminal flags that mislead a classifier.
+- `relay-dead`: a structured seat never falls back to its pane.
+- `toggle-leader`, `toggle-shell`, `toggle-child`: TUI, RPC, TUI, RPC with traffic
+  before, during and after each switch, and a worker reply after each one. In
+  `toggle-shell` the pane PID never changes.
+- `foreign-*`: another conversation in the same pane needs an explicit claim.
+- `control-*`: the same oracles over a reference sender in the test. They must pass on
+  any build. A failure there is a fixture fault, not a product result.
+
+Product assertions accumulate in `product_failures`; an error starting with
+`fixture:` means the case proved nothing.
+
 ## Isolation and diagnostics
 
 The parent binds 127.0.0.1:0, passes the listening descriptor to the sandbox

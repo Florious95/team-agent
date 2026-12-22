@@ -206,7 +206,7 @@ def lane(name, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--provider", choices=("pi", "pi_rpc", "nested_rpc", "renewal", "claude", "claude_startup", "codex", "codex_protocol", "structured", "all"))
+    mode.add_argument("--provider", choices=("pi", "pi_rpc", "pi_frame", "nested_rpc", "renewal", "claude", "claude_startup", "codex", "codex_protocol", "structured", "all"))
     mode.add_argument("--self-test", action="store_true")
     parser.add_argument("--bin", type=Path, help="exact candidate executable, never resolved via PATH")
     parser.add_argument("--tools", type=Path, help="private npm node_modules/.bin")
