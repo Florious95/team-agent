@@ -1098,7 +1098,9 @@ fn direct_send_checked(
             if framing == Framing::Bare {
                 guard_bare_composer(socket, pane_id, dialect, None, deadline)
             } else {
-                cancel_copy_mode(socket, pane_id, deadline)?;
+                if cancel_copy_mode(socket, pane_id, deadline)? && target == DirectTarget::Legacy && dialect == "pi" {
+                    verify_owner(deadline)?;
+                }
                 guard_non_composer(socket, pane_id, claude, deadline)
             }
         })
@@ -1231,13 +1233,13 @@ fn send_mode_cancel(
     )
 }
 
-fn cancel_copy_mode(socket: &str, pane: &str, deadline: Instant) -> Result<(), String> {
+fn cancel_copy_mode(socket: &str, pane: &str, deadline: Instant) -> Result<bool, String> {
     if !pane_in_copy_mode(socket, pane, deadline)? {
-        return Ok(());
+        return Ok(false);
     }
     let cancelled = send_mode_cancel(socket, pane, deadline)?;
     if !cancelled.success { return Err(format!("copy_mode_cancel_failed: {}", cancelled.stderr.trim())); }
-    Ok(())
+    Ok(true)
 }
 
 fn verify_identity(socket: &str, pane: &str, observed: &str, expected_pid: Option<u32>, deadline: Instant) -> Result<(), String> {

@@ -31,6 +31,7 @@ pub(crate) struct PiPane {
     pub(super) bracket: bool,
     pub(super) alternate: bool,
     pub(crate) rpc: bool,
+    supervised: bool,
     root_birth: String,
     nonce: String,
     occupant: Value,
@@ -156,9 +157,9 @@ pub(crate) fn observe(e: &Endpoint, deadline: Instant) -> Result<PiPane, String>
         return Err(UNKNOWN.into());
     }
     let pane = output(tmux(&e.socket).args(["display-message", "-p", "-t", &e.pane_id,
-        "#{pane_dead}|#{pane_pid}|#{pid}|#{pane_tty}|#{bracket_paste_flag}|#{alternate_on}|#{@team_agent_pane_binding_nonce}|#{pane_start_command}"]), deadline)?;
-    let fields = pane.trim_end().splitn(8, '|').collect::<Vec<_>>();
-    let ["0", root, server, tty, bracket @ ("0" | "1"), alternate @ ("0" | "1"), nonce, command] =
+        &format!("#{{pane_dead}}|#{{pane_pid}}|#{{pid}}|#{{pane_tty}}|#{{bracket_paste_flag}}|#{{alternate_on}}|#{{pane_in_mode}}|#{{@team_agent_pane_binding_nonce}}|#{{{}}}|#{{pane_start_command}}", crate::tmux_backend::PROVIDER_EXIT_STATUS_OPTION)]), deadline)?;
+    let fields = pane.trim_end().splitn(10, '|').collect::<Vec<_>>();
+    let ["0", root, server, tty, bracket @ ("0" | "1"), alternate @ ("0" | "1"), mode @ ("0" | "1"), nonce, status, command] =
         fields.as_slice()
     else {
         return Err(UNKNOWN.into());
@@ -168,13 +169,23 @@ pub(crate) fn observe(e: &Endpoint, deadline: Instant) -> Result<PiPane, String>
     let pid = foreground(tty, root, deadline)?;
     let birth = carrier::birth_identity(pid).ok_or(UNKNOWN)?;
     let cwd = tty_cwd(pid, tty, deadline)?;
-    let session = (pid == root)
-        .then(|| launch_session(command, &cwd))
+    let supervisor = (*status == "running")
+        .then(|| session::supervised(pid, root, &e.agent))
         .flatten();
-    let bracket = *bracket == "1";
+    let session = if pid == root {
+        launch_session(command, &cwd)
+    } else {
+        supervisor
+            .as_deref()
+            .and_then(|args| launch_session(args, &cwd))
+    };
+    // Copy mode shows the overlay's paste flag (zero). Only a real raw
+    // editor can take the TUI path; the actuator rechecks after cancellation.
+    let overlay = *mode == "1";
+    let bracket = *bracket == "1" || overlay;
     let alternate = *alternate == "1";
     let rpc = !bracket || canonical(tty, deadline)?;
-    if bracket && !alternate && rpc {
+    if bracket && (!alternate || overlay) && rpc {
         return Err(UNKNOWN.into());
     }
     let occupant = json!({"pid":pid,"birth":birth,"cwd":cwd,"session":session,
@@ -186,6 +197,7 @@ pub(crate) fn observe(e: &Endpoint, deadline: Instant) -> Result<PiPane, String>
         bracket,
         alternate,
         rpc,
+        supervised: supervisor.is_some(),
         nonce: nonce.to_string(),
         root_birth: carrier::birth_identity(root).ok_or(UNKNOWN)?,
         occupant,
@@ -287,7 +299,7 @@ impl PiPane {
 
     fn identified(&self) -> Value {
         let mut current = self.occupant.clone();
-        if current["session"].is_null() {
+        if !self.supervised && current["session"].is_null() {
             current["session"] = json!(shell_session(
                 &self.occupant,
                 self.root,
@@ -385,7 +397,16 @@ impl PiPane {
         .filter_map(Value::as_str)
         .filter(|s| !s.is_empty());
         let session = sessions.next();
-        if (!old.is_object() || replacement)
+        // Plain team-agent pi lets Pi allocate its own UUID. Its original,
+        // single-use supervisor is the launch proof, never a renewal proof.
+        let first_launch = leader
+            && self.supervised
+            && !carrier_changed
+            && row["pane_birth_identity"] == self.root_birth
+            && row["native_session"]["pane_id"] == e.pane_id
+            && row["native_session"]["leader_session_uuid"] == row["leader_session_uuid"]
+            && session.is_none();
+        if (replacement || !old.is_object() && !first_launch)
             && (session.is_none() || session != next["session"].as_str())
         {
             return Err(CLAIM.into());

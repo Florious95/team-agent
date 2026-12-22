@@ -26,7 +26,22 @@ pub(crate) fn get_team_status(workspace: &Path, owner_team: Option<&TeamKey>) ->
     fields
         .entry("teams".to_string())
         .or_insert_with(|| selected_team_only(&selected.state, &selected.team_key));
+    for value in fields.values_mut() {
+        omit_occupant(value);
+    }
     Ok(ToolOk { fields })
+}
+
+// Terminal lifetime evidence belongs to the local binding, not the tool.
+fn omit_occupant(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.remove("pi_occupant");
+            fields.values_mut().for_each(omit_occupant);
+        }
+        Value::Array(items) => items.iter_mut().for_each(omit_occupant),
+        _ => {}
+    }
 }
 
 fn selected_team_only(state: &Value, team_key: &str) -> Value {
