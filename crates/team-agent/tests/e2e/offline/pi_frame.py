@@ -216,7 +216,9 @@ class Rig:
             except ValueError:
                 self.expect(False, label + ": raw text pasted into a Pi RPC pane")
                 continue
-            self.expect(re.search(r"paste-buffer.* -r\b", text) and not re.search(r"paste-buffer.* -p\b", text),
+            # Only the paste's own flags: a guarded command also carries an else-branch with flags of its own.
+            paste = text if "paste-buffer" in argv else next(a for a in argv if "paste-buffer" in a)
+            self.expect(re.search(r"paste-buffer.* -r\b", paste) and not re.search(r"paste-buffer.* -p\b", paste),
                         label + ": frame pasted with bracketed paste or LF rewriting")
             self.expect(len(body) <= 1000, f"{label}: frame is {len(body)} bytes")
             self.expect(body.endswith(b"\n") and body.count(b"\n") == 1, label + ": not exactly one LF-terminated line")
@@ -514,7 +516,8 @@ def leader(rig, host="root", mode="rpc", extra=(), worker=(), bridged=True):
     done = c.root / "start.json"
     c.wait(lambda: done.exists() and done.read_text().strip(), "fixture: no start receipt", 60)
     row = json.loads(done.read_text())
-    require(row["ok"] and row["steps"][0]["leader_bind_ok"], "fixture: leader did not create and bind its team")
+    require(row["ok"] and row["steps"][0].get("leader_bind_ok"),
+            "PRODUCT: an unpaired Pi leader cannot start its team: " + str(row["steps"][0].get("error")))
     seat.adopt(rig.boot)
     if seat.bridge:
         seat.bridge.idle()
