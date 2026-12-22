@@ -25,7 +25,7 @@ esac
 mv "$dest.$$" "$dest"
 [ "$role" != leader ] || exit 0
 case "$name" in
- claude) printf '%s\n' 'Claude Code' '❯';;
+ claude) printf '%s\n' 'Claude Code' '────────────────────────────────────────' '❯' '────────────────────────────────────────';;
  copilot) printf '%s\n' '❯' ' / commands · ? help';;
  *) printf '%s\n' "$name ready";;
 esac

@@ -69,7 +69,7 @@ exec /bin/sh "$@"
     executable(bin_dir/'claude', '''#!/bin/sh
 seat=$(tmux display-message -p -t "$TMUX_PANE" '#{window_name}') || exit 1
 printf '%s\\n' "$@" > "$T2/args/$seat"
-printf '%s\\n' 'Claude Code (fixture)' '❯'
+printf '%s\\n' 'Claude Code (fixture)' '────────────────────────────────────────' '❯' '────────────────────────────────────────'
 exec sleep 24
 ''')
     # The only server is the private one rooted at TMUX_TMPDIR. Fail closed on
