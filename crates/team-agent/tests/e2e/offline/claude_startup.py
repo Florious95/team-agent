@@ -27,7 +27,7 @@ BOOT_S = {"slow-boot": 6, "late-boot": 22}
 FAKE_KEY = "m42-fixture-only-not-a-real-credential"
 DIALOG = "Do you want to use this API key?"
 CASES = ("ready", "cold-0", "code-mode", "slow-boot", "late-boot", "dialog-0", "dialog-settled", "dialog-rescue",
-         "brief-consumed")
+         "dialog-join", "dialog-restart", "brief-consumed")
 
 
 def brief(token):
@@ -43,8 +43,17 @@ def drive(token, settle, kind):
         Path(name + ".json").write_text(json.dumps(dict(code=proc.returncode, out=proc.stdout, err=proc.stderr[-800:])))
         return done
 
-    started = cli("start", "start", "echo", "--provider", "claude", "--model", MODEL,
-                  "--bypass", "true", "--role", "ROLE" + token)
+    def start(name, seat):
+        return cli(name, "start", seat, "--provider", "claude", "--model", MODEL, "--bypass", "true", "--role", "ROLE" + token)
+
+    # The team already runs, with a healthy Claude, before the launch that meets the dialog.
+    if kind == "join":
+        cli("before", "start", "first", "--provider", "claude", "--model", MODEL, "--bypass", "true", "--role", "ROLE" + token)
+    elif kind == "restart":
+        start("before", "echo")
+        cli("halt", "stop", "echo")
+    Path("dialog.on").touch()
+    started = cli("start", "start", "echo") if kind == "restart" else start("start", "echo")
     if settle == "ready":
         end = time.monotonic() + 20
         while not Path("ready").exists() and time.monotonic() < end:
@@ -78,7 +87,7 @@ def run(c):
     real = shutil.which("claude", path=c.env["PATH"])
     prelude = (f"sleep {BOOT_S[c.scenario]}" if c.scenario in BOOT_S
                else "export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1" if c.scenario == "code-mode"
-               else f"export ANTHROPIC_API_KEY={FAKE_KEY}" if dialog else ":")
+               else f"[ ! -e {shlex.quote(str(c.work / 'dialog.on'))} ] || export ANTHROPIC_API_KEY={FAKE_KEY}" if dialog else ":")
     wrapper = c.root / "bin/claude"
     # Only the worker launch is affected; version probes stay fast.
     wrapper.write_text(f'#!/bin/sh\ncase " $* " in *" --append-system-prompt "*) {prelude};; esac\n'
@@ -117,7 +126,8 @@ def run(c):
     settle = {"ready": "ready", "dialog-settled": "5"}.get(c.scenario, "0")
     began = time.monotonic()
     c.tmux("new-session", "-d", "-x", "154", "-y", "42", "-s", "leader",
-           sys.executable, "-BsES", __file__, c.token, settle, "brief" if c.scenario == "brief-consumed" else "line")
+           sys.executable, "-BsES", __file__, c.token, settle,
+           {"brief-consumed": "brief", "dialog-join": "join", "dialog-restart": "restart"}.get(c.scenario, "line"))
     marks = c.report["startup_ms"] = {}
     done = c.work / "timing"
 
@@ -140,6 +150,10 @@ def run(c):
         raw = json.loads((c.work / (name + ".json")).read_text())
         c.report[name] = dict(code=raw["code"], **(json.loads(raw["out"]) if raw["out"].strip() else {"err": raw["err"]}))
     start = c.report["start"]
+    if (c.work / "before.json").exists():
+        require(json.loads((c.work / "before.json").read_text())["code"] == 0, "the healthy launch failed")
+        # The dialog belongs to a launch into existing state, where success was once reported unconditionally.
+        require(not start["ok"], "start reported success while a dialog blocked the worker")
     if (dialog or c.scenario == "late-boot") and not start["ok"]:
         # No composer appeared: only an honest partial launch that keeps the worker's pane may replace success.
         require(start.get("status") == "partial" and "non_composer:" in start["steps"][0]["error"] and worker(),

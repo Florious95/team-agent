@@ -64,11 +64,20 @@ fn observe_marks_codex_session_drift_without_vetoing_physical_send() {
         serde_json::to_vec(&state).unwrap(),
     )
     .unwrap();
-    let before = std::fs::read(team_agent::state::persist::runtime_state_path(&fixture.workspace)).unwrap();
-    let out = Command::new(bin())
-        .args(["send", "--detail", "--workspace", fixture.workspace.to_str().unwrap(), "--to", "w1", "--json", "hello"])
+    let send = |text: &str| Command::new(bin())
+        .args(["send", "--detail", "--workspace", fixture.workspace.to_str().unwrap(), "--to", "w1", "--json", text])
         .output()
         .expect("run send after drift");
+    // M42: with no Claude composer on screen the pane gets no byte and the message stays stored.
+    let refused: Value = serde_json::from_slice(&send("before the composer").stdout).unwrap();
+    assert!(refused["ok"] == false && refused["stored"] == true && refused["live"] == false
+        && refused["delivery_error"].as_str().is_some_and(|e| e.starts_with("non_composer:")), "{refused}");
+    assert_eq!(std::fs::read(receiver.root.join("received")).unwrap(), b"");
+    let kept = team_agent::inbox_store::read(&fixture.workspace, "w1", 10, Some("current")).unwrap();
+    assert_eq!(kept["messages"][0]["content"], "before the composer", "{kept}");
+    receiver.show_claude_composer();
+    let before = std::fs::read(team_agent::state::persist::runtime_state_path(&fixture.workspace)).unwrap();
+    let out = send("hello");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let value = serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null);

@@ -940,6 +940,29 @@ fn rescue_cleared_input_box_reads_not_needed_and_sends_no_key() {
     stuck_then("cleared", "pi", 1, "not_needed", |rig, _| rig.control("worker", "clear"));
 }
 
+/// M42: an empty box does not say whether the text was consumed or lost. A legacy Claude seat therefore
+/// reads unconfirmed, while every other recipient's readable empty box still reads `not_needed`.
+#[test]
+fn rescue_cleared_claude_composer_reads_unconfirmed_and_sends_no_key() {
+    stuck_then("cleared-claude", "claude", 1, "unconfirmed(empty_composer)", |rig, _| rig.control("worker", "clear"));
+}
+
+#[test]
+fn rescue_cleared_input_box_of_an_attributed_pi_leader_still_reads_not_needed() {
+    let mut rig = Rig::new("cleared-lead");
+    let leader = rig.spawn("leader", "pi", 1, None);
+    let helper = rig.spawn("helper", "raw", 0, None);
+    rig.write_state(&[(&helper, "codex")], Rig::leader_record(&leader, Some("pi"), Some(json!("attributed"))));
+    let (receipt, _) = rig.send("leader", STUCK, &[]);
+    let sent_at = Instant::now();
+    assert_scheduled(&receipt, "an attributed Pi leader");
+    rig.delivered("leader", "swallowed");
+    rig.control("leader", "clear");
+    let conclusion = rig.conclusion("leader", &message_id(&receipt), sent_at, CONCLUSION_BUDGET);
+    assert_eq!(conclusion.as_deref(), Some("not_needed"), "events={:?}", rig.events("leader"));
+    assert!(rig.enters("leader").len() == 1 && rig.count("leader", "paste") == 1, "{:?}", rig.events("leader"));
+}
+
 #[test]
 fn rescue_pi_different_input_is_never_submitted() {
     stuck_then("different", "pi", 1, "not_needed", |rig, _| rig.control("worker", "draft:a private draft"));

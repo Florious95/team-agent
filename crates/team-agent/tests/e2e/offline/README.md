@@ -56,6 +56,8 @@ one case, so separate invocations can run in parallel; `dialog-rescue`,
   composer. `send` must not claim physical delivery or answer the dialog. The
   message stays in the inbox, and a send after the user answers is delivered.
 - `dialog-rescue`: the delayed check must not close a lost message as unneeded.
+- `dialog-join`, `dialog-restart`: the same dialog meets a seat added to a running
+  team, or a stopped seat started again. `start` must not report success.
 - `brief-consumed`: a delivered multi-line brief must be recognised as consumed.
 
 ## Isolation and diagnostics

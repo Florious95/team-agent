@@ -6,7 +6,9 @@ use team_agent::provider::{
     classify_claude_startup_screen, classify_copilot_startup_screen, StartupScreenDecision,
 };
 
-pub const CLAUDE_READY: &str = "Claude Code\n❯ \n";
+/// Claude draws its input row between two full-width rules; a bare `❯` is not a composer.
+pub const CLAUDE_READY: &str =
+    "Claude Code\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n";
 pub const COPILOT_READY: &str = "❯\n / commands · ? help\n";
 
 pub fn claude_ready_printf() -> String {

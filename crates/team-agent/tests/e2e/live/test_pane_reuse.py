@@ -17,7 +17,7 @@ from test_initial_terminal_live import check, wait
 # Read the requests inside the actual provider process tree. No identity hints.
 PROVIDER = r'''#!/bin/sh
 if [ "$1" = --version ]; then echo '2.1.322 (Claude Code)'; exit; fi
-printf 'Claude Code\n> '
+printf 'Claude Code\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n'
 while [ ! -f "$HOME/go" ]; do sleep 0.1; done
 team-agent mcp-server --workspace . > "$HOME/rpc" <<'RPC'
 {"jsonrpc":"2.0","id":1,"method":"tools/list"}

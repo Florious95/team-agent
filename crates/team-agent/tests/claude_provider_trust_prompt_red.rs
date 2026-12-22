@@ -377,7 +377,15 @@ fn station_send_withholds_input_from_the_numbered_claude_trust_menu() {
 
 #[test]
 fn normal_claude_composer_is_not_a_trust_dialog() {
-    assert_station_send_surface("Claude Code\n\n❯ ", true);
+    let rule = "─".repeat(40);
+    assert_station_send_surface(&format!("Claude Code\n\n{rule}\n❯ \n{rule}"), true);
+}
+
+/// M42: a prompt glyph without the composer's two rules may be a dialog's choice row or a
+/// half-drawn boot screen, so it gets no input and the message stays in the inbox.
+#[test]
+fn claude_prompt_glyph_without_a_composer_is_refused() {
+    assert_station_send_surface("Claude Code\n\n❯ ", false);
 }
 
 fn assert_station_send_surface(screen: &str, ready: bool) {
@@ -459,7 +467,7 @@ elif action == 'send-keys':
             "ready control never reached the observer: {actions:?}; {diagnostic}");
     } else {
         assert!(!actions.iter().any(|a| a == "load-buffer" || a == "paste-buffer" || a == "send-keys"),
-            "active trust menu got business input: {actions:?}; {diagnostic}");
+            "a screen without a composer got business input: {actions:?}; {diagnostic}");
         assert_ne!(receipt["delivery"], "physical", "{diagnostic}");
         assert!(receipt["delivery_error"].as_str().unwrap_or_default().contains("non_composer"), "{diagnostic}");
     }

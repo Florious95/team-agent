@@ -115,7 +115,7 @@ if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
 id="$TMUX_PANE"
 if [ "$1" = "--fixture-root" ]; then id=root; fi
 /usr/bin/perl -e 'open(my $f, ">", $ARGV[0]) or exit 0; for my $k (sort keys %ENV) {{ print $f "$k=$ENV{{$k}}\0" }} close $f; rename $ARGV[0], $ARGV[1]' "{dump}/$id.env.tmp.$$" "{dump}/$id.env"
-printf 'Claude Code\n> '
+printf 'Claude Code\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n'
 exec /usr/bin/perl -e '
 $0 = "claude";
 my $queue = $ARGV[0];

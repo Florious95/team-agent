@@ -1132,7 +1132,7 @@ fn guard_m1_g1_stopped_coordinator_and_locked_database_do_not_block_messaging() 
 #[test]
 fn guard_m1_g2_killed_send_does_not_wedge_the_next_send() {
     let mut s = Station::new("g2");
-    let worker = s.receiver("worker");
+    let worker = s.claude_fake("worker", "");
     let leader = s.receiver("leader");
     s.write_state(&snapshot(&s, &[("alpha", team(&s, "alpha", Some(&leader), &[("worker", Some(&worker), "claude")]))]));
     let mut child = s

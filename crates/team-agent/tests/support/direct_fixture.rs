@@ -146,6 +146,22 @@ with (root / name).open('ab', buffering=0) as out:
         }
     }
 
+    /// Draws an empty Claude composer on the worker pane. The receiver program only records input,
+    /// so without this the pane is a Claude seat whose composer has not appeared.
+    pub fn show_claude_composer(&self) {
+        use std::io::Write;
+        let tmux = |args: &[&str]| {
+            let out = Command::new("tmux").args(["-S", &self.socket]).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let tty = tmux(&["display-message", "-p", "-t", &self.pane, "#{pane_tty}"]);
+        let rule = "─".repeat(40);
+        write!(std::fs::OpenOptions::new().write(true).open(tty.trim()).unwrap(),
+            "\x1b[2J\x1b[HClaude Code\r\n{rule}\r\n❯ \r\n{rule}\r\n").unwrap();
+        self.wait_for(|| tmux(&["capture-pane", "-p", "-t", &self.pane]).matches(&rule).count() == 2);
+    }
+
     /// Durable inbox records of `recipient` in this fixture's team, read through the store's public
     /// reader: the C3 segment layout (`.team/inbox/<team>/<recipient>/NNNNNNNN.jsonl`) is the
     /// implementation's choice, not part of these oracles.

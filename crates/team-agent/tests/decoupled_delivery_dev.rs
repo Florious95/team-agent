@@ -131,6 +131,13 @@ fn send_never_waits_for_peer_startup_or_mcp_handshake_evidence() {
 fn bracketed_paste_and_single_enter_are_separate_paced_tmux_calls() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new();
+    // M42: an explicit Claude locator without a composer on screen gets no byte.
+    let refused = fixture.cli(&["send", "--socket", &fixture.socket, "--pane", &fixture.pane,
+        "--dialect", "claude", "before the composer"]);
+    let diagnostic = format!("{}{}", String::from_utf8_lossy(&refused.stdout), String::from_utf8_lossy(&refused.stderr));
+    assert!(!refused.status.success() && diagnostic.contains("non_composer"), "{diagnostic}");
+    assert_eq!(fs::read(fixture.root.join("received")).unwrap(), b"");
+    fixture.show_claude_composer();
     let wrapper_dir = fixture.root.join("wrapper");
     fs::create_dir(&wrapper_dir).unwrap();
     let trace = fixture.root.join("tmux-calls.jsonl");
@@ -584,6 +591,17 @@ sys.exit(status)
             worker["pane_birth_identity"] = json!(team_agent_contract::host::process::process_birth_identity(native.pid).unwrap());
             fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
         }
+        if expected == "claude" && !recognized {
+            // M42: no composer on screen means no byte; the message is kept.
+            let refused = fixture.cli(&["send", "--detail", "worker", "before the composer", "--team", "alpha"]);
+            let refused: Value = serde_json::from_slice(&refused.stdout).unwrap();
+            assert!(refused["ok"] == false && refused["stored"] == true && refused["live"] == false
+                && refused["delivery_error"].as_str().is_some_and(|e| e.starts_with("non_composer:")), "{provider}: {refused}");
+            assert_eq!(fs::read(fixture.root.join("received")).unwrap(), b"", "{provider}");
+            let kept = team_agent::inbox_store::read(&fixture.root, "worker", 10, Some("alpha")).unwrap();
+            assert_eq!(kept["messages"][0]["content"], "before the composer", "{provider}: {kept}");
+            fixture.show_claude_composer();
+        }
         // B9 / cfd9eb90: stamp the real first submission before measuring unchanged bytes.
         let primed = fixture.cli(&["send", "--detail", "worker", "policy first-send precondition", "--team", "alpha"]);
         assert!(primed.status.success(), "{provider}: {}", String::from_utf8_lossy(&primed.stdout));
@@ -621,6 +639,17 @@ sys.exit(status)
             fs::write(&trace, b"").unwrap();
             let output = fixture.command(&args).arg("--detail").env("PATH", &path)
                 .env("TMUX_TEST_REAL", &real_tmux).env("TMUX_TEST_TRACE", &trace).output().unwrap();
+            if expected == "claude" && recognized {
+                // M42: the contract fixture's terminal draws no Claude composer, so an explicit Claude
+                // locator is refused before any input call. The `claude` row measures this same
+                // `--dialect claude` floor and key budget on a pane that has one.
+                let text = String::from_utf8_lossy(&output.stdout);
+                assert!(!output.status.success() && text.contains("non_composer"), "{provider}: {text}");
+                let calls = fs::read_to_string(&trace).unwrap();
+                assert!(calls.contains("capture-pane"), "{provider}: {calls}");
+                assert!(!["load-buffer", "paste-buffer", "send-keys"].iter().any(|input| calls.contains(input)), "{provider}: {calls}");
+                continue;
+            }
             assert!(output.status.success(), "{provider}: {}", String::from_utf8_lossy(&output.stdout));
             let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
             if args[1] == "worker" { assert_eq!(receipt["live"], true, "{receipt}"); }
