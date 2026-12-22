@@ -452,7 +452,7 @@ impl Rig {
 
     /// Legacy-runtime team: verified legacy seats (session, window and live pane pid match).
     fn write_state(&self, agents: &[(&Seat, &str)], mut leader: Value) {
-        if leader["provider"] == "pi" { 
+        if leader["provider"] == "pi" {
             // What a lease records on every leader.
             leader["tmux_socket"] = json!(self.socket);
             leader["owner_epoch"] = json!(1);
