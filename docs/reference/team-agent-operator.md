@@ -299,6 +299,10 @@ In `--detail`, `accepted: null` remains authoritative: physical submission is no
 
 Inbox JSON omits storage metadata from message rows but keeps the content, result envelope, sender origin and submission evidence. Look for this reminder in `--help` only. Results and errors have no extra footer or JSON guidance key.
 
+For **programs only**, `team-agent inbox leader --after 0 -n 3 --json` reads the first three committed messages in order. Use `--after end --wait 60` instead to wait for new messages only. The optional wait is 1–3600 whole seconds; an empty page on timeout is success, not evidence of failure. Agents still wait for pushed replies.
+
+Save the messages before saving the top-level `cursor`. Pass it unchanged to `--after` for the same team and recipient. Each row also has a cursor for resuming partway through a page. Reads do not consume messages; deduplicate by `message_id`. If a cursor is no longer found, explicitly choose whether to replay from `0` or skip to `end`. Legacy flat files are visible only in ordinary inbox reads.
+
 `status` / `team status` expose the concise node projection; only `--detail --json` adds `contract_seats` tool evidence outside the nodes. Use `doctor` for diagnosis. Check actual readiness and returned recovery actions; unknown evidence is not a stopped/live proof. Stop with `stop --workspace PATH --team KEY --json` and verify scoped residual sessions, processes and owned files. Protect parent/sibling/shared resources.
 
 Workers have only `send_message`, `report_result` and optional `get_team_status`. Report completion through `report_result`; do not promote a worker to lifecycle operator. See [nested teams](https://github.com/Florious95/team-agent/blob/main/skills/team-agent/references/team-in-team.md) and [recovery](https://github.com/Florious95/team-agent/blob/main/skills/team-agent/references/recovery-runbook.md).
