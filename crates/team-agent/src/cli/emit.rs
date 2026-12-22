@@ -55,14 +55,7 @@ fn emit_with_json_order(
 }
 
 /// Reject malformed send input before lossy argv conversion can change the payload.
-pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>, cwd: &Path) -> ExitCode {
-    run_os_with_cwd(args, Some(cwd))
-}
-
-pub fn run_os_with_cwd(
-    args: impl Iterator<Item = std::ffi::OsString>,
-    cwd: Option<&Path>,
-) -> ExitCode {
+pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>, cwd: Option<&Path>) -> ExitCode {
     let mut invalid_utf8 = false;
     let argv: Vec<_> = args
         .map(|arg| {
