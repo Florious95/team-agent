@@ -557,7 +557,7 @@ pub(crate) fn start_agent_at_paths_with_session(
     persist_selected_receiver_session_name(&mut state, &session_name);
     batch.publish(workspace, &mut state, &team_key, agent_id.as_str(), fresh, &spawn)?;
     spawn.release(workspace, &team_key, agent_id, transport)?;
-    spawn.startup_prompts(transport)?;
+    let (_, ready) = spawn.startup_prompts(transport)?;
     write_start_agent_start_event(
         workspace,
         agent_id,
@@ -570,8 +570,18 @@ pub(crate) fn start_agent_at_paths_with_session(
         spawn_session_id.as_ref(),
         tmux_start_mode_for_spawn(&spawn, into_existing_session),
     )?;
-    replay_worker_target_missing_messages(workspace, agent_id, &team_key, &state, transport)?;
+    if ready {
+        replay_worker_target_missing_messages(workspace, agent_id, &team_key, &state, transport)?;
+    }
     let coordinator_started = false;
+    let mut startup_receipt = serde_json::json!({
+        "workspace": workspace, "team": team_key,
+        "endpoint": transport.tmux_endpoint(),
+        "identity": crate::lifecycle::legacy_start_identity(&state, agent_id.as_str()),
+    });
+    if !ready {
+        startup_receipt["startup_blocked"] = serde_json::json!(true);
+    }
     Ok(StartAgentOutcome::Running {
         env: AgentActionEnvelope {
             agent_id: agent_id.clone(),
@@ -583,11 +593,7 @@ pub(crate) fn start_agent_at_paths_with_session(
         session_id,
         new_session_id: spawn.plan.expected_session_id.clone(),
         rollout_path,
-        startup_receipt: serde_json::json!({
-            "workspace": workspace, "team": team_key,
-            "endpoint": transport.tmux_endpoint(),
-            "identity": crate::lifecycle::legacy_start_identity(&state, agent_id.as_str()),
-        }),
+        startup_receipt,
     })
     })();
     match spawned {

@@ -342,20 +342,29 @@ fn matches_user_text(provider: &str, content: &str, text: &str) -> bool {
     if provider != "claude" {
         return false;
     }
-    let Some((id, body)) = content
+    let Some((id, wrapped)) = content
+        .trim_matches('\n')
         .strip_prefix("<pasted_content id=\"")
-        .and_then(|rest| rest.strip_suffix("</pasted_content>"))
         .and_then(|rest| rest.split_once("\">"))
     else {
         return false;
     };
-    // Only the outer wrapper and its optional framing newlines may differ.
-    !id.is_empty()
-        && id
+    if id.is_empty()
+        || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        && (body == text
-            || body.strip_prefix('\n').and_then(|s| s.strip_suffix('\n')) == Some(text))
+    {
+        return false;
+    }
+    // Claude 2.1.354 repeats the paste id in the closing tag. Strip only
+    // the matched wrapper and its framing newlines, never payload whitespace.
+    let Some(body) = wrapped
+        .strip_suffix("</pasted_content>")
+        .or_else(|| wrapped.strip_suffix(&format!("</pasted_content id=\"{id}\">")))
+    else {
+        return false;
+    };
+    body == text || body.strip_prefix('\n').and_then(|s| s.strip_suffix('\n')) == Some(text)
 }
 
 /// A missing or foreign transcript, an assistant echo, or a partial/old turn

@@ -106,12 +106,21 @@ pub fn classify_codex_startup_screen(output: &str) -> StartupScreenDecision {
 }
 
 pub fn classify_claude_startup_screen(output: &str) -> StartupScreenDecision {
+    classify_claude_screen(output, || None)
+}
+
+fn classify_claude_screen(
+    output: &str,
+    pane_width: impl FnOnce() -> Option<usize>,
+) -> StartupScreenDecision {
     if has_active_claude_trust_shape(output)
         && is_more_recent(max_rfind(output, CLAUDE_TRUST_MARKERS), rightmost_claude_input_prompt_glyph(output))
     {
         return StartupScreenDecision::AnswerWorkspaceTrust;
     }
-    if has_claude_ready_shape(output) {
+    if max_rfind(output, CLAUDE_READY_MARKERS).is_some()
+        && claude_composer(output, pane_width).is_some()
+    {
         StartupScreenDecision::Ready
     } else {
         StartupScreenDecision::KeepPolling
@@ -184,10 +193,14 @@ fn claude_trust_reject_selected(output: &str) -> bool {
         .any(|line| matches!(line, "❯ 2. No, exit" | "> 2. No, exit" | "❯ No, exit" | "> No, exit"))
 }
 
-// A selector below the composer, or a confirmation footer even inside
-// the last two rules, supersedes the prompt. Ignore older transcript rows.
+// A custom status line may start with a chevron. Below a ruled composer
+// require a real menu footer; within the editor even the words "Enter to
+// confirm" are ordinary draft text unless paired with a cancel instruction.
 fn claude_dialog_visible(output: &str) -> bool {
     let mut below = true;
+    let mut selector = false;
+    let mut choice = false;
+    let mut alternative = false;
     for line in output.lines().rev().map(str::trim_end) {
         if line.starts_with('─') && line.ends_with('─') {
             if !below {
@@ -197,25 +210,34 @@ fn claude_dialog_visible(output: &str) -> bool {
             continue;
         }
         let line = line.trim_start();
-        if (below && line.starts_with(['❯', '>', '›']))
-            || line.starts_with("Enter to confirm")
-            || line.starts_with("Enter to select")
+        if below {
+            let selected = line.strip_prefix(['❯', '>', '›']);
+            selector |= selected.is_some();
+            let label = selected.unwrap_or(line).trim_start();
+            if is_numbered_menu_tail(label) || matches!(label, "Yes" | "No") {
+                choice |= selected.is_some();
+                alternative |= selected.is_none();
+            }
+        }
+        if (line.starts_with("Enter to confirm") || line.starts_with("Enter to select"))
+            && (below || line.contains("Esc to cancel"))
         {
             return true;
         }
     }
-    false
+    (below && selector) || (choice && alternative)
 }
 
-pub(crate) fn claude_composer(output: &str) -> Option<(InputSurface, String)> {
+pub(crate) fn claude_composer(
+    output: &str,
+    pane_width: impl FnOnce() -> Option<usize>,
+) -> Option<(InputSurface, String)> {
     if claude_dialog_visible(output) {
         return None;
     }
-    team_agent_contract::providers::claude::interaction::inspect_legacy_composer(output)
-}
-
-fn has_claude_ready_shape(output: &str) -> bool {
-    max_rfind(output, CLAUDE_READY_MARKERS).is_some() && claude_composer(output).is_some()
+    team_agent_contract::providers::claude::interaction::inspect_legacy_composer_with_width(
+        output, pane_width,
+    )
 }
 
 fn has_active_copilot_trust_shape(output: &str) -> bool {
@@ -409,6 +431,21 @@ pub fn claude_handle_startup_prompts_with(
     poll_claude_startup(transport, target, checks, sleep_s, select_negative_default).0
 }
 
+/// An unhandled Claude startup surface is a live, but blocked, worker.
+pub(crate) fn worker_startup(
+    provider: crate::provider::Provider,
+    transport: &dyn Transport,
+    target: &Target,
+) -> (StartupPromptOutcome, bool) {
+    use crate::provider::Provider;
+    if matches!(provider, Provider::Claude | Provider::ClaudeCode) {
+        return poll_claude_startup(transport, target, 30, 0.5, true);
+    }
+    let prompt = crate::provider::get_adapter(provider)
+        .handle_startup_prompts_outcome(transport, target, 30, 0.5);
+    (prompt, true)
+}
+
 /// Keep readiness separate from the list of trust prompts we answered.
 pub(crate) fn poll_claude_startup(
     transport: &dyn Transport,
@@ -428,7 +465,7 @@ pub(crate) fn poll_claude_startup(
                 String::new()
             }
         };
-        match classify_claude_startup_screen(&screen) {
+        match classify_claude_screen(&screen, || transport.pane_width(target)) {
             StartupScreenDecision::AnswerWorkspaceTrust => {
                 // This startup handler owns the newly launched worker's pane;
                 // its leader has already authorized this workspace. Folder trust

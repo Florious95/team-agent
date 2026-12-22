@@ -576,10 +576,13 @@ fn add_agent_with_transport_at_paths_reserved(
             return Err(with_spec_rollback_warning(error, skipped));
         }
     };
-    let (env, start_mode) = match started {
+    let (env, start_mode, startup_blocked) = match started {
         StartAgentOutcome::Running {
-            env, start_mode, ..
-        } => (env, start_mode),
+            env,
+            start_mode,
+            startup_receipt,
+            ..
+        } => (env, start_mode, startup_receipt["startup_blocked"] == true),
         StartAgentOutcome::Noop { .. } => {
             let skipped = rollback_add_agent_atomic(
                 run_workspace,
@@ -602,6 +605,7 @@ fn add_agent_with_transport_at_paths_reserved(
     Ok(AddAgentReport {
         env,
         start_mode,
+        startup_blocked,
         role_file: role_file_path.to_path_buf(),
     })
 }
@@ -691,6 +695,7 @@ fn add_contract_seat(
             coordinator_started: false,
         },
         start_mode: StartMode::Fresh,
+        startup_blocked: false,
         role_file: role_file_path.to_path_buf(),
     })
 }

@@ -644,6 +644,11 @@ pub trait Transport: Send + Sync {
     /// 非 tmux 后端无对应概念的字段返回 `Ok(None)`(typed「不适用」)。
     fn query(&self, target: &Target, field: PaneField) -> Result<Option<String>, TransportError>;
 
+    /// Measured terminal columns, never inferred from captured text.
+    fn pane_width(&self, _target: &Target) -> Option<usize> {
+        None
+    }
+
     /// pane 存活三态(`PaneLiveness`,bug-085 穷尽 match;unknown ≠ dead ≠ live)。
     fn liveness(&self, pane: &PaneId) -> Result<PaneLiveness, TransportError>;
 

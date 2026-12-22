@@ -81,9 +81,26 @@ pub fn spinner_row(line: &str) -> bool { spinner(line.trim_end()) }
 /// send. Does not change contract surface admission, create a paste latch, or
 /// authorize any input.
 pub fn inspect_legacy_composer(text: &str) -> Option<(InputSurface, String)> {
+    inspect_legacy_composer_with_width(text, || None)
+}
+
+/// Only a measured pane width can justify shorter full-width legacy borders.
+/// The native interaction profile and unbounded observations keep their floor.
+pub fn inspect_legacy_composer_with_width(
+    text: &str,
+    pane_width: impl FnOnce() -> Option<usize>,
+) -> Option<(InputSurface, String)> {
     let lines = rows(text);
-    let bottom = lines.iter().rposition(|line| rule(line))?;
-    let top = lines[..bottom].iter().rposition(|line| top_rule(line))?;
+    let bottom = lines
+        .iter()
+        .rposition(|line| line.starts_with("──") && line.chars().all(|ch| ch == '─'))?;
+    let border = lines[bottom];
+    if !rule(border) && pane_width()? != border.chars().count() {
+        return None;
+    }
+    let top = lines[..bottom]
+        .iter()
+        .rposition(|line| *line == border || top_rule(line))?;
     let region = &lines[top + 1..bottom];
     let first = *region.first()?;
     let first = if first == "❯" { "" } else { first.strip_prefix("❯\u{a0}").or_else(|| first.strip_prefix("❯ "))? };

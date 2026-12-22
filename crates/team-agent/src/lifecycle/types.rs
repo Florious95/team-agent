@@ -425,6 +425,7 @@ pub enum ResetRefusal {
 pub struct AddAgentReport {
     pub env: AgentActionEnvelope,
     pub start_mode: StartMode,
+    pub startup_blocked: bool,
     /// 写入的动态 role file 路径。
     pub role_file: PathBuf,
 }

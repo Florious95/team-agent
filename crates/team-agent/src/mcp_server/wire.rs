@@ -144,11 +144,21 @@ pub fn handle_mcp(
             }
             let body = match dispatch(tools, params) {
                 Ok(ok) => {
-                    let value = Value::Object(ok.fields);
-                    tool_call_result_value(
-                        value.get("ok").and_then(Value::as_bool) == Some(false),
-                        &value,
-                    )
+                    let mut value = Value::Object(ok.fields);
+                    // A durable receipt is not an MCP failure to retry. Keep
+                    // ok=false for the refused live attempt, and the inbox id.
+                    let stored_only = value["stored"] == true
+                        && value["live"] == false
+                        && value["delivery_error"]
+                            .as_str()
+                            .is_some_and(|error| error.contains("non_composer:"));
+                    if stored_only {
+                        value["retry_allowed"] = serde_json::json!(false);
+                        value["action"] = serde_json::json!(
+                            "Durably stored in the recipient inbox, not delivered live. Do not resend."
+                        );
+                    }
+                    tool_call_result_value(value["ok"] == false && !stored_only, &value)
                 }
                 Err(err) => tool_call_result_value(true, &err.to_envelope()),
             };

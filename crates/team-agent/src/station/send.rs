@@ -634,7 +634,10 @@ fn send_one(
         }
         Err(error) => {
             let uncertain = error.starts_with("uncertain:");
-            if error.starts_with("non_composer:") || uncertain && error.contains("non_composer:") {
+            if ["non_composer:", "composer_surface_observation_failed:"]
+                .iter()
+                .any(|reason| error.starts_with(reason) || uncertain && error.contains(reason))
+            {
                 result.ok = false;
             }
             result.submission = Some(if uncertain { SubmissionPhase::Uncertain } else { SubmissionPhase::NotAttempted });

@@ -2062,6 +2062,19 @@ impl Transport for TmuxBackend {
         Ok(Some(output.stdout.trim().to_string()))
     }
 
+    fn pane_width(&self, target: &Target) -> Option<usize> {
+        let argv = self.tmux_argv(&[
+            "tmux".into(),
+            "display-message".into(),
+            "-p".into(),
+            "-t".into(),
+            pane_from_target(target).as_str().into(),
+            "#{pane_width}".into(),
+        ]);
+        let output = self.runner.run(&argv).ok()?;
+        output.success.then(|| output.stdout.trim().parse().ok())?
+    }
+
     fn provider_exit_status(&self, pane: &PaneId) -> Result<Option<u8>, TransportError> {
         let argv = self.tmux_argv(&[
             "tmux".to_string(),

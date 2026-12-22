@@ -729,6 +729,7 @@ pub(super) fn spawn_agent_window(
 pub(super) struct RestartBatch {
     pub(super) original: serde_json::Value,
     pub(super) deferred: bool,
+    pub(super) blocked: Vec<crate::model::ids::AgentId>,
     published: Vec<PublishedSeat>,
 }
 
@@ -743,6 +744,7 @@ impl RestartBatch {
         Self {
             original,
             deferred,
+            blocked: Vec::new(),
             published: Vec::new(),
         }
     }
@@ -968,17 +970,16 @@ impl SpawnedAgentWindow {
     pub(super) fn startup_prompts(
         &self,
         transport: &dyn crate::transport::Transport,
-    ) -> Result<u64, LifecycleError> {
+    ) -> Result<(u64, bool), LifecycleError> {
         let start = std::time::Instant::now();
         #[cfg(unix)]
         if self.rpc.is_some() {
-            return Ok(0);
+            return Ok((0, true));
         }
-        let prompt = crate::provider::get_adapter(self.provider).handle_startup_prompts_outcome(
+        let (prompt, ready) = crate::provider::worker_startup(
+            self.provider,
             transport,
             &crate::transport::Target::Pane(self.spawn.pane_id.clone()),
-            30,
-            0.5,
         );
         if let Some(error) = prompt
             .capture_error
@@ -991,7 +992,7 @@ impl SpawnedAgentWindow {
                 self.spawn.pane_id.as_str(),
             )));
         }
-        Ok(start.elapsed().as_millis() as u64)
+        Ok((start.elapsed().as_millis() as u64, ready))
     }
 }
 

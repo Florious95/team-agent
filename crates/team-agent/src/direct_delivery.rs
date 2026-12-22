@@ -358,7 +358,11 @@ impl Directory {
             let latest = directory(&self.workspace, self.team.as_deref())?;
             let address = latest.endpoint(agent)?;
             if !crate::topology::same_endpoint(&address.socket, &expected.socket)
-                || address.pane_id != expected.pane_id || address.dialect != expected.dialect {
+                || address.pane_id != expected.pane_id
+                || address.dialect != expected.dialect
+                || is_claude(latest.recipient(agent)?, &address)
+                    != is_claude(self.recipient(agent)?, expected)
+            {
                 return Err("leader_identity_mismatch: recipient address changed".into());
             }
             let transport = crate::transport_factory::bounded_endpoint_transport(&expected.socket, deadline);
@@ -496,7 +500,7 @@ impl Directory {
             if !mode.success || mode.stdout.trim() != "0" {
                 return Err("input_not_ready: pane is in copy/edit mode".into());
             }
-            if is_claude(self.recipient(agent)?, &endpoint.dialect) {
+            if is_claude(self.recipient(agent)?, &endpoint) {
                 wait_for_draft(&endpoint.socket, &endpoint.pane_id, deadline)?;
             } else {
                 guard_non_composer(&endpoint.socket, &endpoint.pane_id, false, deadline)?;
@@ -528,7 +532,7 @@ impl Directory {
         let info = self.recipient(agent)?;
         let target = if !legacy {
             DirectTarget::Native
-        } else if is_claude(info, &endpoint.dialect) {
+        } else if is_claude(info, &endpoint) {
             DirectTarget::LegacyClaude
         } else {
             DirectTarget::Legacy
@@ -650,8 +654,13 @@ fn canonical_dialect(name: &str) -> String {
 }
 
 // A key-count override does not change which editor owns the pane.
-fn is_claude(info: &Value, dialect: &str) -> bool {
-    dialect == "claude" || field(info, "provider").is_some_and(|p| canonical_dialect(p) == "claude")
+fn is_claude(info: &Value, endpoint: &Endpoint) -> bool {
+    // Unattributed external leaders borrow only Claude's paste/Enter timing.
+    if endpoint.agent == "leader" && info["provider_attribution"] == "generic_external_cli" {
+        return false;
+    }
+    endpoint.dialect == "claude"
+        || field(info, "provider").is_some_and(|p| canonical_dialect(p) == "claude")
 }
 
 fn endpoint_dialect(provider: Option<&str>, configured: Option<&str>) -> String {
@@ -999,7 +1008,11 @@ fn direct_send_checked(
     let _input_lock = input_lock(&observed, pane_id, deadline)?;
     verify_identity(socket, pane_id, &observed, expected_pid, deadline)?;
     verify_owner(deadline)?;
-    let claude = target == DirectTarget::LegacyClaude || canonical_dialect(dialect) == "claude";
+    let claude = match target {
+        DirectTarget::LegacyClaude => true,
+        DirectTarget::Legacy => false,
+        DirectTarget::Native | DirectTarget::Unmanaged => canonical_dialect(dialect) == "claude",
+    };
     if framing == Framing::Bare {
         validate_bare_dialect(dialect)?;
         // Release tmux's overlay, not the provider's draft or native input.
@@ -1104,10 +1117,10 @@ fn guard_bare_composer(socket: &str, pane: &str, dialect: &str, expected: Option
     let mode = native_output(tmux(socket).args(["display-message", "-p", "-t", pane, "#{pane_in_mode}"]), deadline)?;
     if !mode.success || mode.stdout.trim() != "0" { return Err("bare_composer_refused: pane is in copy mode or unknown".into()); }
     let dialect = canonical_dialect(dialect);
-    let frame = capture_screen(socket, pane, dialect == "claude", deadline)?;
+    let frame = capture_screen(socket, pane, deadline)?;
     let (surface, input) = match dialect.as_str() {
         "claude" => {
-            let (surface, input) = claude_input(&frame.stdout)?;
+            let (surface, input) = claude_input(&frame.stdout, socket, pane, deadline)?;
             (surface, Some(input))
         }
         "codex" => (codex::interaction::surface(&frame.stdout), codex::interaction::composer_text(&frame.stdout)),
@@ -1228,15 +1241,27 @@ fn non_composer(surface: InputSurface) -> String {
     )
 }
 
-fn claude_input(text: &str) -> Result<(InputSurface, String), String> {
+fn pane_width(socket: &str, pane: &str, deadline: Instant) -> Option<usize> {
+    raw_display(socket, pane, "#{pane_width}", deadline)
+        .ok()?
+        .parse()
+        .ok()
+}
+
+fn claude_input(
+    text: &str,
+    socket: &str,
+    pane: &str,
+    deadline: Instant,
+) -> Result<(InputSurface, String), String> {
     reject_non_composer(text)?;
-    crate::provider::claude_composer(text).ok_or_else(|| non_composer(InputSurface::ShellOrUnknown))
+    crate::provider::claude_composer(text, || pane_width(socket, pane, deadline))
+        .ok_or_else(|| non_composer(InputSurface::ShellOrUnknown))
 }
 
 fn capture_screen(
     socket: &str,
     pane: &str,
-    claude: bool,
     deadline: Instant,
 ) -> Result<crate::tmux_backend::CommandOutput, String> {
     // Never use a historical composer in scrollback as proof of readiness.
@@ -1246,9 +1271,8 @@ fn capture_screen(
     );
     match capture {
         Ok(frame) if frame.success => Ok(frame),
-        _ if claude => Err(non_composer(InputSurface::ShellOrUnknown)),
         Ok(_) => Err("composer_surface_observation_failed: input withheld".into()),
-        Err(error) => Err(error),
+        Err(error) => Err(format!("composer_surface_observation_failed: {error}")),
     }
 }
 
@@ -1258,28 +1282,39 @@ fn guard_non_composer(
     claude: bool,
     deadline: Instant,
 ) -> Result<(), String> {
-    let frame = capture_screen(socket, pane, claude, deadline)?;
+    let frame = capture_screen(socket, pane, deadline)?;
     if claude {
-        claude_input(&frame.stdout).map(|_| ())
+        claude_input(&frame.stdout, socket, pane, deadline).map(|_| ())
     } else {
         reject_non_composer(&frame.stdout)
     }
 }
 
 fn wait_for_draft(socket: &str, pane: &str, deadline: Instant) -> Result<(), String> {
-    loop {
-        if Instant::now() >= deadline {
-            return Err("composer_contention_timeout: draft remained until the input deadline; preserve or clear it before a new send".into());
+    let mut held = false;
+    while Instant::now() < deadline {
+        // Only a proven draft may delay send. A failed capture cannot clear
+        // that draft or turn an expired contention budget into a dialog.
+        let capture = capture_screen(socket, pane, deadline);
+        if held && Instant::now() >= deadline {
+            break;
         }
-        // Only a positively observed draft may delay send. Missing or
-        // unreadable composers are refusals, not startup waits.
-        let frame = capture_screen(socket, pane, true, deadline)?;
-        let (_, draft) = claude_input(&frame.stdout)?;
-        if draft.is_empty() {
-            return Ok(());
+        match capture {
+            Ok(frame) => {
+                let (_, draft) = claude_input(&frame.stdout, socket, pane, deadline)?;
+                if draft.is_empty() {
+                    return Ok(());
+                }
+                held = true;
+            }
+            Err(error) if !held => return Err(error),
+            Err(_) => {}
         }
-        std::thread::sleep(Duration::from_millis(250).min(deadline.saturating_duration_since(Instant::now())));
+        std::thread::sleep(
+            Duration::from_millis(250).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
+    Err("composer_contention_timeout: draft remained until the input deadline; preserve or clear it before a new send".into())
 }
 
 fn input_lock(identity: &str, pane: &str, deadline: Instant) -> Result<std::fs::File, String> {

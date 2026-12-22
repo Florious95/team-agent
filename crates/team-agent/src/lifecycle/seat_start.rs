@@ -1110,6 +1110,9 @@ fn converge(
         for (key, value) in started.as_object().into_iter().flatten() {
             result[key] = value.clone();
         }
+        if started["startup_receipt"]["startup_blocked"] == true {
+            mark_startup_blocked(&mut result);
+        }
         if result["op"] == "resumed"
             && result["start_mode"]
                 .as_str()
@@ -1143,10 +1146,20 @@ fn converge(
         let report = create_existing_team_seat(request, selected, &declaration, &transport)?;
         result["role_file"] = json!(report.role_file);
         result["start_mode"] = json!(report.start_mode);
+        if report.startup_blocked {
+            mark_startup_blocked(&mut result);
+        }
     } else {
         bootstrap(request, &declaration, &mut result)?;
     }
     Ok(result)
+}
+
+fn mark_startup_blocked(result: &mut Value) {
+    result["ok"] = json!(false);
+    result["status"] = json!("partial");
+    result["error"] = json!("non_composer: inspect the running Claude pane");
+    result["readiness"] = json!({"ready":false,"state":"blocked","reason":"non_composer"});
 }
 
 struct StagedStartFile {

@@ -1199,7 +1199,7 @@ fn restart_with_selected_team_and_transport(
     )?;
     // Only legacy survivors enter legacy readiness; contract results are
     // aggregated afterwards and must never enter backing scans/Codex fallback.
-    let legacy_successful_agents = successful_agents.clone();
+    let mut legacy_successful_agents = successful_agents.clone();
     #[cfg(unix)]
     append_native_restart_results(&mut successful_agents, &mut failed_agents, || {
         crate::contract_runtime::commands::restart_prepared(
@@ -1223,6 +1223,18 @@ fn restart_with_selected_team_and_transport(
             attach_commands,
         });
     }
+    legacy_successful_agents.retain(|agent| !batch.blocked.contains(&agent.agent_id));
+    successful_agents.retain(|agent| {
+        if !batch.blocked.contains(&agent.agent_id) {
+            return true;
+        }
+        failed_agents.push(restart_failed_agent(
+            agent,
+            "readiness",
+            "non_composer: inspect the running Claude pane".into(),
+        ));
+        false
+    });
     drop(seat_locks);
     let coordinator = crate::lifecycle::CoordinatorStartSummary::not_required();
     let coordinator_started = false;
@@ -3103,8 +3115,8 @@ fn apply_marked_respawn(
         released = true;
         spawn.startup_prompts(transport)
     })();
-    let prompt_ms = match result {
-        Ok(ms) => ms,
+    let (prompt_ms, ready) = match result {
+        Ok(outcome) => outcome,
         Err(error) => {
             let _ = transport.kill_pane(&spawn.spawn.pane_id);
             let error = error.to_string();
@@ -3142,6 +3154,11 @@ fn apply_marked_respawn(
         prompt_ms,
         "restart",
     );
+    // A blocked pane is a committed replacement, not a failed spawn. Preserve
+    // ownership through the batch commit and report the readiness failure.
+    if !ready {
+        batch.blocked.push(decision.agent_id.clone());
+    }
     successful_agents.push(decision.clone());
     if let Some(agent) = state
         .get_mut("agents")

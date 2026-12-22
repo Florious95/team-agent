@@ -329,15 +329,23 @@ impl Target {
         let native_codex = self.native.is_some() && self.provider == "codex";
         let view = if native_codex {
             codex::interaction::complete_composer_status(&frame.stdout).ok_or("composer_incomplete")
-        } else { current_input(&self.provider, &frame.stdout) };
+        } else {
+            current_input(&self.provider, &frame.stdout, || {
+                pane_width(socket, pane, sample)
+            })
+        };
         let (busy, input) = match view {
             Ok(view) => view,
             Err(detail) => return Ok((UNREADABLE, detail)),
         };
         if input.trim().is_empty() {
-            // A cleared input is indistinguishable from a lost paste. Only the
-            // consumption checks above can attest to this particular message.
-            return Ok(("unconfirmed(empty_composer)", "consumption_unproven"));
+            // Only legacy Claude lacks evidence distinguishing a cleared input
+            // from a lost paste here. Keep each other provider's empty verdict.
+            return Ok(if self.native.is_none() && self.provider == "claude" {
+                ("unconfirmed(empty_composer)", "consumption_unproven")
+            } else {
+                ("not_needed", "different_input")
+            });
         }
         if fingerprint(&input) != expected {
             if ["[Pasted ", "[Pasted: ", "[paste #", "^[[Pasted "].iter().any(|prefix| input.starts_with(prefix)) {
@@ -408,7 +416,7 @@ fn press_enter(
 }
 
 pub(crate) fn raw_input_matches(provider: &str, frame: &str, text: &str) -> bool {
-    let Ok((_, input)) = current_input(provider, frame) else {
+    let Ok((_, input)) = current_input(provider, frame, || None) else {
         return false;
     };
     !input.trim().is_empty()
@@ -416,11 +424,16 @@ pub(crate) fn raw_input_matches(provider: &str, frame: &str, text: &str) -> bool
             || matches!(compare_wrapped_rows(&input, text), RowMatch::Complete))
 }
 
-fn current_input(provider: &str, frame: &str) -> Result<(bool, String), &'static str> {
+fn current_input(
+    provider: &str,
+    frame: &str,
+    width: impl FnOnce() -> Option<usize>,
+) -> Result<(bool, String), &'static str> {
     match provider {
         "claude" => {
             if claude::interaction::surface(frame) == InputSurface::StartupRiskWarning { return Err("startup_prompt"); }
-            crate::provider::claude_composer(frame).map(|(s, text)| (s == InputSurface::Busy, text))
+            crate::provider::claude_composer(frame, width)
+                .map(|(s, text)| (s == InputSurface::Busy, text))
         }
         "pi" => return pi::interaction::complete_composer_status(frame).ok_or_else(|| {
             if pi::interaction::composer_status(frame).is_some() { "scrolled_editor" } else { "composer_not_found" }
