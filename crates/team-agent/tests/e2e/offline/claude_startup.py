@@ -139,7 +139,13 @@ def run(c):
     for name in ("start", "send1"):
         raw = json.loads((c.work / (name + ".json")).read_text())
         c.report[name] = dict(code=raw["code"], **(json.loads(raw["out"]) if raw["out"].strip() else {"err": raw["err"]}))
-    require(c.report["start"]["code"] == 0 and c.report["start"]["ok"], "start failed")
+    start = c.report["start"]
+    if (dialog or c.scenario == "late-boot") and not start["ok"]:
+        # No composer appeared: only an honest partial launch that keeps the worker's pane may replace success.
+        require(start.get("status") == "partial" and "non_composer:" in start["steps"][0]["error"] and worker(),
+                "blocked start was neither a success nor a kept partial launch")
+    else:
+        require(start["code"] == 0 and start["ok"], "start failed")
     sent = c.report["send1"]
     c.report["frame_after_send"] = [row for row in frame().splitlines() if row.strip()][-14:]
 
@@ -156,10 +162,16 @@ def run(c):
 
     def usable_after_refusal():
         require(sent.get("stored") is True, "undelivered message was not kept in the inbox")
+        require(sent.get("submission") == "not_attempted" or sent["status"] == "stored" and "delivery_error" not in sent,
+                "a refused send left an attempted submission")
+        require(not list((c.work / ".team/submit-followups").glob("*/jobs/*.json")), "a refused send scheduled a rescue")
         c.wait(lambda: composer(frame()), "composer", 30)
         again = json.loads(c.call("team-agent", "send", "--detail", "echo", second, "--team", "current", "--json"))
         require(again["delivery"] == "physical", "later send was not live")
         c.wait(lambda: "task2" in turns, "later message", 15)
+        require(turns == ["task2"], "a refused message was replayed")
+        kept = json.loads(c.call("team-agent", "inbox", "echo", "-n", "5", "--team", "current", "--json"))
+        require([task in m["content"] for m in kept["messages"]].count(True) == 1, "refused message left the inbox")
 
     claimed = sent.get("delivery") == "physical" or sent.get("live") is True
     failure = None
