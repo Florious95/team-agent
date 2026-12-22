@@ -2,10 +2,6 @@
 
 use crate::framework::*;
 
-#[cfg(unix)]
-#[path = "../../support/pi_host.rs"]
-mod pi_host;
-
 #[test]
 fn rec_002_doctor_checks() {
     let team_id = "rec002";
@@ -93,7 +89,8 @@ fn pi_worker_with_live_mcp_passes_doctor() {
     let ws = TestWorkspace::new("rec002pi").with_owned_caller();
     let pi = ws.path().join("pi");
     let script = ws.path().join("pi.py");
-    fs::write(&pi, format!("#!/bin/sh\nexec {}python3 '{}' \"$@\"\n", pi_host::PI_HOST, script.display())).unwrap();
+    let host = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/pi_host.js");
+    fs::write(&pi, format!("#!/bin/sh\nexec node '{host}' python3 '{}' \"$@\"\n", script.display())).unwrap();
     fs::write(&script, r#"import json, os, subprocess, sys, termios
 
 if sys.argv[1] == "--version":
