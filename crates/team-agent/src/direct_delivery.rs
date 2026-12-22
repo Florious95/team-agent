@@ -554,7 +554,7 @@ impl Directory {
                 wait_for_pi_editor(&ready, expected, &endpoint, Instant::now() + Duration::from_secs(60))?;
             }
             let deadline = Instant::now() + Duration::from_secs(8);
-            let pi = pi_pane::PiPane::settled(&endpoint, deadline)?;
+            let pi = pi_pane::PiPane::settled(&endpoint, deadline, &row["pi_occupant"])?;
             if worker && !pi.rpc && generation.is_none() {
                 return Err("target_not_ready: restart this Pi worker to enable editor readiness".into());
             }

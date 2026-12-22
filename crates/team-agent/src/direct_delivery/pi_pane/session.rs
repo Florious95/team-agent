@@ -1,5 +1,33 @@
 //! Session selectors are identity evidence only, never an indication of mode.
-use super::{output, tmux, Duration, Instant, Path, Value};
+use super::{output, tmux, Duration, Instant, Path, PiPane, Value};
+
+#[derive(PartialEq)]
+pub(in crate::direct_delivery) enum Paste {
+    Flag(bool),
+    LegacyEditor,
+    LegacyRpc(String),
+    Unknown,
+}
+
+// The launch line scrolls away during RPC output. Its proof belongs to
+// this process lifetime only, never to a pane or a resumed session.
+pub(super) fn inherit_launch(prior: &Value, current: &mut Value) {
+    if prior["rpc_launch"] == true
+        && [
+            "pid",
+            "birth",
+            "socket",
+            "server",
+            "server_birth",
+            "pane",
+            "cwd",
+        ]
+        .iter()
+        .all(|&k| prior[k] == current[k])
+    {
+        current["rpc_launch"] = Value::Bool(true);
+    }
+}
 
 // Inside an existing tmux pane the shell stays alive and Team Agent
 // itself waits for Pi. Only the original launcher's child can first bind.
@@ -45,11 +73,122 @@ pub(super) fn supervised(pid: u32, root: u32, agent: &str) -> Option<String> {
     Some(format!("pi -e {args}"))
 }
 
+// On tmux 3.3-3.6 a missing bracket flag is not an off flag. A raw
+// editor candidate still needs visible composer proof in settled(); RPC
+// needs an explicit launch, never just a canonical tty or an empty screen.
+pub(super) fn classify_legacy(
+    pi: &mut PiPane,
+    version: &str,
+    current: &str,
+    command: &str,
+    supervisor: Option<&str>,
+    overlay: bool,
+    prior: &Value,
+) {
+    let canonical = pi.rpc;
+    if !matches!(
+        version.trim_end_matches(|c: char| c.is_ascii_alphabetic()),
+        "3.3" | "3.4" | "3.5" | "3.6"
+    ) {
+        pi.paste = Paste::Unknown;
+        return;
+    }
+    inherit_launch(prior, &mut pi.occupant);
+    let rpc = pi.occupant["rpc_launch"] == true || launched_rpc(pi, command, supervisor);
+    pi.paste = if rpc
+        && !overlay
+        && (!pi.alternate || canonical)
+        && matches!(current, "pi" | "node" | "bun")
+    {
+        pi.occupant["rpc_launch"] = Value::Bool(true);
+        Paste::LegacyRpc(current.to_owned())
+    } else if !rpc && !canonical {
+        Paste::LegacyEditor
+    } else {
+        Paste::Unknown
+    };
+    pi.rpc = matches!(pi.paste, Paste::LegacyRpc(_));
+}
+
+fn launched_rpc(pi: &PiPane, command: &str, supervisor: Option<&str>) -> bool {
+    let pid = pi.occupant["pid"]
+        .as_u64()
+        .and_then(|p| u32::try_from(p).ok());
+    let argv = pid.and_then(live_argv).unwrap_or_default();
+    rpc_mode(&argv.iter().map(String::as_str).collect::<Vec<_>>())
+        || if let Some(launch) = supervisor {
+            // The shell-quoted role is not CLI options.
+            launch
+                .rsplit_once(" --name ")
+                .is_some_and(|(_, tail)| literal_rpc(tail))
+        } else if pid == Some(pi.root) {
+            // A single string pane command is double-quoted by tmux.
+            let line = command
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(command);
+            words(line)
+                .iter()
+                .any(|s| s.rsplit('/').next() == Some("pi"))
+                && literal_rpc(line)
+        } else {
+            shell_launch(pi).is_some_and(|line| literal_rpc(&line))
+        }
+}
+
+fn live_argv(pid: u32) -> Option<Vec<String>> {
+    // After a title rewrite Darwin may return environment entries beyond
+    // the shortened argv. Don't interpret them as command arguments.
+    let mut argv = crate::platform::argv::argv_tokens(pid)?;
+    if let Some(end) = argv
+        .iter()
+        .position(|s| !s.starts_with('-') && s.contains('='))
+    {
+        argv.truncate(end);
+    }
+    Some(argv)
+}
+
+fn literal_rpc(line: &str) -> bool {
+    // Don't mistake an example inside quoted text or a compound shell
+    // command for two literal launch arguments.
+    if line.contains([';', '|', '&', '$', '`', '<', '>', '#', '\\'])
+        || line
+            .split_ascii_whitespace()
+            .any(|s| s.matches(['\'', '"']).count() % 2 != 0)
+    {
+        return false;
+    }
+    rpc_mode(&words(line))
+}
+
+fn rpc_mode(args: &[&str]) -> bool {
+    let options = args.split(|s| *s == "--").next().unwrap_or_default();
+    let mut modes = options.iter().enumerate().filter(|(_, s)| **s == "--mode");
+    modes
+        .next()
+        .is_some_and(|(i, _)| options.get(i + 1) == Some(&"rpc"))
+        && modes.next().is_none()
+}
+
 // Node may replace its entire argument vector with "pi". A shell's
 // pane_start_command belongs to the shell, not its current child. Only
 // consider a literal launch at its latest prompt, never an older command,
 // a turn in the editor, or the content of an RPC response.
-pub(super) fn shell_session(pi: &super::PiPane) -> Option<String> {
+pub(super) fn shell_session(pi: &PiPane) -> Option<String> {
+    let occupant = &pi.occupant;
+    let pid = shell_child(pi)?;
+    let cwd = Path::new(occupant["cwd"].as_str()?);
+    if let Some(argv) = live_argv(pid) {
+        let args: Vec<_> = argv.iter().map(String::as_str).collect();
+        if args.iter().any(|s| is_selector(s)) {
+            return selected(&args, cwd);
+        }
+    }
+    selected(&words(&shell_launch(pi)?), cwd)
+}
+
+fn shell_child(pi: &PiPane) -> Option<u32> {
     let occupant = &pi.occupant;
     let root = pi.root;
     let pid = u32::try_from(occupant["pid"].as_u64()?).ok()?;
@@ -63,19 +202,12 @@ pub(super) fn shell_session(pi: &super::PiPane) -> Option<String> {
     ) {
         return None;
     }
-    let cwd = Path::new(occupant["cwd"].as_str()?);
-    if let Some(argv) = crate::platform::argv::argv_tokens(pid) {
-        // After a title rewrite Darwin may return environment entries beyond
-        // the shortened argv. Don't interpret them as command arguments.
-        let args: Vec<_> = argv
-            .iter()
-            .map(String::as_str)
-            .take_while(|s| !s.contains('='))
-            .collect();
-        if args.iter().any(|s| is_selector(s)) {
-            return selected(&args, cwd);
-        }
-    }
+    Some(pid)
+}
+
+fn shell_launch(pi: &PiPane) -> Option<String> {
+    shell_child(pi)?;
+    let occupant = &pi.occupant;
     let socket = occupant["socket"].as_str()?;
     let pane = occupant["pane"].as_str()?;
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -108,7 +240,7 @@ pub(super) fn shell_session(pi: &super::PiPane) -> Option<String> {
         if let [.., notice, line] = rows.as_slice() {
             if notice.trim().starts_with("Killed:") || notice.trim() == "Killed" {
                 let args = line.split_once("$ ").map_or(*line, |(_, args)| args);
-                return shell_line(args, cwd);
+                return shell_line(args);
             }
         }
     }
@@ -140,14 +272,14 @@ pub(super) fn shell_session(pi: &super::PiPane) -> Option<String> {
     if line.split_ascii_whitespace().next()?.rsplit('/').next()? != "pi" {
         return None;
     }
-    shell_line(&line, cwd)
+    shell_line(&line)
 }
 
-fn shell_line(line: &str, cwd: &Path) -> Option<String> {
+fn shell_line(line: &str) -> Option<String> {
     if line.contains([';', '|', '&', '$', '`', '<', '>', '#', '\\']) {
         return None;
     }
-    selected(&words(line.trim_end().trim_end_matches('─')), cwd)
+    Some(line.trim_end().trim_end_matches('─').to_owned())
 }
 
 pub(super) fn launch_session(command: &str, cwd: &Path) -> Option<String> {

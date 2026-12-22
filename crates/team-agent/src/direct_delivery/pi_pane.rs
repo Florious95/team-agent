@@ -24,11 +24,13 @@ pub(crate) fn is_pi(row: &Value) -> bool {
         && !crate::contract_runtime::framework::is_contract(row)
 }
 
+pub(super) use session::Paste;
+
 #[derive(PartialEq)]
 pub(crate) struct PiPane {
     pub(super) root: u32,
     pub(super) server: u32,
-    pub(super) bracket: bool,
+    pub(super) paste: Paste,
     pub(super) alternate: bool,
     pub(crate) rpc: bool,
     supervised: bool,
@@ -68,6 +70,16 @@ fn foreground(tty: &str, root: u32, deadline: Instant) -> Result<u32, String> {
         let status = parts.next().ok_or(UNKNOWN)?;
         parents.insert(pid, parent);
         if parts.next() == Some("pi") {
+            // Linux comm names a shell script after the script, not its
+            // interpreter. A non-exec wrapper is not a second Pi.
+            let image = team_agent_contract::host::process::process_executable_path(pid)
+                .map_err(|_| UNKNOWN)?;
+            match image.file_name().and_then(|s| s.to_str()) {
+                Some("node" | "pi" | "bun") => {}
+                #[cfg(target_os = "linux")]
+                Some("bash" | "sh" | "dash" | "zsh" | "fish" | "ksh") => continue,
+                _ => return Err(UNKNOWN.into()),
+            }
             if pi.is_some() || group.is_none() || group != fg || status.starts_with(['T', 'Z']) {
                 return Err(UNKNOWN.into());
             }
@@ -78,15 +90,6 @@ fn foreground(tty: &str, root: u32, deadline: Instant) -> Result<u32, String> {
     let mut p = pid;
     while p != root {
         p = parents.remove(&p).ok_or(UNKNOWN)?;
-    }
-    // Node writes "pi" over argv. Do not infer RPC from its missing options.
-    let image =
-        team_agent_contract::host::process::process_executable_path(pid).map_err(|_| UNKNOWN)?;
-    if !matches!(
-        image.file_name().and_then(|s| s.to_str()),
-        Some("node" | "pi" | "bun")
-    ) {
-        return Err(UNKNOWN.into());
     }
     Ok(pid)
 }
@@ -149,6 +152,10 @@ fn canonical(tty: &str, deadline: Instant) -> Result<bool, String> {
 }
 
 pub(crate) fn observe(e: &Endpoint, deadline: Instant) -> Result<PiPane, String> {
+    observe_bound(e, deadline, &Value::Null)
+}
+
+fn observe_bound(e: &Endpoint, deadline: Instant, prior: &Value) -> Result<PiPane, String> {
     if !e
         .pane_id
         .strip_prefix('%')
@@ -157,9 +164,9 @@ pub(crate) fn observe(e: &Endpoint, deadline: Instant) -> Result<PiPane, String>
         return Err(UNKNOWN.into());
     }
     let pane = output(tmux(&e.socket).args(["display-message", "-p", "-t", &e.pane_id,
-        &format!("#{{pane_dead}}|#{{pane_pid}}|#{{pid}}|#{{pane_tty}}|#{{bracket_paste_flag}}|#{{alternate_on}}|#{{pane_in_mode}}|#{{@team_agent_pane_binding_nonce}}|#{{{}}}|#{{pane_start_command}}", crate::tmux_backend::PROVIDER_EXIT_STATUS_OPTION)]), deadline)?;
-    let fields = pane.trim_end().splitn(10, '|').collect::<Vec<_>>();
-    let ["0", root, server, tty, bracket @ ("0" | "1"), alternate @ ("0" | "1"), mode @ ("0" | "1"), nonce, status, command] =
+        &format!("#{{pane_dead}}|#{{pane_pid}}|#{{pid}}|#{{pane_tty}}|#{{bracket_paste_flag}}|#{{alternate_on}}|#{{pane_in_mode}}|#{{version}}|#{{pane_current_command}}|#{{@team_agent_pane_binding_nonce}}|#{{{}}}|#{{pane_start_command}}", crate::tmux_backend::PROVIDER_EXIT_STATUS_OPTION)]), deadline)?;
+    let fields = pane.trim_end().splitn(12, '|').collect::<Vec<_>>();
+    let ["0", root, server, tty, bracket @ ("0" | "1" | ""), alternate @ ("0" | "1"), mode @ ("0" | "1"), version, current, nonce, status, command] =
         fields.as_slice()
     else {
         return Err(UNKNOWN.into());
@@ -182,26 +189,41 @@ pub(crate) fn observe(e: &Endpoint, deadline: Instant) -> Result<PiPane, String>
     // Copy mode shows the overlay's paste flag (zero). Only a real raw
     // editor can take the TUI path; the actuator rechecks after cancellation.
     let overlay = *mode == "1";
+    let legacy = bracket.is_empty();
     let bracket = *bracket == "1" || overlay;
     let alternate = *alternate == "1";
-    let rpc = !bracket || canonical(tty, deadline)?;
-    if bracket && (!alternate || overlay) && rpc {
+    let rpc = !legacy && !bracket || canonical(tty, deadline)?;
+    if !legacy && bracket && (!alternate || overlay) && rpc {
         return Err(UNKNOWN.into());
     }
     let occupant = json!({"pid":pid,"birth":birth,"cwd":cwd,"session":session,
         "server":server,"server_birth":carrier::birth_identity(server).ok_or(UNKNOWN)?,
         "pane":e.pane_id,"socket":e.socket});
-    Ok(PiPane {
+    let mut sample = PiPane {
         root,
         server,
-        bracket,
+        paste: Paste::Flag(bracket),
         alternate,
         rpc,
         supervised: supervisor.is_some(),
         nonce: nonce.to_string(),
         root_birth: carrier::birth_identity(root).ok_or(UNKNOWN)?,
         occupant,
-    })
+    };
+    if legacy {
+        // Identity is usable by an early MCP child before the editor is
+        // drawn. Only settled() authorizes input on a proven surface.
+        session::classify_legacy(
+            &mut sample,
+            version,
+            current,
+            command,
+            supervisor.as_deref(),
+            overlay,
+            prior,
+        );
+    }
+    Ok(sample)
 }
 
 // Explicit claims and first starts already verified a terminal caller.
@@ -231,7 +253,7 @@ pub(crate) fn stamp_caller(row: &mut Value) {
 
 impl PiPane {
     pub(crate) fn verify(&self, e: &Endpoint, deadline: Instant) -> Result<(), String> {
-        if &observe(e, deadline)? != self {
+        if &observe_bound(e, deadline, &self.occupant)? != self {
             return Err(CHANGED.into());
         }
         Ok(())
@@ -271,8 +293,8 @@ impl PiPane {
         self.verify(e, deadline)
     }
 
-    pub(super) fn settled(e: &Endpoint, deadline: Instant) -> Result<Self, String> {
-        let sample = observe(e, deadline)?;
+    pub(super) fn settled(e: &Endpoint, deadline: Instant, prior: &Value) -> Result<Self, String> {
+        let sample = observe_bound(e, deadline, prior)?;
         // A starting editor briefly looks exactly like RPC. Linux btime is
         // rounded down to whole seconds, so discount that possible overestimate.
         let age = sample.occupant["birth"]
@@ -286,7 +308,14 @@ impl PiPane {
             std::thread::sleep(remaining.min(deadline.saturating_duration_since(Instant::now())));
         }
         sample.verify(e, deadline)?;
-        if !sample.rpc && (sample.alternate || sample.occupant["pid"] != sample.root) {
+        if sample.paste == Paste::Unknown {
+            return Err(UNKNOWN.into());
+        }
+        if !sample.rpc
+            && (sample.paste == Paste::LegacyEditor
+                || sample.alternate
+                || sample.occupant["pid"] != sample.root)
+        {
             let screen = super::capture_screen(&e.socket, &e.pane_id, deadline)?;
             if team_agent_contract::providers::pi::interaction::composer_status(&screen.stdout)
                 .is_none()
@@ -435,6 +464,7 @@ impl PiPane {
                 return Err(CLAIM.into());
             }
         }
+        session::inherit_launch(old, &mut next);
         if next["session"].is_null() {
             next["session"] = json!(session);
         }

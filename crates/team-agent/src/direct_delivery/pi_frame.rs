@@ -1,7 +1,9 @@
 //! One complete, shell-inert LF-terminated RPC prompt. A successful paste
 //! is not a receipt: require a matching response or native session entry.
 use super::{
-    input_lock, native_output, pane_identity, pi_pane::PiPane, stage_raw, tmux, Directory, Endpoint,
+    input_lock, native_output, pane_identity,
+    pi_pane::{Paste, PiPane},
+    stage_raw, tmux, Directory, Endpoint,
 };
 use crate::inbox_store::{self, StoredRecord};
 use serde_json::{json, Value};
@@ -131,8 +133,15 @@ pub(super) fn send(
         }
         d.verify_endpoint(&e.agent, e, deadline)?;
         pi.verify_bound(d, e, deadline)?;
-        let guard = format!("#{{==:#{{pid}}:#{{pane_pid}}:#{{pane_dead}}:#{{bracket_paste_flag}}:#{{alternate_on}}:#{{pane_in_mode}},{}:{}:0:{}:{}:0}}",
-            pi.server,pi.root,u8::from(pi.bracket),u8::from(pi.alternate));
+        let guard = match &pi.paste {
+            Paste::Flag(flag) => format!("#{{==:#{{pid}}:#{{pane_pid}}:#{{pane_dead}}:#{{bracket_paste_flag}}:#{{alternate_on}}:#{{pane_in_mode}},{}:{}:0:{}:{}:0}}",
+                pi.server,pi.root,u8::from(*flag),u8::from(pi.alternate)),
+            // Require an absent flag, not zero, and the same allowlisted
+            // foreground command. A persistent shell keeps its pane PID.
+            Paste::LegacyRpc(name) => format!("#{{==:#{{pid}}:#{{pane_pid}}:#{{pane_dead}}:#{{bracket_paste_flag}}:#{{alternate_on}}:#{{pane_in_mode}}:#{{pane_current_command}},{}:{}:0::{}:0:{name}}}",
+                pi.server,pi.root,u8::from(pi.alternate)),
+            _ => return Err("Pi RPC mode unverified".into()),
+        };
         let paste = format!("paste-buffer -r -d -b {buffer} -t {pane}");
         let at = chrono::Utc::now().timestamp_millis();
         let out = native_output(
