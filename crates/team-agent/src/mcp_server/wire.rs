@@ -147,18 +147,28 @@ pub fn handle_mcp(
                     let mut value = Value::Object(ok.fields);
                     // A durable receipt is not an MCP failure to retry. Keep
                     // ok=false for the refused live attempt, and the inbox id.
-                    let stored_only = value["stored"] == true
-                        && value["live"] == false
-                        && value["delivery_error"]
-                            .as_str()
-                            .is_some_and(|error| error.contains("non_composer:"));
-                    if stored_only {
+                    let stored_refusal = |row: &Value| {
+                        row["stored"] == true
+                            && row["live"] == false
+                            && row["delivery_error"]
+                                .as_str()
+                                .is_some_and(|error| error.contains("non_composer:"))
+                    };
+                    // Broadcasts count stored rows. Never mask a storage failure.
+                    let stored_batch = value["results"].as_array().is_some_and(|rows| {
+                        value["stored"].as_u64() == Some(rows.len() as u64)
+                            && rows.iter().any(stored_refusal)
+                    });
+                    let durable = stored_batch || stored_refusal(&value);
+                    if durable {
                         value["retry_allowed"] = serde_json::json!(false);
-                        value["action"] = serde_json::json!(
+                        value["action"] = Value::from(if stored_batch {
+                            "Durably stored in all recipient inboxes. Check results for live delivery. Do not resend."
+                        } else {
                             "Durably stored in the recipient inbox, not delivered live. Do not resend."
-                        );
+                        });
                     }
-                    tool_call_result_value(value["ok"] == false && !stored_only, &value)
+                    tool_call_result_value(value["ok"] == false && !durable, &value)
                 }
                 Err(err) => tool_call_result_value(true, &err.to_envelope()),
             };

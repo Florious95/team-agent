@@ -265,10 +265,15 @@ pub fn launch_with_transport_in_workspace(
                 let terminal = true;
                 if terminal {
                     let target = Target::Pane(PaneId::new(&agent.target));
-                    let (_, ready) =
-                        crate::provider::worker_startup(worker.provider, transport, &target);
-                    if !ready {
-                        receipts.blocked.push(agent.agent_id.as_str().to_owned());
+                    if matches!(worker.provider, Provider::Claude | Provider::ClaudeCode) {
+                        let (_, ready) =
+                            crate::provider::worker_startup(worker.provider, transport, &target);
+                        if !ready {
+                            receipts.blocked.push(agent.agent_id.as_str().to_owned());
+                        }
+                    } else {
+                        crate::provider::get_adapter(worker.provider)
+                            .handle_startup_prompts(transport, &target, 30, 0.5);
                     }
                 }
                 super::restart::write_worker_spawn_timing_event(
