@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -252,6 +253,7 @@ class Team:
         self.calls, self.seen, self.receipts = {}, {}, {}
         self.busy = c.scenario == "busy"
         self.held, self.release, self.queued = threading.Event(), threading.Event(), threading.Event()
+        self.waiting = threading.Event()
         self.delay = int(c.scenario.split("-")[1]) if c.scenario.startswith("cold-") else None
         self.register("start", self.start_command())
         c.report.update(campaign=c.token, queued=[], rpc_seats=int(self.parent) + int(self.worker))
@@ -326,7 +328,8 @@ class Team:
                     self.queued.set()
                 if step == "reply1" and c.scenario == "instant":
                     return Reply(tool=MCP[1], args={"summary": "REPORT" + c.token, "status": "done",
-                                 "presentation": {"sink": "leader", "class": "message"}}, call_id="report")
+                                 "presentation": {"sink": "leader", "class": "message"}}, call_id="report",
+                                 hold=self.waiting)
             else:
                 require(not worker, "leader command executed by worker")
                 row = self.receipt(step)
@@ -630,6 +633,41 @@ def faults(team, seat):
     c.report["uncertain_once"] = True
 
 
+def cursor_wait(team):
+    """A program waits at the tail of the leader inbox while the worker's real report_result lands."""
+    c = team.c
+    before = json.loads(c.call(*command("inbox", "leader", "--after", "0", "-n", "100")))
+    require(before["messages"][-1]["content"] == team.answer(1)
+            and re.fullmatch("ic1_[0-9a-f]{32}", before["cursor"]), "wrong inbox tail or cursor")
+    reader = spawn(c, *command("inbox", "leader", "--after", before["cursor"], "--wait", "40")[1:])
+    try:
+        time.sleep(1)
+        require(reader.poll() is None, "cursor reader did not wait")
+        team.waiting.set()
+        stdout, stderr = reader.communicate(timeout=45)
+    finally:
+        team.waiting.set()
+        if reader.poll() is None:
+            reader.kill()
+            reader.communicate()
+    require(reader.returncode == 0 and not stderr, "cursor reader failed")
+    page = json.loads(stdout)
+    row, = page["messages"]
+    c.wait(lambda: "report" in team.receipts, "missing report_result response")
+    require(row["message_id"] == team.receipts["report"]["message_id"] and row["kind"] == "result"
+            and row["sender"] == "echo" and row["content"] == "REPORT" + c.token
+            and page["cursor"] == row.pop("cursor") != before["cursor"], "reader got another record")
+    # Exactly what default mode shows, and every business field exactly as stored.
+    shown, = [m for m in inbox(c, "leader") if m["message_id"] == row["message_id"]]
+    frames = [json.loads(line) for path in (c.work / ".team/inbox/current/leader").glob("*.jsonl")
+              for line in path.read_bytes().splitlines()]
+    stored, = [f["data"] for f in frames if f["data"]["message_id"] == row["message_id"]]
+    internal = {"submission_tracking", "request_id", "provenance"}
+    require(row == shown and all(row.get(k) == v for k, v in stored.items() if k not in internal),
+            "reader changed the stored result")
+    c.report["cursor_wait"] = True
+
+
 def stop(team, leader, worker):
     c = team.c
     if team.parent:
@@ -710,6 +748,7 @@ def run(c):
                 <= team.seen["result:reply1"]["at_ns"] <= team.seen["result:send2"]["sent_ns"]
                 and first["sent_ns"] < team.seen["worker2"]["at_ns"], "busy overlap unproven")
     if c.scenario == "instant":
+        cursor_wait(team)
         team.wait("reported")
         c.wait(lambda: "report" in team.receipts, "missing report_result response")
         record, = [m for m in inbox(c, "leader") if m["content"] == "REPORT" + c.token]
