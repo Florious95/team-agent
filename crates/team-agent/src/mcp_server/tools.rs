@@ -323,23 +323,53 @@ impl TeamOrchestratorTools {
         agent_id: Option<&str>,
         presentation: Option<&Value>,
     ) -> ToolResult {
+        self.validate_report_identity_request(envelope, agent_id.map(Value::from).as_ref())?;
+        if let Some(envelope) = envelope {
+            self.validate_rpc_scope_args("report_result", envelope)?;
+        }
         let mut args = serde_json::json!({
             "envelope": envelope, "status": status, "summary": summary, "task_id": task_id,
             "artifacts": artifacts, "changes": changes, "tests": tests, "risks": risks,
             "next_actions": next_actions,
         });
-        if let Some(agent_id) = agent_id {
-            args["agent_id"] = Value::from(agent_id);
-        }
         if let Some(presentation) = presentation {
             args["presentation"] = presentation.clone();
         }
-        self.report_result_from_args(&args)
+        self.submit_report(&args)
     }
 
     pub(super) fn report_result_from_args(&self, args: &Value) -> ToolResult {
-        self.validate_report_identity_request(args.get("envelope"), args.get("agent_id"))?;
+        let envelope = args.get("envelope");
+        self.validate_report_identity_request(envelope, args.get("agent_id"))?;
         self.validate_rpc_scope_args("report_result", args)?;
+
+        // Keep unrepresentable values intact for the ordered argument errors.
+        if ["status", "summary"]
+            .iter()
+            .any(|key| !matches!(args[*key], Value::Null | Value::String(_)))
+            || REPORT_LIST_FIELDS
+                .iter()
+                .any(|key| !matches!(args[*key], Value::Null | Value::Array(_)))
+        {
+            return self.submit_report(args);
+        }
+        let list = |key: &str| args[key].as_array().map(Vec::as_slice);
+        self.report_result_with_presentation(
+            envelope,
+            args["summary"].as_str(),
+            args["status"].as_str(),
+            list("changes"),
+            list("tests"),
+            list("risks"),
+            list("artifacts"),
+            list("next_actions"),
+            args["task_id"].as_str(),
+            args["agent_id"].as_str(),
+            args.get("presentation"),
+        )
+    }
+
+    fn submit_report(&self, args: &Value) -> ToolResult {
         let owner_team = self.canonical_owner_team_key()?;
         let team = owner_team
             .as_ref()
