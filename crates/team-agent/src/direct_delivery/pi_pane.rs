@@ -300,11 +300,7 @@ impl PiPane {
     fn identified(&self) -> Value {
         let mut current = self.occupant.clone();
         if !self.supervised && current["session"].is_null() {
-            current["session"] = json!(shell_session(
-                &self.occupant,
-                self.root,
-                self.alternate && !self.rpc
-            ));
+            current["session"] = json!(shell_session(self));
         }
         current
     }
@@ -400,12 +396,13 @@ impl PiPane {
         // Plain team-agent pi lets Pi allocate its own UUID. Its original,
         // single-use supervisor is the launch proof, never a renewal proof.
         let first_launch = leader
-            && self.supervised
+            && !old.is_object()
             && !carrier_changed
             && row["pane_birth_identity"] == self.root_birth
             && row["native_session"]["pane_id"] == e.pane_id
             && row["native_session"]["leader_session_uuid"] == row["leader_session_uuid"]
-            && session.is_none();
+            && session.is_none()
+            && (self.supervised || session::exec_supervised(&next, &row["native_session"]));
         if (replacement || !old.is_object() && !first_launch)
             && (session.is_none() || session != next["session"].as_str())
         {

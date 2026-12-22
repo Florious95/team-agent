@@ -1,6 +1,20 @@
 //! Session selectors are identity evidence only, never an indication of mode.
 use super::{output, tmux, Duration, Instant, Path, Value};
 
+// Inside an existing tmux pane the shell stays alive and Team Agent
+// itself waits for Pi. Only the original launcher's child can first bind.
+pub(super) fn exec_supervised(occupant: &Value, native: &Value) -> bool {
+    let supervisor = &native["pi_supervisor"];
+    let Some(pid) = occupant["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
+        return false;
+    };
+    crate::platform::argv::parent_pid(pid).is_some_and(|parent| {
+        supervisor["pid"] == parent
+            && crate::lifecycle::carrier::birth_identity(parent)
+                .is_some_and(|birth| supervisor["birth"] == birth)
+    })
+}
+
 // Team Agent's one-shot supervisor runs Pi as a direct child, then
 // writes its exit receipt and becomes an inert tail, never another Pi.
 // Check the *live parent's* invocation, not a pane's historical launch.
@@ -17,8 +31,13 @@ pub(super) fn supervised(pid: u32, root: u32, agent: &str) -> Option<String> {
     }
     let (launch, receipt) = script.rsplit_once(" ; rc=$?; tmux ")?;
     let launch = launch.strip_suffix(" 9>&-").unwrap_or(launch);
+    let name = launch
+        .rsplit_once(" --name ")?
+        .1
+        .split_ascii_whitespace()
+        .next()?;
     if !receipt.contains(crate::tmux_backend::PROVIDER_EXIT_STATUS_OPTION)
-        || launch.rsplit_once(" --name ")?.1.trim_matches('\'') != agent
+        || name.trim_matches('\'') != agent
     {
         return None;
     }
@@ -30,7 +49,9 @@ pub(super) fn supervised(pid: u32, root: u32, agent: &str) -> Option<String> {
 // pane_start_command belongs to the shell, not its current child. Only
 // consider a literal launch at its latest prompt, never an older command,
 // a turn in the editor, or the content of an RPC response.
-pub(super) fn shell_session(occupant: &Value, root: u32, alternate: bool) -> Option<String> {
+pub(super) fn shell_session(pi: &super::PiPane) -> Option<String> {
+    let occupant = &pi.occupant;
+    let root = pi.root;
     let pid = u32::try_from(occupant["pid"].as_u64()?).ok()?;
     if pid == root || crate::platform::argv::parent_pid(pid)? != root {
         return None;
@@ -42,16 +63,55 @@ pub(super) fn shell_session(occupant: &Value, root: u32, alternate: bool) -> Opt
     ) {
         return None;
     }
+    let cwd = Path::new(occupant["cwd"].as_str()?);
+    if let Some(argv) = crate::platform::argv::argv_tokens(pid) {
+        // After a title rewrite Darwin may return environment entries beyond
+        // the shortened argv. Don't interpret them as command arguments.
+        let args: Vec<_> = argv
+            .iter()
+            .map(String::as_str)
+            .take_while(|s| !s.contains('='))
+            .collect();
+        if args.iter().any(|s| is_selector(s)) {
+            return selected(&args, cwd);
+        }
+    }
     let socket = occupant["socket"].as_str()?;
     let pane = occupant["pane"].as_str()?;
-    let mut command = tmux(socket);
-    command.args(["capture-pane", "-p", "-J", "-S", "-200", "-t", pane]);
-    if alternate {
-        command.arg("-a");
-    }
     let deadline = Instant::now() + Duration::from_secs(1);
+    let mut command = tmux(socket);
+    let stale = pi.alternate && pi.rpc;
+    if stale {
+        command.args(["display-message", "-p", "-t", pane, "#{cursor_y}", ";"]);
+    }
+    command.args(["capture-pane", "-p", "-t", pane]);
+    if !stale {
+        command.args(["-J", "-S", "-200"]);
+        if pi.alternate {
+            command.arg("-a");
+        }
+    }
     let capture = output(&command, deadline).ok()?;
-    let rows: Vec<_> = capture.lines().collect();
+    let mut rows: Vec<_> = capture.lines().collect();
+    if stale {
+        // A hard TUI exit can disable wrapping. Bash overwrites its own
+        // prompt, but an intact selector on the launch row is still usable.
+        // Ignore old editor cells after the live RPC cursor.
+        let y = rows.first()?.parse::<usize>().ok()?;
+        rows.truncate(y + 1);
+        if rows
+            .last()?
+            .starts_with("Warning: No project session found with id '")
+        {
+            rows.pop();
+        }
+        if let [.., notice, line] = rows.as_slice() {
+            if notice.trim().starts_with("Killed:") || notice.trim() == "Killed" {
+                let args = line.split_once("$ ").map_or(*line, |(_, args)| args);
+                return shell_line(args, cwd);
+            }
+        }
+    }
     let (index, args) = rows.iter().enumerate().rev().find_map(|(i, line)| {
         // Pi displays prior shell-tool calls as indented "$ ..." rows.
         if line.starts_with(char::is_whitespace) {
@@ -77,13 +137,17 @@ pub(super) fn shell_session(occupant: &Value, root: u32, alternate: bool) -> Opt
         }
         line.push_str(pair[1]);
     }
-    let line = line.trim_end().trim_end_matches('─');
-    if line.contains([';', '|', '&', '$', '`', '<', '>', '#', '\\'])
-        || line.split_ascii_whitespace().next()?.rsplit('/').next()? != "pi"
-    {
+    if line.split_ascii_whitespace().next()?.rsplit('/').next()? != "pi" {
         return None;
     }
-    launch_session(line, Path::new(occupant["cwd"].as_str()?))
+    shell_line(&line, cwd)
+}
+
+fn shell_line(line: &str, cwd: &Path) -> Option<String> {
+    if line.contains([';', '|', '&', '$', '`', '<', '>', '#', '\\']) {
+        return None;
+    }
+    selected(&words(line.trim_end().trim_end_matches('─')), cwd)
 }
 
 pub(super) fn launch_session(command: &str, cwd: &Path) -> Option<String> {
@@ -101,27 +165,36 @@ pub(super) fn launch_session(command: &str, cwd: &Path) -> Option<String> {
         }
         return uuid(options.rsplit_once(" --session-id ")?.1);
     }
-    let words: Vec<_> = command
+    let words = words(command);
+    let start = words
+        .iter()
+        .position(|s| s.rsplit('/').next() == Some("pi"))?;
+    selected(&words[start..], cwd)
+}
+
+fn words(command: &str) -> Vec<&str> {
+    command
         .split_ascii_whitespace()
         .map(|s| s.trim_matches(['"', '\'']))
-        .collect();
-    let mut selectors = words
-        .iter()
-        .enumerate()
-        .skip_while(|(_, s)| s.rsplit('/').next() != Some("pi"))
-        .filter(|(_, s)| {
-            matches!(
-                **s,
-                "--session"
-                    | "--session-id"
-                    | "--no-session"
-                    | "--fork"
-                    | "--continue"
-                    | "-c"
-                    | "--resume"
-                    | "-r"
-            )
-        });
+        .collect()
+}
+
+fn is_selector(s: &str) -> bool {
+    matches!(
+        s,
+        "--session"
+            | "--session-id"
+            | "--no-session"
+            | "--fork"
+            | "--continue"
+            | "-c"
+            | "--resume"
+            | "-r"
+    )
+}
+
+fn selected(words: &[&str], cwd: &Path) -> Option<String> {
+    let mut selectors = words.iter().enumerate().filter(|(_, s)| is_selector(s));
     let (index, &selector) = selectors.next()?;
     if !matches!(selector, "--session" | "--session-id") || selectors.next().is_some() {
         return None;

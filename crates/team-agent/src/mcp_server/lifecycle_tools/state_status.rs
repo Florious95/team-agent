@@ -37,6 +37,7 @@ fn omit_occupant(value: &mut Value) {
     match value {
         Value::Object(fields) => {
             fields.remove("pi_occupant");
+            fields.remove("pi_supervisor");
             fields.values_mut().for_each(omit_occupant);
         }
         Value::Array(items) => items.iter_mut().for_each(omit_occupant),

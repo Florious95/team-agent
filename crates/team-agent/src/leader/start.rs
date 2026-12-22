@@ -1769,6 +1769,12 @@ fn persist_exec_provider_leader_binding(
         .ok_or_else(|| LeaderError::Start("exec provider leader identity missing".to_string()))?;
     let mut metadata = serde_json::json!({});
     bind_plan_session(&mut metadata, plan);
+    if plan.provider == Provider::Pi && metadata["native_session"].is_object() {
+        let pid = std::process::id();
+        metadata["native_session"]["pi_supervisor"] = serde_json::json!({
+            "pid": pid, "birth": crate::lifecycle::carrier::birth_identity(pid),
+        });
+    }
     super::lease::incept_launched_leader(
         workspace,
         identity,
