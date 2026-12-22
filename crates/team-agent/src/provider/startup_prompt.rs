@@ -12,6 +12,7 @@
 //! implements GREEN black-box against golden codex.py.
 
 use std::time::Duration;
+use team_agent_contract::contract::delivery::InputSurface;
 
 use crate::transport::{CaptureRange, Key, Target, Transport};
 
@@ -183,9 +184,38 @@ fn claude_trust_reject_selected(output: &str) -> bool {
         .any(|line| matches!(line, "❯ 2. No, exit" | "> 2. No, exit" | "❯ No, exit" | "> No, exit"))
 }
 
+// A selector below the composer, or a confirmation footer even inside
+// the last two rules, supersedes the prompt. Ignore older transcript rows.
+fn claude_dialog_visible(output: &str) -> bool {
+    let mut below = true;
+    for line in output.lines().rev().map(str::trim_end) {
+        if line.starts_with('─') && line.ends_with('─') {
+            if !below {
+                break;
+            }
+            below = false;
+            continue;
+        }
+        let line = line.trim_start();
+        if (below && line.starts_with(['❯', '>', '›']))
+            || line.starts_with("Enter to confirm")
+            || line.starts_with("Enter to select")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn claude_composer(output: &str) -> Option<(InputSurface, String)> {
+    if claude_dialog_visible(output) {
+        return None;
+    }
+    team_agent_contract::providers::claude::interaction::inspect_legacy_composer(output)
+}
+
 fn has_claude_ready_shape(output: &str) -> bool {
-    max_rfind(output, CLAUDE_READY_MARKERS).is_some()
-        && rightmost_claude_input_prompt_glyph(output).is_some()
+    max_rfind(output, CLAUDE_READY_MARKERS).is_some() && claude_composer(output).is_some()
 }
 
 fn has_active_copilot_trust_shape(output: &str) -> bool {
@@ -376,6 +406,18 @@ pub fn claude_handle_startup_prompts_with(
     sleep_s: f64,
     select_negative_default: bool,
 ) -> StartupPromptOutcome {
+    poll_claude_startup(transport, target, checks, sleep_s, select_negative_default).0
+}
+
+/// Keep readiness separate from the list of trust prompts we answered.
+pub(crate) fn poll_claude_startup(
+    transport: &dyn Transport,
+    target: &Target,
+    checks: usize,
+    sleep_s: f64,
+    select_negative_default: bool,
+) -> (StartupPromptOutcome, bool) {
+    let mut ready = false;
     let mut handled = Vec::new();
     let mut capture_error: Option<String> = None;
     for _ in 0..checks {
@@ -410,16 +452,25 @@ pub fn claude_handle_startup_prompts_with(
                 });
                 sleep_between_polls(sleep_s);
             }
-            StartupScreenDecision::Ready => break,
+            StartupScreenDecision::Ready => {
+                ready = true;
+                break;
+            }
+            // Other dialogs require an operator. Never choose an answer or
+            // spend the whole startup budget waiting for one.
+            StartupScreenDecision::KeepPolling if claude_dialog_visible(&screen) => break,
             StartupScreenDecision::SkipUpdatePrompt | StartupScreenDecision::KeepPolling => {
                 sleep_between_polls(sleep_s);
             }
         }
     }
-    StartupPromptOutcome {
-        handled,
-        capture_error,
-    }
+    (
+        StartupPromptOutcome {
+            handled,
+            capture_error,
+        },
+        ready,
+    )
 }
 
 pub fn copilot_handle_startup_prompts(

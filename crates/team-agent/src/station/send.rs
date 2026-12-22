@@ -386,7 +386,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
         .iter()
         .any(|r| r["ok"] == false || r.get("delivery_error").is_some());
     Ok(
-        json!({"ok":stored > 0,"status":if failed {"partial"} else if sent > 0 {"sent"} else {"stored"},
+        json!({"ok":results.iter().any(|r| r["ok"] == true),"status":if failed {"partial"} else if sent > 0 {"sent"} else {"stored"},
         "sent":sent,"stored":stored,"results":results,"messages":results}),
     )
 }
@@ -634,6 +634,9 @@ fn send_one(
         }
         Err(error) => {
             let uncertain = error.starts_with("uncertain:");
+            if error.starts_with("non_composer:") || uncertain && error.contains("non_composer:") {
+                result.ok = false;
+            }
             result.submission = Some(if uncertain { SubmissionPhase::Uncertain } else { SubmissionPhase::NotAttempted });
             if framing == Framing::Bare && uncertain { result.note(Diagnostic::NoRetry); }
             if let Some(action) = directory.recovery_action(recipient, &error) {

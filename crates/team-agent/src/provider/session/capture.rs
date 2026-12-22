@@ -334,6 +334,30 @@ fn session_tail(provider: &str, path: &std::path::Path, id: &str) -> Option<Vec<
     Some(bytes)
 }
 
+/// Claude can serialize one folded paste instead of its literal payload.
+fn matches_user_text(provider: &str, content: &str, text: &str) -> bool {
+    if content == text {
+        return true;
+    }
+    if provider != "claude" {
+        return false;
+    }
+    let Some((id, body)) = content
+        .strip_prefix("<pasted_content id=\"")
+        .and_then(|rest| rest.strip_suffix("</pasted_content>"))
+        .and_then(|rest| rest.split_once("\">"))
+    else {
+        return false;
+    };
+    // Only the outer wrapper and its optional framing newlines may differ.
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        && (body == text
+            || body.strip_prefix('\n').and_then(|s| s.strip_suffix('\n')) == Some(text))
+}
+
 /// A missing or foreign transcript, an assistant echo, or a partial/old turn
 /// is not evidence. Never match substrings or concatenate non-text blocks.
 pub(crate) fn recorded_user_turn(row: &Value, provider: &str, text: &str, submitted_at_ms: i64) -> bool {
@@ -353,11 +377,19 @@ pub(crate) fn recorded_user_turn(row: &Value, provider: &str, text: &str, submit
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                 .is_none_or(|time| time <= submitted) { return false; }
             let content = &message["content"];
-            content.as_str() == Some(text) || content.as_array().is_some_and(|blocks| {
-                blocks.iter().map(|block| match block["type"].as_str()? {
-                    "text" | "input_text" => block["text"].as_str(), _ => None,
-                }).collect::<Option<String>>().as_deref() == Some(text)
-            })
+            let matches = |content: &str| matches_user_text(provider, content, text);
+            content.as_str().is_some_and(matches)
+                || content.as_array().is_some_and(|blocks| {
+                    blocks
+                        .iter()
+                        .map(|block| match block["type"].as_str()? {
+                            "text" | "input_text" => block["text"].as_str(),
+                            _ => None,
+                        })
+                        .collect::<Option<String>>()
+                        .as_deref()
+                        .is_some_and(matches)
+                })
         })
 }
 

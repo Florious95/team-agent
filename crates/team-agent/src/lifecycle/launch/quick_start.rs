@@ -1506,7 +1506,8 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
         }
         launch.session_capture_incomplete_agents =
             quick_start_session_capture_incomplete_agents(&workspace, &state_team_key);
-        Ok(())
+        // A blocked dialog is a partial launch, not a reason to destroy the pane.
+        attempt.check_startup()
     })();
     if let Err(error) = completion {
         return Ok(QuickStartReport::Partial {

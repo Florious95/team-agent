@@ -15,6 +15,7 @@ use crate::transport::{PaneId, PaneLiveness, SessionName, Transport};
 pub(super) struct SpawnReceipts {
     pub(super) opened_session: bool,
     pub(super) panes: Vec<PaneId>,
+    pub(super) blocked: Vec<String>,
     #[cfg(unix)]
     pub(super) native: Vec<String>,
     #[cfg(unix)]
@@ -116,6 +117,17 @@ impl NewTeamAttempt {
     ) -> Result<LaunchReport, LifecycleError> {
         NEXT_LAUNCH_RECEIPTS.set(Some(Rc::clone(&self.spawns)));
         super::launch_with_transport_in_workspace(workspace, spec_path, false, false, false, transport)
+    }
+
+    pub(super) fn check_startup(&self) -> Result<(), LifecycleError> {
+        let receipts = self.spawns.borrow();
+        if !receipts.blocked.is_empty() {
+            return Err(LifecycleError::RequirementUnmet(format!(
+                "non_composer: no Claude composer verified for {}; inspect the running panes",
+                receipts.blocked.join(", ")
+            )));
+        }
+        Ok(())
     }
 
     pub(super) fn rollback(

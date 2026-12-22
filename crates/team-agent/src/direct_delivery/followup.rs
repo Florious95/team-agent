@@ -119,9 +119,11 @@ impl Target {
         let mut target = Self { endpoint: endpoint.clone(), identity, pid, birth, lock_dir: std::env::temp_dir(),
             submitted_at_ms: chrono::Utc::now().timestamp_millis(), editor_generation: None,
             provider: canonical_dialect(info["provider"].as_str().unwrap_or(&endpoint.dialect)), native: None };
-        if target.pi_worker() {
-            // Pi may record the turn before tmux returns or the task receipt is saved.
+        // A turn can be recorded before tmux returns or the task receipt is saved.
+        if target.pi_worker() || target.provider == "claude" {
             target.submitted_at_ms = entered_at;
+        }
+        if target.pi_worker() {
             target.editor_generation = info["pi_editor_generation"].as_str().map(str::to_owned);
         }
         target
@@ -332,11 +334,18 @@ impl Target {
             Ok(view) => view,
             Err(detail) => return Ok((UNREADABLE, detail)),
         };
+        if input.trim().is_empty() {
+            // A cleared input is indistinguishable from a lost paste. Only the
+            // consumption checks above can attest to this particular message.
+            return Ok(("unconfirmed(empty_composer)", "consumption_unproven"));
+        }
         if fingerprint(&input) != expected {
             if ["[Pasted ", "[Pasted: ", "[paste #", "^[[Pasted "].iter().any(|prefix| input.starts_with(prefix)) {
                 return Ok(("unconfirmed(folded_paste)", "capsule_identity_unproven"));
             }
-            if input.is_empty() || (!native_codex && !input.contains('\n')) { return Ok(("not_needed", "different_input")); }
+            if !native_codex && !input.contains('\n') {
+                return Ok(("not_needed", "different_input"));
+            }
             let Some(original) = original else { return Ok((UNREADABLE, "original_unavailable")); };
             match compare_wrapped_rows(&input, original) {
                 RowMatch::Complete => {}
@@ -411,7 +420,7 @@ fn current_input(provider: &str, frame: &str) -> Result<(bool, String), &'static
     match provider {
         "claude" => {
             if claude::interaction::surface(frame) == InputSurface::StartupRiskWarning { return Err("startup_prompt"); }
-            claude::interaction::inspect_legacy_composer(frame).map(|(s, text)| (s == InputSurface::Busy, text))
+            crate::provider::claude_composer(frame).map(|(s, text)| (s == InputSurface::Busy, text))
         }
         "pi" => return pi::interaction::complete_composer_status(frame).ok_or_else(|| {
             if pi::interaction::composer_status(frame).is_some() { "scrolled_editor" } else { "composer_not_found" }

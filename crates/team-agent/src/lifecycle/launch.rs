@@ -264,12 +264,17 @@ pub fn launch_with_transport_in_workspace(
                 #[cfg(not(unix))]
                 let terminal = true;
                 if terminal {
-                    crate::provider::get_adapter(worker.provider).handle_startup_prompts(
-                        transport,
-                        &Target::Pane(PaneId::new(&agent.target)),
-                        30,
-                        0.5,
-                    );
+                    let target = Target::Pane(PaneId::new(&agent.target));
+                    if matches!(worker.provider, Provider::Claude | Provider::ClaudeCode) {
+                        let (_, ready) =
+                            crate::provider::poll_claude_startup(transport, &target, 30, 0.5, true);
+                        if !ready {
+                            receipts.blocked.push(agent.agent_id.as_str().to_owned());
+                        }
+                    } else {
+                        crate::provider::get_adapter(worker.provider)
+                            .handle_startup_prompts(transport, &target, 30, 0.5);
+                    }
                 }
                 super::restart::write_worker_spawn_timing_event(
                     workspace,
