@@ -144,32 +144,6 @@ impl TeamOrchestratorTools {
             .ok_or_else(|| self.identity_mismatch(tool, "<missing>", None))
     }
 
-    fn validate_report_identity_text(
-        &self,
-        envelope: Option<&Value>,
-        explicit_agent_id: Option<&str>,
-    ) -> Result<(), ToolError> {
-        let expected = self.require_captured_identity("report_result")?;
-        if let Some(provided) = explicit_agent_id.and_then(non_empty_string) {
-            if provided != expected.as_str() {
-                return Err(self.identity_mismatch(
-                    "report_result",
-                    expected.as_str(),
-                    Some(provided),
-                ));
-            }
-        } else if explicit_agent_id.is_some() {
-            return Err(self.identity_mismatch("report_result", expected.as_str(), None));
-        }
-        if let Some(value) = envelope
-            .and_then(Value::as_object)
-            .and_then(|obj| obj.get("agent_id"))
-        {
-            self.validate_identity_argument("report_result", Some(value))?;
-        }
-        Ok(())
-    }
-
     fn identity_mismatch(&self, tool: &str, expected: &str, provided: Option<&str>) -> ToolError {
         let mut error = ToolError::new(
             ToolErrorReason::McpScopeRefused,
@@ -349,77 +323,30 @@ impl TeamOrchestratorTools {
         agent_id: Option<&str>,
         presentation: Option<&Value>,
     ) -> ToolResult {
-        // Validate before scope reads, envelope normalization, or result persistence.
-        self.validate_report_identity_text(envelope, agent_id)?;
-        if let Some(envelope) = envelope {
-            self.validate_rpc_scope_args("report_result", envelope)?;
+        let mut args = serde_json::json!({
+            "envelope": envelope, "status": status, "summary": summary, "task_id": task_id,
+            "artifacts": artifacts, "changes": changes, "tests": tests, "risks": risks,
+            "next_actions": next_actions,
+        });
+        if let Some(agent_id) = agent_id {
+            args["agent_id"] = Value::from(agent_id);
         }
+        if let Some(presentation) = presentation {
+            args["presentation"] = presentation.clone();
+        }
+        self.report_result_from_args(&args)
+    }
+
+    pub(super) fn report_result_from_args(&self, args: &Value) -> ToolResult {
+        self.validate_report_identity_request(args.get("envelope"), args.get("agent_id"))?;
+        self.validate_rpc_scope_args("report_result", args)?;
         let owner_team = self.canonical_owner_team_key()?;
-        let team = owner_team.as_ref().ok_or_else(|| tool_runtime_error("captured team is unavailable"))?.as_str();
+        let team = owner_team
+            .as_ref()
+            .ok_or_else(|| tool_runtime_error("captured team is unavailable"))?
+            .as_str();
         let sender = self.require_captured_identity("report_result")?.as_str();
-        let submitted_task = crate::station::send::submitted_task(&self.workspace, team, sender);
-        let task_id = task_id.filter(|task| !task.is_empty()).or(submitted_task.as_deref());
-        let mut base = envelope
-            .cloned()
-            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-        ensure_object(&mut base);
-        if let Some(obj) = base.as_object_mut() {
-            if !obj.contains_key("presentation") {
-                if let Some(presentation) = presentation {
-                    obj.insert("presentation".to_string(), presentation.clone());
-                }
-            }
-            if !obj.contains_key("summary") {
-                obj.insert(
-                    "summary".to_string(),
-                    Value::String(
-                        summary.map_or_else(|| "completed".to_string(), ToString::to_string),
-                    ),
-                );
-            }
-            if !obj.contains_key("status") {
-                obj.insert(
-                    "status".to_string(),
-                    Value::String(status.unwrap_or("success").to_string()),
-                );
-            }
-            if !obj.contains_key("task_id") {
-                obj.insert("task_id".to_string(), Value::String(task_id.unwrap_or("manual").to_string()));
-            }
-            // The framework capture is authoritative even when a matching request
-            // value was supplied; this also canonicalizes surrounding whitespace.
-            obj.insert("agent_id".to_string(), Value::String(sender.to_string()));
-            if !obj.contains_key("changes") {
-                obj.insert(
-                    "changes".to_string(),
-                    Value::Array(changes.unwrap_or(&[]).to_vec()),
-                );
-            }
-            if !obj.contains_key("tests") {
-                obj.insert(
-                    "tests".to_string(),
-                    Value::Array(tests.unwrap_or(&[]).to_vec()),
-                );
-            }
-            if !obj.contains_key("risks") {
-                obj.insert(
-                    "risks".to_string(),
-                    Value::Array(risks.unwrap_or(&[]).to_vec()),
-                );
-            }
-            if !obj.contains_key("artifacts") {
-                obj.insert(
-                    "artifacts".to_string(),
-                    Value::Array(artifacts.unwrap_or(&[]).to_vec()),
-                );
-            }
-            if !obj.contains_key("next_actions") {
-                obj.insert(
-                    "next_actions".to_string(),
-                    Value::Array(next_actions.unwrap_or(&[]).to_vec()),
-                );
-            }
-        }
+        let base = report_envelope(args)?;
         if let Err(error) = validate_test_evidence_schema(base.get("tests")) {
             return Err(ToolError::new(
                 ToolErrorReason::InvalidToolArguments,
@@ -438,15 +365,28 @@ impl TeamOrchestratorTools {
         let warnings = report_result_integrity_warnings(&base, &normalized);
         let mut env_value = base;
         if let Some(obj) = env_value.as_object_mut() {
+            obj.entry("task_id").or_insert_with(|| {
+                let task = args["task_id"]
+                    .as_str()
+                    .filter(|task| !task.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        crate::station::send::submitted_task(&self.workspace, team, sender)
+                    });
+                Value::String(task.unwrap_or_else(|| "manual".to_string()))
+            });
+            obj.insert("agent_id".to_string(), Value::from(sender));
             obj.entry("schema_version")
-                .or_insert_with(|| Value::String("result_envelope_v1".to_string()));
+                .or_insert_with(|| Value::from("result_envelope_v1"));
+            // Default only after warnings distinguish missing tests from an explicit [].
+            for key in REPORT_LIST_FIELDS {
+                obj.entry(key).or_insert_with(|| Value::Array(Vec::new()));
+            }
             obj.insert(
                 "presentation".to_string(),
                 serde_json::to_value(&normalized.presentation).unwrap_or(Value::Null),
             );
-        }
-        if !warnings.is_empty() {
-            if let Some(obj) = env_value.as_object_mut() {
+            if !warnings.is_empty() {
                 obj.insert("warnings".to_string(), Value::Array(warnings));
             }
         }
@@ -761,6 +701,81 @@ fn read_team_label(workspace: &Path, owner: &str) -> Option<String> {
     let label = json.deserialize_map(Root(owner)).ok()?;
     json.end().ok()?;
     label
+}
+
+const REPORT_LIST_FIELDS: [&str; 5] = ["artifacts", "changes", "tests", "risks", "next_actions"];
+
+fn report_argument_error(message: impl Into<String>) -> ToolError {
+    ToolError::new(ToolErrorReason::InvalidToolArguments, message, "ValueError")
+}
+
+/// Validate raw arguments before any conversion can turn a wrong type into an omission.
+fn report_envelope(args: &Value) -> Result<Value, ToolError> {
+    if !matches!(args["envelope"], Value::Null | Value::Object(_)) {
+        return Err(report_argument_error(
+            "report_result envelope must be an object",
+        ));
+    }
+    let mut base = args["envelope"].clone();
+    ensure_object(&mut base);
+    let mut invalid = Vec::new();
+    let mut conflicts = Vec::new();
+    for key in ["status", "summary"] {
+        let nested = &base[key];
+        let argument = &args[key];
+        if [nested, argument]
+            .iter()
+            .any(|value| !value.is_null() && !value.is_string())
+        {
+            invalid.push(key);
+            continue;
+        }
+        match (
+            nested.as_str().and_then(non_empty_string),
+            argument.as_str().and_then(non_empty_string),
+        ) {
+            (None, None) => invalid.push(key),
+            (None, Some(_)) => base[key] = argument.clone(),
+            (Some(a), Some(b)) if a != b => conflicts.push(key),
+            _ => {}
+        }
+    }
+    if !invalid.is_empty() {
+        return Err(report_argument_error(format!(
+            "report_result requires non-empty string status and summary; missing or invalid: {}",
+            invalid.join(", ")
+        )));
+    }
+    if !conflicts.is_empty() {
+        return Err(report_argument_error(format!(
+            "report_result got conflicting values in envelope and arguments: {}",
+            conflicts.join(", ")
+        )));
+    }
+    let mut invalid_lists = Vec::new();
+    for key in REPORT_LIST_FIELDS {
+        let value = &args[key];
+        if value.is_null() {
+            continue;
+        }
+        if !value.is_array() {
+            invalid_lists.push(key);
+        } else if base.get(key).is_none() {
+            base[key] = value.clone();
+        }
+    }
+    if !invalid_lists.is_empty() {
+        return Err(report_argument_error(format!(
+            "report_result list arguments must be arrays: {}",
+            invalid_lists.join(", ")
+        )));
+    }
+    if base.get("presentation").is_none() {
+        if let Some(presentation) = args.get("presentation") {
+            base["presentation"] = presentation.clone();
+        }
+    }
+    Ok(base)
 }
 
 fn requested_scope_arg(args: &Value) -> Option<String> {

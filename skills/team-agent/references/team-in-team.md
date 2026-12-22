@@ -57,7 +57,7 @@ Accepted/queued is not the child's answer. A child worker reports using its own 
 
 ```text
 send_message(to="leader", content="short progress")
-report_result(summary="short completion")
+report_result(status="success", summary="short completion")
 ```
 
 3. The parent worker relays the actual result upward with its **parent** MCP tools. Do not tell a child worker to address parent IDs directly or widen its MCP scope. Cross-team CLI scope selection is not a worker privilege escalation shortcut.
