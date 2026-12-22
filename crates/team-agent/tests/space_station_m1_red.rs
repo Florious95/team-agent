@@ -380,8 +380,10 @@ fn team(
         }
         map.insert((*name).to_string(), agent);
     }
+    let mut leader = row(leader, "pi");
+    leader["status"] = json!("attached"); // a leader record is attached; only seats are running
     json!({"team_id": key, "team_name": key, "status": "running", "tmux_socket": station.socket,
-        "leader": row(leader, "pi"), "agents": map})
+        "leader": leader, "agents": map})
 }
 
 fn snapshot(station: &Station, teams: &[(&str, Value)]) -> Value {

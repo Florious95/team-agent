@@ -865,7 +865,58 @@ def reference(seat, mark, text, ident):
     return sent
 
 
+def bare_launcher(rig):
+    """`team-agent pi` without arguments: Pi picks its own session, and the leader's first command must work."""
+    c = rig.c
+    rig.gui("new-session", "-d", "-x", "154", "-y", "42", "-s", "gui", "-c", str(c.work), "team-agent", "pi")
+    pane = Pane(rig, c.socket, rig.gui("display-message", "-p", "-t", "gui", "#{pane_id}"))
+    c.wait(lambda: "• leader" in pane.screen(), "fixture: Pi leader prompt", 15)
+    time.sleep(1.2)
+    pane.type(rig.boot)
+    done = c.root / "start.json"
+    c.wait(lambda: done.exists() and done.read_text().strip(), "fixture: no start receipt", 60)
+    row = json.loads(done.read_text())
+    rig.expect(row["ok"], "a leader opened by bare `team-agent pi` cannot start a worker: " + str(row["steps"][0].get("error")))
+
+
+def added_worker(rig):
+    """A worker added to a running team takes messages, on first start and after stop and start."""
+    c = rig.c
+    rig.gui("new-session", "-d", "-x", "154", "-y", "42", "-s", "gui", "-c", str(c.work), *SHELLS["bash"])
+    pane = Pane(rig, c.socket, rig.gui("display-message", "-p", "-t", "gui", "#{pane_id}"))
+    time.sleep(0.8)
+
+    def shell(*args):
+        rig.serial += 1
+        out = c.root / f"shell{rig.serial}"
+        pane.type(shlex.join(command(*args)) + f" > {out}.tmp 2>&1; mv {out}.tmp {out}")
+        c.wait(out.exists, "fixture: no receipt for " + args[0], 60)
+        return json.loads(out.read_text())
+
+    def lands(label):
+        rig.serial += 1
+        mark = f"ADDED_{rig.token}_{rig.serial}."
+        row = shell("send", "--detail", "two", mark)
+        end = time.monotonic() + 8
+        count = lambda: sum(mark in t for t in (text for worker, text in rig.requests if worker))
+        while time.monotonic() < end and not count():
+            time.sleep(0.05)
+        rig.expect(row.get("live") is True and count() == 1,
+                   f"{label}: {count()} turns, live={row.get('live')}, error={row.get('delivery_error')}")
+
+    settings = ("--provider", "pi", "--model", "m35/m35-chat", "--bypass", "false", "--role", rig.role)
+    for name in ("one", "two"):
+        require(shell("start", name, *settings)["ok"], "fixture: cannot start " + name)
+    time.sleep(3)
+    lands("worker added to a running team")
+    require(shell("stop", "two")["ok"] and shell("start", "two")["ok"], "fixture: cannot restart the worker")
+    time.sleep(3)
+    lands("the same worker after stop and start")
+
+
 CASES = {
+    "launcher-bare": bare_launcher,
+    "worker-added": added_worker,
     "leader-idle": lambda r: idle(r, leader(r), "idle RPC leader"),
     "leader-busy": lambda r: busy(r, leader(r), "busy RPC leader"),
     "hostile-sh": lambda r: hostile(r, "sh"),

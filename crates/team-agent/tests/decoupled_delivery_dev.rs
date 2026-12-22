@@ -556,7 +556,14 @@ sys.exit(status)
         let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
         let worker = &mut state["teams"]["alpha"]["agents"]["worker"];
         worker["provider"] = json!(provider);
-        if expected == "pi" { worker["session_id"] = json!(direct_fixture::DirectFixture::PI_SESSION); }
+        if expected == "pi" {
+            worker["session_id"] = json!(direct_fixture::DirectFixture::PI_SESSION);
+            let pid = Command::new("tmux").args(["-S", &fixture.socket, "display-message", "-p", "-t", &fixture.pane, "#{pane_pid}"])
+                .output().unwrap();
+            let pid: u32 = String::from_utf8(pid.stdout).unwrap().trim().parse().unwrap();
+            worker["pane_pid"] = json!(pid);
+            worker["pane_birth_identity"] = json!(team_agent_contract::host::process::process_birth_identity(pid).unwrap());
+        }
         if provider == "pi" {
             let editor = fixture.root.join(".team/runtime/pi/alpha/worker");
             fs::create_dir_all(&editor).unwrap();

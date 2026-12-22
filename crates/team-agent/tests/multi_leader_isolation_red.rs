@@ -245,18 +245,24 @@ mkdir -p "$d"
 for a in "$@"; do printf '%s\0' "$a"; done > "$d/argv"
 pwd -P > "$d/cwd"
 env > "$d/env.tmp" && mv "$d/env.tmp" "$d/env"
-exec "@PYTHON@" -I -c '
+exec @HOST@ "@PYTHON@" -I -c '
 import json, os, socket, subprocess, sys, time
 from pathlib import Path
 d = Path(sys.argv[1])
 request = d / "request"
-while True:
+args = (d / "argv").read_text().split("\0")
+# Under a Pi host the scripted child ends with it.
+hosted = len(sys.argv) > 2 and os.getppid()
+while not hosted or os.getppid() == hosted:
     if not request.exists():
         time.sleep(0.05)
         continue
     spec = json.loads(request.read_text())
     request.unlink()
     env = spec.get("policy") or dict(os.environ)
+    if hosted and "--session-id" in args:
+        # Pi names its own session to every tool it runs.
+        env["PI_SESSION_ID"] = args[args.index("--session-id") + 1]
     env.update(spec.get("extra", {}))
     if "rpc" in spec:
         with socket.socket(socket.AF_UNIX) as stream:
@@ -267,7 +273,7 @@ while True:
             result = subprocess.run(spec["argv"], stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=env)
         (d / "tmp").write_text(str(result.returncode))
         (d / "tmp").rename(d / "done")
-' "$d"
+' "$d" @HOSTED@
 "#;
 
 impl Rig {
@@ -294,7 +300,15 @@ impl Rig {
             root,
         };
         for (name, version) in [("pi", "1.6.0"), ("claude", "2.1.0 (Claude Code)"), ("codex", "codex-cli 0.80.0")] {
+            // Only a Pi seat is recognised by its process identity (see `support/pi_host.js`).
+            let host = if name == "pi" {
+                format!("'{}' '{}/tests/support/pi_host.js'", which("node").display(), env!("CARGO_MANIFEST_DIR"))
+            } else {
+                String::new()
+            };
             let script = STUB
+                .replace("@HOSTED@", if name == "pi" { "hosted" } else { "" })
+                .replace("@HOST@", &host)
                 .replace("@VERSION@", version)
                 .replace("@PYTHON@", which("python3").to_str().unwrap())
                 .replace("@LOG@", rig.log.to_str().unwrap())

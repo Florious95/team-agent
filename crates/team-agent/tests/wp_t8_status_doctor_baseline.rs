@@ -464,6 +464,8 @@ fn mcp_status_scope_and_readiness() {
             if tag != "missing" {
                 amber["pane_pid"] = json!(pid);
                 amber["pane_birth_identity"] = json!(birth);
+                // The verified Pi this server descends from.
+                amber["pi_occupant"] = json!({"pid": pid, "birth": birth});
             }
             if tag == "wrong" {
                 amber["owner_team_id"] = json!("absent");
@@ -497,7 +499,10 @@ fn mcp_status_scope_and_readiness() {
                 let carrier =
                     format!(r#", \"pane_pid\": {pid}, \"pane_birth_identity\": \"{birth}\""#);
                 assert_eq!(out.matches(&carrier).count(), 1, "{out}");
-                out.replace(&carrier, "")
+                let occupant = format!(
+                    r#", \"pi_occupant\": {{\"pid\": {pid}, \"birth\": \"{birth}\"}}"#
+                );
+                out.replace(&carrier, "").replace(&occupant, "")
             };
             golden(&format!("rpc_{tag}"), json!([rc, out, err]));
             let mut after = f.inputs();
