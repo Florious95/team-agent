@@ -19,7 +19,6 @@ pub(crate) fn valid_cursor(value: &str) -> bool {
 struct Journal<'a> {
     root: PathBuf,
     team: Option<&'a str>,
-    recipient: &'a str,
     scope: Sha256,
 }
 
@@ -45,11 +44,7 @@ impl Journal<'_> {
     }
 
     fn visible(&self, value: &Value) -> bool {
-        value["opaque"] == true
-            || (self.team.is_none_or(|team| value["team"] == team)
-                && value["recipient"]
-                    .as_str()
-                    .is_none_or(|r| r == self.recipient))
+        value["opaque"] == true || self.team.is_none_or(|team| value["team"] == team)
     }
 
     // Check the actual frame on every read, including while waiting. Scanning
@@ -181,7 +176,6 @@ pub(crate) fn read_after(
     let journal = Journal {
         root: root(workspace, recipient, team.as_deref())?,
         team: team.as_deref(),
-        recipient,
         scope,
     };
     let deadline = Instant::now() + Duration::from_secs(wait.unwrap_or_default());
