@@ -914,7 +914,18 @@ def added_worker(rig):
     lands("the same worker after stop and start")
 
 
+def scrolled(rig):
+    """The user scrolls a Pi editor's pane (tmux copy mode) and a message arrives: it is still an editor."""
+    seat = leader(rig, mode="tui")
+    seat.pane.tmux("copy-mode", "-t", seat.pane.id)
+    require(seat.pane.show("#{pane_in_mode}") == "1", "fixture: copy mode")
+    rig.log.append(dict(copy_mode_flags=seat.pane.flags()))
+    sent = seat.send()
+    seat.lands(sent, "scrolled TUI leader: " + str(sent["row"].get("delivery_error")))
+
+
 CASES = {
+    "tui-scrolled": scrolled,
     "launcher-bare": bare_launcher,
     "worker-added": added_worker,
     "leader-idle": lambda r: idle(r, leader(r), "idle RPC leader"),

@@ -451,7 +451,13 @@ impl Rig {
     }
 
     /// Legacy-runtime team: verified legacy seats (session, window and live pane pid match).
-    fn write_state(&self, agents: &[(&Seat, &str)], leader: Value) {
+    fn write_state(&self, agents: &[(&Seat, &str)], mut leader: Value) {
+        if leader["provider"] == "pi" { 
+            // What a lease records on every leader.
+            leader["tmux_socket"] = json!(self.socket);
+            leader["owner_epoch"] = json!(1);
+            leader["leader_session_uuid"] = json!(fake_uuid());
+        }
         let mut roster = serde_json::Map::new();
         for (seat, provider) in agents {
             let mut row = json!({
