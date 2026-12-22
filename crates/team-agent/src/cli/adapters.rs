@@ -289,13 +289,34 @@ pub fn cmd_approvals(args: &ApprovalsArgs) -> Result<CmdResult, CliError> {
 
 /// `cmd_inbox`(`commands.py:137`)。
 pub fn cmd_inbox(args: &InboxArgs) -> Result<CmdResult, CliError> {
-    let mut value = crate::inbox_store::read(
+    let value = crate::inbox_store::read(
         &args.workspace,
         &args.agent,
         args.limit,
         args.team.as_deref(),
     )
     .map_err(CliError::Usage)?;
+    Ok(inbox_output(args, value))
+}
+
+pub(super) fn cmd_inbox_after(
+    args: &InboxArgs,
+    after: &str,
+    wait: Option<u64>,
+) -> Result<CmdResult, CliError> {
+    let value = crate::inbox_store::read_after(
+        &args.workspace,
+        &args.agent,
+        args.limit,
+        args.team.as_deref(),
+        after,
+        wait,
+    )
+    .map_err(CliError::Usage)?;
+    Ok(inbox_output(args, value))
+}
+
+fn inbox_output(args: &InboxArgs, mut value: Value) -> CmdResult {
     if args.json {
         for row in value["messages"]
             .as_array_mut()
@@ -318,9 +339,13 @@ pub fn cmd_inbox(args: &InboxArgs) -> Result<CmdResult, CliError> {
                 )
             });
         }
-        Ok(CmdResult::from_json(value, true))
+        CmdResult::from_json(value, true)
     } else {
-        Ok(CmdResult::human(format_inbox_human(&args.agent, &value, &args.workspace)))
+        CmdResult::human(format_inbox_human(
+            &args.agent,
+            &value,
+            &args.workspace,
+        ))
     }
 }
 

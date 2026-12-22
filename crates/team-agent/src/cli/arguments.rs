@@ -10,6 +10,7 @@ enum ValueKind {
     Payload,
     Query,
     Count,
+    InboxWait,
     Seconds,
     PositiveSeconds,
     Choice(&'static [&'static str]),
@@ -87,7 +88,14 @@ fn schema(command: &str) -> Option<Schema> {
         "schedule" => (&[("--in", Token), ("--every", Token), ("--text", Payload)], 2),
         "status" => (&[("--detail", Switch), ("--summary", Switch)], 1),
         "models" => (&[("--provider", Token), ("--search", Query)], usize::MAX),
-        "inbox" => (&[("--limit", Count)], 1),
+        "inbox" => (
+            &[
+                ("--limit", Count),
+                ("--after", Token),
+                ("--wait", InboxWait),
+            ],
+            1,
+        ),
         "locate" | "migrate" => (&[], 0),
         "restart" => (
             &[
@@ -222,6 +230,10 @@ fn valid_value(kind: ValueKind, value: &str) -> bool {
     }
     match kind {
         Count => value.parse::<usize>().is_ok(),
+        InboxWait => {
+            value.bytes().all(|b| b.is_ascii_digit())
+                && value.parse::<u64>().is_ok_and(|n| (1..=3600).contains(&n))
+        }
         Seconds | PositiveSeconds => value.parse::<f64>().is_ok_and(|number| {
             number.is_finite()
                 && number >= 0.0
@@ -258,6 +270,7 @@ pub(super) fn parse(command: &str, args: &[String]) -> Result<CheckedArgs, CliEr
     let mut positionals = 0usize;
     let mut error = None;
     let mut help = false;
+    let mut zero_limit = false;
     let mut i = 0;
     while i < args.len() {
         let raw = &args[i];
@@ -318,12 +331,23 @@ pub(super) fn parse(command: &str, args: &[String]) -> Result<CheckedArgs, CliEr
                     })
             };
             match value {
-                Some(value) if valid_value(kind, value) => tokens.push(format!("{flag}={value}")),
+                Some(value) if flag == "--after" && !crate::inbox_store::valid_cursor(value) => {
+                    error.get_or_insert_with(|| {
+                        "invalid_cursor: use 0, end, or a cursor returned by inbox --after".into()
+                    });
+                }
+                Some(value) if valid_value(kind, value) => {
+                    zero_limit |= flag == "--limit" && value.parse::<usize>() == Ok(0);
+                    tokens.push(format!("{flag}={value}"));
+                }
                 Some(_) => {
                     error.get_or_insert_with(|| format!("invalid value for {flag}"));
                 }
                 None => {
-                    error.get_or_insert_with(|| format!("missing value for {flag}"));
+                    let negative_wait = flag == "--wait"
+                        && args.get(i + 1).is_some_and(|s| s.parse::<f64>().is_ok());
+                    let reason = if negative_wait { "invalid" } else { "missing" };
+                    error.get_or_insert_with(|| format!("{reason} value for {flag}"));
                 }
             }
         }
@@ -342,6 +366,19 @@ pub(super) fn parse(command: &str, args: &[String]) -> Result<CheckedArgs, CliEr
     ] {
         if pair.iter().all(|flag| seen.contains(*flag)) {
             error.get_or_insert_with(|| format!("{} conflicts with {}", pair[0], pair[1]));
+        }
+    }
+    if command == "inbox" {
+        if seen.contains("--wait") && !seen.contains("--after") {
+            error.get_or_insert_with(|| "--wait requires --after".into());
+        }
+        if seen.contains("--after") {
+            if !seen.contains("--json") {
+                error.get_or_insert_with(|| "--after requires --json".into());
+            }
+            if zero_limit {
+                error.get_or_insert_with(|| "invalid value for --limit".into());
+            }
         }
     }
     if command == "send" && seen.contains("--bare") {

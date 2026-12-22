@@ -8,6 +8,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+mod cursor;
+pub(crate) use cursor::{read_after, valid_cursor};
+
 pub const DEDUPE_WINDOW: usize = 1024;
 const SEGMENT_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -46,6 +49,19 @@ pub struct RecordRef {
     pub checksum: String,
 }
 impl RecordRef {
+    fn from_frame(segment: u64, offset: u64, line: &[u8], value: &Value) -> Self {
+        Self {
+            segment,
+            seq: value["seq"].as_u64().unwrap_or(0),
+            offset,
+            length: line.len() as u64,
+            checksum: value["checksum"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{:x}", Sha256::digest(line))),
+        }
+    }
+
     pub fn token(&self) -> String {
         format!(
             "ss1:{}:{}:{}:{}:{}",
@@ -283,16 +299,7 @@ fn scan_recent(
                     return Ok(true);
                 }
             };
-            let reference = RecordRef {
-                segment: *segment,
-                seq: value["seq"].as_u64().unwrap_or(0),
-                offset,
-                length: line.len() as u64,
-                checksum: value["checksum"]
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("{:x}", Sha256::digest(line))),
-            };
+            let reference = RecordRef::from_frame(*segment, offset, line, &value);
             seen += 1;
             Ok(visit(value, reference)? && seen < limit)
         })? {
@@ -535,14 +542,8 @@ pub fn record(
     );
     json!({"v":1,"message_id":id,"created_at":chrono::Utc::now().to_rfc3339(),"sender":sender,"recipient":recipient,"content":content,"team":team,"kind":kind})
 }
-/// No acknowledgment, repair, migration, or filesystem creation on read.
-pub fn read(
-    workspace: &Path,
-    recipient: &str,
-    limit: usize,
-    team: Option<&str>,
-) -> Result<Value, String> {
-    let selected = match team {
+fn selected_team(workspace: &Path, team: Option<&str>) -> Result<Option<String>, String> {
+    Ok(match team {
         Some(team) => Some(team.to_string()),
         None => match crate::direct_delivery::directory_with_reason(workspace, None) {
             Ok(directory) => directory.team,
@@ -550,7 +551,17 @@ pub fn read(
             // Legacy inboxes can exist without a runtime-state directory.
             Err(_) => None,
         },
-    };
+    })
+}
+
+/// No acknowledgment, repair, migration, or filesystem creation on read.
+pub fn read(
+    workspace: &Path,
+    recipient: &str,
+    limit: usize,
+    team: Option<&str>,
+) -> Result<Value, String> {
+    let selected = selected_team(workspace, team)?;
     let root = root(workspace, recipient, selected.as_deref())?;
     let paths = segments(&root)?;
     let scoped_legacy = root.parent().unwrap().join(format!("{}.jsonl", component(recipient)?));

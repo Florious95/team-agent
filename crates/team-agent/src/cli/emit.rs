@@ -454,7 +454,17 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
         RemoveAgent => cmd_remove_agent(&remove_agent_args(args, cwd)?).map(emit_result),
         ClaimLeader => cmd_claim_leader(&claim_leader_args(args, cwd)).map(emit_result),
         Approvals => cmd_approvals(&approvals_args(args, cwd)).map(emit_result),
-        Inbox => cmd_inbox(&inbox_args(args, cwd)?).map(emit_result),
+        Inbox => {
+            let inbox = inbox_args(args, cwd)?;
+            match flag_value(args, "--after") {
+                Some(cursor) => {
+                    let wait = flag_value(args, "--wait").and_then(|s| s.parse().ok());
+                    cmd_inbox_after(&inbox, &cursor, wait)
+                }
+                None => cmd_inbox(&inbox),
+            }
+            .map(emit_result)
+        }
         Doctor => cmd_doctor(&doctor_args(args, cwd)).map(emit_result),
 
         Leaders => cmd_leaders(&leaders_args(args, cwd)?).map(emit_result),
@@ -580,8 +590,8 @@ pub(super) fn command_help(command: Option<&str>) -> String {
             "Uses durable job files and an on-demand OS-supervised agenda. A stored job with activation: inactive is not reliably scheduled. The runner exits after 60 idle seconds. Cancellation stops unclaimed jobs; already-running attempts are not revoked. Recurring work skips missed intervals rather than replaying a burst."),
         "migrate" => ("Explicit maintenance-window M3 native contract import. Stop old-release lifecycle commands first. Retains the read-only source and a scoped logical snapshot; preserves identities, generations and session ownership; never replays the retired outbox. Repeating the command is safe. Unmigrated team teardown imports before stopping.",
             "team-agent migrate --workspace . --team help-demo --json", "Use only the new release afterward. Verify status; stop/start the selected seats to refresh their native helpers."),
-        "inbox" => ("<agent> is the recipient name; -n/--limit bounds the message count. Reading replies does not resend messages.",
-            "team-agent inbox leader -n 3\nteam-agent inbox worker --limit 5\nteam-agent inbox leader --workspace . --team help-demo --json", "Stop issuing tool calls and wait for a pushed reply. Do not poll or inspect worker terminal content."),
+        "inbox" => ("<agent> is the recipient name; -n/--limit bounds the message count (default 3). Reading replies does not consume or resend messages.\nPrograms can read forward with --after CURSOR --json: use 0 for the beginning, end for the current tail, or a returned cursor for the same team and recipient. Use a positive limit.\n--wait SECONDS (1–3600) waits for new records only if none are ready. A timeout returns an empty page.",
+            "team-agent inbox leader -n 3\nteam-agent inbox worker --limit 5\nteam-agent inbox leader --workspace . --team help-demo --json\nteam-agent inbox leader --after end --wait 60 --json", "Stop issuing tool calls and wait for a pushed reply. Do not poll or inspect worker terminal content."),
         "status" => ("Optional <agent> selects one agent. --summary and --detail keep the same node fields. Only --detail --json adds contract_seats tool evidence.\nNine fields: name/provider/model/effort/runtime_status/activity/health/session_name/tmux_command.\nRuntime, activity and health are distinct. unknown means insufficient evidence; null means unset. No default model is guessed.",
             "team-agent status\nteam-agent status worker\nteam-agent status --workspace . --team help-demo --json", "Wait for pushed replies. Do not poll; use inbox or doctor for a one-shot inspection."),
         "models" => ("--provider selects the provider, default pi. QUERY or --search performs keyword search; they are mutually exclusive.\nUse cursor (or cursor-agent, agent, cursor_agent) for the contract-native Cursor catalog. Copilot has no model discovery entrypoint here. Results come from the native catalog, not guesses. More than 10 matches? Only the count is shown; narrow with --search TEXT.",
@@ -1086,6 +1096,8 @@ fn parse_args(args: &[String]) -> ParsedArgs {
             "-n" | "--limit" => {
                 parsed.limit = next_arg(args, &mut i).and_then(|v| v.parse::<usize>().ok())
             }
+            // Only the inbox dispatcher uses these values (via flag_value).
+            "--after" | "--wait" => i += 1,
             "--gate" => parsed.gate = next_arg(args, &mut i),
             "--comms" => parsed.comms = true,
             "--fix" => parsed.fix = true,

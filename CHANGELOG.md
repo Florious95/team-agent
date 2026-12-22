@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Programs can resume a read-only inbox stream with `inbox AGENT --after CURSOR --json` and wait up to an hour for new messages with `--wait SECONDS`. Ordinary inbox reads are unchanged.
+
 ## [0.7.4]
 
 - Verify teammates and leaders by process ancestry and birth identity. An unrelated record no longer blocks startup or messaging when tmux reuses a pane ID, even after an unexpected shutdown.
