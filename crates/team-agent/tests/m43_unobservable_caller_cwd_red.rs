@@ -29,7 +29,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use team_agent::messaging::{resolve_live_leader_channel, LeaderChannelResolution};
+use team_agent::messaging::leader_channel::{resolve_live_leader_channel, LeaderChannelResolution};
 use team_agent::tmux_backend::{RealCommandRunner, TmuxBackend};
 
 const FAKE: [&str; 4] = ["--provider", "fake", "--bypass", "false"];
@@ -197,11 +197,10 @@ fn assert_leads(leader: &Leader, workspace: &Path, team: &str) -> Value {
     // reports a directory outside the workspace, and only a recorded grant
     // keeps deliveries flowing to this leader.
     let socket = receiver["tmux_socket"].as_str().unwrap();
+    let transport = TmuxBackend::with_runner_for_tmux_endpoint(Box::new(RealCommandRunner), socket);
+    let channel = resolve_live_leader_channel(workspace, receiver, &transport);
     assert!(
-        matches!(
-            resolve_live_leader_channel(workspace, receiver, &TmuxBackend::with_runner_for_tmux_endpoint(Box::new(RealCommandRunner), socket)),
-            LeaderChannelResolution::Live(_)
-        ),
+        matches!(channel, LeaderChannelResolution::Live(_)),
         "leader cannot receive once its cwd is readable: {receiver}"
     );
     assert!(
