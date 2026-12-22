@@ -40,6 +40,24 @@ Codex cannot nest its native shell sandbox under the outer profile on the
 tested host. The lane checks each displayed command and target pane before
 confirming the exact fixture operation. The outer policy remains enforced.
 
+## Cold sends before Claude's composer (M42)
+
+`--provider claude_startup --timeout 240` is a separate lane, not part of `all`.
+An operator pane runs `start` then `send` with no readiness probe. `--case` runs
+one case, so separate invocations can run in parallel; `dialog-rescue`,
+`brief-consumed` and `late-boot` may need the full 90-120 s rescue window.
+
+- `ready`, `cold-0`, `code-mode`, `slow-boot`: one native turn, exactly once.
+  Claude refuses Code Mode behind a gateway, so `code-mode` measures boot time
+  and chrome only. It cannot show the Code Mode confirmation.
+- `late-boot`: the composer appears after `start` has stopped polling. `send`
+  must deliver promptly once it is there, or refuse and keep the message.
+- `dialog-0`, `dialog-settled`: Claude's own API-key confirmation holds the
+  composer. `send` must not claim physical delivery or answer the dialog. The
+  message stays in the inbox, and a send after the user answers is delivered.
+- `dialog-rescue`: the delayed check must not close a lost message as unneeded.
+- `brief-consumed`: a delivered multi-line brief must be recognised as consumed.
+
 ## Isolation and diagnostics
 
 The parent binds 127.0.0.1:0, passes the listening descriptor to the sandbox

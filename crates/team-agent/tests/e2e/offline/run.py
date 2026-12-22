@@ -196,17 +196,22 @@ def lane(name, args):
         cases = manifest.read_text().split() if manifest.exists() else ["smoke"]
     if not cases or len(cases) != len(set(cases)):
         raise ValueError(f"empty or duplicated case list for {name}")
+    if args.case:
+        if args.case not in cases:
+            raise ValueError(f"unknown case {args.case} for {name}")
+        cases = [args.case]
     return [run(name, scenario, args) for scenario in cases]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--provider", choices=("pi", "pi_rpc", "nested_rpc", "renewal", "claude", "codex", "codex_protocol", "structured", "all"))
+    mode.add_argument("--provider", choices=("pi", "pi_rpc", "nested_rpc", "renewal", "claude", "claude_startup", "codex", "codex_protocol", "structured", "all"))
     mode.add_argument("--self-test", action="store_true")
     parser.add_argument("--bin", type=Path, help="exact candidate executable, never resolved via PATH")
     parser.add_argument("--tools", type=Path, help="private npm node_modules/.bin")
     parser.add_argument("--scratch", default="/private/tmp")
+    parser.add_argument("--case", help="run one case of the lane; separate invocations may run in parallel")
     parser.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args()
     if sys.platform != "darwin":
