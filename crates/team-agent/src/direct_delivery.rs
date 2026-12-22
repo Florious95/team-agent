@@ -536,14 +536,28 @@ impl Directory {
         #[cfg(unix)]
         let mut rebound = None;
         #[cfg(unix)]
-        let pi = if legacy && (endpoint.dialect == "pi" || self.recipient(agent)?["provider"] == "pi") {
+        let pi = if legacy && (endpoint.dialect == "pi" || pi_pane::is_pi(self.recipient(agent)?)) {
             if agent == "leader" && leader_target_is_sender(&endpoint,
                 crate::tmux_backend::socket_name_from_tmux_env().as_deref(),
                 std::env::var("TMUX_PANE").ok().as_deref()) {
                 return Err("leader_identity_self_collision: target is the sender's own pane".into());
             }
+            // During initial launch even the foreground process name can still
+            // be the wrapper. Wait for this generation before classifying it.
+            let row = self.recipient(agent)?;
+            let worker = agent != "leader" && framing == Framing::Framed;
+            let generation = field(row, "pi_editor_generation").filter(|s| !s.trim().is_empty());
+            if let Some(expected) = generation.filter(|_| worker) {
+                let team = self.team.as_deref().ok_or("target_not_ready")?;
+                let ready = crate::lifecycle::launch::pi_mcp::pi_runtime_root(&self.workspace, team, agent)
+                    .join("editor-submit-ready");
+                wait_for_pi_editor(&ready, expected, &endpoint, Instant::now() + Duration::from_secs(60))?;
+            }
             let deadline = Instant::now() + Duration::from_secs(8);
-            let pi = pi_pane::Observation::settled(&endpoint, deadline)?;
+            let pi = pi_pane::PiPane::settled(&endpoint, deadline)?;
+            if worker && !pi.rpc && generation.is_none() {
+                return Err("target_not_ready: restart this Pi worker to enable editor readiness".into());
+            }
             if pi.bind(self, &endpoint, None)? {
                 rebound = Some(directory(&self.workspace, self.team.as_deref())?);
             }
@@ -599,22 +613,12 @@ impl Directory {
             else { info.get("pane_pid").or_else(|| info.get("pid")).or_else(|| info.get("native_pid")) };
         let expected_pid = expected_pid.and_then(|value| value.as_u64().or_else(|| value.as_str().and_then(|s| s.parse().ok())))
             .and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0);
-        let mut generation = if legacy && agent != "leader" && framing == Framing::Framed && info["provider"] == "pi" {
-            Some(info["pi_editor_generation"].as_str().filter(|s| !s.trim().is_empty())
-                .ok_or("target_not_ready: restart this Pi worker to enable editor readiness")?)
-        } else { None };
         let (observed, entered_at) = direct_send_checked((&endpoint.socket, &endpoint.pane_id, &endpoint.dialect), text, expected_pid, target, framing, submitted,
             |deadline| {
                 if agent == "leader" && leader_target_is_sender(&endpoint,
                     crate::tmux_backend::socket_name_from_tmux_env().as_deref(),
                     std::env::var("TMUX_PANE").ok().as_deref()) {
                     return Err("leader_identity_self_collision: target is the sender's own pane".into());
-                }
-                if let Some(expected) = generation.take() {
-                    let team = self.team.as_deref().ok_or("target_not_ready")?;
-                    let ready = crate::lifecycle::launch::pi_mcp::pi_runtime_root(&self.workspace, team, agent)
-                        .join("editor-submit-ready");
-                    wait_for_pi_editor(&ready, expected, &endpoint, deadline)?;
                 }
                 bound.verify_endpoint_with_client(agent, &endpoint, deadline, &mut client)?;
                 #[cfg(unix)]

@@ -212,7 +212,16 @@ impl<'a> StateRepository<'a> {
             Some((team, &[], super::persist::SeatMerge::Standard)),
             |latest| {
                 let mut selected = bounded_team_view(latest, Some(team))?;
-                let row = crate::structured::row(&selected, agent);
+                let channel = if selected.get("leader_receiver").is_none() {
+                    "leader"
+                } else {
+                    "leader_receiver"
+                };
+                let row = if leader {
+                    &selected[channel]
+                } else {
+                    &selected["agents"][agent]
+                };
                 let fields = ["pane_pid", "pane_birth_identity", "pi_occupant"];
                 let observed = fields.iter().all(|&k| row[k] == updated[k]);
                 if [
@@ -224,6 +233,8 @@ impl<'a> StateRepository<'a> {
                     "status",
                     "session_id",
                     "_pending_session_id",
+                    "native_session",
+                    "spawn_cwd",
                     "pi_editor_generation",
                     "spawn_epoch",
                     "explicit_stop",
@@ -247,7 +258,7 @@ impl<'a> StateRepository<'a> {
                     }
                 };
                 if leader {
-                    stamp(&mut selected["leader_receiver"]);
+                    stamp(&mut selected[channel]);
                     for k in ["team_owner", "leader_client"] {
                         if selected[k]["pane_id"] == expected["pane_id"]
                             && selected[k]["leader_session_uuid"] == expected["leader_session_uuid"]

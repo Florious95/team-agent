@@ -1,5 +1,8 @@
 //! The tmux carrier can be a persistent shell. Neither its PID nor its
 //! current-command label establishes who is reading the terminal.
+mod session;
+
+use self::session::{launch_session, shell_session};
 use super::{native_output, tmux, Directory, Endpoint};
 use crate::lifecycle::carrier;
 use serde_json::{json, Value};
@@ -7,12 +10,22 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+pub(crate) const EMPTY: &str = "pi_pane: no Pi on the pane tty";
 const UNKNOWN: &str = "pi_pane: cannot verify a single foreground Pi on the pane tty";
 const CHANGED: &str = "pi_pane: occupant changed or is still starting";
 const CLAIM: &str = "pi_pane: identity or session mismatch; explicit claim required";
 
+pub(super) fn identity_changed(error: &str) -> bool {
+    error == CLAIM || error == CHANGED
+}
+
+pub(crate) fn is_pi(row: &Value) -> bool {
+    matches!(row["provider"].as_str(), Some("pi" | "pi_tui"))
+        && !crate::contract_runtime::framework::is_contract(row)
+}
+
 #[derive(PartialEq)]
-pub(crate) struct Observation {
+pub(crate) struct PiPane {
     pub(super) root: u32,
     pub(super) server: u32,
     pub(super) bracket: bool,
@@ -60,7 +73,7 @@ fn foreground(tty: &str, root: u32, deadline: Instant) -> Result<u32, String> {
             pi = Some(pid);
         }
     }
-    let pid = pi.ok_or(UNKNOWN)?;
+    let pid = pi.ok_or(EMPTY)?;
     let mut p = pid;
     while p != root {
         p = parents.remove(&p).ok_or(UNKNOWN)?;
@@ -134,31 +147,7 @@ fn canonical(tty: &str, deadline: Instant) -> Result<bool, String> {
     }
 }
 
-// A pane launch is useful for a session selector only for a directly
-// launched Pi. It is stale once a shell has started a different child.
-fn launch_session(command: &str, cwd: &Path) -> Option<String> {
-    let words: Vec<_> = command
-        .split_ascii_whitespace()
-        .map(|s| s.trim_matches(['"', '\'']))
-        .collect();
-    let mut args = words
-        .iter()
-        .skip_while(|s| s.rsplit('/').next() != Some("pi"));
-    let selector = args.find(|s| matches!(**s, "--session" | "--session-id"))?;
-    let value = *args.next()?;
-    if args.any(|s| matches!(*s, "--session" | "--session-id" | "--no-session" | "--fork")) {
-        return None;
-    }
-    if value.len() == 36 && value.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
-        return Some(value.to_owned());
-    }
-    if *selector != "--session" || !value.ends_with(".jsonl") {
-        return None;
-    }
-    crate::provider::session_scan::pi::session_in(&cwd.join(value), cwd)
-}
-
-pub(crate) fn observe(e: &Endpoint, deadline: Instant) -> Result<Observation, String> {
+pub(crate) fn observe(e: &Endpoint, deadline: Instant) -> Result<PiPane, String> {
     if !e
         .pane_id
         .strip_prefix('%')
@@ -186,12 +175,12 @@ pub(crate) fn observe(e: &Endpoint, deadline: Instant) -> Result<Observation, St
     let alternate = *alternate == "1";
     let rpc = !bracket || canonical(tty, deadline)?;
     if bracket && !alternate && rpc {
-        return Err(CHANGED.into());
+        return Err(UNKNOWN.into());
     }
     let occupant = json!({"pid":pid,"birth":birth,"cwd":cwd,"session":session,
         "server":server,"server_birth":carrier::birth_identity(server).ok_or(UNKNOWN)?,
         "pane":e.pane_id,"socket":e.socket});
-    Ok(Observation {
+    Ok(PiPane {
         root,
         server,
         bracket,
@@ -206,7 +195,7 @@ pub(crate) fn observe(e: &Endpoint, deadline: Instant) -> Result<Observation, St
 // Explicit claims and first starts already verified a terminal caller.
 // Capture Pi separately when it is an ancestor (not merely a pane label).
 pub(crate) fn stamp_caller(row: &mut Value) {
-    if row["provider"] != "pi" || crate::structured::managed(row) {
+    if !is_pi(row) || crate::structured::managed(row) {
         return;
     }
     let (Some(socket), Some(pane)) = (row["tmux_socket"].as_str(), row["pane_id"].as_str()) else {
@@ -228,7 +217,7 @@ pub(crate) fn stamp_caller(row: &mut Value) {
     }
 }
 
-impl Observation {
+impl PiPane {
     pub(crate) fn verify(&self, e: &Endpoint, deadline: Instant) -> Result<(), String> {
         if &observe(e, deadline)? != self {
             return Err(CHANGED.into());
@@ -272,11 +261,20 @@ impl Observation {
 
     pub(super) fn settled(e: &Endpoint, deadline: Instant) -> Result<Self, String> {
         let sample = observe(e, deadline)?;
-        // A starting editor briefly looks exactly like an RPC tty. Two
-        // observations, not a background monitor or a trial write.
-        std::thread::sleep(Duration::from_secs(1));
+        // A starting editor briefly looks exactly like RPC. Linux btime is
+        // rounded down to whole seconds, so discount that possible overestimate.
+        let age = sample.occupant["birth"]
+            .as_str()
+            .and_then(carrier::recorded_start_time)
+            .and_then(|birth| (chrono::Utc::now() - birth).to_std().ok())
+            .unwrap_or_default()
+            .saturating_sub(Duration::from_secs(u64::from(cfg!(target_os = "linux"))));
+        let remaining = Duration::from_secs(1).saturating_sub(age);
+        if !remaining.is_zero() {
+            std::thread::sleep(remaining.min(deadline.saturating_duration_since(Instant::now())));
+        }
         sample.verify(e, deadline)?;
-        if !sample.rpc && sample.occupant["pid"] != sample.root {
+        if !sample.rpc && (sample.alternate || sample.occupant["pid"] != sample.root) {
             let screen = super::capture_screen(&e.socket, &e.pane_id, deadline)?;
             if team_agent_contract::providers::pi::interaction::composer_status(&screen.stdout)
                 .is_none()
@@ -287,11 +285,23 @@ impl Observation {
         Ok(sample)
     }
 
+    fn identified(&self) -> Value {
+        let mut current = self.occupant.clone();
+        if current["session"].is_null() {
+            current["session"] = json!(shell_session(
+                &self.occupant,
+                self.root,
+                self.alternate && !self.rpc
+            ));
+        }
+        current
+    }
+
     pub(crate) fn caller(&self, chain: &[u32]) -> Result<Value, String> {
         if !chain.iter().skip(1).any(|&p| self.occupant["pid"] == p) {
             return Err(CLAIM.into());
         }
-        let mut current = self.occupant.clone();
+        let mut current = self.identified();
         if let Ok(id) = std::env::var("PI_SESSION_ID") {
             if id.is_empty() || current["session"].is_string() && current["session"] != id {
                 return Err(CLAIM.into());
@@ -316,9 +326,11 @@ impl Observation {
         let row = d.recipient(&e.agent)?;
         let leader = e.agent == "leader";
         if d.requires_structured(&e.agent)
-            || row["provider"] != "pi"
+            || !is_pi(row)
             || leader && crate::structured::managed(&d.state["team_owner"])
-            || leader && row["status"] != "attached"
+            || leader
+                && row["status"] != "attached"
+                && !(d.state.get("leader_receiver").is_none() && row["status"].is_null())
             || !leader && row["status"] != "running"
             || row["binding_nonce"]
                 .as_str()
@@ -326,11 +338,17 @@ impl Observation {
         {
             return Err(CLAIM.into());
         }
+        let old = &row["pi_occupant"];
         let mut next = match caller {
             Some(chain) => self.caller(chain)?,
-            None => self.occupant.clone(),
+            None if old["session"].is_string()
+                && old["pid"] == self.occupant["pid"]
+                && old["birth"] == self.occupant["birth"] =>
+            {
+                self.occupant.clone()
+            }
+            None => self.identified(),
         };
-        let old = &row["pi_occupant"];
         let prev = carrier::pane_pid(row).ok_or(CLAIM)?;
         let carrier_changed = self.root != prev
             || row
@@ -367,6 +385,11 @@ impl Observation {
         .filter_map(Value::as_str)
         .filter(|s| !s.is_empty());
         let session = sessions.next();
+        if (!old.is_object() || replacement)
+            && (session.is_none() || session != next["session"].as_str())
+        {
+            return Err(CLAIM.into());
+        }
         if sessions.any(|id| Some(id) != session)
             || session
                 .zip(next["session"].as_str())
@@ -390,11 +413,7 @@ impl Observation {
                     .as_deref()
                     .zip(birth.as_str())
                     .is_some_and(|(a, b)| a != b);
-            if !gone
-                || session.is_none()
-                || session != next["session"].as_str()
-                || carrier_changed && !carrier::observe(row, prev).state.gone()
-            {
+            if !gone || carrier_changed && !carrier::observe(row, prev).state.gone() {
                 return Err(CLAIM.into());
             }
         }

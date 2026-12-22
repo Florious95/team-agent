@@ -353,7 +353,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 let endpoint = directory.endpoint(first)?;
                 crate::direct_delivery::validate_bare_dialect(&endpoint.dialect)?;
                 #[cfg(unix)]
-                if directory.state["agents"][first]["provider"] == "pi" && crate::direct_delivery::pi_pane::observe(&endpoint,
+                if crate::direct_delivery::pi_pane::is_pi(&directory.state["agents"][first]) && crate::direct_delivery::pi_pane::observe(&endpoint,
                     std::time::Instant::now() + std::time::Duration::from_secs(3))?.rpc {
                     return Err("--bare is not supported for Pi RPC".into());
                 }

@@ -229,9 +229,12 @@ impl Target {
             let dir = directory(workspace, Some(team)).map_err(|_| changed)?;
             #[cfg(unix)]
             if self.provider == "pi" {
-                let pi = pi_pane::observe(endpoint, deadline).map_err(|_| changed)?;
+                let unreadable = (UNREADABLE, "pi_probe_unavailable");
+                let pi = pi_pane::observe(endpoint, deadline).map_err(|_| unreadable)?;
                 if pi.rpc { return Err(changed); }
-                pi.verify_bound(&dir, endpoint, deadline).map_err(|_| changed)?;
+                pi.verify_bound(&dir, endpoint, deadline).map_err(|err| {
+                    if pi_pane::identity_changed(&err) { changed } else { unreadable }
+                })?;
             }
             #[cfg(unix)]
             if let Some(native) = &self.native {

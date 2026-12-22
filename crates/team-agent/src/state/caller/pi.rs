@@ -1,0 +1,96 @@
+//! Refresh only a verified Pi caller. A shell may outlive several Pi processes.
+use super::{endpoint, read_state, same_endpoint, PaneInfo, Path, Value, CONFLICT};
+use crate::direct_delivery::pi_pane;
+use crate::lifecycle::carrier;
+
+pub(super) fn leader(team: &Value) -> (&Value, bool) {
+    let old = &team["leader"];
+    if team.get("leader_receiver").is_none() && old["pane_id"].is_string() && pi_pane::is_pi(old) {
+        (old, old["status"].is_null() || old["status"] == "attached")
+    } else {
+        let row = &team["leader_receiver"];
+        (row, row["status"] == "attached")
+    }
+}
+
+pub(super) fn matches(row: &Value, chain: &[u32]) -> Result<bool, &'static str> {
+    let Some(pi) = row.get("pi_occupant") else {
+        // A verified old-format seat is migrated by refresh_pi before matching.
+        return Ok(!pi_pane::is_pi(row) || crate::structured::managed(row));
+    };
+    let Some(&pid) = chain.iter().find(|&&p| pi["pid"] == p) else {
+        return Ok(false);
+    };
+    if carrier::birth_identity(pid).ok_or(CONFLICT)? != pi["birth"] {
+        return Ok(false);
+    }
+    if std::env::var("PI_SESSION_ID")
+        .ok()
+        .zip(pi["session"].as_str())
+        .is_some_and(|(current, bound)| current != bound)
+    {
+        return Err(CONFLICT);
+    }
+    Ok(true)
+}
+
+// A new MCP server can be the first caller after a toggle. Refresh only
+// the pane actually containing this invocation, before capturing authority.
+pub(super) fn refresh_pi(
+    workspace: &Path,
+    state: Value,
+    terminal: Option<&(String, PaneInfo)>,
+    chain: &[u32],
+) -> Result<Value, &'static str> {
+    let Some((socket, pane)) = terminal else {
+        return Ok(state);
+    };
+    let mut changed = false;
+    let teams = state["teams"].as_object().filter(|t| !t.is_empty());
+    let legacy = teams
+        .is_none()
+        .then(|| crate::state::projection::team_state_key(&state));
+    for (key, team) in teams
+        .into_iter()
+        .flatten()
+        .chain(legacy.as_ref().map(|k| (k, &state)))
+    {
+        if team["status"] == "shutdown" {
+            continue;
+        }
+        let workers = team["agents"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(id, row)| (id.as_str(), row));
+        let (receiver, attached) = leader(team);
+        for (id, row) in workers.chain([("leader", receiver)]) {
+            if !pi_pane::is_pi(row)
+                || (id == "leader" && !attached)
+                || (id != "leader" && row["status"] != "running")
+                || crate::structured::managed(row)
+                || row["pane_id"] != pane.pane_id.as_str()
+                || !endpoint(team, row).is_some_and(|bound| same_endpoint(&bound, socket))
+            {
+                continue;
+            }
+            let d =
+                crate::direct_delivery::directory(workspace, Some(key)).map_err(|_| CONFLICT)?;
+            let e = d.endpoint(id).map_err(|_| CONFLICT)?;
+            if e.pane_id != pane.pane_id.as_str() || !same_endpoint(&e.socket, socket) {
+                return Err(CONFLICT);
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            match pi_pane::observe(&e, deadline) {
+                Ok(pi) => changed |= pi.bind(&d, &e, Some(chain)).map_err(|_| CONFLICT)?,
+                Err(err) if err == pi_pane::EMPTY => continue,
+                Err(_) => return Err(CONFLICT),
+            }
+        }
+    }
+    if changed {
+        read_state(workspace).map_err(|_| CONFLICT)
+    } else {
+        Ok(state)
+    }
+}

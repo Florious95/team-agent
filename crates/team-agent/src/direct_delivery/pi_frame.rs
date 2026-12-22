@@ -1,8 +1,7 @@
 //! One complete, shell-inert LF-terminated RPC prompt. A successful paste
 //! is not a receipt: require a matching response or native session entry.
 use super::{
-    input_lock, native_output, pane_identity, pi_pane::Observation, stage_raw, tmux, Directory,
-    Endpoint,
+    input_lock, native_output, pane_identity, pi_pane::PiPane, stage_raw, tmux, Directory, Endpoint,
 };
 use crate::inbox_store::{self, StoredRecord};
 use serde_json::{json, Value};
@@ -101,7 +100,7 @@ fn recorded(d: &Directory, e: &Endpoint, text: &str, at: i64) -> Option<String> 
 pub(super) fn send(
     d: &Directory,
     e: &Endpoint,
-    pi: &Observation,
+    pi: &PiPane,
     stored: &StoredRecord,
     text: &str,
 ) -> Result<Value, String> {
