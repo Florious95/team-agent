@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use super::{ BackendKind, CaptureRange, CapturedText, Key, PaneField, PaneId, PaneInfo, PaneLiveness, SessionName, SpawnResult, Target, Transport, TransportError, WindowName };
 
 /// Ready markers for Claude, Codex and Copilot in tests unrelated to startup prompts.
-pub const READY_SCREEN: &str = "Claude Code\n❯ \nOpenAI Codex\n❯\n / commands · ? help\n";
+/// Claude's input row sits between two full-width rules; the other providers read their own prompt row.
+pub const READY_SCREEN: &str = "OpenAI Codex\n❯\nClaude Code\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n / commands · ? help\n";
 
 #[test]
 fn ready_screen_classifies_ready_for_claude_codex_copilot() {

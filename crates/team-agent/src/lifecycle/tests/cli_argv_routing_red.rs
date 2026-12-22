@@ -199,7 +199,7 @@ fn offline() -> OfflineTransport {
     for index in 0..=8 {
         t = t.with_capture_for_pane(
             format!("%{index}"),
-            "Claude Code\n> \nOpenAI Codex\ncodex>\n❯\n / commands · ? help\n",
+            crate::transport::test_support::READY_SCREEN,
         );
     }
     t

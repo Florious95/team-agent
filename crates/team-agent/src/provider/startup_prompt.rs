@@ -796,17 +796,19 @@ mod tests {
 
     #[test]
     fn claude_worker_trust_accepts_either_default_and_ignores_stale_or_other_prompts() {
+        let rule = "─".repeat(40);
+        let ready = format!("Claude Code v2\n{rule}\n❯\n{rule}");
         for (choice, expected) in [("❯ 1. Yes, I trust this folder\n  2. No, exit", vec![Key::Enter]),
             ("  1. Yes, I trust this folder\n❯ 2. No, exit", vec![Key::Up, Key::Enter]),
             ("❯ No, exit\n  Yes, I trust this folder", vec![Key::Down, Key::Enter]),
             ("  No, exit\n❯ Yes, I trust this folder", vec![Key::Enter])] {
             let trust = format!("Is this a project you created or one you trust?\n{choice}");
             assert_eq!(classify_claude_startup_screen(&trust), StartupScreenDecision::AnswerWorkspaceTrust);
-            let t = ScriptedTransport { screens: Mutex::new(vec![trust.clone(), "Claude Code v2\n❯".into()]), sent: Mutex::new(Vec::new()) };
+            let t = ScriptedTransport { screens: Mutex::new(vec![trust.clone(), ready.clone()]), sent: Mutex::new(Vec::new()) };
             let handled = claude_handle_startup_prompts(&t, &Target::Pane(PaneId::new("%1")), 2, 0.0);
             assert_eq!(handled.handled.len(), 1);
             assert_eq!(*t.sent.lock().unwrap(), vec![expected]);
-            assert_eq!(classify_claude_startup_screen(&format!("{trust}\nClaude Code v2\n❯")), StartupScreenDecision::Ready);
+            assert_eq!(classify_claude_startup_screen(&format!("{trust}\n{ready}")), StartupScreenDecision::Ready);
         }
         assert_eq!(classify_claude_startup_screen("Allow this command?\n  1. Yes, I trust this folder\n❯ 2. No, exit"), StartupScreenDecision::KeepPolling);
     }
