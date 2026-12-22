@@ -129,18 +129,12 @@ fn m01_tools_list_wire_exposes_exactly_three_tools_for_all_service_scopes() {
         assert_eq!(
             report["inputSchema"],
             json!({
-                "type":"object", "required":[], "additionalProperties":false,
+                "type":"object", "required":["status","summary"], "additionalProperties":false,
                 "properties":{
-                    "envelope":{"type":"object","description":"Optional full result envelope.","additionalProperties":true},
-                    "summary":{"type":"string","description":"Short result summary."},
                     "status":{"type":"string","description":"Result status."},
-                    "changes":{"type":"array","description":"Changed files or artifacts.","items":{"type":"object","additionalProperties":true}},
-                    "tests":{"type":"array","description":"Tests or checks performed.","items":{"type":"object","additionalProperties":true}},
-                    "risks":{"type":"array","description":"Risks or blockers.","items":{"type":"object","additionalProperties":true}},
+                    "summary":{"type":"string","description":"Short result summary."},
                     "artifacts":{"type":"array","description":"Artifact references.","items":{"type":"object","additionalProperties":true}},
-                    "next_actions":{"type":"array","description":"Suggested next actions.","items":{"type":"object","additionalProperties":true}},
                     "task_id":{"type":"string","description":"Optional task id override."},
-                    "agent_id":{"type":"string","description":"Optional reporting agent id; must match the verified server identity."},
                     "presentation":{
                         "type":"object", "description":"Optional durable presentation routing.",
                         "properties":{
@@ -543,7 +537,7 @@ fn m05_direct_input_and_full_envelope_reports_persist_and_reach_the_leader_witho
     let first = sim::McpSimHarness::new();
     send_cli_input(&first, "worker_a", "M05_MINIMAL_INPUT");
     let mut worker = sim::spawn_mcp_client_without_catalog_check(first.workspace_path(), "worker_a", "teamA");
-    let minimal = worker.call_tool("report_result", json!({"task_id":"task_mcp","summary":"M05_MINIMAL_RESULT"}));
+    let minimal = worker.call_tool("report_result", json!({"task_id":"task_mcp","status":"success","summary":"M05_MINIMAL_RESULT"}));
     assert!(!minimal.is_error, "minimal report_result: {}", minimal.body);
     let record = inbox_report(&first, minimal.body["message_id"].as_str().unwrap());
     assert_eq!(record["team"], "teamA");
@@ -570,6 +564,7 @@ fn m05_direct_input_and_full_envelope_reports_persist_and_reach_the_leader_witho
         assert_eq!(stored[field], envelope[field], "lossless result field {field}");
     }
     assert_eq!(stored["presentation"]["case_id"], "m05");
+    assert_eq!(full.body["presentation"]["case_id"], "m05", "the receipt echoes case_id");
     assert_eq!(record["team"], "teamA");
     assert_eq!(stored["agent_id"], "worker_a");
     assert_eq!(stored["task_id"], "task_mcp");
@@ -627,7 +622,7 @@ fn m07_identity_scope_and_foreign_task_guards_run_before_business_effects() {
     let status_scope = worker.call_tool("get_team_status", json!({"team_id":"teamB"}));
     assert!(status_scope.is_error, "status cannot widen scope from captured owner team: {}", status_scope.body);
     assert_ne!(status_scope.body["reason"], json!("unknown_tool"));
-    let foreign_task = worker.call_tool("report_result", json!({"agent_id":"worker_a","task_id":"teamB_task","summary":"M07_FOREIGN_TASK"}));
+    let foreign_task = worker.call_tool("report_result", json!({"agent_id":"worker_a","task_id":"teamB_task","status":"success","summary":"M07_FOREIGN_TASK"}));
     assert_ne!(foreign_task.body["reason"], json!("unknown_tool"), "retained report_result must reach task-ownership validation");
     for marker in ["M07_SPOOF", "M07_SCOPE", "M07_CROSS_TEAM", "M07_FORGED_REPORT", "M07_FORGED_ENVELOPE", "M07_REPORT_SCOPE"] {
         let rows = harness.message_rows_containing(marker);

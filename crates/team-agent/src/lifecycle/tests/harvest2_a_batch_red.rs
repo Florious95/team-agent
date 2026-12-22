@@ -164,25 +164,24 @@ Python's else->success); got {status:?}"
     );
 }
 
-/// T3-1 parity lock (cr path 1): a MISSING / null / empty status is the
-/// parity-locked implicit-success convention (like exit code 0) — it must default to
-/// Success and RS must NOT accidentally change it. Anchor: N38 parity.
+/// T3-1, re-signed for report_result v2: a MISSING / null / empty status is never an
+/// implicit success; it reads as Partial. The name predates v2 and is kept because the
+/// stage 3 census protects it.
 #[test]
 fn t3_normalize_missing_or_empty_status_is_success_parity_lock() {
     let mut failures = Vec::new();
     for (label, input) in [("missing/null", None), ("empty", Some(""))] {
         let status = normalize_result_status(input);
-        if status != ResultStatus::Success {
+        if status != ResultStatus::Partial {
             failures.push(format!(
-                "T3-1 parity lock: {label} status ({input:?}) must default to Success \
-(Python normalize.py:106 `_text(value) or \"success\"`, implicit-success convention); \
-got {status:?}"
+                "T3-1: {label} status ({input:?}) must read as Partial, never an implicit \
+success (report_result v2); got {status:?}"
             ));
         }
     }
     assert!(
         failures.is_empty(),
-        "T3-1 parity lock failed:\n{}",
+        "T3-1 failed:\n{}",
         failures.join("\n")
     );
 }
@@ -231,10 +230,9 @@ provider.result.unknown_status_normalized event; events tail={}",
     );
 }
 
-/// T3-1b (normalize summary) — RE-SCOPED to a Python-parity lock (cr 2026-06-10, same
-/// as the R2 precedent): a missing summary MUST default to the literal "completed"
-/// (Python normalize.py:68 `_text(env.get("summary")) or "completed"`). Any other
-/// default string is a parity divergence = FAIL. Anchor: N38 parity, not honesty.
+/// T3-1b (normalize summary), re-signed for report_result v2: a missing summary stays
+/// empty; no "completed" text is invented. The name predates v2 and is kept because the
+/// stage 3 census protects it.
 #[test]
 fn t3_normalize_missing_summary_defaults_to_completed_python_parity() {
     let env = team_agent::mcp_server::normalize::normalize_report_envelope(&serde_json::json!({
@@ -243,9 +241,8 @@ fn t3_normalize_missing_summary_defaults_to_completed_python_parity() {
         "status": "failed",
     }));
     assert_eq!(
-        env.summary, "completed",
-        "T3-1b (parity lock): a missing summary must default to the literal \"completed\" \
-(Python normalize.py:68 byte-for-byte); any other default diverges from parity. got {:?}",
+        env.summary, "",
+        "T3-1b: a missing summary must stay empty (report_result v2). got {:?}",
         env.summary
     );
 }

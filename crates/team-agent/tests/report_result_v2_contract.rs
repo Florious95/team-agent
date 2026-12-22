@@ -181,7 +181,7 @@ impl Case {
                 "the receipt echoes {field}: {body}"
             );
         }
-        for field in ["sink", "class"] {
+        for field in ["sink", "class", "case_id"] {
             assert_eq!(
                 body["presentation"][field], envelope["presentation"][field],
                 "the receipt echoes the presentation {field}: {body}"

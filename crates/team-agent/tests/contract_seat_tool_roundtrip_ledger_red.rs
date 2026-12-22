@@ -368,6 +368,24 @@ fn g_refused_calls_never_count() {
 }
 
 #[test]
+fn g_refused_report_never_counts_and_a_corrected_retry_does() {
+    let fixture = Fixture::new("refused-report");
+    let mut server = fixture.server();
+    let (refused, ok) = server.call("report_result", json!({"summary": "no status"}));
+    assert!(!ok, "{refused}");
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("report_result requires non-empty string status and summary; missing or invalid: status"),
+        "{refused}"
+    );
+    server.settle();
+    assert_eq!(fixture.completed(), Vec::<String>::new());
+    report(&mut server);
+    server.settle();
+    assert_eq!(fixture.completed(), vec!["ReportResult".to_owned()]);
+}
+
+#[test]
 fn g_server_readiness_facts_are_recorded_on_the_connection() {
     let fixture = Fixture::new("ready");
     let mut server = fixture.server();

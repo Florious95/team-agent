@@ -64,7 +64,7 @@ fn tp03_worker_result_route_is_inert_and_cannot_redirect_leader_delivery() {
     let legal = worker.call_tool(
         "report_result",
         json!({
-            "task_id": "task_mcp", "summary": "TP03_LEGAL_BACKING"
+            "task_id": "task_mcp", "status": "success", "summary": "TP03_LEGAL_BACKING"
         }),
     );
     assert!(!legal.is_error, "{}", legal.body);
