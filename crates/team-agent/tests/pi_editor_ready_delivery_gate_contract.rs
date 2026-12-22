@@ -17,8 +17,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-#[path = "support/pi_host.rs"]
-mod pi_host;
+#[path = "support/direct_fixture.rs"]
+mod direct_fixture;
 
 const TEAM: &str = "alpha";
 /// The session the Pi worker's launch command names.
@@ -201,7 +201,7 @@ impl Rig {
     }
 
     fn spawn(&mut self, name: &str, dialect: &str) -> Seat {
-        let host = if dialect == "pi" { pi_host::pi_host(SESSION) } else { String::new() };
+        let host = if dialect == "pi" { direct_fixture::pi_host(SESSION) } else { String::new() };
         let command = format!("exec {host}python3 '{}' '{}' '{name}' {dialect} 0", self.script.display(), self.root.display());
         let spawned_at = (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
         let target = format!("{}:", self.session);

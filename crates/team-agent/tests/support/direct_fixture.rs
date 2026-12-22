@@ -6,8 +6,13 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-#[path = "pi_host.rs"]
-mod pi_host;
+/// Shell prefix that runs a scripted Pi as the pane's Pi process (see `pi_host.js`).
+pub const PI_HOST: &str = concat!("node '", env!("CARGO_MANIFEST_DIR"), "/tests/support/pi_host.js' ");
+
+/// As `PI_HOST`, for a seat the test launches itself: the command names the seat's session.
+pub fn pi_host(session: &str) -> String {
+    format!("{PI_HOST}pi --session-id {session} ")
+}
 
 pub struct DirectFixture {
     pub root: PathBuf,
@@ -30,7 +35,7 @@ impl DirectFixture {
 
     /// As `new`, with the worker receiver running as a Pi process.
     pub fn pi() -> Self {
-        Self::with_host(&pi_host::pi_host(Self::PI_SESSION))
+        Self::with_host(&pi_host(Self::PI_SESSION))
     }
 
     fn with_host(host: &str) -> Self {

@@ -23,10 +23,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "support/direct_fixture.rs"]
+mod direct_fixture;
 #[path = "support/hermetic.rs"]
 mod hermetic;
-#[path = "support/pi_host.rs"]
-mod pi_host;
 
 use hermetic::HermeticTestEnv;
 use serde_json::{json, Value};
@@ -163,7 +163,7 @@ impl Station {
         // `receiver.py` stands in for Pi seats; a seat's process runs in its workspace.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let session = format!("00000000-0000-4000-8000-{:012x}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        let host = if script == "receiver.py" { pi_host::pi_host(&session) } else { String::new() };
+        let host = if script == "receiver.py" { direct_fixture::pi_host(&session) } else { String::new() };
         let program = format!(
             "exec {host}python3 '{}' '{name}' '{}'",
             self.root.join(script).display(),
