@@ -22,7 +22,7 @@ pub enum MessageTarget {
 pub struct TrustedSender {
     agent_id: AgentId,
     full_name: Option<String>,
-    seat_team: Option<String>,
+    seat: Option<(std::path::PathBuf, String)>,
 }
 
 impl TrustedSender {
@@ -35,25 +35,25 @@ impl TrustedSender {
         Self {
             agent_id,
             full_name: Some(full_name),
-            seat_team: None,
+            seat: None,
         }
     }
 
     pub(crate) fn seat(agent: &str, workspace: &std::path::Path, team: &str) -> Self {
         let mut sender = Self::from_runtime_identity_with_source(AgentId::new(agent), workspace.display(), team);
-        sender.seat_team = Some(team.to_owned());
+        sender.seat = Some((workspace.to_owned(), team.to_owned()));
         sender
     }
 
-    pub(crate) fn seat_team(&self) -> Option<&str> {
-        self.seat_team.as_deref()
+    pub(crate) fn seat_scope(&self) -> Option<(&std::path::Path, &str)> {
+        self.seat.as_ref().map(|(workspace, team)| (workspace.as_path(), team.as_str()))
     }
 
     pub fn operator() -> Self {
         Self {
             agent_id: AgentId::new("operator"),
             full_name: None,
-            seat_team: None,
+            seat: None,
         }
     }
 

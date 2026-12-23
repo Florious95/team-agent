@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) mod followup;
+mod member;
+pub(crate) use member::member_directory;
 #[cfg(unix)]
 pub(crate) mod pi_pane;
 #[cfg(unix)]
@@ -136,6 +138,12 @@ pub(crate) fn directory_for_recipient(workspace: &Path, team: Option<&str>, reci
     select_directory(workspace, team, Some(recipient))
 }
 
+fn matches_selector(requested: &str, key: &str, value: &Value) -> bool {
+    crate::state::projection::team_selector_matches(requested, key, value)
+        || ["team_id", "team_name", "tmux_session", "team_dir"].iter()
+            .any(|name| field(value, name) == Some(requested))
+}
+
 fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str>) -> Result<Directory, AddressError> {
     let workspace = crate::model::paths::canonical_run_workspace(workspace)
         .map_err(|e| AddressError::new("internal_runtime_error", e.to_string()))?;
@@ -157,11 +165,9 @@ fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str
         .filter(|teams| !teams.is_empty())
     else {
         if let Some(requested) = team {
-            let matches = crate::state::projection::team_selector_matches(
+            let matches = matches_selector(
                 requested, field(&snapshot, "team_key").or_else(|| field(&snapshot, "active_team_key")).unwrap_or(""), &snapshot,
-            ) || ["team_id", "team_name", "tmux_session", "team_dir"]
-                .iter()
-                .any(|key| field(&snapshot, key) == Some(requested));
+            );
             if !matches {
                 return Err(AddressError::new("team_key_not_found", format!("unknown team: {requested}")));
             }
@@ -173,11 +179,6 @@ fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str
             .or_else(|| field(&snapshot, "team_name"))
             .or(team).map(str::to_string);
         return Ok(Directory { workspace, team: canonical, state: snapshot });
-    };
-    let matches_selector = |requested: &str, key: &str, value: &Value| {
-        crate::state::projection::team_selector_matches(requested, key, value)
-            || ["team_id", "team_name", "tmux_session", "team_dir"].iter()
-                .any(|name| field(value, name) == Some(requested))
     };
     // active_team_key is a projection pointer, not caller authority. Inbox and
     // send share the same alive-team predicate as the read-only status gate.

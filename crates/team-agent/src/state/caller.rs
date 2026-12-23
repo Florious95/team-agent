@@ -93,7 +93,7 @@ pub(crate) type Capture = Result<Binding, CaptureFailure>;
 
 pub(crate) fn capture(workspace: &Path) -> Capture {
     let state = read_state(workspace)?;
-    let caller = resolve_state(workspace, state).map_err(|_| CaptureFailure::Conflict)?;
+    let caller = resolve_state(workspace, state, false).map_err(|_| CaptureFailure::Conflict)?;
     let ambiguous = caller.leaders.len() > 1 && caller.managed_team.is_none();
     caller.tool_binding().ok_or(if ambiguous {
         CaptureFailure::Ambiguous
@@ -103,15 +103,19 @@ pub(crate) fn capture(workspace: &Path) -> Capture {
 }
 
 pub(crate) fn resolve(workspace: &Path) -> Result<Caller, &'static str> {
-    resolve_state(workspace, read_state(workspace).map_err(|_| CONFLICT)?)
+    resolve_state(workspace, read_state(workspace).map_err(|_| CONFLICT)?, false)
 }
 
-pub(crate) fn resolve_sender(workspace: &Path) -> Result<Caller, &'static str> {
+pub(crate) fn probe(workspace: &Path) -> Result<Caller, &'static str> {
+    resolve_state(workspace, read_state(workspace).map_err(|_| CONFLICT)?, true)
+}
+
+pub(crate) fn resolve_sender(workspace: &Path, readonly: bool) -> Result<Caller, &'static str> {
     let state = read_state(workspace).unwrap_or(Value::Null);
     let chain = ancestors();
     let terminal = env_pane().and_then(|pane| locate_terminal(&pane, &chain));
     #[cfg(unix)]
-    let state = pi::refresh_pi(workspace, state, terminal.as_ref(), &chain)?;
+    let state = if readonly { state } else { pi::refresh_pi(workspace, state, terminal.as_ref(), &chain)? };
     let mut caller = match_records(&state, &chain, terminal).map_err(|_| CONFLICT)?;
     caller.other_worker_workspace = session_workspace(&caller)
         .unwrap_or(None)
@@ -130,13 +134,13 @@ fn read_state(workspace: &Path) -> Result<Value, CaptureFailure> {
     }
 }
 
-fn resolve_state(workspace: &Path, state: Value) -> Result<Caller, &'static str> {
+fn resolve_state(workspace: &Path, state: Value, readonly: bool) -> Result<Caller, &'static str> {
     let chain = ancestors();
     let terminal = env_pane()
         .map(|pane| locate_terminal(&pane, &chain).ok_or(CONFLICT))
         .transpose()?;
     #[cfg(unix)]
-    let state = pi::refresh_pi(workspace, state, terminal.as_ref(), &chain)?;
+    let state = if readonly { state } else { pi::refresh_pi(workspace, state, terminal.as_ref(), &chain)? };
     let mut caller = match_records(&state, &chain, terminal)?;
     if let Some(owner) = session_workspace(&caller).map_err(|_| CONFLICT)? {
         // Session ownership is a fence, not a credential. A lost worker row
@@ -188,6 +192,27 @@ pub(crate) fn from_state(state: &Value) -> Result<Caller, &'static str> {
         .map(|pane| locate_terminal(&pane, &chain).ok_or(CONFLICT))
         .transpose()?;
     match_records(state, &chain, terminal)
+}
+
+/// Verify only the selected lease. Do not refresh, claim, or infer from a pane number.
+pub(crate) fn leads_for_send(workspace: &Path, key: &str, team: Value) -> bool {
+    let owner = &team["team_owner"];
+    let receiver = &team["leader_receiver"];
+    if team["status"].as_str().is_some_and(super::projection::team_status_is_terminal)
+        || !owner["pane_id"].is_string() || !receiver["pane_birth_identity"].is_string()
+        || receiver["authorized_team_workspace"].as_str().is_some_and(|s| !same_path(workspace, s))
+        || team["owner_epoch"].is_number() && team["owner_epoch"] != receiver["owner_epoch"]
+        || ["pane_pid", "pane_birth_identity", "binding_nonce", "pi_occupant"].iter()
+            .any(|field| owner.get(*field).is_some_and(|v| v != &receiver[*field]))
+    {
+        return false;
+    }
+    let state = json!({"teams": { (key): team }});
+    let chain = ancestors();
+    let terminal = env_pane().and_then(|pane| locate_terminal(&pane, &chain));
+    match_records(&state, &chain, terminal)
+        .and_then(|caller| check_workspace(workspace, &state, caller))
+        .is_ok_and(|caller| !caller.leaders.is_empty())
 }
 
 fn match_records(

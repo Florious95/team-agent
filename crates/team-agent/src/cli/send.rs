@@ -17,7 +17,7 @@ pub(super) fn cmd_send_with_status(args: &SendArgs, statuses: &[String]) -> Resu
 
 pub fn cmd_send_bare(args: &SendArgs) -> Result<CmdResult, CliError> {
     crate::station::send::validate_bare_payload(&args.message.join(" ")).map_err(CliError::Usage)?;
-    if args.sender.as_str() != "leader" && args.sender.display_name() != "operator" {
+    if args.sender.seat_scope().is_none() && args.sender.as_str() != "leader" && args.sender.display_name() != "operator" {
         return Err(CliError::Usage("--bare requires a trusted leader/operator".into()));
     }
     cmd_send_framed(args, crate::direct_delivery::Framing::Bare, None)
@@ -37,14 +37,18 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing,
         ));
     }
     logical_to_from_args(args, args.to_leader.as_deref())?;
+    let seat = args.sender.seat_scope();
+    if let (Some(_), Some(alias)) = (seat, args.to_leader.as_deref()) {
+        return refused_outcome(args, &args.workspace, args.team.as_deref(), crate::station::send::refuse_scope(alias, &[]));
+    }
     let alias = args.to_leader.as_deref().map(read_host_leader_alias).transpose()?;
     let logical_to = logical_to_from_args(args, alias.as_ref().map(|_| "leader"))?;
     let content = args.message.join(" ");
     if content.is_empty() { return Err(CliError::Usage("empty_message: send requires a nonempty message".into())); }
     let (workspace, team) = alias.as_ref().map_or((&args.workspace, args.team.as_deref()),
         |entry| (&entry.workspace, Some(entry.team_key.as_str())));
-    let authority = match args.sender.seat_team() {
-        Some(team) => crate::station::send::Authority::Seat { sender: args.sender.as_str(), team },
+    let authority = match seat {
+        Some((_, team)) => crate::station::send::Authority::Seat { sender: args.sender.as_str(), team },
         None => crate::station::send::Authority::Operator { sender: args.sender.display_name() },
     };
     let outcome = crate::station::send::execute_with_framing(crate::station::send::Request {
@@ -53,7 +57,9 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing,
         presentation: &args.presentation,
         mailbox: args.presentation.sink != crate::messaging::presentation::PresentationSink::Leader,
         envelope: None,
-    }, authority, framing, crate::station::send::Options { report_status, ..Default::default() });
+    }, authority, framing, crate::station::send::Options {
+        cli_home: seat.map(|(workspace, _)| workspace), report_status, ..Default::default()
+    });
     let value = match outcome {
         Ok(value) if value["status"] == "refused" => return refused_outcome(args, workspace, team, value),
         Ok(value) => value,
@@ -151,12 +157,65 @@ pub(super) fn human_brief(value: &Value) -> String {
     line
 }
 
+pub(super) fn resolve_caller(
+    cwd: &Path,
+    destination: &Path,
+    readonly: bool,
+) -> Result<(PathBuf, crate::state::caller::Caller), CliError> {
+    let resolve = |path: &Path| crate::state::caller::resolve_sender(path, readonly)
+        .map_err(|e| CliError::Usage(e.into()));
+    let mut source = crate::model::paths::canonical_run_workspace(cwd)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+    let mut caller = resolve(&source)?;
+    if let Some(home) = caller.other_worker_workspace.take() {
+        // The terminal session locates the membership record, not the destination.
+        source = home;
+        caller = resolve(&source)?;
+    } else if caller.member.is_none() && caller.leaders.is_empty() && source != destination {
+        source = destination.to_owned();
+        caller = resolve(&source)?;
+    }
+    Ok((source, caller))
+}
+
+fn scope_action(agent: &str, home: &Path, team: &str) -> String {
+    format!("{agent} belongs to team {team}. Send via your leader: team-agent send leader 'message' --team {} --workspace {}",
+        shell_quote(team), shell_quote(&home.to_string_lossy()))
+}
+
+/// Scope only: no recipient, self-target check, input, or Pi rebinding.
+pub(super) fn probe_scope(workspace: &Path, team: &str) -> Result<(), (&'static str, String)> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| workspace.to_owned());
+    let (home, caller) = resolve_caller(&cwd, workspace, true)
+        .map_err(|_| (crate::state::caller::CONFLICT, "Retry from the actual caller terminal".into()))?;
+    if let Some(member) = caller.member {
+        if crate::direct_delivery::member_directory(&home, &member.team, workspace, Some(team)).is_none() {
+            return Err(("peer_not_in_scope", scope_action(&member.agent, &home, &member.team)));
+        }
+    }
+    Ok(())
+}
+
 fn refused_outcome(
     args: &SendArgs,
     workspace: &std::path::Path,
     team: Option<&str>,
     mut value: serde_json::Value,
 ) -> Result<CmdResult, CliError> {
+    if let Some((home, bound)) = args.sender.seat_scope() {
+        // Never repeat member lookups with an unscoped resolver, even for diagnostics.
+        for detail in value["invalid_details"].as_array_mut().into_iter().flatten() {
+            if detail["reason"] == "peer_not_in_scope" {
+                detail["action"] = json!(scope_action(args.sender.as_str(), home, bound));
+                detail["hint"] = detail["action"].clone();
+            }
+        }
+        if value["reason"] == "peer_not_in_scope" {
+            value["action"] = value["invalid_details"][0]["action"].clone();
+            value["hint"] = value["action"].clone();
+        }
+        return Ok(CmdResult::from_json(value, args.json));
+    }
     let mut first_error = None;
     for (index, detail) in value["invalid_details"].as_array_mut().into_iter().flatten().enumerate() {
         if matches!(detail["reason"].as_str(), Some("workspace_not_found" | "state_not_found")) { continue; }
