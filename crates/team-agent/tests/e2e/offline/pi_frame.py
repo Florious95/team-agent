@@ -27,11 +27,24 @@ MODEL = ["--model", "m35/m35-chat"]
 SEND = "mcp__team_orchestrator__send_message"
 # Quotes, backslash, substitution, backticks, history, globs, CJK and an astral emoji.
 AWKWARD = 'q"q \'s\' b\\s \\n $(id) $HOME `id` !! * ~ ; & | > < # 中文 \U0001f680'
+CHINESE = "这是一段用来核对显示长度的中文回信，"
+HEAD = re.compile(r"Team Agent message from [^:\n]+:\n\n")
+NOTICE = "[truncated; full message is stored in inbox]"
+LIMIT = 1000
 SHELLS = {"bash": ["/bin/bash", "--noprofile", "--norc", "-i"], "zsh": ["/bin/zsh", "-f", "-i"], "sh": ["/bin/sh", "-i"]}
 
 
+def escaped(text):
+    """Bytes the text takes inside a frame: one for an inert ASCII character, six per other UTF-16 unit."""
+    units = text.encode("utf-16-be", "surrogatepass")
+    return sum(1 if not hi and re.fullmatch("[A-Za-z0-9 ,.:_-]", chr(lo)) else 6 for hi, lo in zip(units[::2], units[1::2]))
+
+
 def recorder(c):
-    """Passthrough tmux on PATH: keep argv and staged bytes, and optionally act just before a paste."""
+    """Passthrough tmux on PATH: keep argv and staged bytes, and optionally act just before a paste.
+
+    While the file `mute` exists, screen captures lose every prompt response, as a torn terminal would.
+    """
     real = shutil.which("tmux", path=c.env["PATH"])
     require(real, "tmux not found")
     ops = c.root / "ops"
@@ -48,6 +61,11 @@ for a do
   last=$a
 done
 if test -n "$paste" && mv %s %s 2>/dev/null; then /bin/sh %s; fi
+case " $* " in *" capture-pane "*) if test -e %s; then
+  mv "$o.tmp" "$o.argv"
+  %s "$@" | LC_ALL=C /usr/bin/sed '/"command":"prompt"/d'
+  exit
+fi;; esac
 if test -n "$load"; then
   if test "$last" = -; then cat > "$o.in"; else cat "$last" > "$o.in"; fi
   mv "$o.tmp" "$o.argv"
@@ -55,7 +73,8 @@ if test -n "$load"; then
 fi
 mv "$o.tmp" "$o.argv"
 exec %s "$@"
-""" % tuple(shlex.quote(str(x)) for x in (ops, c.root / "spawn", c.root / "hook", c.root / "hook.fired", c.root / "hook.fired", real, real)))
+""" % tuple(shlex.quote(str(x)) for x in (ops, c.root / "spawn", c.root / "hook", c.root / "hook.fired", c.root / "hook.fired",
+                                                c.root / "mute", real, real, real)))
     path.chmod(0o700)
     return real, ops
 
@@ -136,7 +155,7 @@ class Rig:
         prepare(c)
         self.real, self.ops = recorder(c)
         self.role, self.boot = "ROLE" + c.token, "BOOT" + c.token
-        self.failed, self.serial, self.requests, self.answers = [], 0, [], {}
+        self.failed, self.serial, self.requests, self.answers, self.replies = [], 0, [], {}, {}
         self.log = c.report["log"] = []
         c.wire.script = self.script
 
@@ -177,7 +196,7 @@ class Rig:
             return Reply(tool="bash", args={"command": wait}, call_id="occupy" + n)
         ask = re.search("REPLY_" + self.token + "_([0-9]+)", text)
         if worker and ask:
-            return Reply(tool=SEND, args={"to": "leader", "content": f"ANSWER_{self.token}_{ask[1]}."}, call_id="reply" + ask[1])
+            return Reply(tool=SEND, args={"to": "leader", "content": self.replies[ask[1]]}, call_id="reply" + ask[1])
         return Reply(text="NOTED")
 
     extra, control = [], False
@@ -227,8 +246,32 @@ class Rig:
             if data.get("type") == "prompt":
                 self.expect(data.get("streamingBehavior") == "followUp" and isinstance(data.get("id"), str) and data["id"],
                             label + ": prompt frame lacks id or followUp")
-                prompts.append(data)
+                prompts.append(dict(data, raw=body))
         return prompts
+
+    def shown(self, text, turn, prompt, row, label):
+        """An RPC turn is the header and the whole text, or an excerpt and one notice when that cannot fit.
+
+        No inbox reference or message ID is visible either way. Returns the size of the untruncated frame.
+        """
+        self.expect(turn == prompt["message"], label + ": the native turn is not the frame's message")
+        ids = [row.get("message_id"), row.get("dedupe_key"), (row.get("record_ref") or {}).get("checksum")]
+        leaked = [k for k in ("[Team Agent inbox", "ss1:", *filter(None, ids)) if k in turn]
+        self.expect(not leaked, f"{label}: visible message carries an internal reference {leaked[:1]}")
+        head = HEAD.match(turn)
+        if not self.expect(head, label + ": message does not name its sender"):
+            return None
+        body, raw = turn[head.end():], len(prompt["raw"])
+        size = raw - escaped(prompt["message"]) + escaped(head[0] + text)
+        if size <= LIMIT:
+            self.expect(body == text, f"{label}: a {size}-byte frame fits, but the text was altered")
+            return size
+        cut, found, rest = body.partition(NOTICE)
+        self.expect(found and not rest.strip(), label + ": shortened text does not end with the truncation notice")
+        excerpt = cut.rstrip("\n ")
+        self.expect(excerpt and text.startswith(excerpt), label + ": excerpt is not a whole-character prefix")
+        self.expect(raw >= 900, f"{label}: excerpt wastes the frame ({raw} bytes)")
+        return size
 
     def audit(self):
         text = "\n".join(p.read_bytes().decode("utf8", "replace").replace("\0", " ") for p in self.seen_ops())
@@ -411,15 +454,35 @@ class Seat:
         self.recorded(sent, label)
         ok = self.rig.expect(n == 1, f"{label}: {n} native turns, live={sent['row'].get('live')}")
         self.rig.expect(sent["row"].get("live") is True or n != 1, label + ": landed but the receipt is not live")
-        if ok and whole:
+        if self.mode == "rpc":
+            sent["size"] = self.framed(sent["mark"], sent["text"], sent["before"], sent["row"], label) if ok else None
+            if ok:
+                self.native_receipt(sent["row"], label)
+            else:
+                self.rig.frames(self.pane, sent["before"], label)
+        elif ok and whole:
             text, = [t for t in self.turns() if sent["mark"] in t]
             # Pi itself trims the ends of an editor submission.
             self.rig.expect(sent["text"].strip() in text, label + ": message text was altered")
-        if self.mode == "rpc":
-            prompts = self.rig.frames(self.pane, sent["before"], label)
-            self.rig.expect(not ok or sum(sent["mark"] in str(p.get("message")) for p in prompts) == 1, label + ": not exactly one prompt frame")
         self.sent.append(sent["mark"])
         return ok
+
+    def framed(self, mark, text, before, row, label):
+        """The one frame written for a landed message, compared with the turn it opened."""
+        mine = [p for p in self.rig.frames(self.pane, before, label) if mark in str(p.get("message"))]
+        if self.rig.expect(len(mine) == 1, label + ": not exactly one prompt frame"):
+            turn, = [t for t in self.turns() if mark in t]
+            return self.rig.shown(text, turn, mine[0], row, label)
+
+    def native_receipt(self, row, label, *dispositions):
+        """Only Pi's own confirmation makes a frame live. The test-side sender has no such receipt."""
+        if self.rig.control:
+            return
+        got = {k: row.get(k) for k in ("route", "delivery", "submission", "accepted", "live", "disposition")}
+        want = dict(route="pi_tmux_rpc", delivery="native", submission="accepted", accepted=True, live=True)
+        self.rig.expect(got == dict(want, disposition=got["disposition"])
+                        and got["disposition"] in (dispositions or ("started", "queued", "recorded")),
+                        f"{label}: not a confirmed native receipt {got}")
 
     def refused(self, sent, label):
         """Nobody there can take it: stored, not live, and nothing written to the pane."""
@@ -539,37 +602,39 @@ def brief(rig, size=6000):
     return line * (size // len(line.encode()) + 1)
 
 
-def answered(rig, worker, target, label):
+def answered(rig, worker, target, label, body=""):
     if rig.control:
         return  # the reply path is the product's own, so the reference sender cannot vouch for it
     """The worker's own MCP send must be accepted and reach the leader's current mode exactly once."""
+    n, before = rig.serial + 1, rig.seen_ops()
+    mark = f"ANSWER_{rig.token}_{n}."
+    text = rig.replies[str(n)] = mark + (" " + body if body else "")
     asked = worker.send(tag="REPLY")
-    n = rig.serial
     worker.lands(asked, label + ": request")
     end = time.monotonic() + 15
     while time.monotonic() < end and f"reply{n}" not in rig.answers:
         time.sleep(0.05)
     raw = str(rig.answers.get(f"reply{n}"))
     rig.expect('"stored":true' in raw.replace(" ", "").replace("\\", ""), label + ": worker reply refused: " + raw[:120])
-    mark = f"ANSWER_{rig.token}_{n}."
     end = time.monotonic() + 8
     while time.monotonic() < end and not target.count(mark):
         time.sleep(0.05)
     got = target.count(mark)
     rig.expect(got == 1, f"{label}: worker reply produced {got} leader turns")
+    rows = [m for m in inbox(rig.c, target.to) if mark in m["content"]]
+    rig.expect([m["content"] for m in rows] == [text], label + ": full reply is not stored exactly once")
+    if got == 1 and target.mode == "rpc":
+        target.framed(mark, text, before, rows[0] if rows else {}, label + ": reply")
     target.sent.append(mark)
 
 
 def idle(rig, seat, label):
-    refs = []
-    for name, body in (("awkward", AWKWARD), ("plain", ""), ("brief", brief(rig)), ("brief again", brief(rig, 3000))):
+    for name, body in (("awkward", AWKWARD), ("plain", ""), ("Chinese", CHINESE), ("brief", brief(rig)),
+                       ("long Chinese", CHINESE * 40)):
+        seat.bridge.idle()
         sent = seat.send(body)
-        landed = seat.lands(sent, f"{label} {name}", whole=not name.startswith("brief"))
-        if landed and name.startswith("brief"):
-            text, = [t for t in seat.turns() if sent["mark"] in t]
-            refs.append(re.findall(r"\[Team Agent inbox: ([^\]]+)\]", text))
-            rig.expect(len(refs[-1]) == 1, f"{label} {name}: excerpt has no inbox reference")
-    rig.expect(len(refs) < 2 or refs[0] != refs[1], label + ": two briefs share one inbox reference")
+        if seat.lands(sent, f"{label} {name}"):
+            seat.native_receipt(sent["row"], f"{label} {name}", "started")
     crowd(rig, seat, label)
     seat.close_bridge(label)
 
@@ -597,19 +662,128 @@ def crowd(rig, seat, label):
     rig.expect(answered_keys >= set(keys), label + ": GUI requests were lost beside a delivery")
 
 
-def busy(rig, seat, label):
-    """Follow-ups during a running tool: queued promptly, tool untouched, one ordered turn each."""
+def fit(rig, seat, label):
+    """The largest text that fits arrives whole. One more byte and it is an excerpt with a notice."""
+    for name, unit in (("ASCII", "x"), ("Chinese", "中"), ("emoji", "\U0001f680")):
+        pad = 0
+        for target in (LIMIT, LIMIT + 1):
+            for _ in range(5):  # the frame id holds record offsets, so its width can move by a digit
+                sent = seat.send("x" * pad + unit * 40, tag="FIT")
+                if not seat.lands(sent, f"{label} {name} at {target}") or not sent["size"]:
+                    return
+                if sent["size"] == target:
+                    break
+                pad += target - sent["size"]
+            require(sent["size"] == target, f"fixture: no {target}-byte {name} frame")
+    seat.close_bridge(label)
+    seat.exact(label)
+
+
+def replies(rig):
+    """A worker's own reply to an RPC leader follows the same display rules as any other message."""
+    boss = leader(rig)
+    worker = child(rig)
+    for name, body in (("short", "收到，马上处理。"), ("long", CHINESE * 40)):
+        answered(rig, worker, boss, name + " Chinese reply", body)
+    boss.close_bridge("worker replies")
+    boss.exact("end")
+
+
+def occupy(rig, seat):
     c = rig.c
     for name in ("busy", "release", "tool-done"):
         (c.root / name).unlink(missing_ok=True)
+    seat.bridge.idle()
     seat.bridge.ask("prompt", message="OCCUPY_" + rig.token)
     c.wait((c.root / "busy").exists, "fixture: tool did not start")
+
+
+def pair(rig, long):
+    """Two messages with their own ids that look the same on screen; the long ones differ past the cut."""
+    rig.serial += 1
+    mark = f"TWIN_{rig.token}_{rig.serial}."
+    text = mark + " " + (CHINESE * 40 if long else "同文 hello")
+    return mark, [(text + (f" end {i}" if long else ""), f"id-{rig.token}-{rig.serial}-{i}") for i in (1, 2)]
+
+
+def once_each(rig, seat, mark, rows, before, label):
+    """Two records, two frames with their own ids, two turns, and nothing more when both ids are retried."""
+    rig.c.wait(lambda: seat.count(mark) >= 2 or None, "PRODUCT: " + label + ": a twin never reached the model", 15)
+    retried = rig.seen_ops()
+    for sent in rows:
+        row = seat.submit(mark, sent["text"], sent["id"])["row"]
+        rig.expect(row.get("duplicate") is True, label + ": retry was stored as a new message")
+    rig.expect(not rig.pastes(seat.pane, retried), label + ": retry wrote to the pane again")
+    seat.bridge.idle()
+    rig.expect(seat.count(mark) == 2, f"{label}: {seat.count(mark)} turns for two messages")
+    stored = [m["content"] for m in inbox(rig.c, seat.to) if mark in m["content"]]
+    rig.expect(sorted(stored) == sorted(s["text"] for s in rows), label + ": inbox does not hold each message once")
+    frames = [p for p in rig.frames(seat.pane, before, label) if mark in p["message"]]
+    rig.expect(len(frames) == 2 and len({p["id"] for p in frames}) == 2, label + ": not one frame with its own id per message")
+    for turn, frame, sent in zip([t for t in seat.turns() if mark in t], frames, rows):
+        rig.shown(sent["text"], turn, frame, sent["row"], label)
+
+
+def twins(rig):
+    """Identical text is not a duplicate: only the message id is."""
+    seat = leader(rig)
+    for state, expected in (("idle", "started"), ("busy", "queued")):
+        for long in (False, True):
+            label = f"{state} {'long' if long else 'short'} twins"
+            mark, texts = pair(rig, long)
+            occupy(rig, seat) if state == "busy" else seat.bridge.idle()
+            before, rows = rig.seen_ops(), []
+            for text, ident in texts:
+                if state == "idle":
+                    seat.bridge.idle()
+                rows.append(seat.submit(mark, text, ident))
+                seat.native_receipt(rows[-1]["row"], label, expected)
+            (rig.c.root / "release").touch()
+            once_each(rig, seat, mark, rows, before, label)
+    seat.close_bridge("twins")
+    seat.exact("end")
+
+
+def lost_reply(rig):
+    """Pi's response never shows. The transcript may vouch for a unique text, never for one of two twins."""
+    c, seat = rig.c, leader(rig)
+    mute = c.root / "mute"
+    mute.touch()
+    alone = seat.send(CHINESE)
+    if seat.lands(alone, "lost response"):
+        seat.native_receipt(alone["row"], "lost response", "recorded")
+    for long in (False, True):
+        label = f"lost response, {'long' if long else 'short'} twins"
+        mark, texts = pair(rig, long)
+        occupy(rig, seat)
+        before = rig.seen_ops()
+        first = seat.submit(mark, *texts[0])
+        require(not seat.count(mark), "fixture: the first twin did not wait")
+        # The first twin's turn starts just after the second is pasted, inside its confirmation window.
+        (c.root / "hook").write_text(f"(sleep 0.3; touch {c.root / 'release'}) >/dev/null 2>&1 &\n")
+        second = seat.submit(mark, *texts[1])
+        require((c.root / "release").exists() and seat.count(mark), "fixture: the first twin did not start in time")
+        for name, sent in (("first", first), ("second", second)):
+            row = sent["row"]
+            rig.expect(row.get("live") is not True and row.get("submission") == "uncertain",
+                       f"{label}: {name} is live={row.get('live')}, submission={row.get('submission')} without proof")
+        once_each(rig, seat, mark, [first, second], before, label)
+    mute.unlink()
+    seat.close_bridge("lost response")
+    seat.exact("end")
+
+
+def busy(rig, seat, label):
+    """Follow-ups during a running tool: queued promptly, tool untouched, one ordered turn each."""
+    c = rig.c
+    occupy(rig, seat)
     rows = [seat.send(AWKWARD), seat.send()]
     rig.expect(not any(seat.count(r["mark"]) for r in rows), label + ": follow-up did not wait for the running turn")
     rig.expect(not (c.root / "tool-done").exists(), label + ": running tool was aborted")
     (c.root / "release").touch()
     for i, sent in enumerate(rows, 1):
-        seat.lands(sent, f"{label} follow-up {i}")
+        if seat.lands(sent, f"{label} follow-up {i}"):
+            seat.native_receipt(sent["row"], f"{label} follow-up {i}", "queued")
     rig.expect((c.root / "tool-done").exists(), label + ": running tool never finished")
     turns = seat.turns()
     at = [next((i for i, t in enumerate(turns) if r["mark"] in t), -1) for r in rows]
@@ -844,16 +1018,17 @@ def reference(seat, mark, text, ident):
     if not pid or time.monotonic() - seat.launched < 1.5:
         return sent
     if seat.mode == "rpc":
-        def frame(excerpt):
-            body = f"{excerpt} [Team Agent inbox: {ident}]"
+        def frame(excerpt, notice=""):
+            body = f"Team Agent message from operator:\n\n{excerpt}{notice}"
             units = body.encode("utf-16-be")
             codes = [units[i] << 8 | units[i + 1] for i in range(0, len(units), 2)]
             safe = "".join(chr(u) if re.fullmatch("[A-Za-z0-9 ,.:_-]", chr(u)) else f"\\u{u:04x}" for u in codes)
             return ('{"id":"ta-%s","type":"prompt","message":"%s","streamingBehavior":"followUp"}\n' % (ident, safe)).encode()
-        cut = len(text)
-        while len(frame(text[:cut])) > 1000:
+        data, cut = frame(text), len(text)
+        while len(data) > LIMIT:
             cut -= 1
-        put("load-buffer", "-b", "ref", "-", data=frame(text[:cut]))
+            data = frame(text[:cut], "\n" + NOTICE)
+        put("load-buffer", "-b", "ref", "-", data=data)
         put("paste-buffer", "-r", "-d", "-b", "ref", "-t", pane.id)
     else:
         put("load-buffer", "-b", "ref", "-", data=text.encode())
@@ -930,6 +1105,10 @@ CASES = {
     "worker-added": added_worker,
     "leader-idle": lambda r: idle(r, leader(r), "idle RPC leader"),
     "leader-busy": lambda r: busy(r, leader(r), "busy RPC leader"),
+    "leader-fit": lambda r: fit(r, leader(r), "frame limit"),
+    "leader-replies": replies,
+    "leader-twins": twins,
+    "lost-reply": lost_reply,
     "hostile-sh": lambda r: hostile(r, "sh"),
     "hostile-zsh": lambda r: hostile(r, "zsh"),
     "hostile-bash": lambda r: hostile(r, "bash"),
@@ -949,6 +1128,7 @@ CASES = {
 CONTROLS = {
     "control-idle": CASES["leader-idle"],
     "control-busy": CASES["leader-busy"],
+    "control-fit": CASES["leader-fit"],
     "control-hostile-sh": CASES["hostile-sh"],
     "control-hostile-zsh": CASES["hostile-zsh"],
     "control-hostile-bash": CASES["hostile-bash"],

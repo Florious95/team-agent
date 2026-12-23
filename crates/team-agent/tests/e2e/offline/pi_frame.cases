@@ -1,4 +1,4 @@
-leader-idle leader-busy hostile-sh hostile-zsh hostile-bash prompt-bash prompt-zsh tui-regular
+leader-idle leader-busy leader-fit leader-replies leader-twins lost-reply hostile-sh hostile-zsh hostile-bash prompt-bash prompt-zsh tui-regular
 startup stale-flags relay-dead toggle-leader toggle-shell toggle-child foreign-root foreign-shell launcher-bare worker-added tui-scrolled
-control-idle control-busy control-hostile-sh control-hostile-zsh control-hostile-bash control-prompt
+control-idle control-busy control-fit control-hostile-sh control-hostile-zsh control-hostile-bash control-prompt
 control-toggle-leader control-toggle-shell control-toggle-child
