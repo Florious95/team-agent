@@ -978,6 +978,9 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
             "BLOCKED",
             "requires live worker endpoints and verified storage",
         )
+    } else if let Err((reason, action)) = super::send::probe_scope(workspace, team) {
+        fix = Some(Action::manual(action));
+        Link::new(5, "FAIL", format!("{reason}: dispatch refused; no input submitted"))
     } else {
         let mut errors = Vec::new();
         let mut dialects = Vec::new();
@@ -1013,7 +1016,7 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
 
     // L6 uses the same fail-closed caller gate as start, then independently
     // probes the receiver. A reachable receiver cannot validate a stale caller.
-    let caller_resolution = crate::state::caller::resolve(&selected.run_workspace);
+    let caller_resolution = crate::state::caller::probe(&selected.run_workspace);
     let registered = directory
         .endpoint("leader")
         .map(|endpoint| address(&endpoint.pane_id, &endpoint.socket))

@@ -411,6 +411,14 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
                 } else {
                     cmd_send(&request)?
                 };
+                if let CmdOutput::Json(value) = &result.output {
+                    if !result.as_json && value["status"] == "refused" {
+                        let safe = crate::redaction::redact_external_value(value);
+                        eprintln!("error: {}\naction: {}\nlog: no targets attempted",
+                            safe["error"].as_str().unwrap_or_default(), safe["action"].as_str().unwrap_or_default());
+                        return Ok(result.exit);
+                    }
+                }
                 if !parsed.detail {
                     if let CmdOutput::Json(value) = &mut result.output {
                         send::brief(value);
@@ -1389,9 +1397,6 @@ fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
     let workspace = workspace(&parsed, cwd);
     let (sender, bound_team) = trusted_cli_sender(cwd, &workspace, parsed.team.as_deref(),
         target.as_deref().or(parsed.to_name.as_deref()).or(parsed.targets.as_deref()))?;
-    if sender.seat_team().is_some() && parsed.to_leader.is_some() {
-        return Err(CliError::Usage("peer_not_in_scope: a seat cannot use host leader aliases".into()));
-    }
     let presentation_value = if parsed.presentation_sink.is_some()
         || parsed.message_class.is_some()
         || parsed.case_id.is_some()
@@ -1442,24 +1447,12 @@ fn trusted_cli_sender(
     team: Option<&str>,
     target: Option<&str>,
 ) -> Result<(TrustedSender, Option<String>), CliError> {
-    let cwd = crate::model::paths::canonical_run_workspace(cwd)
-        .map_err(|e| CliError::Usage(e.to_string()))?;
     let destination = crate::model::paths::canonical_run_workspace(workspace)
         .map_err(|e| CliError::Usage(e.to_string()))?;
-    let mut source = &cwd;
-    let mut caller =
-        crate::state::caller::resolve_sender(source).map_err(|e| CliError::Usage(e.into()))?;
-    if let Some(worker_workspace) = &caller.other_worker_workspace {
-        if worker_workspace.canonicalize().ok().as_ref() != Some(&destination) {
-            return Err(CliError::Usage(
-                "peer_not_in_scope: seat cannot widen workspace scope".into(),
-            ));
-        }
-    }
-    if caller.member.is_none() && caller.leaders.is_empty() && cwd != destination {
-        source = &destination;
-        caller =
-            crate::state::caller::resolve_sender(source).map_err(|e| CliError::Usage(e.into()))?;
+    let (source, caller) = send::resolve_caller(cwd, &destination, false)?;
+    if let Some(member) = &caller.member {
+        // Keep the original seat until each address has selected its own team.
+        return Ok((TrustedSender::seat(&member.agent, &source, &member.team), None));
     }
     let qualified = target
         .and_then(|t| crate::messaging::parse_logical_address(t).ok())
@@ -1472,18 +1465,6 @@ fn trusted_cli_sender(
         .leaders
         .iter()
         .find(|leader| Some(leader.team.as_str()) == selected);
-    if let Some(member) = &caller.member {
-        if source != &destination {
-            return Err(CliError::Usage(
-                "peer_not_in_scope: seat cannot widen workspace scope".into(),
-            ));
-        }
-        // Membership never confers operator privileges, even when the same
-        // process leads a child team. Limit the entire batch to that role.
-        let seat = leader.unwrap_or(member);
-        let sender = TrustedSender::seat(&seat.agent, source, &seat.team);
-        return Ok((sender, Some(seat.team.clone())));
-    }
     let leader = leader.or_else(|| {
         caller
             .leaders
@@ -1498,7 +1479,7 @@ fn trusted_cli_sender(
         );
         return Ok((
             sender,
-            (source == &destination).then(|| leader.team.clone()),
+            (source == destination).then(|| leader.team.clone()),
         ));
     }
     Ok((TrustedSender::operator(), None))
