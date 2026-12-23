@@ -2099,6 +2099,28 @@ fn m47_r2_a_recorded_leader_reaches_its_team_by_qualified_address() {
     }
 }
 
+/// R2b: a qualified address uses its own workspace and team. Scope flags that name the
+/// caller's own team, as a wrapper may always add, do not override it.
+#[test]
+fn m47_r2b_a_qualified_address_wins_over_conflicting_scope_flags() {
+    let t = borrow_team(Fixture::new("m47rb"));
+    let own = t.fx.team(1);
+    let home = t.fx.root.display();
+    for (place, cwd) in t.places() {
+        for (form, flags) in [
+            ("team", format!("--team {own}")),
+            ("both", format!("--workspace '{home}' --team {own}")),
+        ] {
+            let marker = format!("m47-conflict-{place}-{form}");
+            let sent = t.n1_from(
+                cwd,
+                &format!("team-agent send '{}::{}/b1' {marker} --mailbox --json {flags}", t.b.display(), t.team),
+            );
+            assert_stored_from(&sent, &t.b, &t.team, "b1", &marker, "leader");
+        }
+    }
+}
+
 /// R3: a normal send is typed into b1's own pane once.
 #[test]
 fn m47_r3_a_live_send_to_the_borrowed_team_is_typed_once() {
@@ -2125,11 +2147,14 @@ fn m47_r4_a_remaining_scope_refusal_names_the_seat_and_a_usable_next_step() {
     let sibling = format!("tnd{}s", fx.tag);
     assert!(fx.root_run(&Fixture::start_args("m1", &sibling)).ok(), "fixture: a sibling team in A");
     fx.wait_seat(&sibling, "m1");
-    for (form, target) in [
-        ("flags", format!("leader m47-refused --workspace '{}' --team {foreign}", b.display())),
-        ("address", format!("'{}::{foreign}/leader' m47-refused", b.display())),
-        ("sibling team", format!("m1 m47-refused --workspace . --team {sibling}")),
-        ("leader alias", "--to-leader someone m47-refused".to_string()),
+    let address = format!("{}::{foreign}/leader", b.display());
+    let missing = format!("{}::{foreign}/leader", fx.root.join("side/missing").display());
+    for (form, target, qualified) in [
+        ("flags", format!("leader m47-refused --workspace '{}' --team {foreign}", b.display()), None),
+        ("address", format!("'{address}' m47-refused"), Some(&address)),
+        ("address of a missing directory", format!("'{missing}' m47-refused"), Some(&missing)),
+        ("sibling team", format!("m1 m47-refused --workspace . --team {sibling}"), None),
+        ("leader alias", "--to-leader someone m47-refused".to_string(), None),
     ] {
         let res = fx.request("n1", &format!("team-agent send {target} --mailbox --json"));
         assert!(
@@ -2144,6 +2169,20 @@ fn m47_r4_a_remaining_scope_refusal_names_the_seat_and_a_usable_next_step() {
         assert!(action.contains("leader"), "{form}: the next step must point to a leader who can send or relay: {}", res.body);
         assert!(!res.body.contains("--help"), "{form}: the arguments are not the problem: {}", res.body);
         assert!(preempts_or_edits_env(&res.body).is_empty(), "{form}: {}", res.body);
+        if let Some(qualified) = qualified {
+            // An address refusal is a typed receipt with exit 1, not a usage error, and its
+            // first detail says the same thing as the top level.
+            assert_eq!(res.code, Some(1), "{form}: {}", res.body);
+            assert_eq!(res.json["status"], "refused", "{form}: {}", res.body);
+            assert_eq!(res.json["stored"], false, "{form}: {}", res.body);
+            let detail = &res.json["invalid_details"][0];
+            assert_eq!(detail["reason"], "peer_not_in_scope", "{form}: {}", res.body);
+            assert_eq!(detail["target"], qualified.as_str(), "{form}: {}", res.body);
+            assert!(detail["message"].is_string(), "{form}: {}", res.body);
+            for key in ["message", "error"] {
+                assert_eq!(res.json[key], detail["message"], "{form}: top-level {key}: {}", res.body);
+            }
+        }
         for ws in [&fx.root, &b] {
             assert!(!all_inbox_contains(ws, "m47-refused"), "{form}: nothing may be stored");
         }
@@ -2163,6 +2202,8 @@ fn m47_g1_a_seat_without_a_role_in_the_target_team_is_refused() {
         for (form, target) in [
             ("flags", format!("leader MARK --workspace '{ws}' --team {foreign}")),
             ("address", format!("'{ws}::{foreign}/leader' MARK")),
+            // Naming the team n1 does lead must not lend its role to another team's address.
+            ("borrowed-flag", format!("'{ws}::{foreign}/leader' MARK --workspace '{ws}' --team {}", t.team)),
             ("batch", format!("--targets 'b1,{ws}::{foreign}/leader' MARK --workspace '{ws}' --team {}", t.team)),
         ] {
             let marker = format!("m47-norole-{place}-{form}");
