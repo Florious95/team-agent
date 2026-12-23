@@ -1394,7 +1394,7 @@ fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
         Vec::new()
     };
     let mut workspace = workspace(&parsed, cwd);
-    let (sender, bound_team) = trusted_cli_sender(cwd, &mut workspace, parsed.team.as_deref(),
+    let (sender, team) = trusted_cli_sender(cwd, &mut workspace, parsed.team,
         target.as_deref().or(parsed.to_name.as_deref()).or(parsed.targets.as_deref()))?;
     if sender.seat_team().is_some() && parsed.to_leader.is_some() {
         return Err(CliError::Usage(format!(
@@ -1423,7 +1423,6 @@ fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
     if normalized.deprecation.is_some() {
         eprintln!("Warning: legacy send settings are deprecated. Use team-agent send <agent> 'task message'; add --mailbox for storage without injection.");
     }
-    let team = parsed.team.or(bound_team);
     Ok(SendArgs {
         target,
         message,
@@ -1449,7 +1448,7 @@ fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
 fn trusted_cli_sender(
     cwd: &Path,
     workspace: &mut PathBuf,
-    team: Option<&str>,
+    team: Option<String>,
     target: Option<&str>,
 ) -> Result<(TrustedSender, Option<String>), CliError> {
     let canonical = |path: &Path| crate::model::paths::canonical_run_workspace(path)
@@ -1468,32 +1467,40 @@ fn trusted_cli_sender(
         names.all(|name| crate::messaging::parse_logical_address(name)
             .is_ok_and(|a| a.workspace.is_some())).then_some(first)
     });
-    if let Some(path) = address.as_ref().and_then(|a| a.workspace.as_deref()) {
-        if home.is_some() {
-            *workspace = checked_workspace(path, cwd)?;
-        } else if local.leaders.is_empty() && workspace.as_path() == cwd {
-            // A neutral cwd may have no caller record at all.
-            *workspace = resolve_cli_path(cwd, path);
+    // Probe the addressed workspace without changing the station's authority.
+    // A missing path is still an address, not a malformed --workspace flag.
+    let qualified = address.as_ref().and_then(|a| a.workspace.as_deref());
+    let destination = match qualified {
+        Some(path) if home.is_some() || local.leaders.is_empty() && workspace.as_path() == cwd => {
+            let path = resolve_cli_path(cwd, path);
+            if path.is_dir() { canonical(&resolve_path(&path))? } else { path }
         }
-    }
-    let destination = canonical(workspace)?;
+        _ => canonical(workspace)?,
+    };
     let source = if home.is_some() || local.leaders.is_empty() { &destination } else { &local_workspace };
     let remote = (source != &local_workspace).then(|| resolve(source)).transpose()?;
     let caller = remote.as_ref().unwrap_or(&local);
-    let selected = team.or_else(|| match &address.as_ref()?.target {
-        crate::messaging::LogicalAddressTarget::TeamEntity { team, .. } => Some(team.as_str()),
-        _ => None,
-    });
-    let leader = caller.leaders.iter().find(|leader| Some(leader.team.as_str()) == selected);
+    let team = match address.as_ref().map(|a| &a.target) {
+        Some(crate::messaging::LogicalAddressTarget::TeamEntity { team, .. }) => Some(team.clone()),
+        _ => team,
+    };
+    let leader = caller.leaders.iter().find(|leader| Some(&leader.team) == team.as_ref());
     // A parent seat remains a seat, including when its process is also the
     // verified leader of a team in another workspace. Never fall back to operator.
     let foreign_home = home.or(caller.other_worker_workspace.as_ref())
         .filter(|&path| path != source && resolve_path(path) != resolve_path(source));
     let seat = if let Some(parent) = foreign_home {
-        let implicit = selected.is_none() && caller.leaders.len() == 1;
+        let implicit = team.is_none() && caller.leaders.len() == 1;
         let Some(leader) = leader.or_else(|| caller.leaders.first().filter(|_| implicit)) else {
             let parent_caller = (parent != &local_workspace).then(|| resolve(parent)).transpose()?;
             let owner = parent_caller.as_ref().unwrap_or(&local);
+            // Station must see the original seat for a qualified address it
+            // cannot reach, including in a batch. Never rebase a bare name.
+            if let Some(member) = owner.member.as_ref().filter(|_| qualified.is_some()) {
+                workspace.clone_from(parent);
+                let sender = TrustedSender::seat(&member.agent, parent, &member.team);
+                return Ok((sender, Some(member.team.clone())));
+            }
             let seat = owner.member.as_ref().map_or_else(|| format!("in {}", parent.display()),
                 |m| TrustedSender::seat(&m.agent, parent, &m.team).display_name().to_owned());
             return Err(CliError::Usage(format!(
@@ -1505,8 +1512,9 @@ fn trusted_cli_sender(
         caller.member.as_ref().map(|member| leader.unwrap_or(member))
     };
     if let Some(seat) = seat {
+        workspace.clone_from(source);
         let sender = TrustedSender::seat(&seat.agent, source, &seat.team);
-        return Ok((sender, Some(seat.team.clone())));
+        return Ok((sender, Some(team.unwrap_or_else(|| seat.team.clone()))));
     }
     let leader = leader.or_else(|| {
         caller
@@ -1522,10 +1530,10 @@ fn trusted_cli_sender(
         );
         return Ok((
             sender,
-            (source == &destination).then(|| leader.team.clone()),
+            team.or_else(|| (source == &destination).then(|| leader.team.clone())),
         ));
     }
-    Ok((TrustedSender::operator(), None))
+    Ok((TrustedSender::operator(), team))
 }
 
 fn warn_send_legacy_delivery_flags(args: &[String]) {

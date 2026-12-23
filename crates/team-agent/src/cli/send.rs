@@ -159,16 +159,22 @@ fn refused_outcome(
     team: Option<&str>,
     mut value: serde_json::Value,
 ) -> Result<CmdResult, CliError> {
-    if value["reason"] == "peer_not_in_scope" {
-        let message = format!("peer_not_in_scope: seat {} cannot send outside its team", args.sender.display_name());
-        value["error"] = json!(message);
-        value["message"] = json!(message);
-        value["action"] = json!(SCOPE_ACTION);
-        value["hint"] = json!(SCOPE_ACTION);
-    }
     let mut first_error = None;
-    for (index, detail) in value["invalid_details"].as_array_mut().into_iter().flatten().enumerate() {
-        if matches!(detail["reason"].as_str(), Some("peer_not_in_scope" | "workspace_not_found" | "state_not_found")) { continue; }
+    for index in 0..value["invalid_details"].as_array().map_or(0, Vec::len) {
+        let detail = &mut value["invalid_details"][index];
+        if detail["reason"] == "peer_not_in_scope" {
+            let message = format!("peer_not_in_scope: seat {} cannot send outside its team", args.sender.display_name());
+            detail["message"] = json!(message);
+            value["invalid_reasons"][index] = json!(message);
+            if index == 0 {
+                value["error"] = json!(message);
+                value["message"] = json!(message);
+                value["action"] = json!(SCOPE_ACTION);
+                value["hint"] = json!(SCOPE_ACTION);
+            }
+            continue;
+        }
+        if matches!(detail["reason"].as_str(), Some("workspace_not_found" | "state_not_found")) { continue; }
         let raw = detail["target"].as_str().unwrap_or_default().to_string();
         if let Err(mut error) = crate::cli::named_address::resolve_name_for_cli(workspace, &raw, team) {
             if error.kind.as_str() != detail["reason"].as_str().unwrap_or_default() { continue; }

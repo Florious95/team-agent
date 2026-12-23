@@ -224,8 +224,10 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
             let team = if parsed.workspace.is_some() { None } else { selected };
             let workspace = parsed.workspace.as_deref().unwrap_or(req.workspace);
             if let Some(bound) = &authorized {
-                if !same_workspace(&crate::model::paths::canonical_run_workspace(workspace)
-                    .map_err(|e| AddressError::new("internal_runtime_error", e.to_string()))?, &bound.workspace) {
+                // A missing qualified directory must not resolve to its parent workspace.
+                if (parsed.workspace.is_some() && !workspace.is_dir())
+                    || !same_workspace(&crate::model::paths::canonical_run_workspace(workspace)
+                        .map_err(|e| AddressError::new("internal_runtime_error", e.to_string()))?, &bound.workspace) {
                     return Err(AddressError::new("peer_not_in_scope", "seat cannot widen workspace scope"));
                 }
             }
