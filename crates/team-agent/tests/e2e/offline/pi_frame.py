@@ -337,6 +337,11 @@ class Pane:
     def flags(self):
         return self.show("#{bracket_paste_flag},#{alternate_on}")
 
+    def shows(self, flags):
+        """tmux before 3.7 cannot report bracketed paste, so only the alternate screen is compared there."""
+        got = self.flags()
+        return got == flags or got == "," + flags.split(",")[1]
+
     def pid(self):
         return int(self.show("#{pane_pid}") or 0)
 
@@ -529,6 +534,17 @@ class Seat:
             self.bridge.check(label)
 
 
+def exact_argv(pid):
+    """Kernel argv (macOS); ps output loses bytes, and Team Agent only hands the environment to an exact replay."""
+    import ctypes, struct
+    lib, size = ctypes.CDLL(None), ctypes.c_size_t(1 << 20)
+    buf = ctypes.create_string_buffer(size.value)
+    require(lib.sysctl((ctypes.c_int * 3)(1, 49, int(pid)), 3, buf, ctypes.byref(size), None, 0) == 0, "fixture: argv not readable")
+    raw = buf.raw[:size.value]
+    rest = raw[raw.index(b"\0", 4):].lstrip(b"\0")
+    return [a.decode() for a in rest.split(b"\0")[:struct.unpack("i", raw[:4])[0]]]
+
+
 class Child(Seat):
     """A Team Agent worker the GUI restarts from its own launch line, only the Pi arguments changed."""
     to = "echo"
@@ -538,6 +554,13 @@ class Child(Seat):
         endpoint, = (rig.c.root / "t").glob("tmux-*/*")
         super().__init__(rig, Pane(rig, endpoint, row["pane_id"]))
         self.mode = "tui"
+        shown = rig.c.call("ps", "-ww", "-o", "command=", "-p", str(self.pane.pid())).strip()
+        self.direct = shown.startswith("sh -c ") and "exec pi -e " in shown
+        if self.direct:
+            # The live supervisor's own script, exactly what a GUI re-runs.
+            self.line = exact_argv(self.pane.pid())[2]
+            self.pane.tmux("set-option", "-w", "-t", self.pane.id, "remain-on-exit", "on")
+            return
         argv = next(a for a in (p.read_text().split("\0")[:-1] for p in rig.ops.glob("*.argv"))
                     if {"new-session", "new-window"} & set(a) and "team-agent-publish-" in a[-1])
         line = argv[-1]
@@ -549,7 +572,20 @@ class Child(Seat):
         require(n == 1, "fixture: worker launch line not understood")
         self.pane.tmux("set-option", "-w", "-t", self.pane.id, "remain-on-exit", "on")
 
+    def native(self):
+        if not self.direct:
+            return super().native()
+        kids = [p for p, row in ps(self.rig.c, "comm").items() if row[0] == self.pane.pid() and row[-1].split("/")[-1] == "pi"]
+        require(len(kids) < 2, "fixture: supervisor has several Pi children")
+        return kids[0] if kids else None
+
     def respawn(self, mode):
+        if self.direct:
+            line, n = re.subn(r"--session(?:-id)? \S+", lambda _: "--session " + shlex.quote(str(self.path)), self.line, count=1)
+            head, tail = line.rsplit(" ) ; rc=$?;", 1)
+            require(n == 1, "fixture: worker session not found")
+            self.pane.tmux("respawn-pane", "-k", "-t", self.pane.id, "sh", "-c", head + (" --mode rpc" if mode == "rpc" else "") + " ) ; rc=$?;" + tail)
+            return
         (self.rig.c.root / "child-env").write_text(self.environment)
         line = re.sub(r"--session-id \S+", lambda _: "--session " + shlex.quote(str(self.path)), self.line)
         self.pane.tmux("respawn-pane", "-k", "-t", self.pane.id, "sh", "-lc", line + (" --mode rpc" if mode == "rpc" else ""))
@@ -847,7 +883,7 @@ def prompt_only(rig, shell):
 
 def regular(rig):
     seat = leader(rig, mode="tui", extra=("--tui-mode", "regular"))
-    require(seat.pane.flags() == "1,0", "fixture: regular TUI flags are " + seat.pane.flags())
+    require(seat.pane.shows("1,0"), "fixture: regular TUI flags are " + seat.pane.flags())
     for body in (AWKWARD, "", brief(rig, 2500)):
         sent = seat.send(body)
         seat.lands(sent, "regular TUI")
@@ -875,10 +911,10 @@ def stale(rig):
     """A SIGKILLed TUI leaves 1,1 behind; the RPC Pi typed next is still an RPC Pi."""
     seat = leader(rig, host="bash", mode="tui")
     seat.kill(signal.SIGKILL)
-    require(seat.pane.flags() == "1,1", "fixture: SIGKILL left flags " + seat.pane.flags())
+    require(seat.pane.shows("1,1"), "fixture: SIGKILL left flags " + seat.pane.flags())
     seat.launch("rpc")
     seat.ready(bridged=False)
-    require(seat.pane.flags() == "1,1", "fixture: RPC cleared the stale flags")
+    require(seat.pane.shows("1,1"), "fixture: RPC cleared the stale flags")
     fd = os.open(seat.pane.show("#{pane_tty}"), os.O_RDWR | os.O_NOCTTY)
     before = termios.tcgetattr(fd)
     require(before[3] & termios.ICANON, "fixture: tty is not canonical")
@@ -914,7 +950,7 @@ def relay_dead(rig):
 
     publish(c.root / "absent")
     sent = sender.send("$(touch ../pwn1)")
-    require(seat["native"] in ps(c) and pane.flags() == "0,0", "fixture: no Pi behind the dead channel")
+    require(seat["native"] in ps(c) and pane.shows("0,0"), "fixture: no Pi behind the dead channel")
     sender.refused(sent, "relay channel dead with Pi still in the pane")
     publish(seat["socket"])
     os.kill(seat["relay"], signal.SIGKILL)
