@@ -1,0 +1,24 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+∷ Another live session on this machine goes by "haib", so this session
+  is now "haib-indexed-dream". Use /rename to pick a different name.
+                                                               ○ low · /effort
+─────────────────────────────────────────────────────────── haib-indexed-dream ─
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  Ctx: 23931 (8%) | Haiku 5.5 | ws
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

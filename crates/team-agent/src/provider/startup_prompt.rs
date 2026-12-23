@@ -27,7 +27,6 @@ const CLAUDE_TRUST_MARKERS: &[&str] = &[
     "Yes, I trust this folder",
     "No, exit",
 ];
-const CLAUDE_READY_MARKERS: &[&str] = &["Claude Code"];
 pub const COPILOT_TRUST_PROMPT_MARKER: &str = include_str!("testdata/copilot-trust-prompt.txt");
 pub const COPILOT_READY_MARKER: &str = include_str!("testdata/copilot-ready-marker.txt");
 const COPILOT_TRUST_MARKERS: &[&str] = &[COPILOT_TRUST_PROMPT_MARKER];
@@ -118,9 +117,7 @@ fn classify_claude_screen(
     {
         return StartupScreenDecision::AnswerWorkspaceTrust;
     }
-    if max_rfind(output, CLAUDE_READY_MARKERS).is_some()
-        && claude_composer(output, pane_width).is_some()
-    {
+    if claude_composer(output, pane_width).is_some() {
         StartupScreenDecision::Ready
     } else {
         StartupScreenDecision::KeepPolling
