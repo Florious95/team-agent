@@ -60,6 +60,15 @@ one case, so separate invocations can run in parallel; `dialog-rescue`,
   team, or a stopped seat started again. `start` must not report success.
 - `brief-consumed`: a delivered multi-line brief must be recognised as consumed.
 
+## Claude restarts that keep a long session (TA-3)
+
+`--provider claude_resume --timeout 300` is a separate lane, not part of `all`.
+
+- `long`: the worker's answers are longer than the screen, so the resumed session shows no
+  `Claude Code` banner. A named start and a whole-team restart with `--session preserve` must
+  both exit 0. A message stored while the seat was down stays in the inbox once and is never
+  typed. Each later message is one native turn with the old history.
+
 ## Pi in a GUI-owned tmux pane (M44)
 
 `--provider pi_frame --timeout 300` is a separate lane, not part of `all`. A GUI runs
