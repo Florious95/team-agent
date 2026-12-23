@@ -20,7 +20,8 @@ impl TestRoot {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path).unwrap();
-        Self(path)
+        // macOS reaches its temp dir through a symlink; the product reports the real path.
+        Self(path.canonicalize().unwrap())
     }
     fn path(&self) -> &Path {
         &self.0
@@ -377,39 +378,14 @@ fn single_refusal_contract_is_preserved_in_batches_without_snapshot_writes() {
     let before = std::fs::read(source.join(".team/runtime/state.json")).unwrap();
     let target_before = std::fs::read(target.join(".team/runtime/state.json")).unwrap();
     let cross = format!("{}::missing/leader", target.display());
-    // A worker cannot reach foreign naming diagnostics. Its denial has a
-    // scope detail, not the operator's legacy name-resolution envelope.
-    let denied = |args: &[&str]| {
-        let out = cli_output(&source, &source, "alpha", args);
-        assert!(!out.status.success());
-        let body: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(body["reason"], "peer_not_in_scope");
-        assert_eq!(body["invalid_details"][0]["reason"], "peer_not_in_scope");
-        assert_eq!(body["invalid_details"][0]["target"], cross);
-        assert!(!body.to_string().contains("current/leader"));
-        body
-    };
-    let one = denied(&["send", "--to-name", &cross, "refusal probe", "--mailbox"]);
-    let batch = denied(&[
-        "send",
-        "--to",
-        &format!("peer-c,{cross}"),
-        "refusal probe",
-        "--mailbox",
-    ]);
-    assert_eq!(batch["invalid_details"], one["invalid_details"]);
-    assert_eq!(batch["not_attempted"], json!(["peer-c"]));
-    for (raw, reason, suggestion) in [
-        ("peer-x", "name_not_resolvable", Some("alpha/peer-c")),
-        ("alhpa/leader", "name_not_resolvable", Some("alpha/leader")),
-        ("zzzzzzzzzz", "name_not_resolvable", None),
-        (cross.as_str(), "team_key_not_found", None),
+    // A member may name any team, so for a missing team it gets the same answer as the leader.
+    for (caller, raw, reason, suggestion) in [
+        (&source, "peer-x", "name_not_resolvable", Some("alpha/peer-c")),
+        (&source, "alhpa/leader", "name_not_resolvable", Some("alpha/leader")),
+        (&source, "zzzzzzzzzz", "name_not_resolvable", None),
+        (&source, cross.as_str(), "team_key_not_found", None),
+        (&leader, cross.as_str(), "team_key_not_found", None),
     ] {
-        let caller = if reason == "team_key_not_found" {
-            &leader
-        } else {
-            &source
-        };
         let single: Value = serde_json::from_slice(
             &cli_output(
                 caller,
@@ -441,6 +417,7 @@ fn single_refusal_contract_is_preserved_in_batches_without_snapshot_writes() {
             assert_eq!(single.get(key), batch.get(key), "{raw}: {key}");
             assert_eq!(single.get(key), batch["invalid_details"][0].get(key), "detail {raw}: {key}");
         }
+        assert_eq!(batch["invalid_details"][0]["target"], raw);
         assert_eq!(batch["not_attempted"], json!(["peer-c"]));
         if let Some(suggested) = suggestion { assert_eq!(single["suggested_name"], suggested); }
         if raw == "zzzzzzzzzz" {

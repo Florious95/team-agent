@@ -1,6 +1,8 @@
 //! #675 (TA-2): `send --help`, the send hint for new Pi seats, and the words for missing, stopped
 //! and broken teams. Everything is observed through the built CLI, on real `start` and `stop`.
 //! Default `inbox --json` output is pinned byte for byte: this change must not touch it.
+//! Isolation: every `Lab` runs the CLI through `with_owned_caller`, whose HermeticTestEnv owns
+//! HOME and the caller identity; teams run on tmux servers private to that `Lab`.
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
