@@ -226,15 +226,13 @@ fn send_to_claude(hidden: usize, after: &str, name: &str) -> (usize, Vec<Value>,
     command
         .args(["send", "--detail", "clauder", &brief(hidden + VISIBLE), "--team", "alpha", "--json"])
         .current_dir(root)
+        .env_clear()
         .env("PATH", path)
         .env("HOME", root)
         .env("M45_ROOT", root)
         .env("M45_HIDDEN", hidden.to_string())
         .env("M45_AFTER", after)
         .env("M45_NAME", name);
-    for key in ["TEAM_AGENT_ID", "TEAM_AGENT_OWNER_TEAM_ID", "TEAM_AGENT_AGENT_ID", "TEAM_AGENT_TEAM_ID", "TEAM_AGENT_WORKSPACE"] {
-        command.env_remove(key);
-    }
     let output = command.output().unwrap();
     let diagnostic = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     let calls: Vec<Value> = std::fs::read_to_string(root.join("trace.jsonl"))
