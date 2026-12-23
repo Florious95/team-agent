@@ -238,7 +238,7 @@ fn stored_only_raw_and_bare_sends_open_nothing() {
         ("read later", vec!["--task", "K", "--mailbox"]),
         (
             "casefile only",
-            vec!["--task", "K", "--presentation-sink", "casefile"],
+            vec!["--task", "K", "--presentation-sink", "casefile", "--message-class", "progress"],
         ),
     ] {
         let sent = rig.send(body, &extra, Gate::Pass);

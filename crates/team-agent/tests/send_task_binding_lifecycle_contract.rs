@@ -123,9 +123,9 @@ fn only_an_explicit_discard_resets_the_tasks_of_that_seat() {
     team.assign("a", "K");
     team.assign("b", "J");
     let refused = team.run(&["reset-agent", "a"]);
-    assert_eq!(
-        refused.json()["reason"],
-        json!("discard_session_required"),
+    assert_eq!(refused.json()["ok"], json!(false), "{}", refused.stdout);
+    assert!(
+        refused.stdout.contains("--discard-session"),
         "{}",
         refused.stdout
     );
