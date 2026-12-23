@@ -1,5 +1,6 @@
 //! Read-only addressing and a synchronous tmux actuator. No coordinator, ledger or receipts.
 
+use crate::contract_runtime::delivery::non_composer;
 use std::io::Write;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -1092,6 +1093,7 @@ fn direct_send_checked(
         return Err(error.to_string());
     }
     check_output(loaded)?;
+    let mut claude_baseline = None;
     if let Err(error) = verify_identity(socket, pane_id, &observed, expected_pid, deadline)
         .and_then(|()| verify_owner(deadline))
         .and_then(|()| {
@@ -1100,6 +1102,15 @@ fn direct_send_checked(
             } else {
                 if cancel_copy_mode(socket, pane_id, deadline)? && target == DirectTarget::Legacy && dialect == "pi" {
                     verify_owner(deadline)?;
+                }
+                if target == DirectTarget::LegacyClaude {
+                    let frame = capture_screen(socket, pane_id, deadline)?;
+                    let (_, draft) = claude_input(&frame.stdout, socket, pane_id, deadline, None)?;
+                    if !draft.is_empty() {
+                        return Err(non_composer(InputSurface::ComposerContainsPaste));
+                    }
+                    claude_baseline = Some(frame.stdout);
+                    return Ok(());
                 }
                 guard_non_composer(socket, pane_id, claude, deadline)
             }
@@ -1135,6 +1146,11 @@ fn direct_send_checked(
     }
     if framing == Framing::Bare {
         guard_bare_composer(socket, pane_id, dialect, Some(&text), deadline)
+    } else if let Some(before) = claude_baseline.as_deref() {
+        let paste = (enter_count == 1).then_some((before, text.as_str()));
+        capture_screen(socket, pane_id, deadline).and_then(|frame| {
+            claude_input(&frame.stdout, socket, pane_id, deadline, paste).map(|_| ())
+        })
     } else {
         guard_non_composer(socket, pane_id, claude, deadline)
     }
@@ -1163,7 +1179,7 @@ fn guard_bare_composer(socket: &str, pane: &str, dialect: &str, expected: Option
     let frame = capture_screen(socket, pane, deadline)?;
     let (surface, input) = match dialect.as_str() {
         "claude" => {
-            let (surface, input) = claude_input(&frame.stdout, socket, pane, deadline)?;
+            let (surface, input) = claude_input(&frame.stdout, socket, pane, deadline, None)?;
             (surface, Some(input))
         }
         "codex" => (codex::interaction::surface(&frame.stdout), codex::interaction::composer_text(&frame.stdout)),
@@ -1278,12 +1294,6 @@ fn legacy_business_surface(text: &str) -> Result<InputSurface, String> {
     Ok(surface)
 }
 
-fn non_composer(surface: InputSurface) -> String {
-    format!(
-        "non_composer: {surface:?}; input withheld; resolve the surface manually before a new send"
-    )
-}
-
 fn pane_width(socket: &str, pane: &str, deadline: Instant) -> Option<usize> {
     raw_display(socket, pane, "#{pane_width}", deadline)
         .ok()?
@@ -1296,9 +1306,10 @@ fn claude_input(
     socket: &str,
     pane: &str,
     deadline: Instant,
+    paste: Option<(&str, &str)>,
 ) -> Result<(InputSurface, String), String> {
     reject_non_composer(text)?;
-    crate::provider::claude_composer(text, || pane_width(socket, pane, deadline))
+    crate::provider::claude_composer_with_paste(text, || pane_width(socket, pane, deadline), paste)
         .ok_or_else(|| non_composer(InputSurface::ShellOrUnknown))
 }
 
@@ -1327,7 +1338,7 @@ fn guard_non_composer(
 ) -> Result<(), String> {
     let frame = capture_screen(socket, pane, deadline)?;
     if claude {
-        claude_input(&frame.stdout, socket, pane, deadline).map(|_| ())
+        claude_input(&frame.stdout, socket, pane, deadline, None).map(|_| ())
     } else {
         reject_non_composer(&frame.stdout)
     }
@@ -1344,7 +1355,7 @@ fn wait_for_draft(socket: &str, pane: &str, deadline: Instant) -> Result<(), Str
         }
         match capture {
             Ok(frame) => {
-                let (_, draft) = claude_input(&frame.stdout, socket, pane, deadline)?;
+                let (_, draft) = claude_input(&frame.stdout, socket, pane, deadline, None)?;
                 if draft.is_empty() {
                     return Ok(());
                 }

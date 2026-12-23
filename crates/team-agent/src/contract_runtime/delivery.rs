@@ -8,6 +8,16 @@ use team_agent_contract::{
     providers::owned_relay_worker,
 };
 
+// The stored-only receipt and MCP no-retry policy share this prefix.
+pub(crate) fn non_composer(surface: InputSurface) -> String {
+    if surface == InputSurface::ComposerContainsPaste {
+        return "non_composer: active composer already contains unsubmitted content (ComposerContainsPaste); input withheld; review the draft manually before a new send".into();
+    }
+    format!(
+        "non_composer: {surface:?}; input withheld; resolve the surface manually before a new send"
+    )
+}
+
 /// The returned text is the exact physical payload, not the inbox copy.
 #[expect(clippy::too_many_arguments, reason = "pass the native delivery contract and its runtime binding explicitly")]
 pub(crate) fn send(binding: &Binding, seat: &SeatRecord, id: &str, sender: &str, content: &str, task: Option<&str>,
@@ -122,7 +132,7 @@ pub(crate) fn send(binding: &Binding, seat: &SeatRecord, id: &str, sender: &str,
         Some(ContractError::Invalid("input-not-ready" | "existing-composer-input" | "stale-or-noninput-capture")) => {
             let surface = host.surface(&job.target).ok().and_then(|(probe, _)| match probe.outcome {
                 ProbeOutcome::Observed(p) => Some(p.surface), _ => None }).unwrap_or(InputSurface::ShellOrUnknown);
-            Err(format!("non_composer: {surface:?}; input withheld; resolve the surface manually before a new send"))
+            Err(non_composer(surface))
         }
         Some(ContractError::Invalid("native-process-mismatch" | "native-target-unverified")) => Err("identity_mismatch: native target changed".into()),
         failure => Err(format!("physical input withheld: {failure:?}")),

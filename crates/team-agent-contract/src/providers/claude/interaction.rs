@@ -90,6 +90,16 @@ pub fn inspect_legacy_composer_with_width(
     text: &str,
     pane_width: impl FnOnce() -> Option<usize>,
 ) -> Option<(InputSurface, String)> {
+    inspect_legacy_composer_with_paste(text, pane_width, None)
+}
+
+/// Only the direct actuator can supply a clean, immediately pre-paste frame
+/// and the bytes it just pasted under the same pane lock.
+pub fn inspect_legacy_composer_with_paste(
+    text: &str,
+    pane_width: impl FnOnce() -> Option<usize>,
+    paste: Option<(&str, &str)>,
+) -> Option<(InputSurface, String)> {
     let lines = rows(text);
     let bottom = lines
         .iter()
@@ -103,6 +113,11 @@ pub fn inspect_legacy_composer_with_width(
         .rposition(|line| *line == border || top_rule(line))?;
     let region = &lines[top + 1..bottom];
     let first = *region.first()?;
+    if let Some(marker) = lines[top].trim_start_matches('─').strip_prefix(" ↑ ") {
+        let (before, expected) = paste?;
+        let visible = scrolled_paste(marker, region, before, expected)?;
+        return Some((InputSurface::ComposerContainsPaste, visible));
+    }
     let first = if first == "❯" { "" } else { first.strip_prefix("❯\u{a0}").or_else(|| first.strip_prefix("❯ "))? };
     let current = std::iter::once(first).chain(region[1..].iter().copied()).map(str::trim).collect::<Vec<_>>().join("\n");
     let current = current.trim();
@@ -111,6 +126,58 @@ pub fn inspect_legacy_composer_with_width(
         else if current.is_empty() { InputSurface::ComposerReady } else { InputSurface::ComposerContainsPaste };
     Some((observed, typed(current).to_owned()))
 }
+// Claude 2.1.354 replaces the hidden prompt with “↑ N more” on the
+// top rule, optionally followed by a second, named section of that rule.
+fn scrolled_paste(marker: &str, region: &[&str], before: &str, expected: &str) -> Option<String> {
+    let (count, rule) = marker.split_once(" more ")?;
+    let label = rule.strip_prefix('─')?.trim_start_matches('─');
+    if !(1..=expected.len()).contains(&number(count)?) {
+        return None;
+    }
+    if !label.is_empty() {
+        let name = label
+            .trim_end_matches('─')
+            .strip_prefix(' ')?
+            .strip_suffix(' ')?;
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return None;
+        }
+    }
+    if region
+        .iter()
+        .any(|row| !row.is_empty() && !row.starts_with(char::is_whitespace))
+    {
+        return None;
+    }
+    let visible = region
+        .iter()
+        .map(|row| row.trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let visible = visible.trim();
+    if typed(visible).is_empty() {
+        return None;
+    }
+    // Veto a stale excerpt even if history wraps it at a different column.
+    let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    if compact(before).contains(&compact(visible)) {
+        return None;
+    }
+    // Match all visible rows against the actual message body, including
+    // interior spaces. A display wrap can split a word or consume padding.
+    let (_, body) = expected.split_once(":\n\n")?;
+    let mut body = body.trim_end();
+    for row in visible.lines().rev() {
+        let prefix = body.strip_suffix(row)?.trim_end_matches([' ', '\t']);
+        body = match prefix.strip_suffix('\n') {
+            Some(prev) => prev.trim_end_matches([' ', '\t', '\r']),
+            None if row.is_empty() => return None,
+            None => prefix,
+        };
+    }
+    Some(visible.to_owned())
+}
+
 /// The folder-trust screen (no composer). Its focus defaults to `No, exit`.
 fn trust(lines: &[&str]) -> bool {
     let trimmed: Vec<_> = lines.iter().map(|line| line.trim()).collect();
