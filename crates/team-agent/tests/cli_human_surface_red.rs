@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 
 // Named Phase1 catalog migration: four canonical lifecycle surfaces are public,
 // plus read-only endpoint discovery (locate) and durable leader reminders (schedule).
@@ -337,12 +337,23 @@ fn examples_property(command: &str) {
         }
         // Execute the printed argv WITHOUT adding --help; missing fixture resources may
         // safely refuse with exit1, but a parser/required-argument refusal (2) is not an example.
-        let refs = argv.iter().map(String::as_str).collect::<Vec<_>>();
-        let out = env.run_cli_env(
-            &cwd,
-            &refs,
-            &[("PATH", &path), ("TEAM_AGENT_CLI_ARGV_ROUTING", "off")],
-        );
+        // A heredoc is shell syntax: its printed body is stdin, not an argument.
+        let stdin = argv.iter().position(|word| word.starts_with("<<")).map(|at| {
+            let end = argv.remove(at)[2..].to_string();
+            let body: Vec<&str> = help.lines().skip_while(|line| !line.contains("<<"))
+                .skip(1).take_while(|line| *line != end).collect();
+            body.join("\n") + "\n"
+        });
+        let mut run = Command::new(env!("CARGO_BIN_EXE_team-agent"));
+        run.args(&argv).current_dir(&cwd);
+        env.configure_command(&mut run);
+        run.env("PATH", &path).env("TEAM_AGENT_CLI_ARGV_ROUTING", "off");
+        if let Some(body) = stdin {
+            let file = env.root().join("heredoc");
+            fs::write(&file, body).unwrap();
+            run.stdin(fs::File::open(file).unwrap());
+        }
+        let out = run.output().unwrap();
         assert_ne!(
             out.status.code(),
             Some(2),
