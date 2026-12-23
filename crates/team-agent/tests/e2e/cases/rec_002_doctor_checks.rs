@@ -98,11 +98,11 @@ if sys.argv[1] == "--version":
 elif sys.argv[1] == "--list-models":
     print("provider model\nfixture test-model")
 else:
-    # The terminal state of a Pi editor: bracketed paste on, no canonical input line.
+    # A Pi editor: bracketed paste on, no canonical input line, two rulers with the footer below.
     mode = termios.tcgetattr(0)
     mode[3] &= ~termios.ICANON
     termios.tcsetattr(0, termios.TCSANOW, mode)
-    print("\x1b[?2004h", end="", flush=True)
+    print("\x1b[?2004h", "─" * 60, "", "─" * 60, " ~/fake  0.0%/200k  fake-model", sep="\n", end="", flush=True)
     with open(sys.argv[sys.argv.index("-e") + 1]) as extension:
         server = json.loads(extension.readline().split("=", 1)[1].strip().rstrip(";"))
     # Start on first load, without waiting for a runtime state file.

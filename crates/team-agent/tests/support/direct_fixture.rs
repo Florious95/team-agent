@@ -14,6 +14,10 @@ pub fn pi_host(session: &str) -> String {
     format!("{PI_HOST}pi --session-id {session} ")
 }
 
+/// Python for a scripted Pi: an empty editor, two rulers with the footer below. Before 3.7 tmux
+/// does not report bracketed paste, so the editor on screen is what tells a Pi TUI apart.
+pub const PI_EDITOR: &str = r#"os.write(1, '\x1b[2J\x1b[H pi\r\n\n{0}\r\n\n{0}\r\n ~/fake  0.0%/200k  fake-model'.format('─' * 60).encode())"#;
+
 pub struct DirectFixture {
     pub root: PathBuf,
     pub socket: String,
@@ -49,6 +53,7 @@ impl DirectFixture {
         std::fs::create_dir_all(root.join(".team/runtime")).unwrap();
         let socket = root.join("tmux.sock").to_string_lossy().into_owned();
         let script = root.join("receiver.py");
+        let editor = if host.is_empty() { "" } else { PI_EDITOR };
         std::fs::write(
             &script,
             format!(
@@ -57,6 +62,7 @@ from pathlib import Path
 signal.alarm(110)  # bounded lifetime even if the owning test never drops
 tty.setraw(0)
 os.write(1, b'\x1b[?2004h')
+{editor}
 root = Path({root:?})
 name = sys.argv[1]
 with (root / name).open('ab', buffering=0) as out:

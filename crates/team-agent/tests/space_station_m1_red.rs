@@ -64,6 +64,7 @@ from pathlib import Path
 name, root = sys.argv[1], Path(sys.argv[2])
 tty.setraw(0)
 os.write(1, b'\x1b[?2004h')
+@PI_EDITOR@
 with (root / f'received-{name}').open('ab', buffering=0) as out:
     (root / f'ready-{name}').touch()
     while True:
@@ -145,7 +146,7 @@ impl Station {
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join(".team/runtime")).unwrap();
-        fs::write(root.join("receiver.py"), RECEIVER).unwrap();
+        fs::write(root.join("receiver.py"), RECEIVER.replace("@PI_EDITOR@", direct_fixture::PI_EDITOR)).unwrap();
         fs::write(root.join("claude_fake.py"), CLAUDE_FAKE).unwrap();
         fs::write(root.join("claude_trust_fake.py"), CLAUDE_TRUST_FAKE).unwrap();
         let socket = root.join("tmux.sock").to_string_lossy().into_owned();
