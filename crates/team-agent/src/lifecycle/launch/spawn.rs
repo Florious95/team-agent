@@ -127,6 +127,8 @@ pub(super) fn spawn_agents(
             LifecycleError::Provider(format!("unknown worker provider {raw_provider:?}"))
         })?;
         let cli_args = crate::pi_args::from_yaml(agent).map_err(LifecycleError::Provider)?;
+        let relay = crate::pi_args::worker_relay(&cli_args, &serde_json::Value::Null)
+            .map_err(LifecycleError::Provider)?;
         let auth_mode = agent
             .get("auth_mode")
             .and_then(Value::as_str)
@@ -206,7 +208,7 @@ pub(super) fn spawn_agents(
             if cli_args.is_empty() {
                 crate::lifecycle::launch::pi_mcp::materialize_pi_plan(request)
             } else {
-                crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(request, &cli_args)
+                crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(request, &cli_args, relay)
             }
             .map_err(|e| LifecycleError::Provider(e.to_string()))?
         } else {
@@ -338,7 +340,7 @@ pub(super) fn spawn_agents(
                 .map_err(|error| LifecycleError::Provider(error.to_string()))?;
         }
         #[cfg(unix)]
-        let rpc = rpc_worker::stage(workspace, &team, agent_id_raw, &cli_args, &mut plan.argv)?;
+        let rpc = rpc_worker::stage(workspace, &team, agent_id_raw, relay, &mut plan.argv)?;
         #[cfg(not(unix))]
         if crate::pi_args::validate(&cli_args).map_err(LifecycleError::Provider)? {
             return Err(LifecycleError::Provider("Pi RPC requires Unix".into()));

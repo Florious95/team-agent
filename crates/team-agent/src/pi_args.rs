@@ -159,6 +159,40 @@ pub fn validate(args: &[String]) -> Result<bool, String> {
     check(&[], args)
 }
 
+pub(crate) const RELAY_ENV: &str = "TEAM_AGENT_PI_RPC_RELAY";
+
+// The native mode is not a transport selector. Only a new RPC seat consults
+// the launch override. Older RPC seats had no transport field and always used
+// a relay, even after stop removed the live socket marker.
+pub(crate) fn worker_relay(args: &[String], prior: &Value) -> Result<bool, String> {
+    if !validate(args)? {
+        return Ok(false);
+    }
+    // A contextless wake can archive the entire launch before spawning.
+    // Recover the most recent legacy transport, never an older generation.
+    let prior = if prior["spawned_at"].is_null() && prior["pi_rpc_transport"].is_null() {
+        prior["session_history"]
+            .as_array()
+            .and_then(|history| history.last())
+            .unwrap_or(prior)
+    } else {
+        prior
+    };
+    if prior.get("pi_rpc").is_some() || prior["pi_rpc_mode"] == true {
+        return Ok(true);
+    }
+    match prior["pi_rpc_transport"].as_str() {
+        Some("relay") => Ok(true),
+        Some("tmux") => Ok(false),
+        Some(_) => Err("unknown Pi RPC transport".into()),
+        None => Ok(std::env::var(RELAY_ENV).as_deref() == Ok("1")
+            || prior["spawned_at"].is_string()
+                && prior["provider"] == "pi"
+                && prior["pi_editor_generation"].is_null()
+                && validate(&from_row(prior)?)?),
+    }
+}
+
 fn check(route: &[String], args: &[String]) -> Result<bool, String> {
     let mut seen = BTreeSet::new();
     for (key, tokens) in [("Pi route", route), ("cli_args", args)] {

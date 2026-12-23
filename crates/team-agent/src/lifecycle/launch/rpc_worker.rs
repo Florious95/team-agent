@@ -14,10 +14,10 @@ pub(crate) fn stage(
     workspace: &Path,
     team: &str,
     id: &str,
-    args: &[String],
+    relay: bool,
     argv: &mut Vec<String>,
 ) -> Result<Option<Arc<Prepared>>, LifecycleError> {
-    if !crate::pi_args::validate(args).map_err(LifecycleError::Provider)? {
+    if !relay {
         return Ok(None);
     }
     let prepared = pi_rpc::prepare(workspace, team, id).map_err(LifecycleError::Provider)?;

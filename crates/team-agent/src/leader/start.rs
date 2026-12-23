@@ -379,6 +379,7 @@ fn leader_start_plan_with_ambient_authority(
             crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(
                 request,
                 &["--mode".into(), "rpc".into()],
+                true,
             )
         } else {
             crate::lifecycle::launch::pi_mcp::materialize_pi_plan(request)

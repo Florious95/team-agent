@@ -313,6 +313,7 @@ pub(super) fn spawn_agent_window(
     }
     let provider = agent_provider(agent);
     let cli_args = crate::pi_args::from_row(agent).map_err(LifecycleError::Provider)?;
+    let relay = crate::pi_args::worker_relay(&cli_args, agent).map_err(LifecycleError::Provider)?;
     let auth_mode = agent_auth_mode(agent);
     let model = agent.get("model").and_then(|v| v.as_str());
     let adapter = crate::provider::get_adapter(provider);
@@ -459,6 +460,7 @@ pub(super) fn spawn_agent_window(
                         rollout_path.as_path(),
                         spawn_cwd,
                         &cli_args,
+                        relay,
                     )
                 }
             }
@@ -466,7 +468,7 @@ pub(super) fn spawn_agent_window(
                 crate::lifecycle::launch::pi_mcp::materialize_pi_plan(request)
             }
             None => {
-                crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(request, &cli_args)
+                crate::lifecycle::launch::pi_mcp::materialize_pi_plan_with_args(request, &cli_args, relay)
             }
         }
         .map_err(|e| LifecycleError::Provider(e.to_string()))?
@@ -551,7 +553,7 @@ pub(super) fn spawn_agent_window(
         workspace,
         team_id.as_deref().unwrap_or_default(),
         agent_id.as_str(),
-        &cli_args,
+        relay,
         &mut plan.argv,
     )?;
     #[cfg(not(unix))]

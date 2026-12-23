@@ -731,13 +731,13 @@ pub(crate) struct PiMaterializeRequest<'a> {
 pub(crate) fn materialize_pi_plan(
     request: PiMaterializeRequest<'_>,
 ) -> Result<CommandPlan, ProviderError> {
-    materialize_pi_plan_with_args(request, &[])
+    materialize_pi_plan_with_args(request, &[], false)
 }
 
 pub(crate) fn materialize_pi_plan_with_args(
-    request: PiMaterializeRequest<'_>, cli_args: &[String],
+    request: PiMaterializeRequest<'_>, cli_args: &[String], relay: bool,
 ) -> Result<CommandPlan, ProviderError> {
-    materialize_pi_plan_with_session(request, None, cli_args)
+    materialize_pi_plan_with_session(request, None, cli_args, relay)
 }
 
 /// ---
@@ -751,7 +751,7 @@ pub(crate) fn materialize_pi_resume_plan(
     session_path: &Path,
     spawn_cwd: &Path,
 ) -> Result<CommandPlan, ProviderError> {
-    materialize_pi_resume_plan_with_args(request, session_id, session_path, spawn_cwd, &[])
+    materialize_pi_resume_plan_with_args(request, session_id, session_path, spawn_cwd, &[], false)
 }
 
 pub(crate) fn materialize_pi_resume_plan_with_args(
@@ -760,14 +760,16 @@ pub(crate) fn materialize_pi_resume_plan_with_args(
     session_path: &Path,
     spawn_cwd: &Path,
     cli_args: &[String],
+    relay: bool,
 ) -> Result<CommandPlan, ProviderError> {
-    materialize_pi_plan_with_session(request, Some((session_id, session_path, spawn_cwd)), cli_args)
+    materialize_pi_plan_with_session(request, Some((session_id, session_path, spawn_cwd)), cli_args, relay)
 }
 
 fn materialize_pi_plan_with_session(
     request: PiMaterializeRequest<'_>,
     resume: Option<(&SessionId, &Path, &Path)>,
     cli_args: &[String],
+    relay: bool,
 ) -> Result<CommandPlan, ProviderError> {
     let rpc = crate::pi_args::validate(cli_args).map_err(ProviderError::Command)?;
     let route = crate::pi_args::route(cli_args).map_err(ProviderError::Command)?;
@@ -835,7 +837,7 @@ fn materialize_pi_plan_with_session(
     };
     let candidate = candidate_from_mcp_config(request.mcp_config)?;
     // A resumed Pi can keep its native session UUID across distinct launches.
-    let pi_editor_generation = (!rpc && request.agent_id != "leader").then(crate::provider::adapter::next_session_token);
+    let pi_editor_generation = (!relay && request.agent_id != "leader").then(crate::provider::adapter::next_session_token);
     let mut config = request.mcp_config.clone();
     if rpc {
         let mut server = team_server(&config)?;

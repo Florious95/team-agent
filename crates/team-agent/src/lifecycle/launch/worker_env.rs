@@ -303,6 +303,18 @@ pub(crate) fn apply_profile_launch_env(
     env.extend(profile_launch.env_overlay.clone());
 }
 
+// Direct Pi keeps an editor generation even when it starts in native RPC
+// mode: a later TUI replacement uses the same extension and readiness gate.
+fn persist_pi_transport(state: &mut serde_json::Map<String, serde_json::Value>) {
+    state.remove("pi_rpc_transport");
+    if state.get("cli_args").and_then(serde_json::Value::as_array)
+        .is_some_and(|args| args.iter().any(|arg| arg == "--mode"))
+    {
+        let transport = if state.contains_key("pi_editor_generation") { "tmux" } else { "relay" };
+        state.insert("pi_rpc_transport".into(), transport.into());
+    }
+}
+
 /// ---
 /// purpose: 把已 spawn 席位的 profile 相关信息写进该席位的 state 节点
 /// params:
@@ -316,6 +328,7 @@ pub(super) fn persist_started_agent_plan_state(
     if let Some(generation) = &started_agent.pi_editor_generation {
         state.insert("pi_editor_generation".into(), serde_json::json!(generation));
     }
+    persist_pi_transport(state);
     if let Some(session_id) = started_agent.pending_session_id.as_ref() {
         state.insert(
             "_pending_session_id".to_string(),
@@ -363,6 +376,7 @@ pub(crate) fn persist_command_plan_state(
     } else {
         state.remove("pi_editor_generation");
     }
+    persist_pi_transport(state);
     if let Some(session_id) = plan.expected_session_id.as_ref() {
         state.insert(
             "_pending_session_id".to_string(),

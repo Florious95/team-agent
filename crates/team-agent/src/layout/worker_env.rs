@@ -37,6 +37,7 @@ const WORKER_IDENTITY_EXACT: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_EFFORT",
     "CODEX_THREAD_ID",
+    crate::pi_args::RELAY_ENV,
     "PI_SESSION_FILE",
     "PI_SESSION_ID",
     "PI_MODEL",

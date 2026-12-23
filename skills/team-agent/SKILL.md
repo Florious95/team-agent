@@ -53,6 +53,10 @@ team-agent send reviewer "Review this change"
 
 Wait for a pushed reply only after sending. The start receipt’s `task_note` confirms that no task message was sent. The separate `leader-role` setting only supplements future Leader launches; it never assigns work.
 
+For a native RPC worker, run `team-agent start reviewer --provider pi --cli-args '["--mode","rpc"]'`. This starts `pi --mode rpc` directly in tmux. Use ordinary `team-agent send reviewer "Review this change"`, not `--bare` or a JSON prompt. Direct RPC delivers a bounded preview and a reference to the full inbox record.
+
+Only if you need a bidirectional JSONL client via `team-agent pi-rpc attach reviewer --team TEAM`, prefix the **first** start of that RPC seat with `TEAM_AGENT_PI_RPC_RELAY=1`. That seat keeps the relay across restarts, as do pre-existing relay seats. The relay owns Pi's standard streams; its pane is not a native RPC console. This choice does not change leader pairing.
+
 For a reusable team, keep the goal in `TEAM.md` and instructions in `agents/*.md`. The filename stem is the worker's in-team short name:
 
 ```text
