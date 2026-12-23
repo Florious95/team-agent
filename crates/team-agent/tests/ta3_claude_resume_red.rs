@@ -155,11 +155,7 @@ impl Lab {
     /// From a terminal that is in no team and in no tmux pane.
     fn outside(&self, args: &[&str]) -> TaResult {
         let mut command = Command::new(ta_binary());
-        for (key, _) in std::env::vars_os() {
-            if key.to_str().is_some_and(|key| key.starts_with("TMUX") || key.starts_with("TEAM_AGENT_")) {
-                command.env_remove(key);
-            }
-        }
+        command.env_clear();
         self.ws.tmux_root.configure(&mut command);
         let out = command
             .args(args)
