@@ -2227,6 +2227,45 @@ fn ta1_3_a_member_that_does_not_lead_the_team_gets_the_documented_refusal() {
     assert_eq!(inbox_bytes(&sub.ws), before, "the human form stores nothing either");
 }
 
+/// Ruling (b) on Issue #674: a host leader alias is no way around the member scope, and it is
+/// refused in the same form.
+#[test]
+fn ta1_3_a_leader_alias_gets_the_same_refusal() {
+    let sub = SubTeam::new("ta1j");
+    let registry = sub.fx.home.join(".team-agent/leaders");
+    let entry: Value = std::fs::read_dir(&registry)
+        .unwrap_or_else(|error| panic!("fixture: {}: {error}", registry.display()))
+        .flatten()
+        .filter_map(|file| serde_json::from_slice(&std::fs::read(file.path()).ok()?).ok())
+        .find(|entry: &Value| entry["team_key"] == sub.b.as_str())
+        .expect("fixture: B's leader is registered");
+    let alias = entry["qualified_name"].as_str().unwrap();
+    let before = inbox_bytes(&sub.ws);
+    let screen = sub.b1_screen();
+    let res = sub.run(&sub.p, &format!("team-agent send --to-leader '{alias}' ta1-alias --json"));
+    sub.assert_refused(&res, TA1_P, &before, &screen);
+}
+
+/// Ruling (c) on Issue #674: one send that mixes the parent team and the sub-team has no single
+/// signature, so all of it is refused, in either order.
+#[test]
+fn ta1_3_one_send_to_the_parent_team_and_the_sub_team_is_refused_whole() {
+    let sub = SubTeam::new("ta1k");
+    let parent = format!("{}::{}/{TA1_P}", sub.fx.root.display(), sub.a);
+    let child = format!("{}::{}/{TA1_B1}", sub.ws.display(), sub.b);
+    let before = (inbox_bytes(&sub.fx.root), inbox_bytes(&sub.ws));
+    let screen = sub.b1_screen();
+    for targets in [format!("{parent},{child}"), format!("{child},{parent}")] {
+        let res = sub.run(&sub.m, &format!("team-agent send --targets '{targets}' ta1-mixed --json"));
+        assert_eq!(res.code, Some(1), "{targets}: {}", res.body);
+        assert_eq!(res.json["status"], "refused", "{}", res.body);
+        assert_eq!(res.json["reason"], "peer_not_in_scope", "{}", res.body);
+        assert_eq!(res.json["stored"], false, "{}", res.body);
+        assert_eq!((inbox_bytes(&sub.fx.root), inbox_bytes(&sub.ws)), before, "{targets}: nothing is stored in either team");
+        assert_eq!(sub.b1_screen(), screen, "{targets}: nothing is typed");
+    }
+}
+
 /// Acceptance 3, privacy: a wrong agent, an absent team and an unreadable binding all look like
 /// the plain refusal, and none reveals who is in B.
 #[test]
@@ -2345,6 +2384,13 @@ fn ta1_6_doctor_dispatch_agrees_with_send_for_both_callers() {
     let before = inbox_bytes(&sub.ws);
     let refused = sub.send_b(&sub.p, TA1_B1, "ta1-six-p");
     sub.assert_refused(&refused, TA1_P, &before, &sub.b1_screen());
+
+    // Ruling (a): a failed earlier link still blocks L5, whoever asks.
+    let pid = sub.b_node()["agents"][TA1_B1]["pane_pid"].as_u64().unwrap();
+    assert!(Command::new("/bin/kill").args(["-KILL", &pid.to_string()]).status().unwrap().success());
+    std::thread::sleep(Duration::from_secs(1));
+    let blocked = sub.doctor_b(&sub.p);
+    assert_eq!(link(&blocked, "L5")["status"], "BLOCKED", "{}", blocked.body);
 }
 
 /// Acceptance 7: the command that leaders prints for B works from P with only the message
