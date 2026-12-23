@@ -222,8 +222,16 @@ fn observe_bound(e: &Endpoint, deadline: Instant, prior: &Value) -> Result<PiPan
             overlay,
             prior,
         );
+        if sample.rpc && editor_visible(e, deadline)? {
+            return Err(UNKNOWN.into());
+        }
     }
     Ok(sample)
+}
+
+fn editor_visible(e: &Endpoint, deadline: Instant) -> Result<bool, String> {
+    let screen = super::capture_screen(&e.socket, &e.pane_id, deadline)?;
+    Ok(team_agent_contract::providers::pi::interaction::composer_status(&screen.stdout).is_some())
 }
 
 // Explicit claims and first starts already verified a terminal caller.
@@ -315,13 +323,9 @@ impl PiPane {
             && (sample.paste == Paste::LegacyEditor
                 || sample.alternate
                 || sample.occupant["pid"] != sample.root)
+            && !editor_visible(e, deadline)?
         {
-            let screen = super::capture_screen(&e.socket, &e.pane_id, deadline)?;
-            if team_agent_contract::providers::pi::interaction::composer_status(&screen.stdout)
-                .is_none()
-            {
-                return Err("non_composer: Pi editor not visible; input withheld".into());
-            }
+            return Err("non_composer: Pi editor not visible; input withheld".into());
         }
         Ok(sample)
     }

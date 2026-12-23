@@ -94,7 +94,7 @@ pub(super) fn classify_legacy(
         return;
     }
     inherit_launch(prior, &mut pi.occupant);
-    let rpc = pi.occupant["rpc_launch"] == true || launched_rpc(pi, command, supervisor);
+    let rpc = launched_rpc(pi, command, supervisor);
     pi.paste = if rpc
         && !overlay
         && (!pi.alternate || canonical)
@@ -115,25 +115,32 @@ fn launched_rpc(pi: &PiPane, command: &str, supervisor: Option<&str>) -> bool {
         .as_u64()
         .and_then(|p| u32::try_from(p).ok());
     let argv = pid.and_then(live_argv).unwrap_or_default();
-    rpc_mode(&argv.iter().map(String::as_str).collect::<Vec<_>>())
-        || if let Some(launch) = supervisor {
-            // The shell-quoted role is not CLI options.
-            launch
-                .rsplit_once(" --name ")
-                .is_some_and(|(_, tail)| literal_rpc(tail))
-        } else if pid == Some(pi.root) {
-            // A single string pane command is double-quoted by tmux.
-            let line = command
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .unwrap_or(command);
-            words(line)
-                .iter()
-                .any(|s| s.rsplit('/').next() == Some("pi"))
-                && literal_rpc(line)
-        } else {
-            shell_launch(pi).is_some_and(|line| literal_rpc(&line))
-        }
+    // Intact process arguments outrank any text left on the terminal.
+    if argv.len() > 1 {
+        return rpc_mode(&argv.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    if pi.occupant["rpc_launch"] == true {
+        return true;
+    }
+    if let Some(launch) = supervisor {
+        return worker_options(launch).is_some_and(|(_, tail)| literal_rpc(tail));
+    }
+    if pid != Some(pi.root) {
+        return shell_launch(pi, true).is_some_and(|line| literal_rpc(&line));
+    }
+    // tmux quotes both single-string commands and the script of sh -lc.
+    let line = command
+        .strip_prefix("sh -lc \"")
+        .or_else(|| command.strip_prefix('"'))
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(command);
+    if worker_launch(line) {
+        return worker_options(line).is_some_and(|(_, tail)| literal_rpc(tail));
+    }
+    words(line)
+        .iter()
+        .any(|s| s.rsplit('/').next() == Some("pi"))
+        && literal_rpc(line)
 }
 
 fn live_argv(pid: u32) -> Option<Vec<String>> {
@@ -185,7 +192,7 @@ pub(super) fn shell_session(pi: &PiPane) -> Option<String> {
             return selected(&args, cwd);
         }
     }
-    selected(&words(&shell_launch(pi)?), cwd)
+    selected(&words(&shell_launch(pi, false)?), cwd)
 }
 
 fn shell_child(pi: &PiPane) -> Option<u32> {
@@ -205,7 +212,7 @@ fn shell_child(pi: &PiPane) -> Option<u32> {
     Some(pid)
 }
 
-fn shell_launch(pi: &PiPane) -> Option<String> {
+fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<String> {
     shell_child(pi)?;
     let occupant = &pi.occupant;
     let socket = occupant["socket"].as_str()?;
@@ -244,30 +251,47 @@ fn shell_launch(pi: &PiPane) -> Option<String> {
             }
         }
     }
-    let (index, args) = rows.iter().enumerate().rev().find_map(|(i, line)| {
+    let (index, prompt, args) = rows.iter().enumerate().rev().find_map(|(i, line)| {
         // Pi displays prior shell-tool calls as indented "$ ..." rows.
-        if line.starts_with(char::is_whitespace) {
+        if line.starts_with(char::is_whitespace) || line.starts_with('{') {
             return None;
         }
         let mark = line.find(['$', '%', '#', '❯'])?;
         let (prompt, rest) = line.split_at(mark);
         let args = rest.trim_start_matches(['$', '%', '#', '❯']);
-        // In particular, don't parse a string in an RPC JSON response.
-        (prompt
-            .chars()
-            .all(|c| c.is_alphanumeric() || " ~.:@_/-".contains(c))
-            && (args.starts_with(' ') || args.is_empty()))
-        .then_some((i, args.trim_start()))
+        (args.starts_with(' ') || args.is_empty()).then_some((i, prompt, args.trim_start()))
     })?;
+    // Validate the newest prompt only. An unfamiliar prompt must not
+    // cause a backwards search for a previous process's launch.
+    if !prompt
+        .chars()
+        .all(|c| c.is_alphanumeric() || " ~.:@_/-[]".contains(c))
+    {
+        return None;
+    }
     // ZLE redraws long commands with hard line breaks that -J can't join.
     // After a hard TUI exit the prompt can also overwrite part of a ruler.
     let width = super::super::pane_width(socket, pane, deadline)?;
     let mut line = args.to_owned();
+    let mut end = index + 1;
     for pair in rows[index..].windows(2) {
         if pair[0].chars().count() != width || pair[0].ends_with('─') {
             break;
         }
         line.push_str(pair[1]);
+        end += 1;
+    }
+    // When argv was erased, only a launch followed exclusively by Pi
+    // RPC output may establish mode. This also blocks unrecognizable
+    // prompt shapes and intervening editor output.
+    if for_mode
+        && rows[end..].iter().any(|s| {
+            !s.trim().is_empty()
+                && !s.starts_with("Warning: No project session found with id '")
+                && !serde_json::from_str::<Value>(s).is_ok_and(|v| v["type"].is_string())
+        })
+    {
+        return None;
     }
     if line.split_ascii_whitespace().next()?.rsplit('/').next()? != "pi" {
         return None;
@@ -282,12 +306,21 @@ fn shell_line(line: &str) -> Option<String> {
     Some(line.trim_end().trim_end_matches('─').to_owned())
 }
 
+// The worker's shell-quoted role is never session or mode evidence.
+fn worker_launch(command: &str) -> bool {
+    command.contains("pi -e ") && command.contains(" --append-system-prompt '")
+}
+
+fn worker_options(command: &str) -> Option<(&str, &str)> {
+    command
+        .rsplit_once("' --session-dir ")?
+        .1
+        .rsplit_once(" --name ")
+}
+
 pub(super) fn launch_session(command: &str, cwd: &Path) -> Option<String> {
-    // The launcher puts --session-dir and the selector *after* the
-    // shell-quoted role. Examples in a role are not actual selectors.
-    if command.contains("pi -e ") && command.contains(" --append-system-prompt '") {
-        let (_, tail) = command.rsplit_once("' --session-dir ")?;
-        let (options, _) = tail.rsplit_once(" --name ")?;
+    if worker_launch(command) {
+        let (options, _) = worker_options(command)?;
         if let Some((_, path)) = options.rsplit_once(" --session ") {
             let path = path.trim_matches('\'');
             if !path.ends_with(".jsonl") {
