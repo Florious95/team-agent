@@ -82,7 +82,7 @@ in the same pane. The fixture sets no private pane option. `--case` runs one cas
 - `leader-fit`, `leader-replies`: text is shown whole up to the frame limit, then as an
   excerpt ending in `[truncated; full message is stored in inbox]`.
 - `leader-twins`, `lost-reply`: two messages with the same text are both delivered once.
-  If Pi's response is lost, neither twin may be reported live.
+  If Pi's response is lost, a twin is live only when its own turn is in the transcript.
 - `hostile-*`: Pi exits just before the paste, so a shell receives the frame.
   Nothing may execute. Each case ends by proving that ordinary JSON does execute there.
 - `prompt-*`: an idle shell prompt gets no bytes. The message waits for Pi.

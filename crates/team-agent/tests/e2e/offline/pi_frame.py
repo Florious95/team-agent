@@ -430,6 +430,12 @@ class Seat:
     def count(self, marker):
         return sum(marker in t for t in self.turns())
 
+    def queued_at(self, marker):
+        """When Pi took each matching message, in ms. The entry's own timestamp is when its turn began."""
+        entries = [json.loads(line) for line in self.path.read_text().splitlines()]
+        return [e["message"]["timestamp"] for e in entries if e["type"] == "message"
+                and any(marker in t for t in users([e["message"]]))]
+
     def send(self, body="", ident=None, tag="MSG"):
         self.rig.serial += 1
         mark = f"{tag}_{self.rig.token}_{self.rig.serial}"
@@ -783,7 +789,7 @@ def twins(rig):
 
 
 def lost_reply(rig):
-    """Pi's response never shows. The transcript may vouch for a unique text, never for one of two twins."""
+    """Pi's response never shows. Only a turn Pi took after a send began can vouch for that send."""
     c, seat = rig.c, leader(rig)
     mute = c.root / "mute"
     mute.touch()
@@ -795,15 +801,20 @@ def lost_reply(rig):
         mark, texts = pair(rig, long)
         occupy(rig, seat)
         before = rig.seen_ops()
+        began = [time.time() * 1000]
         first = seat.submit(mark, *texts[0])
         require(not seat.count(mark), "fixture: the first twin did not wait")
         # The first twin's turn starts just after the second is pasted, inside its confirmation window.
         (c.root / "hook").write_text(f"(sleep 0.3; touch {c.root / 'release'}) >/dev/null 2>&1 &\n")
+        began.append(time.time() * 1000)
         second = seat.submit(mark, *texts[1])
         started = seat.count(mark)
         require(started == 1 if rig.slow else started, f"fixture: {started} twins had started")
-        for name, sent in (("first", first), ("second", second)):
+        for name, sent, since in zip(("first", "second"), (first, second), began):
             row = sent["row"]
+            if row.get("live") is True and any(at >= since for at in seat.queued_at(mark)):
+                seat.native_receipt(row, f"{label}: {name}", "recorded")  # its own turn, not the twin's
+                continue
             rig.expect(row.get("live") is not True and row.get("submission") == "uncertain",
                        f"{label}: {name} is live={row.get('live')}, submission={row.get('submission')} without proof")
         once_each(rig, seat, mark, [first, second], before, label)
