@@ -344,7 +344,7 @@ impl TeamOrchestratorTools {
         self.validate_rpc_scope_args("report_result", args)?;
 
         // Keep unrepresentable values intact for the ordered argument errors.
-        if ["status", "summary"]
+        if ["status", "summary", "task_id"]
             .iter()
             .any(|key| !matches!(args[*key], Value::Null | Value::String(_)))
             || REPORT_LIST_FIELDS
@@ -395,16 +395,7 @@ impl TeamOrchestratorTools {
         let warnings = report_result_integrity_warnings(&base, &normalized);
         let mut env_value = base;
         if let Some(obj) = env_value.as_object_mut() {
-            obj.entry("task_id").or_insert_with(|| {
-                let task = args["task_id"]
-                    .as_str()
-                    .filter(|task| !task.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        crate::station::send::submitted_task(&self.workspace, team, sender)
-                    });
-                Value::String(task.unwrap_or_else(|| "manual".to_string()))
-            });
+            obj.entry("task_id").or_insert_with(|| args["task_id"].clone());
             obj.insert("agent_id".to_string(), Value::from(sender));
             obj.entry("schema_version")
                 .or_insert_with(|| Value::from("result_envelope_v1"));
@@ -420,18 +411,25 @@ impl TeamOrchestratorTools {
                 obj.insert("warnings".to_string(), Value::Array(warnings));
             }
         }
+        use crate::station::task_context::{Report, ReportError};
+        let report = Report::select(&self.workspace, team, sender, &mut env_value)
+            .map_err(|error| match error {
+                ReportError::Invalid(message) => report_argument_error(message),
+                ReportError::Runtime(message) => tool_runtime_error(message),
+            })?;
         let summary = env_value.get("summary").and_then(Value::as_str).unwrap_or("");
         let presentation = crate::messaging::presentation::PresentationRequest {
             sink: normalized.presentation.sink, class: normalized.presentation.class,
             case_id: normalized.presentation.case_id.clone(),
         };
-        let value = crate::station::send::execute(crate::station::send::Request {
+        let value = crate::station::send::execute_with_framing(crate::station::send::Request {
             workspace: &self.workspace, team: Some(team), to: "leader", content: summary,
             task_id: env_value["task_id"].as_str(), message_id: None,
             presentation: &presentation,
             mailbox: normalized.presentation.sink != crate::messaging::presentation::PresentationSink::Leader,
             envelope: Some(&env_value),
-        }, crate::station::send::Authority::Seat { sender, team }).map_err(tool_runtime_error)?;
+        }, crate::station::send::Authority::Seat { sender, team }, crate::direct_delivery::Framing::Framed,
+            crate::station::send::Options { report: Some(report), ..Default::default() }).map_err(tool_runtime_error)?;
         Self::station_result(value)
     }
 

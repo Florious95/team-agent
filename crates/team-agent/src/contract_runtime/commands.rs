@@ -507,6 +507,7 @@ pub fn reset_agent(
                 }
             },
         ).map_err(error)?;
+        crate::station::task_context::clear(&selected.run_workspace, &selected.team_key, agent).map_err(error)?;
         let projection = framework::start_configured(&selected.run_workspace, &selected.team_dir, &selected.team_key, id)?;
         Ok(json!({"ok":true,"agent_id":agent,"status":"reset","runtime":"contract",
             "start_mode":"fresh","stopped":stopped.is_some(),"operation":stopped,

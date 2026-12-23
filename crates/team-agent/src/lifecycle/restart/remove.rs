@@ -402,6 +402,8 @@ fn remove_agent_at_paths(
                 after.consistency
             )));
         }
+        crate::station::task_context::clear(workspace, &preflight.seat.team_key, agent_id.as_str())
+            .map_err(LifecycleError::StatePersist)?;
         Ok(success)
     });
     match result {
@@ -560,7 +562,11 @@ pub(crate) fn remove_contract_records_locked(
         None,
         &inputs.team_key,
         &inputs.transport,
-    );
+    ).and_then(|success| {
+        crate::station::task_context::clear(workspace, &inputs.team_key, agent_id.as_str())
+            .map_err(LifecycleError::StatePersist)?;
+        Ok(success)
+    });
     match result {
         Ok(success) => {
             write_remove_complete_event(

@@ -11,6 +11,7 @@ enum ValueKind {
     Query,
     Count,
     InboxWait,
+    ReportStatus,
     Seconds,
     PositiveSeconds,
     Choice(&'static [&'static str]),
@@ -75,6 +76,7 @@ fn schema(command: &str) -> Option<Schema> {
                 ("--message-class", Token),
                 ("--case-id", Token),
                 ("--task", Token),
+                ("--report-status", ReportStatus),
                 ("--watch-result", Switch),
                 ("--requires-ack", Switch),
                 ("--no-ack", Switch),
@@ -230,6 +232,10 @@ fn valid_value(kind: ValueKind, value: &str) -> bool {
     }
     match kind {
         Count => value.parse::<usize>().is_ok(),
+        ReportStatus => {
+            let mut seen = BTreeSet::new();
+            value.split(',').map(str::trim).all(|word| !word.is_empty() && seen.insert(word))
+        }
         InboxWait => {
             value.bytes().all(|b| b.is_ascii_digit())
                 && value.parse::<u64>().is_ok_and(|n| (1..=3600).contains(&n))
@@ -379,6 +385,17 @@ pub(super) fn parse(command: &str, args: &[String]) -> Result<CheckedArgs, CliEr
             if zero_limit {
                 error.get_or_insert_with(|| "invalid value for --limit".into());
             }
+        }
+    }
+    if command == "send" && seen.contains("--report-status") {
+        if seen.contains("--bare") {
+            error.get_or_insert_with(|| "--bare conflicts with --report-status".into());
+        } else if seen.contains("--mailbox") {
+            error.get_or_insert_with(|| "--report-status conflicts with --mailbox".into());
+        } else if seen.contains("--pane") || seen.contains("--socket") || seen.contains("--dialect") {
+            error.get_or_insert_with(|| "--report-status conflicts with --pane".into());
+        } else if !seen.contains("--task") {
+            error.get_or_insert_with(|| "--report-status requires --task".into());
         }
     }
     if command == "send" && seen.contains("--bare") {
