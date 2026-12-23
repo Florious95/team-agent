@@ -1093,7 +1093,6 @@ fn direct_send_checked(
         return Err(error.to_string());
     }
     check_output(loaded)?;
-    let mut claude_baseline = None;
     if let Err(error) = verify_identity(socket, pane_id, &observed, expected_pid, deadline)
         .and_then(|()| verify_owner(deadline))
         .and_then(|()| {
@@ -1109,7 +1108,6 @@ fn direct_send_checked(
                     if !draft.is_empty() {
                         return Err(non_composer(InputSurface::ComposerContainsPaste));
                     }
-                    claude_baseline = Some(frame.stdout);
                     return Ok(());
                 }
                 guard_non_composer(socket, pane_id, claude, deadline)
@@ -1146,8 +1144,8 @@ fn direct_send_checked(
     }
     if framing == Framing::Bare {
         guard_bare_composer(socket, pane_id, dialect, Some(&text), deadline)
-    } else if let Some(before) = claude_baseline.as_deref() {
-        let paste = (enter_count == 1).then_some((before, text.as_str()));
+    } else if target == DirectTarget::LegacyClaude {
+        let paste = (enter_count == 1).then_some(text.as_str());
         capture_screen(socket, pane_id, deadline).and_then(|frame| {
             claude_input(&frame.stdout, socket, pane_id, deadline, paste).map(|_| ())
         })
@@ -1306,7 +1304,7 @@ fn claude_input(
     socket: &str,
     pane: &str,
     deadline: Instant,
-    paste: Option<(&str, &str)>,
+    paste: Option<&str>,
 ) -> Result<(InputSurface, String), String> {
     reject_non_composer(text)?;
     crate::provider::claude_composer_with_paste(text, || pane_width(socket, pane, deadline), paste)

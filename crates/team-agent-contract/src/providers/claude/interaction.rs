@@ -15,10 +15,10 @@ use std::time::Duration;
 
 pub const PROFILE: &str = "claude-tui-v1";
 pub const PASTE_TO_SUBMIT_FLOOR: Duration = Duration::from_millis(100);
-pub const POLICY_RECIPE: &str = "claude-tui-v1/r4:runtime-native-image-or-version-named+wrapper;--session-id-derived|--resume-exact;owned-argv-server+allowedTools-ambient-coexistence;120x40;paste-bracketed;enter-once;retry-never;queue-native:token-above-composer+placeholder-Press up to edit queued messages=busy;composer:plain-or-named-column0-top-rule+last-bottom-rule,first-row-❯+U+00A0(history-turns:❯+space);busy:spinner-row-·✢✳✶✻✽-Verb…-within-6-rows-above-composer;streaming-text-hides-spinner:reads-ready;folder-trust:no-exit-default:never-keyed;fold:any-newline:[Pasted text #N +M lines]:M=newlines|single-line:[Pasted text #N]:empty-baseline+confirmed-paste+shape+attempt->confirmed-enter+empty-composer+token-in-history+busy-or-ready;scroll:counted-plain-or-named-top-rule+fresh-body-suffix+exact-final-token+attempt->confirmed-enter+empty-composer+token-in-history;inline:token-in-composer->token-in-history;exit:direct+/exit+native-exited+dead-pane-close;capture100ms;stable200ms;paste-floor100ms;deadline30s";
+pub const POLICY_RECIPE: &str = "claude-tui-v1/r5:runtime-native-image-or-version-named+wrapper;--session-id-derived|--resume-exact;owned-argv-server+allowedTools-ambient-coexistence;120x40;paste-bracketed;enter-once;retry-never;queue-native:token-above-composer+placeholder-Press up to edit queued messages=busy;composer:plain-or-named-column0-top-rule+last-bottom-rule,first-row-❯+U+00A0(history-turns:❯+space);busy:spinner-row-·✢✳✶✻✽-Verb…-within-6-rows-above-composer;streaming-text-hides-spinner:reads-ready;folder-trust:no-exit-default:never-keyed;fold:any-newline:[Pasted text #N +M lines]:M=newlines|single-line:[Pasted text #N]:empty-baseline+confirmed-paste+shape+attempt->confirmed-enter+empty-composer+token-in-history+busy-or-ready;scroll:counted-plain-or-named-top-rule+matching-body-suffix+fresh-exact-final-token+attempt->confirmed-enter+empty-composer+token-in-history;inline:token-in-composer->token-in-history;exit:direct+/exit+native-exited+dead-pane-close;capture100ms;stable200ms;paste-floor100ms;deadline30s";
 pub const POLICY: Digest = Digest([
-    19, 91, 168, 49, 152, 170, 106, 170, 185, 9, 130, 192, 13, 55, 170, 62, 85, 150, 37, 240, 55,
-    183, 180, 128, 104, 136, 189, 187, 231, 102, 220, 250,
+    90, 77, 22, 145, 179, 161, 73, 207, 225, 135, 13, 193, 14, 237, 96, 100, 129, 176, 128, 43, 3,
+    98, 107, 126, 107, 81, 238, 188, 123, 38, 30, 24,
 ]);
 const FOLDED: &str = "claude-owned-paste-v1:";
 const TRUST: &str = "claude-folder-trust-modal";
@@ -58,12 +58,12 @@ fn scroll_marker(line: &str) -> Option<&str> {
 /// is `❯` + U+00A0 (2.1.282 and 2.1.309 alike). History user turns start with
 /// `❯` + an ordinary space and sit above it. Returns (top rule index, composer
 /// text with continuation indents removed); the queued placeholder is drawn there too.
-fn composer(lines: &[&str], paste: Option<(&str, &str, &str, usize)>) -> Option<(usize, String)> {
+fn composer(lines: &[&str], paste: Option<(&str, &str, usize)>) -> Option<(usize, String)> {
     let bottom = lines.iter().rposition(|line| rule(line))?;
     let top = lines[..bottom].iter().rposition(|line| top_rule(line))?;
     let region = &lines[top + 1..bottom];
     if let Some(marker) = scroll_marker(lines[top]) {
-        let (before, body, token, bytes) = paste?;
+        let (body, token, bytes) = paste?;
         if lines[bottom + 1..].iter().any(|line| {
             let line = line.trim_start();
             line.starts_with(['❯', '›', '>'])
@@ -77,7 +77,7 @@ fn composer(lines: &[&str], paste: Option<(&str, &str, &str, usize)>) -> Option<
         if region[last].trim() != token {
             return None;
         }
-        let visible = scrolled_paste(marker, &region[..last], before, body, bytes)?;
+        let visible = scrolled_paste(marker, &region[..last], body, bytes)?;
         return Some((top, visible));
     }
     let first = region.first()?;
@@ -118,12 +118,12 @@ pub fn inspect_legacy_composer_with_width(
     inspect_legacy_composer_with_paste(text, pane_width, None)
 }
 
-/// Only the direct actuator can supply a clean, immediately pre-paste frame
-/// and the bytes it just pasted under the same pane lock.
+/// The direct actuator supplies the pasted bytes only after checking the
+/// empty composer and confirming the paste under the same pane lock.
 pub fn inspect_legacy_composer_with_paste(
     text: &str,
     pane_width: impl FnOnce() -> Option<usize>,
-    paste: Option<(&str, &str)>,
+    paste: Option<&str>,
 ) -> Option<(InputSurface, String)> {
     let lines = rows(text);
     let bottom = lines
@@ -139,9 +139,9 @@ pub fn inspect_legacy_composer_with_paste(
     let region = &lines[top + 1..bottom];
     let first = *region.first()?;
     if let Some(marker) = scroll_marker(lines[top]) {
-        let (before, expected) = paste?;
+        let expected = paste?;
         let (_, body) = expected.split_once(":\n\n")?;
-        let visible = scrolled_paste(marker, region, before, body, expected.len())?;
+        let visible = scrolled_paste(marker, region, body, expected.len())?;
         return Some((InputSurface::ComposerContainsPaste, visible));
     }
     let first = if first == "❯" { "" } else { first.strip_prefix("❯\u{a0}").or_else(|| first.strip_prefix("❯ "))? };
@@ -154,13 +154,7 @@ pub fn inspect_legacy_composer_with_paste(
 }
 // Claude 2.1.354 replaces the hidden prompt with “↑ N more” on the
 // top rule, optionally followed by a second, named section of that rule.
-fn scrolled_paste(
-    marker: &str,
-    region: &[&str],
-    before: &str,
-    body: &str,
-    bytes: usize,
-) -> Option<String> {
+fn scrolled_paste(marker: &str, region: &[&str], body: &str, bytes: usize) -> Option<String> {
     let (count, rule) = marker.split_once(" more ")?;
     let label = rule.strip_prefix('─')?.trim_start_matches('─');
     if !(1..=bytes).contains(&number(count)?) {
@@ -171,7 +165,7 @@ fn scrolled_paste(
             .trim_end_matches('─')
             .strip_prefix(' ')?
             .strip_suffix(' ')?;
-        if name.is_empty() || name.contains(char::is_whitespace) {
+        if name.trim().is_empty() {
             return None;
         }
     }
@@ -188,11 +182,6 @@ fn scrolled_paste(
         .join("\n");
     let visible = visible.trim();
     if typed(visible).is_empty() {
-        return None;
-    }
-    // Veto a stale excerpt even if history wraps it at a different column.
-    let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-    if compact(before).contains(&compact(visible)) {
         return None;
     }
     // Match all visible rows against the actual message body, including
@@ -282,7 +271,7 @@ fn folded(
     let (Some(identity), Some(shape), Some(before), Some(message)) = (folded_identity(frame), &frame.input, &frame.baseline, &frame.message) else { return owned; };
     let token = format!("[team-agent-token:{}]", message.as_str());
     let lines = rows(&frame.text);
-    let paste = body.map(|body| (before.text.as_str(), body, token.as_str(), shape.bytes));
+    let paste = body.map(|body| (body, token.as_str(), shape.bytes));
     let Some((top, current)) = composer(&lines, paste) else {
         return owned;
     };
@@ -290,8 +279,8 @@ fn folded(
         observation.current_message = frame.message.clone(); observation.current_attempt = frame.attempt.clone();
     };
     if frame.after_step == Some(StepKind::Paste) && current_subject(frame) && !before.text.contains(&token)
-        && (scroll_marker(lines[top]).is_some() || placeholder_fits(&current, shape))
-        && !before.text.contains(&current)
+        && (scroll_marker(lines[top]).is_some()
+            || (placeholder_fits(&current, shape) && !before.text.contains(&current)))
         && (matches!(frame.paste_latch, PasteLatch::NeverSeen)
             || matches!(&frame.paste_latch, PasteLatch::Seen { native_identity } if native_identity == &identity))
     {

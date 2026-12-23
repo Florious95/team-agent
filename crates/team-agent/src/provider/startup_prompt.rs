@@ -238,7 +238,7 @@ pub(crate) fn claude_composer(
 pub(crate) fn claude_composer_with_paste(
     output: &str,
     pane_width: impl FnOnce() -> Option<usize>,
-    paste: Option<(&str, &str)>,
+    paste: Option<&str>,
 ) -> Option<(InputSurface, String)> {
     if claude_dialog_visible(output) {
         return None;
