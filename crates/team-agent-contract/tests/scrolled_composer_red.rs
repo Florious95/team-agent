@@ -345,8 +345,11 @@ fn seen(tui: Tui, hidden: usize, before: String, text: String, after_step: Optio
     let target = seat(tui);
     let scope = |sequence: u64| target.scope(sequence, Duration::from_millis(sequence * 100), Duration::from_secs(2), "fixture");
     let payload = payload(hidden);
+    // The executor hands the reader the body between the header row and the token row.
+    let (_, body) = payload.split_once('\n').unwrap();
+    let (body, _) = body.rsplit_once('\n').unwrap();
     let observed = with_provider(tui, |_, hooks, profile_id, _| {
-        hooks.interaction.require("H6").unwrap().interpret(&CaptureFrame {
+        hooks.interaction.require("H6").unwrap().interpret_with_body(&CaptureFrame {
             scope: scope(2),
             text,
             cwd: Some("/owned/cwd".into()),
@@ -363,7 +366,7 @@ fn seen(tui: Tui, hidden: usize, before: String, text: String, after_step: Optio
             attempt: Some(AttemptId::new("attempt-one").unwrap()),
             after_step,
             paste_latch: PasteLatch::NeverSeen,
-        })
+        }, Some(body.trim()))
     });
     let seen = matches!(observed.paste_latch, PasteLatch::Seen { .. });
     if seen {
