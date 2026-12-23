@@ -370,11 +370,12 @@ fn matches_user_text(provider: &str, content: &str, text: &str) -> bool {
 /// A missing or foreign transcript, an assistant echo, or a partial/old turn
 /// is not evidence. Never match substrings or concatenate non-text blocks.
 pub(crate) fn recorded_user_turn(row: &Value, provider: &str, text: &str, submitted_at_ms: i64) -> bool {
-    count_recorded_user_turns(row, provider, text, submitted_at_ms, 1) != 0
+    count_recorded_user_turns(row, provider, text, submitted_at_ms, 1, |_| true) != 0
 }
 
 pub(crate) fn count_recorded_user_turns(
     row: &Value, provider: &str, text: &str, submitted_at_ms: i64, limit: usize,
+    eligible: impl Fn(&Value) -> bool,
 ) -> usize {
     let Some(id) = ["session_id", "provider_session_id", "leader_session_uuid"].into_iter()
         .find_map(|key| row[key].as_str().filter(|id| !id.is_empty())) else { return 0 };
@@ -390,7 +391,7 @@ pub(crate) fn count_recorded_user_turns(
             };
             if message["role"] != "user" || turn["timestamp"].as_str()
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .is_none_or(|time| time <= submitted) { return false; }
+                .is_none_or(|time| time <= submitted) || !eligible(message) { return false; }
             let content = &message["content"];
             let matches = |content: &str| matches_user_text(provider, content, text);
             content.as_str().is_some_and(matches)

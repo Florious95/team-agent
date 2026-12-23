@@ -73,7 +73,13 @@ fn response(e: &Endpoint, id: &str, deadline: Instant) -> Result<Option<&'static
 // entry with the exact display copy. Pi doesn't persist the RPC id.
 fn recorded(d: &Directory, e: &Endpoint, text: &str, at: i64) -> Option<String> {
     use crate::provider::session::capture::count_recorded_user_turns;
-    let count = |row: &Value| count_recorded_user_turns(row, "pi", text, at, 2);
+    // Pi timestamps a follow-up when queued, but appends its transcript entry
+    // only when it runs. An older queued copy cannot confirm this prompt.
+    let count = |row: &Value| {
+        count_recorded_user_turns(row, "pi", text, at, 2, |message| {
+            message["timestamp"].as_i64().is_none_or(|queued| queued >= at)
+        })
+    };
     let row = d.recipient(&e.agent).ok()?;
     let expected = row["pi_occupant"]["session"].as_str();
     if let Some(id) = row["session_id"].as_str() {
