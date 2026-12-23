@@ -762,6 +762,12 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
                 "native authority must be restored before lifecycle repair", args.json, started);
         }
     }
+    // Preserve the six probe verdicts: a stopped team need not have live routes.
+    let stopped = match field(&selected.state, "status") {
+        "shutdown" | "stopped" => !agents.values().any(running),
+        "" => !agents.is_empty() && agents.values().all(|row| row["status"] == "stopped"),
+        _ => false,
+    };
     let mut panes: HashMap<String, Vec<PaneInfo>> = HashMap::new();
     let mut host_error = None;
     let target_socket = socket(&selected.state);
@@ -789,6 +795,7 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
                 panes.insert(endpoint, observed);
             }
             Ok(_) => host_error = Some(format!("{endpoint}: host latency exceeds 500ms")),
+            Err(_) if stopped => host_error = Some("team stopped on purpose".into()),
             Err(error) => host_error = Some(format!("{endpoint}: host unreachable: {error}")),
         }
     }
@@ -1011,12 +1018,6 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
         } else {
             Link::new(5, "FAIL", short(&errors.join("; ")))
         }
-    };
-    // Preserve the six probe verdicts: a stopped team need not have live routes.
-    let stopped = match field(&selected.state, "status") {
-        "shutdown" | "stopped" => !agents.values().any(running),
-        "" => !agents.is_empty() && agents.values().all(|row| row["status"] == "stopped"),
-        _ => false,
     };
     if stopped {
         dispatch.message = format!("team stopped on purpose; {}", dispatch.message);
