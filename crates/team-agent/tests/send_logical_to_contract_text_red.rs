@@ -47,6 +47,7 @@ fn m32_cli_help_shows_a_cross_workspace_leader_example() {
             "team-agent send worker 'Review the changes' --workspace . --team help-demo",
             "team-agent send leader 'Status update from my team' --workspace ../other-project --team other-team",
             "team-agent send worker 'Read this when next available' --mailbox",
+            "team-agent send worker --stdin <<'EOF'",
         ],
         "{help}"
     );
