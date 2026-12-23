@@ -1,5 +1,6 @@
 //! Resolve the calling process, not the terminal named by a request. The native
 //! tmux address is a locator; the process tree and the published lifetime bind it.
+mod binding;
 #[cfg(unix)]
 mod pi;
 use std::path::Path;
@@ -226,32 +227,6 @@ fn endpoint(team: &Value, row: &Value) -> Option<String> {
         .map(str::to_owned)
         .or_else(|| tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(row)).map(|v| v.0))
         .or_else(|| tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(team)).map(|v| v.0))
-}
-
-impl Binding {
-    /// Recheck only the captured team, never rediscover a caller or select a
-    /// new foreground team on an established connection.
-    pub(crate) fn thread_matches(&self, meta: &Value) -> bool {
-        self.codex_thread
-            .as_deref()
-            .is_none_or(|thread| self.agent == "leader" && meta["threadId"] == thread)
-    }
-    pub fn is_current(&self, workspace: &Path, state: &Value) -> bool {
-        let team = match state["teams"].as_object() {
-            Some(teams) if !teams.is_empty() => &state["teams"][&self.team],
-            _ if super::projection::team_state_key(state) == self.team => state,
-            _ => return false,
-        };
-        let mut current = Caller {
-            rechecking: true,
-            ..Caller::default()
-        };
-        team["workspace"]
-            .as_str()
-            .is_none_or(|path| same_path(workspace, path))
-            && current.match_team(&self.team, team, &ancestors()).is_ok()
-            && current.tool_binding().as_ref() == Some(self)
-    }
 }
 
 impl Caller {
