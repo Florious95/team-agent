@@ -194,12 +194,14 @@ class Rig:
         if "OCCUPY_" + self.token in text:
             wait = "touch ../busy; while test ! -e ../release; do sleep 0.05; done; echo finished > ../tool-done"
             return Reply(tool="bash", args={"command": wait}, call_id="occupy" + n)
+        if "TWIN_" in text and self.slow:
+            return Reply(text="NOTED", delay_ms=4000)  # the next follow-up stays queued behind this turn
         ask = re.search("REPLY_" + self.token + "_([0-9]+)", text)
         if worker and ask:
             return Reply(tool=SEND, args={"to": "leader", "content": self.replies[ask[1]]}, call_id="reply" + ask[1])
         return Reply(text="NOTED")
 
-    extra, control = [], False
+    extra, control, slow = [], False, False
 
     def seen_ops(self):
         return set(self.ops.glob("*.argv"))
@@ -788,8 +790,8 @@ def lost_reply(rig):
     alone = seat.send(CHINESE)
     if seat.lands(alone, "lost response"):
         seat.native_receipt(alone["row"], "lost response", "recorded")
-    for long in (False, True):
-        label = f"lost response, {'long' if long else 'short'} twins"
+    for long, rig.slow in ((False, False), (True, False), (False, True), (True, True)):
+        label = f"lost response, {'long' if long else 'short'} twins" + (", second still queued" if rig.slow else "")
         mark, texts = pair(rig, long)
         occupy(rig, seat)
         before = rig.seen_ops()
@@ -798,7 +800,8 @@ def lost_reply(rig):
         # The first twin's turn starts just after the second is pasted, inside its confirmation window.
         (c.root / "hook").write_text(f"(sleep 0.3; touch {c.root / 'release'}) >/dev/null 2>&1 &\n")
         second = seat.submit(mark, *texts[1])
-        require((c.root / "release").exists() and seat.count(mark), "fixture: the first twin did not start in time")
+        started = seat.count(mark)
+        require(started == 1 if rig.slow else started, f"fixture: {started} twins had started")
         for name, sent in (("first", first), ("second", second)):
             row = sent["row"]
             rig.expect(row.get("live") is not True and row.get("submission") == "uncertain",
