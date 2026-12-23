@@ -123,17 +123,18 @@ fn qualified_sender_excludes_only_its_actual_seat_from_broadcast() {
     let source = workspace(root.path(), "source", "alpha");
     let target = workspace(root.path(), "target", "beta");
     let leader = operator(&source);
-    let refused = cli_output(
-        &source,
-        &target,
-        "beta",
-        &["send", "*", "blocked", "--mailbox"],
-    );
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stdout).contains("peer_not_in_scope"));
     let qualified = format!("{}::alpha/leader", source.display());
+    let member = format!("{}::alpha/worker-a", source.display());
     for (caller, workspace, team, expected, sender) in [
         (&source, &source, "alpha", vec!["peer-c"], "worker-a"),
+        // Beta's worker-a only shares the sender's name, so the broadcast includes it.
+        (
+            &source,
+            &target,
+            "beta",
+            vec!["peer-c", "worker-a"],
+            member.as_str(),
+        ),
         (
             &leader,
             &target,

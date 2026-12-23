@@ -48,8 +48,9 @@
 //!   P2 an unbound team tool refusal keeps its fields and names one of four reasons.
 //!   P3 a seat is recorded before its provider starts on create, add, restart and team restart;
 //!      a seat that cannot be recorded never starts and leaves no pane or waiting process.
-//!   TA-1 (Issue #674) a seat that leads a team in ANOTHER workspace sends to it as its leader;
-//!      every other member send is a documented refusal, and doctor L5 agrees with send.
+//!   TA-1 (Issue #674) a seat that leads a team in ANOTHER workspace sends to it as its leader.
+//!      M50: every other named team is reachable too, signed as the member; the selected team's
+//!      binding only decides the signature, and doctor L5 agrees with send.
 //!
 //! Commands originate inside long-lived private tmux terminals, not from replayed environments.
 #![cfg(unix)]
@@ -2092,27 +2093,43 @@ impl SubTeam {
         self.run(pane, &format!("team-agent doctor {} --json", self.to_b()))
     }
 
-    /// The documented refusal: typed, exit 1, nothing stored or typed, names caller, team and route.
-    fn assert_refused(&self, res: &Res, caller: &str, before: &BTreeMap<PathBuf, Vec<u8>>, screen: &str) {
-        assert_eq!(res.code, Some(1), "an unauthorized member send exits 1: {}", res.body);
-        assert_eq!(res.json["ok"], false, "{}", res.body);
+    /// Delivered to B once, signed by `member` of A with its full address: never B's leader,
+    /// never an anonymous operator.
+    fn assert_in_b_from_member(&self, res: &Res, member: &str, to: &str, content: &str) {
+        assert!(res.ok(), "{member} names B and must reach {to}, exit {:?}: {}", res.code, res.body);
+        assert!(!res.body.contains("peer_not_in_scope"), "{}", res.body);
+        let row = stored_row(&self.ws, &self.b, to, content);
+        assert_eq!(row["sender"], self.member_address(member), "signed as the member: {row}");
+        assert_eq!(row["origin_workspace"], self.fx.root.to_str().unwrap(), "{row}");
+        assert_eq!(row["origin_team"], self.a.as_str(), "{row}");
+        assert_eq!(row["message_id"], res.json["message_id"], "{row}");
+    }
+
+    fn member_address(&self, member: &str) -> String {
+        format!("{}::{}/{member}", self.fx.root.display(), self.a)
+    }
+
+    /// A typed refusal caused by the target: exit 1, nothing stored or typed in B.
+    fn assert_target_refused(&self, res: &Res, before: &BTreeMap<PathBuf, Vec<u8>>, screen: &str) {
+        assert_eq!(res.code, Some(1), "a target that cannot be resolved exits 1: {}", res.body);
         assert_eq!(res.json["status"], "refused", "{}", res.body);
-        assert_eq!(res.json["reason"], "peer_not_in_scope", "{}", res.body);
         assert_eq!(res.json["stored"], false, "{}", res.body);
-        self.assert_action(res.json["action"].as_str().unwrap_or_default(), caller, &res.body);
+        assert!(!res.body.contains("peer_not_in_scope"), "the reason is the target's own: {}", res.body);
         assert!(!res.body.contains("usage error"), "{}", res.body);
-        for roster in ["candidates", "available_team_keys", "suggested_name"] {
-            let value = &res.json[roster];
-            assert!(value.is_null() || value == &serde_json::json!([]), "{roster} reveals B: {}", res.body);
-        }
         assert_eq!(&inbox_bytes(&self.ws), before, "a refusal leaves every inbox of workspace two byte-identical");
         assert_eq!(self.b1_screen(), screen, "a refusal types nothing into {TA1_B1}");
     }
 
-    fn assert_action(&self, action: &str, caller: &str, body: &str) {
-        for part in [caller, self.a.as_str(), "team-agent send"] {
-            assert!(action.contains(part), "the action must name {part}: {action:?} in {body}");
-        }
+    /// Change B's stored record in place.
+    fn edit_b(&self, change: impl FnOnce(&mut Value)) {
+        let mut state = read_state(&self.ws);
+        change(&mut state["teams"][&self.b]);
+        std::fs::write(self.ws.join(".team/runtime/state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+
+    /// Mailbox send to B, so a signature is checked without waiting for a terminal.
+    fn mail_b(&self, pane: &str, content: &str) -> Res {
+        self.run(pane, &format!("team-agent send {TA1_B1} {content} --mailbox {} --json", self.to_b()))
     }
 
     /// Stored exactly once in B, under B's leader.
@@ -2188,8 +2205,8 @@ fn ta1_1_a_member_sends_to_the_team_it_leads_in_another_workspace_as_its_leader(
     assert_eq!(sub.b_binding(), binding, "a send never claims or rewrites B");
 }
 
-/// Acceptance 2: leading B changes nothing about sends to A, and grants nothing over a team
-/// that ta1m neither leads nor belongs to.
+/// Acceptance 2: leading B changes nothing about sends to A. A team that ta1m neither leads nor
+/// belongs to is reachable by name, under ta1m's own signature.
 #[test]
 fn ta1_2_the_same_pane_still_sends_to_its_own_team_as_the_member() {
     let sub = SubTeam::new("ta1b");
@@ -2202,35 +2219,42 @@ fn ta1_2_the_same_pane_still_sends_to_its_own_team_as_the_member() {
     let started = sub.fx.root_run(&Fixture::start_args("ta1c1", &other));
     assert!(started.ok(), "fixture: root starts a second team: {}", started.body);
     sub.fx.wait_seat(&other, "ta1c1");
-    let before = inbox_bytes(&sub.fx.root);
-    let res = sub.run(&sub.m, &format!("team-agent send ta1c1 ta1-two-other --workspace . --team {other} --json"));
-    assert_eq!(res.code, Some(1), "{}", res.body);
-    assert_eq!(res.json["reason"], "peer_not_in_scope", "{}", res.body);
-    assert_eq!(inbox_bytes(&sub.fx.root), before, "no inbox of workspace one changes");
+    let owner = sub.fx.team_node(&other)["team_owner"].clone();
+    let res = sub.run(&sub.m, &format!("team-agent send ta1c1 ta1-two-other --mailbox --workspace . --team {other} --json"));
+    assert!(res.ok(), "a named sibling team is reachable, exit {:?}: {}", res.code, res.body);
+    let row = stored_row(&sub.fx.root, &other, "ta1c1", "ta1-two-other");
+    assert_eq!(row["sender"], sub.member_address(TA1_M), "{row}");
+    assert_eq!(sub.fx.team_node(&other)["team_owner"], owner, "a send takes nothing over");
 }
 
-/// Acceptance 3: a member of A that does not lead B gets the documented refusal, in JSON and
-/// for a human reader, by --team and by qualified address alike.
+/// Acceptance 3: a member of A that does not lead B reaches it by --team and by qualified
+/// address, in JSON and for a human reader. A bare name still stays inside its own team.
 #[test]
-fn ta1_3_a_member_that_does_not_lead_the_team_gets_the_documented_refusal() {
+fn ta1_3_a_member_reaches_a_team_it_names_under_its_own_signature() {
     let sub = SubTeam::new("ta1c");
-    let before = inbox_bytes(&sub.ws);
-    let screen = sub.b1_screen();
+    let binding = sub.b_binding();
     let named = sub.send_b(&sub.p, TA1_B1, "ta1-three");
-    sub.assert_refused(&named, TA1_P, &before, &screen);
+    sub.assert_in_b_from_member(&named, TA1_P, TA1_B1, "ta1-three");
     let qualified = sub.run(&sub.p, &format!("team-agent send '{}::{}/leader' ta1-three-q --json", sub.ws.display(), sub.b));
-    sub.assert_refused(&qualified, TA1_P, &before, &screen);
+    sub.assert_in_b_from_member(&qualified, TA1_P, "leader", "ta1-three-q");
     let human = sub.run(&sub.p, &format!("team-agent send {TA1_B1} ta1-three-h {}", sub.to_b()));
-    assert_eq!(human.code, Some(1), "{}", human.body);
-    assert!(human.body.contains("Nothing was sent"), "{}", human.body);
-    assert!(!human.body.contains("usage error"), "{}", human.body);
-    assert_eq!(inbox_bytes(&sub.ws), before, "the human form stores nothing either");
+    assert_eq!(human.code, Some(0), "{}", human.body);
+    let row = stored_row(&sub.ws, &sub.b, TA1_B1, "ta1-three-h");
+    assert_eq!(row["sender"], sub.member_address(TA1_P), "{row}");
+    assert_eq!(sub.b_binding(), binding, "a member's send never claims or rewrites B");
+
+    let before = (inbox_bytes(&sub.fx.root), inbox_bytes(&sub.ws));
+    let bare = sub.run(&sub.p, &format!("team-agent send {TA1_B1} ta1-three-bare --json"));
+    assert_eq!(bare.code, Some(1), "{}", bare.body);
+    assert_eq!(bare.json["reason"], "name_not_resolvable", "{}", bare.body);
+    assert!(!bare.body.contains(&sub.b), "a bare name is looked up in the sender's team only: {}", bare.body);
+    assert_eq!((inbox_bytes(&sub.fx.root), inbox_bytes(&sub.ws)), before, "a bare name reaches no other team");
 }
 
-/// Ruling (b) on Issue #674: a host leader alias is no way around the member scope, and it is
-/// refused in the same form.
+/// A host leader alias is looked up for a member like for anyone else; only an unknown name is
+/// refused.
 #[test]
-fn ta1_3_a_leader_alias_gets_the_same_refusal() {
+fn ta1_3_a_leader_alias_works_for_a_member_and_an_unknown_one_is_refused() {
     let sub = SubTeam::new("ta1j");
     let registry = sub.fx.home.join(".team-agent/leaders");
     let entry: Value = std::fs::read_dir(&registry)
@@ -2240,63 +2264,73 @@ fn ta1_3_a_leader_alias_gets_the_same_refusal() {
         .find(|entry: &Value| entry["team_key"] == sub.b.as_str())
         .expect("fixture: B's leader is registered");
     let alias = entry["qualified_name"].as_str().unwrap();
+    let member = sub.run(&sub.p, &format!("team-agent send --to-leader '{alias}' ta1-alias --json"));
+    sub.assert_in_b_from_member(&member, TA1_P, "leader", "ta1-alias");
+    let leads = sub.run(&sub.m, &format!("team-agent send --to-leader '{alias}' ta1-alias-own --json"));
+    sub.assert_as_b_leader(&leads, "leader", "ta1-alias-own");
+
     let before = inbox_bytes(&sub.ws);
-    let screen = sub.b1_screen();
-    let res = sub.run(&sub.p, &format!("team-agent send --to-leader '{alias}' ta1-alias --json"));
-    sub.assert_refused(&res, TA1_P, &before, &screen);
+    let unknown = sub.run(&sub.p, &format!("team-agent send --to-leader '{alias}-absent' ta1-alias-absent --json"));
+    assert_ne!(unknown.code, Some(0), "{}", unknown.body);
+    assert!(unknown.body.contains("leader name is unknown or ambiguous"), "{}", unknown.body);
+    assert_eq!(inbox_bytes(&sub.ws), before, "an unknown alias stores nothing");
 }
 
-/// Ruling (c) on Issue #674: one send that mixes the parent team and the sub-team has no single
-/// signature, so all of it is refused, in either order.
+/// One send to the parent team and the sub-team signs each recipient separately, in either
+/// order. One bad address still stops all of it.
 #[test]
-fn ta1_3_one_send_to_the_parent_team_and_the_sub_team_is_refused_whole() {
+fn ta1_3_one_send_to_the_parent_team_and_the_sub_team_signs_each_recipient() {
     let sub = SubTeam::new("ta1k");
     let parent = format!("{}::{}/{TA1_P}", sub.fx.root.display(), sub.a);
     let child = format!("{}::{}/{TA1_B1}", sub.ws.display(), sub.b);
+    for (content, targets) in [("ta1-mixed-pc", format!("{parent},{child}")), ("ta1-mixed-cp", format!("{child},{parent}"))] {
+        let res = sub.run(&sub.m, &format!("team-agent send --targets '{targets}' {content} --mailbox --json"));
+        assert!(res.ok(), "{targets}, exit {:?}: {}", res.code, res.body);
+        assert_eq!(stored_row(&sub.fx.root, &sub.a, TA1_P, content)["sender"], TA1_M, "{targets}: A sees its member");
+        assert_eq!(stored_row(&sub.ws, &sub.b, TA1_B1, content)["sender"], "leader", "{targets}: B sees its leader");
+    }
+
     let before = (inbox_bytes(&sub.fx.root), inbox_bytes(&sub.ws));
     let screen = sub.b1_screen();
-    for targets in [format!("{parent},{child}"), format!("{child},{parent}")] {
-        let res = sub.run(&sub.m, &format!("team-agent send --targets '{targets}' ta1-mixed --json"));
-        assert_eq!(res.code, Some(1), "{targets}: {}", res.body);
-        assert_eq!(res.json["status"], "refused", "{}", res.body);
-        assert_eq!(res.json["reason"], "peer_not_in_scope", "{}", res.body);
-        assert_eq!(res.json["stored"], false, "{}", res.body);
-        assert_eq!((inbox_bytes(&sub.fx.root), inbox_bytes(&sub.ws)), before, "{targets}: nothing is stored in either team");
-        assert_eq!(sub.b1_screen(), screen, "{targets}: nothing is typed");
+    let absent = format!("{}::{}/ta1b2", sub.ws.display(), sub.b);
+    for targets in [format!("{parent},{absent}"), format!("{absent},{parent}")] {
+        let res = sub.run(&sub.m, &format!("team-agent send --targets '{targets}' ta1-mixed-bad --json"));
+        sub.assert_target_refused(&res, &before.1, &screen);
+        assert_eq!(res.json["reason"], "name_not_resolvable", "{targets}: {}", res.body);
+        assert_eq!(inbox_bytes(&sub.fx.root), before.0, "{targets}: the good address got nothing either");
     }
 }
 
-/// Acceptance 3, privacy: a wrong agent, an absent team and an unreadable binding all look like
-/// the plain refusal, and none reveals who is in B.
+/// A target that cannot be resolved is refused for its own reason. A member gets exactly the
+/// answer an unbound operator gets, candidates included.
 #[test]
-fn ta1_3_the_refusal_does_not_reveal_the_other_teams_roster_or_state() {
+fn ta1_3_an_unresolvable_target_gets_the_same_answer_for_a_member_and_an_operator() {
     let sub = SubTeam::new("ta1d");
     let before = inbox_bytes(&sub.ws);
     let screen = sub.b1_screen();
-    let typo = sub.send_b(&sub.p, "ta1b", "ta1-typo");
-    sub.assert_refused(&typo, TA1_P, &before, &screen);
-    assert!(!typo.body.contains(TA1_B1), "the refusal names a member of B: {}", typo.body);
-    let absent = sub.run(&sub.p, &format!(
-        "team-agent send ta1b ta1-absent --workspace '{}' --team {}x --json", sub.ws.display(), sub.b
-    ));
-    sub.assert_refused(&absent, TA1_P, &before, &screen);
-    let unasked = absent.body.replace(&format!("{}x", sub.b), "");
-    assert!(!unasked.contains(TA1_B1) && !unasked.contains(&sub.b), "the refusal names B or its member: {}", absent.body);
-
-    let state = sub.ws.join(".team/runtime/state.json");
-    let saved = std::fs::read(&state).unwrap();
-    std::fs::write(&state, b"{ not json").unwrap();
-    let unreadable = sub.send_b(&sub.p, "ta1b", "ta1-unreadable");
-    std::fs::write(&state, saved).unwrap();
-    sub.assert_refused(&unreadable, TA1_P, &before, &screen);
-    for key in ["reason", "error", "action"] {
-        assert_eq!(unreadable.json[key], typo.json[key], "{key} tells an unreadable binding apart: {}", unreadable.body);
-    }
+    let ws = sub.ws.display().to_string();
+    let same = |to: &str, team: &str| {
+        let member = sub.run(&sub.p, &format!("team-agent send {to} ta1-bad --workspace '{ws}' --team {team} --json"));
+        let operator = outside_cli(&sub.fx, &sub.fx.root, &[], &["send", to, "ta1-bad", "--workspace", &ws, "--team", team, "--json"]);
+        assert_eq!(operator.code, Some(1), "fixture: the operator is refused: {}", operator.body);
+        assert_eq!(member.code, operator.code, "{}", member.body);
+        for key in ["ok", "status", "reason", "error", "action", "stored", "candidates", "available_team_keys"] {
+            assert_eq!(member.json[key], operator.json[key], "{key}: member {} operator {}", member.body, operator.body);
+        }
+        member
+    };
+    let typo = same("ta1b2", &sub.b);
+    sub.assert_target_refused(&typo, &before, &screen);
+    assert_eq!(typo.json["reason"], "name_not_resolvable", "{}", typo.body);
+    assert!(typo.json["candidates"].to_string().contains(TA1_B1), "the target team's own candidates: {}", typo.body);
+    let absent = same(TA1_B1, &format!("{}x", sub.b));
+    sub.assert_target_refused(&absent, &before, &screen);
+    assert!(absent.json["available_team_keys"].to_string().contains(&sub.b), "the teams that do exist there: {}", absent.body);
 }
 
-/// Acceptance 4: after another pane claims B, the old pane is a plain member again.
+/// Acceptance 4: after another pane claims B, the old pane still reaches B, but as a plain member.
 #[test]
-fn ta1_4_the_old_pane_is_refused_after_another_pane_claims_the_team() {
+fn ta1_4_the_old_pane_signs_as_a_member_after_another_pane_claims_the_team() {
     let sub = SubTeam::new("ta1e");
     let claim = run_in_new_window(&sub.fx, &sub.fx.caller_socket, "fixture-root-leader", &sub.ws, "ta1-claim",
         &format!("team-agent claim-leader {} --confirm --json", sub.to_b()));
@@ -2304,13 +2338,11 @@ fn ta1_4_the_old_pane_is_refused_after_another_pane_claims_the_team() {
     let binding = sub.b_binding();
     assert!(binding.0["pane_id"].is_string() && binding.0["pane_pid"] != sub.fx.row(&sub.a, TA1_M)["pane_pid"],
         "fixture: B's owner moved to Q: {}", sub.b_node());
-    let before = inbox_bytes(&sub.ws);
-    let screen = sub.b1_screen();
-    let refused = sub.send_b(&sub.m, TA1_B1, "ta1-four");
-    sub.assert_refused(&refused, TA1_M, &before, &screen);
+    let sent = sub.send_b(&sub.m, TA1_B1, "ta1-four");
+    sub.assert_in_b_from_member(&sent, TA1_M, TA1_B1, "ta1-four");
     let doctor = sub.doctor_b(&sub.m);
-    assert_eq!(link(&doctor, "L5")["status"], "FAIL", "doctor agrees with the refusal: {}", doctor.body);
-    assert_eq!(sub.b_binding(), binding, "a refused send never takes B back");
+    assert_eq!(link(&doctor, "L5")["status"], "PASS", "doctor agrees with the send: {}", doctor.body);
+    assert_eq!(sub.b_binding(), binding, "a send never takes B back");
     let own = sub.send_a(&sub.m, TA1_P, "ta1-four-own");
     sub.assert_as_member(&own, TA1_M, TA1_P, "ta1-four-own");
 }
@@ -2338,10 +2370,8 @@ fn ta1_5_a_reused_pane_number_does_not_inherit_the_leadership() {
     let own = sub.send_a(&sub.m, "leader", "ta1-five-own");
     sub.assert_as_member(&own, TA1_P, "leader", "ta1-five-own");
 
-    let before = inbox_bytes(&sub.ws);
-    let screen = sub.b1_screen();
-    let refused = sub.send_b(&sub.m, TA1_B1, "ta1-five");
-    sub.assert_refused(&refused, TA1_P, &before, &screen);
+    let sent = sub.send_b(&sub.m, TA1_B1, "ta1-five");
+    sub.assert_in_b_from_member(&sent, TA1_P, TA1_B1, "ta1-five");
     assert_eq!(sub.b_binding(), binding, "B's old binding is left as it was");
 }
 
@@ -2367,23 +2397,15 @@ fn ta1_6_doctor_dispatch_agrees_with_send_for_both_callers() {
     assert_eq!(inbox_bytes(&sub.ws), before, "doctor stores nothing");
     assert_eq!(sub.b1_screen(), screen, "doctor types nothing");
 
-    assert_eq!(link(&leads, "L5")["status"], "PASS", "B's leader may send: {}", leads.body);
-    let dispatch = link(&stranger, "L5");
-    assert_eq!(dispatch["status"], "FAIL", "{TA1_P} may not send: {}", stranger.body);
-    assert!(dispatch["message"].as_str().unwrap().contains("peer_not_in_scope"), "{dispatch}");
-    assert_eq!(stranger.code, Some(1), "{}", stranger.body);
-    assert_eq!(stranger.json["ok"], false, "{}", stranger.body);
-    let next = stranger.json["next_action"].to_string();
-    for wrong in ["restart", "claim-leader"] {
-        assert!(!next.contains(wrong), "a caller without rights is not told to {wrong}: {next}");
+    for (caller, report) in [(TA1_M, &leads), (TA1_P, &stranger)] {
+        assert_eq!(link(report, "L5")["status"], "PASS", "{caller} may send: {}", report.body);
+        assert!(!report.body.contains("peer_not_in_scope"), "{}", report.body);
     }
-    sub.assert_action(stranger.json["next_action"]["context"].as_str().unwrap_or_default(), TA1_P, &stranger.body);
 
-    let sent = sub.run(&sub.m, &format!("team-agent send {TA1_B1} ta1-six --mailbox {} --json", sub.to_b()));
+    let sent = sub.mail_b(&sub.m, "ta1-six");
     sub.assert_as_b_leader(&sent, TA1_B1, "ta1-six");
-    let before = inbox_bytes(&sub.ws);
-    let refused = sub.send_b(&sub.p, TA1_B1, "ta1-six-p");
-    sub.assert_refused(&refused, TA1_P, &before, &sub.b1_screen());
+    let sent = sub.mail_b(&sub.p, "ta1-six-p");
+    sub.assert_in_b_from_member(&sent, TA1_P, TA1_B1, "ta1-six-p");
 
     // Ruling (a): a failed earlier link still blocks L5, whoever asks.
     let pid = sub.b_node()["agents"][TA1_B1]["pane_pid"].as_u64().unwrap();
@@ -2410,4 +2432,73 @@ fn ta1_7_the_address_printed_by_leaders_works_from_the_leading_pane() {
     assert_eq!(res.code, Some(0), "{command}: {}", res.body);
     let stored = stored_row(&sub.ws, &sub.b, "leader", "ta1-seven");
     assert_eq!(stored["sender"], "leader", "signed as B's leader: {stored}");
+}
+
+/// A stopped sub-team still takes mail from both callers. Its retained owner record keeps
+/// proving who leads it.
+#[test]
+fn m50_a_stopped_sub_team_stores_mail_signed_by_its_retained_owner() {
+    let sub = SubTeam::new("m50s");
+    let receiver = sub.b_binding().1;
+    let stop = sub.run(&sub.m, &format!("team-agent stop {} --json", sub.to_b()));
+    assert!(stop.ok(), "fixture: B's leader stops B: {}", stop.body);
+    let member = sub.mail_b(&sub.p, "m50-stop-p");
+    sub.assert_in_b_from_member(&member, TA1_P, TA1_B1, "m50-stop-p");
+    let leader = sub.mail_b(&sub.m, "m50-stop-m");
+    sub.assert_as_b_leader(&leader, TA1_B1, "m50-stop-m");
+
+    // The retained shape: no receiver any more, only the owner record of P's lifetime.
+    for status in ["shutdown", "stopped"] {
+        sub.edit_b(|b| {
+            b["status"] = status.into();
+            b["team_owner"] = receiver.clone();
+            b["leader_receiver"] = Value::Null;
+        });
+        let content = format!("m50-retained-{status}");
+        let leader = sub.mail_b(&sub.m, &content);
+        sub.assert_as_b_leader(&leader, TA1_B1, &content);
+        let content = format!("m50-retained-{status}-p");
+        let member = sub.mail_b(&sub.p, &content);
+        sub.assert_in_b_from_member(&member, TA1_P, TA1_B1, &content);
+    }
+    assert!(sub.b_binding().1.is_null(), "a send does not bind a receiver again");
+}
+
+/// A binding written before pane_birth_identity existed, on either side or on both, still proves
+/// its leader. A recorded value that is wrong, or a missing pid, proves nothing: the member signs.
+#[test]
+fn m50_an_old_binding_without_a_birth_identity_still_signs_as_leader() {
+    let sub = SubTeam::new("m50o");
+    let (owner, receiver) = sub.b_binding();
+    assert!(receiver["pane_birth_identity"].is_string() && receiver["pane_pid"].is_number(), "fixture: {receiver}");
+    let without = |record: &Value, field: &str| {
+        let mut record = record.clone();
+        record.as_object_mut().unwrap().remove(field);
+        record
+    };
+    let birth = "pane_birth_identity";
+    let mut full = owner.clone();
+    full[birth] = receiver[birth].clone();
+    let mut other = receiver.clone();
+    other[birth] = "another-lifetime".into();
+    for (case, owner, receiver, leads) in [
+        ("both", without(&owner, birth), without(&receiver, birth), true),
+        ("receiver", full.clone(), without(&receiver, birth), true),
+        ("owner", without(&owner, birth), receiver.clone(), true),
+        ("wrong", without(&owner, birth), other, false),
+        ("pidless", without(&owner, "pane_pid"), without(&receiver, "pane_pid"), false),
+    ] {
+        sub.edit_b(|b| {
+            b["team_owner"] = owner.clone();
+            b["leader_receiver"] = receiver.clone();
+        });
+        let content = format!("m50-old-{case}");
+        let sent = sub.mail_b(&sub.m, &content);
+        if leads {
+            sub.assert_as_b_leader(&sent, TA1_B1, &content);
+        } else {
+            sub.assert_in_b_from_member(&sent, TA1_M, TA1_B1, &content);
+        }
+        assert_eq!(sub.b_binding(), (owner, receiver), "{case}: a send rewrites no binding");
+    }
 }

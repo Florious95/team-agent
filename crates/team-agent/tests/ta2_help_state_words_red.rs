@@ -9,7 +9,7 @@ mod direct_fixture;
 #[path = "e2e/framework.rs"]
 pub mod framework;
 
-use framework::{run_ta, run_ta_env, ta_binary, TaResult, TestWorkspace};
+use framework::{doctor_link, run_ta, run_ta_env, ta_binary, TaResult, TestWorkspace};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -347,4 +347,95 @@ fn doctor_still_reports_a_crashed_team_as_broken() {
     assert_eq!((out.exit_code, &report["ok"]), (1, &json!(false)), "{report}");
     assert!(report["links"].as_array().unwrap().iter().any(|link| link["status"] == "FAIL"), "{report}");
     assert!(!says(&out.stdout, ON_PURPOSE), "a crash was called deliberate: {report}");
+}
+
+/// The two teams share one tmux server, so the stopped team's host still answers.
+#[test]
+fn doctor_says_a_stopped_team_was_stopped_on_purpose_beside_a_running_one() {
+    let lab = Lab::new("ta2-doctor-sibling");
+    lab.started("worker", &FAKE, &["--team", "resting", "--json"]);
+    lab.started("peer", &FAKE, &["--team", "busy", "--json"]);
+    let verdict = |out: &TaResult| {
+        let report = out.json();
+        let links: Vec<Value> = report["links"].as_array().unwrap().iter().map(|link| json!([link["id"], link["status"]])).collect();
+        (out.exit_code, report["ok"].clone(), links)
+    };
+    let busy = verdict(&lab.run(&["doctor", "--team", "busy", "--json"]));
+    lab.ok(&["stop", "--team", "resting", "--json"]);
+    let socket = lab.ws.read_state()["teams"]["busy"]["tmux_socket"].as_str().map(str::to_owned)
+        .or_else(|| lab.socket()).expect("team server");
+    let host = Command::new("tmux").args(["-S", &socket, "list-panes", "-a"]).output().unwrap();
+    assert!(host.status.success(), "fixture: the shared host must still answer: {host:?}");
+
+    let out = lab.run(&["doctor", "--team", "resting", "--json"]);
+    let report = out.json();
+    assert_eq!((out.exit_code, &report["ok"]), (1, &json!(false)), "{report}");
+    let l2 = doctor_link(&report, "L2");
+    assert_eq!((&l2["status"], &l2["message"]), (&json!("FAIL"), &json!("team stopped on purpose")), "{report}");
+    for id in ["L5", "L6"] {
+        let link = doctor_link(&report, id);
+        assert_eq!(link["status"], "BLOCKED", "{id}: {report}");
+        assert!(says(link["message"].as_str().unwrap(), ON_PURPOSE), "{id}: {report}");
+    }
+    let argv = report["next_action"]["argv"].to_string();
+    assert!(argv.contains("restart") && argv.contains("resting") && !argv.contains("busy"), "{report}");
+    assert!(!argv.contains("claim-leader"), "{report}");
+
+    let human = lab.run(&["doctor", "--team", "resting"]);
+    assert_eq!(human.exit_code, 1, "{}", everything(&human));
+    let line = human.stdout.lines().find(|line| line.contains(" L2 ")).unwrap_or_default();
+    assert!(line.contains("FAIL") && says(line, ON_PURPOSE), "{}", human.stdout);
+    assert!(human.stdout.lines().any(|line| line.starts_with("fix:") && line.contains("restart")), "{}", human.stdout);
+
+    let after = lab.run(&["doctor", "--team", "busy", "--json"]);
+    assert_eq!(verdict(&after), busy, "stopping one team changed the other's diagnosis: {}", after.stdout);
+    assert!(!says(&after.stdout, ON_PURPOSE), "{}", after.stdout);
+}
+
+/// An RPC leader has a host process instead of a terminal. The caller's own contradictory record
+/// is still reported first, for a running and for a stopped team.
+#[test]
+fn doctor_fails_l6_for_a_caller_conflict_when_the_leader_is_rpc() {
+    let lab = Lab::new("ta2-doctor-rpc");
+    lab.started("worker", &FAKE, &["--json"]);
+    let state = lab.ws.read_state();
+    let team = state["teams"].get("current").unwrap_or(&state);
+    let (leader, owner) = (team["leader_receiver"].clone(), team["team_owner"].clone());
+    assert!(leader["pane_id"].is_string(), "fixture: the leader is not bound: {state}");
+    let mut ended = Command::new("true").spawn().unwrap();
+    ended.wait().unwrap();
+    let rpc = json!({"provider": "pi", "status": "attached", "mode": "structured", "transport_kind": "structured",
+        "host": "process", "host_pid": ended.id(), "host_birth": "ended", "pi_rpc_team": "current",
+        "workspace": lab.ws.path(), "owner_epoch": leader["owner_epoch"]});
+    let mut contradictory = leader.clone();
+    contradictory["binding_nonce"] = json!("another-binding");
+    for stopped in [false, true] {
+        if stopped {
+            // Only the terminal that owns the team can stop it.
+            lab.ws.mutate_state(|state| {
+                state["teams"].as_object_mut().unwrap().remove("other");
+                state["teams"]["current"]["leader_receiver"] = leader.clone();
+                state["teams"]["current"]["team_owner"] = owner.clone();
+            });
+            lab.ok(&["stop", "--json"]);
+        }
+        lab.ws.mutate_state(|state| {
+            let team = &mut state["teams"]["current"];
+            team["leader_receiver"] = rpc.clone();
+            team["team_owner"] = rpc.clone();
+        });
+        let plain = lab.run(&["doctor", "--team", "current", "--json"]).json();
+        let link = doctor_link(&plain, "L6");
+        assert_eq!(link["status"], if stopped { "BLOCKED" } else { "FAIL" }, "control: {plain}");
+        assert!(!link["message"].as_str().unwrap().contains("invalid_caller_tuple"), "control: {plain}");
+
+        lab.ws.mutate_state(|state| {
+            state["teams"]["other"] = json!({"status": "alive", "agents": {}, "leader_receiver": contradictory, "team_owner": contradictory});
+        });
+        let out = lab.run(&["doctor", "--team", "current", "--json"]);
+        let report = out.json();
+        let link = doctor_link(&report, "L6");
+        assert_eq!((out.exit_code, &link["status"]), (1, &json!("FAIL")), "stopped {stopped}: {report}");
+        assert!(link["message"].as_str().unwrap().contains("invalid_caller_tuple"), "stopped {stopped}: {report}");
+    }
 }

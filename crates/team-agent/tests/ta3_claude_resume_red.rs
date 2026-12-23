@@ -276,6 +276,15 @@ fn a_resumed_seat_that_shows_a_dialog_is_still_reported_as_blocked() {
 
 // ---- 3: a message to yourself ----
 
+const RESEND: &str = "explicitly resend";
+
+/// A human receipt names one next step: the specific action, without the generic resend advice.
+#[track_caller]
+fn assert_only_action(said: &str, action: &str) {
+    assert!(said.lines().any(|line| line.starts_with("action: ") && line.contains(action)), "no {action:?}: {said}");
+    assert!(!said.contains(RESEND) && !said.contains("Next Action:"), "two different next steps: {said}");
+}
+
 #[test]
 fn a_message_to_yourself_is_stored_once_and_gives_no_claim_advice() {
     let lab = Lab::new("ta3-self");
@@ -294,6 +303,9 @@ fn a_message_to_yourself_is_stored_once_and_gives_no_claim_advice() {
             let error = receipt["delivery_error"].as_str().unwrap_or_default();
             assert!(error.starts_with("leader_identity_self_collision:"), "callers match on this code: {receipt}");
         }
+        if tail.is_empty() {
+            assert_only_action(&said, "stored in your inbox; this is your own terminal");
+        }
         assert_eq!(lab.stored("leader", text), 1, "{tail:?}: {said}");
         let screen = lab.leader_tmux(&["capture-pane", "-p", "-t", &pane]);
         assert!(!screen.contains(text), "typed into the sender's own terminal: {screen}");
@@ -311,6 +323,22 @@ fn a_real_leader_mismatch_still_advises_claim_leader() {
     assert!(error.starts_with("leader_identity_") && !error.contains("self_collision"), "{receipt}");
     assert!(receipt["action"].as_str().unwrap_or_default().contains("team-agent claim-leader"), "{receipt}");
     assert_eq!(lab.stored("leader", "to a lost leader"), 1, "{receipt}");
+
+    let human = everything(&lab.outside(&["send", "leader", "again to a lost leader", "--team", "current"]));
+    assert_only_action(&human, "team-agent claim-leader");
+    assert_eq!(lab.stored("leader", "again to a lost leader"), 1, "{human}");
+}
+
+/// Without a specific action, the generic advice is still the only help a human reader gets.
+#[test]
+fn a_message_to_a_stopped_member_keeps_the_generic_resend_advice() {
+    let lab = Lab::new("ta3-generic");
+    lab.ok(&[&["start", "worker"], &FAKE[..]].concat());
+    lab.ok(&["stop", "worker", "--json"]);
+    let human = everything(&lab.run(&["send", "worker", "for later", "--team", "current"]));
+    assert!(human.contains("Next Action: check worker's status") && human.contains(RESEND), "{human}");
+    assert!(!human.lines().any(|line| line.starts_with("action: ")), "{human}");
+    assert_eq!(lab.stored("worker", "for later"), 1, "{human}");
 }
 
 // ---- 4: doctor L6 ----
