@@ -6,6 +6,11 @@ fn main() -> anyhow::Result<()> {
         .map(|arg| arg.to_string_lossy().into_owned());
     let command = args.next();
     #[cfg(unix)]
+    if command.as_deref() == Some("__pi-launch-env") {
+        return team_agent::tmux_backend::pi_launch_env(&args.collect::<Vec<_>>())
+            .map_err(|_| anyhow::anyhow!("Pi launch environment not available"));
+    }
+    #[cfg(unix)]
     if matches!(command.as_deref(), Some("pi-rpc" | "__pi-rpc-relay")) {
         let args = args.collect::<Vec<_>>();
         let result = if command.as_deref() == Some("pi-rpc") {

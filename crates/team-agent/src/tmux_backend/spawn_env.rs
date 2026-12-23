@@ -136,8 +136,8 @@ fn identifier(key: &str) -> bool {
 // Only the initial spawn owns a private environment handoff and publication
 // barrier. The live supervisor must expose the actual program, not sh -c
 // ... exec "$@": a native mode change re-runs this script in the same pane.
-// An external respawn starts in its own tmux environment, still scrubbed;
-// no private operator values are retained for replay or passed to the tail.
+// A replacement gets a fresh one-shot handoff from the same seat's memory
+// keeper. The supervisor and its eventual inert tail never import the values.
 fn direct_pi(argv: &[String], cwd: &Path, unset: &[String], file: Option<&Path>) -> Option<String> {
     let [sh, flag, wait, channel, executable, ..] = argv else {
         return None;
@@ -151,12 +151,14 @@ fn direct_pi(argv: &[String], cwd: &Path, unset: &[String], file: Option<&Path>)
         .collect::<Vec<_>>()
         .join(" ");
     let (bootstrap, load) = if let Some(path) = file {
-        // The random variable exists only in this invocation. Its value is
-        // the path, not its contents. A replacement never sources an old path.
         let key = format!("_ta_initial_{}", path.file_name()?.to_str()?);
+        let source = shell_quote(&path.to_string_lossy());
+        let helper = shell_quote(std::env::current_exe().ok()?.to_str()?);
         (
-            format!("{key}={} ", shell_quote(&path.to_string_lossy())),
-            format!(r#"if [ -n "${{{key}-}}" ]; then . "${key}" || exit 126; unset {key}; fi; "#),
+            format!("{key}=1 "),
+            format!(
+                r#"if [ -n "${{{key}-}}" ]; then {key}=keep; else {key}=restore; fi; {helper} __pi-launch-env "${key}" {source} || exit 126; {key}={source}; . "${key}" || exit 126; unset {key}; "#
+            ),
         )
     } else {
         (String::new(), String::new())

@@ -60,6 +60,10 @@ use crate::transport::{
 };
 
 mod native_input;
+#[cfg(unix)]
+mod pi_env;
+#[cfg(unix)]
+pub use pi_env::pi_launch_env;
 mod spawn_env;
 use spawn_env::{with_command, Invocation};
 

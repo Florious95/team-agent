@@ -24,6 +24,7 @@ pub(crate) fn is_pi(row: &Value) -> bool {
         && !crate::contract_runtime::framework::is_contract(row)
 }
 
+pub(crate) use session::replay_identity;
 pub(super) use session::Paste;
 
 #[derive(PartialEq)]

@@ -104,7 +104,8 @@ pub(super) fn supervised(
         return None;
     }
     if flag == "-c" {
-        return direct_launch(launch, agent, cwd);
+        let (session, rpc, _) = direct_launch(launch, Some(agent), cwd)?;
+        return Some((Some(session), rpc));
     }
     if flag != "-lc" {
         return None;
@@ -126,14 +127,18 @@ pub(super) fn supervised(
 
 // Only accept literal words as emitted by shell_quote or an all-quoted
 // re-launch. Never interpret shell syntax or scan the role text as options.
-fn direct_launch(launch: &str, agent: &str, cwd: &Path) -> Option<(Option<String>, bool)> {
+fn direct_launch(
+    launch: &str,
+    agent: Option<&str>,
+    cwd: &Path,
+) -> Option<(String, bool, Vec<String>)> {
     static WORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\A(?:'((?:[^']|'\\'')*)'|([a-zA-Z0-9_./:=-]+))(?: |\z)").unwrap()
     });
     let (_, body) = launch.strip_suffix(" )")?.split_once(" && ( ")?;
     let mut rest = body.strip_prefix("exec ").or_else(|| {
         body.strip_prefix("if [ -n \"${_ta_initial_")?
-            .split_once("; fi; exec ")
+            .split_once("; exec ")
             .map(|(_, args)| args)
     })?;
     let mut args = Vec::new();
@@ -143,21 +148,28 @@ fn direct_launch(launch: &str, agent: &str, cwd: &Path) -> Option<(Option<String
         args.push(value.replace("'\\''", "'"));
         rest = &rest[word.get(0)?.end()..];
     }
-    let mut args = args.iter().map(String::as_str);
-    if args.next()? != "pi" {
+    if args.first()?.as_str() != "pi" {
         return None;
     }
     let (mut extension, mut named, mut rpc) = (false, false, false);
     let mut session = None;
-    while let Some(flag) = args.next() {
+    let mut stable = vec![];
+    let mut i = 1;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let value = || args.get(i + 1).map(String::as_str);
         match flag {
-            "-e" if !extension && Path::new(args.next()?).ends_with("team-mcp.ts") => {
-                extension = true;
+            "-e" if !extension && Path::new(value()?).ends_with("team-mcp.ts") => extension = true,
+            "--name" if !named && agent.is_none_or(|a| value() == Some(a)) => named = true,
+            "--mode" if !rpc && value()? == "rpc" => {
+                rpc = true;
+                i += 2;
+                continue;
             }
-            "--name" if !named && args.next()? == agent => named = true,
-            "--mode" if !rpc && args.next()? == "rpc" => rpc = true,
             "--session" | "--session-id" if session.is_none() => {
-                session = Some(selected(&[flag, args.next()?], cwd)?);
+                session = Some(selected(&[flag, value()?], cwd)?);
+                i += 2;
+                continue;
             }
             "--append-system-prompt"
             | "--session-dir"
@@ -166,14 +178,36 @@ fn direct_launch(launch: &str, agent: &str, cwd: &Path) -> Option<(Option<String
             | "--use-theme"
             | "--tui-mode"
             | "--provider"
-            | "--api-key" => {
-                args.next()?;
+            | "--api-key" => {}
+            "--offline" | "--no-skills" | "--no-prompt-templates" | "--no-themes" => {
+                stable.push(args[i].clone());
+                i += 1;
+                continue;
             }
-            "--offline" | "--no-skills" | "--no-prompt-templates" | "--no-themes" => {}
             _ => return None,
         }
+        stable.extend_from_slice(args.get(i..i + 2)?);
+        i += 2;
     }
-    (extension && named && session.is_some()).then_some((session, rpc))
+    (extension && named).then_some((session?, rpc, stable))
+}
+
+// A replacement may change the mode and spell the same UUID as a validated
+// session file. The supervisor, role, extension and all other options are fixed.
+pub(crate) fn replay_identity(root: u32, cwd: &Path) -> Option<Vec<String>> {
+    let argv = crate::platform::argv::argv_tokens(root)?;
+    let [sh, flag, script] = argv.as_slice() else {
+        return None;
+    };
+    if sh.rsplit('/').next()? != "sh" || flag != "-c" {
+        return None;
+    }
+    let (launch, receipt) = script.rsplit_once(" ; rc=$?; tmux ")?;
+    let (session, _, mut stable) = direct_launch(launch, None, cwd)?;
+    stable.push(session);
+    stable.push(launch.split_once("; exec ")?.0.to_owned());
+    stable.push(receipt.to_owned());
+    Some(stable)
 }
 
 // On tmux 3.3-3.6 a missing bracket flag is not an off flag. A raw
@@ -201,7 +235,14 @@ pub(super) fn classify_legacy(
     pi.paste = if rpc
         && !overlay
         && (!pi.alternate || canonical)
-        && matches!(current, "pi" | "node" | "bun")
+        // macOS tmux can report the waiting supervisor's image instead
+        // of its foreground child. A shell label alone never proves RPC.
+        && (matches!(current, "pi" | "node" | "bun")
+            || supervisor == Some(true)
+                && pi.occupant["session"].is_string()
+                && matches!(current, "sh" | "bash" | "dash")
+                && team_agent_contract::host::process::process_executable_path(pi.root)
+                    .is_ok_and(|path| matches!(path.file_name().and_then(|s| s.to_str()), Some("sh" | "bash" | "dash"))))
     {
         pi.occupant["rpc_launch"] = Value::Bool(true);
         Paste::LegacyRpc(current.to_owned())

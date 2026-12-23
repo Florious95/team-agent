@@ -138,8 +138,16 @@ pub(super) fn send(
                 pi.server,pi.root,u8::from(*flag),u8::from(pi.alternate)),
             // Require an absent flag, not zero, and the same allowlisted
             // foreground command. A persistent shell keeps its pane PID.
-            Paste::LegacyRpc(name) => format!("#{{==:#{{pid}}:#{{pane_pid}}:#{{pane_dead}}:#{{bracket_paste_flag}}:#{{alternate_on}}:#{{pane_in_mode}}:#{{pane_current_command}},{}:{}:0::{}:0:{name}}}",
-                pi.server,pi.root,u8::from(pi.alternate)),
+            Paste::LegacyRpc(name) => {
+                let guard = format!("#{{==:#{{pid}}:#{{pane_pid}}:#{{pane_dead}}:#{{bracket_paste_flag}}:#{{alternate_on}}:#{{pane_in_mode}}:#{{pane_current_command}},{}:{}:0::{}:0:{name}}}",
+                    pi.server,pi.root,u8::from(pi.alternate));
+                if matches!(name.as_str(), "sh" | "bash" | "dash") {
+                    // The inert tail may have the same shell image and PID.
+                    format!("#{{&&:{guard},#{{==:#{{{}}},running}}}}", crate::tmux_backend::PROVIDER_EXIT_STATUS_OPTION)
+                } else {
+                    guard
+                }
+            }
             _ => return Err("Pi RPC mode unverified".into()),
         };
         let paste = format!("paste-buffer -r -d -b {buffer} -t {pane}");
