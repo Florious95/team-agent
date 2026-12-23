@@ -1078,10 +1078,3 @@ mod origin_presentation_tests {
             ("operator".into(), None));
     }
 }
-
-/// An advisory, already-submitted task may label a result. Absence is never a
-/// readiness gate, and no coordinator/SQLite query is required to report work.
-pub fn submitted_task(workspace: &Path, team: &str, agent: &str) -> Option<String> {
-    let directory = crate::direct_delivery::directory(workspace, Some(team)).ok()?;
-    super::task_context::advisory(&directory, agent)
-}

@@ -395,7 +395,10 @@ impl TeamOrchestratorTools {
         let warnings = report_result_integrity_warnings(&base, &normalized);
         let mut env_value = base;
         if let Some(obj) = env_value.as_object_mut() {
-            obj.entry("task_id").or_insert_with(|| args["task_id"].clone());
+            let task = obj.entry("task_id").or_insert(Value::Null);
+            if task.is_null() || task.as_str().is_some_and(|id| id.trim().is_empty()) {
+                *task = args["task_id"].clone();
+            }
             obj.insert("agent_id".to_string(), Value::from(sender));
             obj.entry("schema_version")
                 .or_insert_with(|| Value::from("result_envelope_v1"));
