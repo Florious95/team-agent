@@ -853,14 +853,21 @@ fn emit_parser_usage(command: &str, args: &[String], error: &CliError) -> ExitCo
     } else {
         format!("team-agent {command} --help")
     };
+    let scope_refusal = matches!(error, CliError::Usage(message) if message.starts_with("peer_not_in_scope:"));
     if json_output {
         let mut payload = error.to_payload(Path::new(""), command);
-        payload.action = format!("Use {help} to correct the command arguments.");
+        if scope_refusal {
+            payload.reason = Some("peer_not_in_scope".into());
+            payload.action = send::SCOPE_ACTION.into();
+        } else {
+            payload.action = format!("Use {help} to correct the command arguments.");
+        }
         if let Ok(value) = serde_json::to_value(payload) {
             println!("{}", crate::redaction::redact_external_value(&value));
         }
     } else {
-        eprintln!("error: {}\nUse {help}.", crate::redaction::redact_external_text(&error.to_string()));
+        let action = if scope_refusal { send::SCOPE_ACTION.into() } else { format!("Use {help}.") };
+        eprintln!("error: {}\n{action}", crate::redaction::redact_external_text(&error.to_string()));
     }
     ExitCode::Usage
 }
@@ -1386,11 +1393,14 @@ fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
         // Preserve the address-specific missing-message refusal for flag recipients.
         Vec::new()
     };
-    let workspace = workspace(&parsed, cwd);
-    let (sender, bound_team) = trusted_cli_sender(cwd, &workspace, parsed.team.as_deref(),
+    let mut workspace = workspace(&parsed, cwd);
+    let (sender, bound_team) = trusted_cli_sender(cwd, &mut workspace, parsed.team.as_deref(),
         target.as_deref().or(parsed.to_name.as_deref()).or(parsed.targets.as_deref()))?;
     if sender.seat_team().is_some() && parsed.to_leader.is_some() {
-        return Err(CliError::Usage("peer_not_in_scope: a seat cannot use host leader aliases".into()));
+        return Err(CliError::Usage(format!(
+            "peer_not_in_scope: seat {} cannot use host leader aliases; use team-agent send leader to reach your own leader",
+            sender.display_name()
+        )));
     }
     let presentation_value = if parsed.presentation_sink.is_some()
         || parsed.message_class.is_some()
@@ -1438,49 +1448,63 @@ fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
 
 fn trusted_cli_sender(
     cwd: &Path,
-    workspace: &Path,
+    workspace: &mut PathBuf,
     team: Option<&str>,
     target: Option<&str>,
 ) -> Result<(TrustedSender, Option<String>), CliError> {
-    let cwd = crate::model::paths::canonical_run_workspace(cwd)
-        .map_err(|e| CliError::Usage(e.to_string()))?;
-    let destination = crate::model::paths::canonical_run_workspace(workspace)
-        .map_err(|e| CliError::Usage(e.to_string()))?;
-    let mut source = &cwd;
-    let mut caller =
-        crate::state::caller::resolve_sender(source).map_err(|e| CliError::Usage(e.into()))?;
-    if let Some(worker_workspace) = &caller.other_worker_workspace {
-        if worker_workspace.canonicalize().ok().as_ref() != Some(&destination) {
-            return Err(CliError::Usage(
-                "peer_not_in_scope: seat cannot widen workspace scope".into(),
-            ));
+    let canonical = |path: &Path| crate::model::paths::canonical_run_workspace(path)
+        .map_err(|e| CliError::Usage(e.to_string()));
+    let resolve = |path: &Path| crate::state::caller::resolve_sender(path)
+        .map_err(|e| CliError::Usage(e.into()));
+    let local_workspace = canonical(cwd)?;
+    let local = resolve(&local_workspace)?;
+    let home = local.member.as_ref().map(|_| &local_workspace)
+        .or(local.other_worker_workspace.as_ref());
+    // A fully qualified batch can select a different role. Never rebase a
+    // bare recipient onto another address's workspace; station checks every address.
+    let address = target.and_then(|targets| {
+        let mut names = targets.split(',');
+        let first = crate::messaging::parse_logical_address(names.next()?).ok()?;
+        names.all(|name| crate::messaging::parse_logical_address(name)
+            .is_ok_and(|a| a.workspace.is_some())).then_some(first)
+    });
+    if let Some(path) = address.as_ref().and_then(|a| a.workspace.as_deref()) {
+        if home.is_some() {
+            *workspace = checked_workspace(path, cwd)?;
+        } else if local.leaders.is_empty() && workspace.as_path() == cwd {
+            // A neutral cwd may have no caller record at all.
+            *workspace = resolve_cli_path(cwd, path);
         }
     }
-    if caller.member.is_none() && caller.leaders.is_empty() && cwd != destination {
-        source = &destination;
-        caller =
-            crate::state::caller::resolve_sender(source).map_err(|e| CliError::Usage(e.into()))?;
-    }
-    let qualified = target
-        .and_then(|t| crate::messaging::parse_logical_address(t).ok())
-        .and_then(|address| match address.target {
-            crate::messaging::LogicalAddressTarget::TeamEntity { team, .. } => Some(team),
-            _ => None,
-        });
-    let selected = team.or(qualified.as_deref());
-    let leader = caller
-        .leaders
-        .iter()
-        .find(|leader| Some(leader.team.as_str()) == selected);
-    if let Some(member) = &caller.member {
-        if source != &destination {
-            return Err(CliError::Usage(
-                "peer_not_in_scope: seat cannot widen workspace scope".into(),
-            ));
-        }
-        // Membership never confers operator privileges, even when the same
-        // process leads a child team. Limit the entire batch to that role.
-        let seat = leader.unwrap_or(member);
+    let destination = canonical(workspace)?;
+    let source = if home.is_some() || local.leaders.is_empty() { &destination } else { &local_workspace };
+    let remote = (source != &local_workspace).then(|| resolve(source)).transpose()?;
+    let caller = remote.as_ref().unwrap_or(&local);
+    let selected = team.or_else(|| match &address.as_ref()?.target {
+        crate::messaging::LogicalAddressTarget::TeamEntity { team, .. } => Some(team.as_str()),
+        _ => None,
+    });
+    let leader = caller.leaders.iter().find(|leader| Some(leader.team.as_str()) == selected);
+    // A parent seat remains a seat, including when its process is also the
+    // verified leader of a team in another workspace. Never fall back to operator.
+    let foreign_home = home.or(caller.other_worker_workspace.as_ref())
+        .filter(|&path| path != source && resolve_path(path) != resolve_path(source));
+    let seat = if let Some(parent) = foreign_home {
+        let implicit = selected.is_none() && caller.leaders.len() == 1;
+        let Some(leader) = leader.or_else(|| caller.leaders.first().filter(|_| implicit)) else {
+            let parent_caller = (parent != &local_workspace).then(|| resolve(parent)).transpose()?;
+            let owner = parent_caller.as_ref().unwrap_or(&local);
+            let seat = owner.member.as_ref().map_or_else(|| format!("in {}", parent.display()),
+                |m| TrustedSender::seat(&m.agent, parent, &m.team).display_name().to_owned());
+            return Err(CliError::Usage(format!(
+                "peer_not_in_scope: seat {seat} is not the verified leader of the selected team in {}", source.display()
+            )));
+        };
+        Some(leader)
+    } else {
+        caller.member.as_ref().map(|member| leader.unwrap_or(member))
+    };
+    if let Some(seat) = seat {
         let sender = TrustedSender::seat(&seat.agent, source, &seat.team);
         return Ok((sender, Some(seat.team.clone())));
     }

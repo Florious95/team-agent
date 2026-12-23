@@ -6,6 +6,8 @@ mod resolve;
 
 use resolve::logical_to_from_args;
 
+pub(super) const SCOPE_ACTION: &str = "Send to your own team, or run team-agent send from the target team's leader terminal. Nothing was sent.";
+
 /// Validate CLI addressing and dispatch through the current durable inbox path.
 pub fn cmd_send(args: &SendArgs) -> Result<CmdResult, CliError> {
     cmd_send_framed(args, crate::direct_delivery::Framing::Framed, None)
@@ -157,9 +159,16 @@ fn refused_outcome(
     team: Option<&str>,
     mut value: serde_json::Value,
 ) -> Result<CmdResult, CliError> {
+    if value["reason"] == "peer_not_in_scope" {
+        let message = format!("peer_not_in_scope: seat {} cannot send outside its team", args.sender.display_name());
+        value["error"] = json!(message);
+        value["message"] = json!(message);
+        value["action"] = json!(SCOPE_ACTION);
+        value["hint"] = json!(SCOPE_ACTION);
+    }
     let mut first_error = None;
     for (index, detail) in value["invalid_details"].as_array_mut().into_iter().flatten().enumerate() {
-        if matches!(detail["reason"].as_str(), Some("workspace_not_found" | "state_not_found")) { continue; }
+        if matches!(detail["reason"].as_str(), Some("peer_not_in_scope" | "workspace_not_found" | "state_not_found")) { continue; }
         let raw = detail["target"].as_str().unwrap_or_default().to_string();
         if let Err(mut error) = crate::cli::named_address::resolve_name_for_cli(workspace, &raw, team) {
             if error.kind.as_str() != detail["reason"].as_str().unwrap_or_default() { continue; }
