@@ -213,14 +213,28 @@ fn refused_outcome(
         if value["reason"] == "peer_not_in_scope" {
             value["action"] = value["invalid_details"][0]["action"].clone();
             value["hint"] = value["action"].clone();
+            return Ok(CmdResult::from_json(value, args.json));
         }
-        return Ok(CmdResult::from_json(value, args.json));
     }
     let mut first_error = None;
     for (index, detail) in value["invalid_details"].as_array_mut().into_iter().flatten().enumerate() {
-        if matches!(detail["reason"].as_str(), Some("workspace_not_found" | "state_not_found")) { continue; }
+        if matches!(detail["reason"].as_str(), Some("workspace_not_found" | "state_not_found" | "peer_not_in_scope")) { continue; }
         let raw = detail["target"].as_str().unwrap_or_default().to_string();
-        if let Err(mut error) = crate::cli::named_address::resolve_name_for_cli(workspace, &raw, team) {
+        let resolved = match args.sender.seat_scope() {
+            Some((home, bound)) => {
+                // A foreign team's diagnostic is already scoped by station admission.
+                let target = crate::messaging::parse_logical_address(&raw).ok().and_then(|a| a.workspace);
+                let path = target.as_deref().unwrap_or(workspace);
+                if !crate::model::paths::canonical_run_workspace(path).is_ok_and(|ws|
+                    ws.canonicalize().ok().zip(home.canonicalize().ok()).is_some_and(|(a, b)| a == b))
+                {
+                    continue;
+                }
+                super::named_address::resolve_name_for_cli_scoped(home, &raw, team.or(Some(bound)), Some(bound))
+            }
+            None => super::named_address::resolve_name_for_cli(workspace, &raw, team),
+        };
+        if let Err(mut error) = resolved {
             if error.kind.as_str() != detail["reason"].as_str().unwrap_or_default() { continue; }
             resolve::adapt_positional_bare_error(args, &raw, &mut error);
             if let serde_json::Value::Object(fields) = error.to_json() {
