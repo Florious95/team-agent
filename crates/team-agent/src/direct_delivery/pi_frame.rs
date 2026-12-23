@@ -13,18 +13,18 @@ use std::time::{Duration, Instant};
 const UNCERTAIN: &str = "uncertain: Pi RPC prompt unconfirmed; do not replay";
 pub(super) const ROUTE: &str = "pi_tmux_rpc";
 
-fn frame(text: &str, reference: &str) -> Result<String, String> {
-    // RecordRef::token is digits, hex, ':' and the ss1 prefix only.
-    let mut line = format!(r#"{{"id":"ta-{reference}","type":"prompt","message":""#);
-    let tail = format!(
-        " \\u005BTeam Agent inbox: {reference}\\u005D\",\"streamingBehavior\":\"followUp\"}}\n"
-    );
-    let limit = 1000usize
-        .checked_sub(tail.len())
-        .filter(|&n| n >= line.len())
-        .ok_or("Pi RPC inbox reference too long")?;
+fn frame(text: &str, id: &str) -> Result<String, String> {
+    const TAIL: &str = "\",\"streamingBehavior\":\"followUp\"}\n";
+    const LIMIT: usize = 1000 - TAIL.len();
+    const NOTICE: &str = r"\u000A\u005Btruncated\u003B full message is stored in inbox\u005D";
+
+    // Only the RPC id carries the inbox reference (digits, hex, ':' and ss1).
+    let mut line = format!(r#"{{"id":"{id}","type":"prompt","message":""#);
+    let mut cut = line.len();
+    if cut + NOTICE.len() > LIMIT {
+        return Err("Pi RPC inbox reference too long".into());
+    }
     for ch in text.chars() {
-        let before = line.len();
         if ch.is_ascii_alphanumeric() || " ,.:_-".contains(ch) {
             line.push(ch);
         } else {
@@ -32,12 +32,16 @@ fn frame(text: &str, reference: &str) -> Result<String, String> {
                 write!(line, "\\u{unit:04X}").map_err(|e| e.to_string())?;
             }
         }
-        if line.len() > limit {
-            line.truncate(before);
+        // Keep the full budget unless the escaped message actually overflows.
+        if line.len() + NOTICE.len() <= LIMIT {
+            cut = line.len();
+        } else if line.len() > LIMIT {
+            line.truncate(cut);
+            line.push_str(NOTICE);
             break;
         }
     }
-    line.push_str(&tail);
+    line.push_str(TAIL);
     Ok(line)
 }
 
@@ -66,23 +70,28 @@ fn response(e: &Endpoint, id: &str, deadline: Instant) -> Result<Option<&'static
 
 // tmux may have discarded a wrapped response (notably when a killed
 // fullscreen editor left wrapping disabled). Check a fresh, complete user
-// entry with the exact display copy and ref, never an echo or a substring.
+// entry with the exact display copy. Pi doesn't persist the RPC id.
 fn recorded(d: &Directory, e: &Endpoint, text: &str, at: i64) -> Option<String> {
-    use crate::provider::session::capture::recorded_user_turn;
+    use crate::provider::session::capture::count_recorded_user_turns;
+    let count = |row: &Value| count_recorded_user_turns(row, "pi", text, at, 2);
     let row = d.recipient(&e.agent).ok()?;
     let expected = row["pi_occupant"]["session"].as_str();
-    if row["session_id"].is_string() && recorded_user_turn(row, "pi", text, at) {
-        return row["session_id"].as_str().map(str::to_owned);
+    if let Some(id) = row["session_id"].as_str() {
+        match count(row) {
+            0 => {}
+            1 => return Some(id.to_owned()),
+            _ => return None,
+        }
     }
     let dir =
         crate::lifecycle::launch::pi_mcp::pi_seat_paths(&d.workspace, d.team.as_deref()?, &e.agent)
             .sessions;
     let since = std::time::UNIX_EPOCH + Duration::from_millis(at.try_into().ok()?);
-    std::fs::read_dir(dir)
+    let mut matches = std::fs::read_dir(dir)
         .ok()?
         .take(1024)
         .flatten()
-        .find_map(|entry| {
+        .filter_map(|entry| {
             let path = entry.path();
             if path.extension()? != "jsonl"
                 || !entry.file_type().ok()?.is_file()
@@ -95,8 +104,12 @@ fn recorded(d: &Directory, e: &Endpoint, text: &str, at: i64) -> Option<String> 
                 return None;
             }
             let candidate = json!({"session_id":id,"rollout_path":path});
-            recorded_user_turn(&candidate, "pi", text, at).then_some(id)
-        })
+            let n = count(&candidate);
+            (n > 0).then_some((id, n))
+        });
+    // Without a bound transcript the match must also be unique across files.
+    let (id, n) = matches.next()?;
+    (n == 1 && matches.next().is_none()).then_some(id)
 }
 
 pub(super) fn send(
@@ -110,9 +123,8 @@ pub(super) fn send(
     let pane = &e.pane_id;
     let identity = pane_identity(&e.socket, pane, deadline)?;
     let _lock = input_lock(&identity, pane, deadline)?;
-    let reference = stored.reference.token();
-    let id = format!("ta-{reference}");
-    let frame = frame(text, &reference)?;
+    let id = format!("ta-{}", stored.reference.token());
+    let frame = frame(text, &id)?;
     let root = inbox_store::root(&d.workspace, &e.agent, d.team.as_deref())?;
     let record = inbox_store::referenced(&root, &stored.reference)?;
     if record != stored.record

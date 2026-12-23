@@ -370,12 +370,18 @@ fn matches_user_text(provider: &str, content: &str, text: &str) -> bool {
 /// A missing or foreign transcript, an assistant echo, or a partial/old turn
 /// is not evidence. Never match substrings or concatenate non-text blocks.
 pub(crate) fn recorded_user_turn(row: &Value, provider: &str, text: &str, submitted_at_ms: i64) -> bool {
+    count_recorded_user_turns(row, provider, text, submitted_at_ms, 1) != 0
+}
+
+pub(crate) fn count_recorded_user_turns(
+    row: &Value, provider: &str, text: &str, submitted_at_ms: i64, limit: usize,
+) -> usize {
     let Some(id) = ["session_id", "provider_session_id", "leader_session_uuid"].into_iter()
-        .find_map(|key| row[key].as_str().filter(|id| !id.is_empty())) else { return false };
-    let Some(bytes) = row["rollout_path"].as_str().and_then(|path| session_tail(provider, path.as_ref(), id)) else { return false };
-    let Some(submitted) = chrono::DateTime::from_timestamp_millis(submitted_at_ms) else { return false };
+        .find_map(|key| row[key].as_str().filter(|id| !id.is_empty())) else { return 0 };
+    let Some(bytes) = row["rollout_path"].as_str().and_then(|path| session_tail(provider, path.as_ref(), id)) else { return 0 };
+    let Some(submitted) = chrono::DateTime::from_timestamp_millis(submitted_at_ms) else { return 0 };
     bytes.split_inclusive(|b| *b == b'\n').filter(|line| line.ends_with(b"\n"))
-        .filter_map(|line| serde_json::from_slice::<Value>(line).ok()).any(|turn| {
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok()).filter(|turn| {
             let message = match provider {
                 "pi" if turn["type"] == "message" => &turn["message"],
                 "claude" if turn["type"] == "user" && turn["sessionId"] == id && turn["isMeta"] != true => &turn["message"],
@@ -399,7 +405,7 @@ pub(crate) fn recorded_user_turn(row: &Value, provider: &str, text: &str, submit
                         .as_deref()
                         .is_some_and(matches)
                 })
-        })
+        }).take(limit).count()
 }
 
 pub(crate) fn apply_capture_delta(current: &mut Value, captured: &Value) {
