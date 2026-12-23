@@ -50,7 +50,7 @@ from pathlib import Path
 
 from core import require
 from pi import prepare
-from pi_rpc import ARGS, MCP, audit, users
+from pi_rpc import ARGS, MCP, RELAY, audit, users
 from wire import Reply
 
 PUSH_WAIT = 20  # the field waited 55 s; a live RPC push lands within a second
@@ -79,7 +79,7 @@ class Nested:
         return Reply(tool="bash", args={"command": line}, call_id=step)
 
     def start(self, seat, team, role, args, out=""):
-        return shlex.join(self.cli("start", seat, "--team", team, "--provider", "pi", "--model",
+        return (RELAY if args is ARGS else "") + shlex.join(self.cli("start", seat, "--team", team, "--provider", "pi", "--model",
                                    "m35/m35-chat", "--bypass", "true", "--role", role,
                                    "--cli-args", json.dumps(args))) + f" > ../{seat}.start{out}.json"
 

@@ -20,7 +20,7 @@ import time
 
 from core import require
 from pi import command, prepare, roster, start
-from pi_rpc import delivered, inbox, team_send, users
+from pi_rpc import RELAY, delivered, inbox, team_send, users
 from wire import Reply
 
 MODEL = ["--model", "m35/m35-chat"]
@@ -186,7 +186,7 @@ class Rig:
         self.requests.append((worker, text))
         n = str(len(self.requests))
         if not worker and self.boot in text:
-            line = shlex.join(start(self.role) + self.extra) + " > ../start.json 2> ../start.err"
+            line = self.prefix + shlex.join(start(self.role) + self.extra) + " > ../start.json 2> ../start.err"
             return Reply(tool="bash", args={"command": line}, call_id="start")
         if "CLAIM_" + self.token in text:
             line = shlex.join(["team-agent", "claim-leader", "--workspace", str(self.c.work), "--team", "current", "--confirm", "--json"])
@@ -201,7 +201,7 @@ class Rig:
             return Reply(tool=SEND, args={"to": "leader", "content": self.replies[ask[1]]}, call_id="reply" + ask[1])
         return Reply(text="NOTED")
 
-    extra, control, slow = [], False, False
+    extra, prefix, control, slow = [], "", False, False
 
     def seen_ops(self):
         return set(self.ops.glob("*.argv"))
@@ -932,6 +932,7 @@ def relay_dead(rig):
     """A structured seat owns its channel. When that channel dies its pane is not an alternative."""
     from pi_rpc import ARGS, inspect_seat
     c = rig.c
+    rig.prefix = RELAY
     leader(rig, worker=("--cli-args", json.dumps(ARGS)))
     seat = inspect_seat(c, "echo", True)
     pane = Pane(rig, seat["endpoint"], seat["pane"])

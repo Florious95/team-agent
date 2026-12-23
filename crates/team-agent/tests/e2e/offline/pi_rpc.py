@@ -20,6 +20,7 @@ from pi import cold_send, command, prepare, roster, send, start
 from wire import Reply
 
 ARGS = ["--offline", "--no-skills", "--mode", "rpc"]
+RELAY = "TEAM_AGENT_PI_RPC_RELAY=1 "  # an RPC worker runs directly in tmux unless its first start asks for a relay
 MCP = ["mcp__team_orchestrator__" + name for name in ("send_message", "report_result", "get_team_status")]
 
 
@@ -273,7 +274,7 @@ class Team:
     def start_command(self):
         name = self.c.scenario
         if self.delay is not None:
-            return shlex.join([sys.executable, "-BsES", __file__, str(self.delay), self.role, self.task(1)])
+            return RELAY + shlex.join([sys.executable, "-BsES", __file__, str(self.delay), self.role, self.task(1)])
         line = ""
         args = start(self.role)
         if name in ("instant", "tui-leader", "tui-worker"):
@@ -287,7 +288,7 @@ class Team:
                 args.append("--cli-args=" + json.dumps(ARGS if self.worker else []))
         elif self.worker:
             args.extend(["--cli-args", json.dumps(ARGS)])
-        return line + shlex.join(args) + " > ../start.json"
+        return line + (RELAY if self.worker else "") + shlex.join(args) + " > ../start.json"
 
     def once(self, step, request):
         require(step not in self.seen, "duplicate model step: " + step)
