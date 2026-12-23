@@ -397,7 +397,7 @@ export default function teamAgentMcp(pi) {
     wireSuffix = "\n\n# Team Agent MCP wire binding\n"
       + (agent_id === "leader"
         ? "Use send_message (binding below) or `team-agent send`."
-        : "Use send_message exclusively for communication, using the binding below.")
+        : "Use send_message for communication, using the binding below.")
       + " Status lookup is optional. Do not pass sender, task_id or schema_version.\n"
       + examples.join("\n");
     return { systemPrompt: base + wireSuffix };
