@@ -90,7 +90,7 @@ impl Tasks {
             .filter(move |r| seen.insert(&r.task_id))
     }
 
-    fn describe(&self) -> String {
+    fn render_open_tasks(&self) -> String {
         self.open()
             .map(|r| format!("{} ({})", json!(r.task_id), json!(r.excerpt)))
             .collect::<Vec<_>>()
@@ -127,18 +127,6 @@ impl Lock {
 pub(crate) fn clear(workspace: &Path, team: &str, agent: &str) -> Result<(), String> {
     // An explicit empty document also prevents a stale snapshot hint resurfacing.
     Lock::acquire(workspace, Some(team), agent)?.save(&Tasks::empty())
-}
-
-pub(super) fn advisory(directory: &Directory, agent: &str) -> Option<String> {
-    let path =
-        inbox_store::task_path(&directory.workspace, agent, directory.team.as_deref()).ok()?;
-    let tasks = Tasks::read(&path, directory, agent).ok()?;
-    let mut open = tasks.open();
-    match (open.next(), open.next()) {
-        (None, _) => tasks.last_reported.clone(),
-        (Some(r), None) => Some(r.task_id.clone()),
-        _ => None,
-    }
 }
 
 pub(super) fn register(
@@ -232,7 +220,7 @@ impl Report {
                 _ => {
                     return Err(ReportError::Invalid(format!(
                         "report_result requires task_id because several tasks are open: {}",
-                        tasks.describe()
+                        tasks.render_open_tasks()
                     )))
                 }
             };
@@ -276,7 +264,7 @@ impl Report {
             if report.duplicate.is_none() && !tasks.registrations.is_empty() {
                 return Err(ReportError::Invalid(format!(
                     "report_result task_id {id} is not open; open tasks: {}",
-                    tasks.describe()
+                    tasks.render_open_tasks()
                 )));
             }
         }
