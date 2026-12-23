@@ -232,7 +232,7 @@ esac
     assert!(["send_message", "get_team_status"]
         .iter()
         .all(|tool| wire_prompt.contains(tool)));
-    assert!(wire_prompt.contains("Use send_message exclusively for communication"));
+    assert!(wire_prompt.contains("Use send_message for communication, using the binding below."));
     assert!(!wire_prompt.contains("report_result"));
     let registration = &registrations[0];
     let native_config = &registration["config"];
