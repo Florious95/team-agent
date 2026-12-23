@@ -972,7 +972,7 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
             short(&message),
         ),
     });
-    let dispatch = if host_error.is_some() || seat_status == "FAIL" || !links[3].pass() {
+    let mut dispatch = if host_error.is_some() || seat_status == "FAIL" || !links[3].pass() {
         Link::new(
             5,
             "BLOCKED",
@@ -1012,6 +1012,15 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
             Link::new(5, "FAIL", short(&errors.join("; ")))
         }
     };
+    // Preserve the six probe verdicts: a stopped team need not have live routes.
+    let stopped = match field(&selected.state, "status") {
+        "shutdown" | "stopped" => !agents.values().any(running),
+        "" => !agents.is_empty() && agents.values().all(|row| row["status"] == "stopped"),
+        _ => false,
+    };
+    if stopped {
+        dispatch.message = format!("team stopped on purpose; {}", dispatch.message);
+    }
     links.push(dispatch);
 
     // L6 uses the same fail-closed caller gate as start, then independently
