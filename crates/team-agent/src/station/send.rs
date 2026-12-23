@@ -256,8 +256,21 @@ pub(crate) fn execute_with_framing(req: Request<'_>, mut authority: Authority<'_
                     return Err(AddressError::new("name_invalid", "terminal-window addressing is unsupported")),
             };
             let directory = if let Some((home, member_team)) = cli_member {
-                let (directory, leads) = crate::direct_delivery::member_directory(home, member_team, workspace, team)
-                    .ok_or_else(outside_scope)?;
+                let Some((directory, leads)) = crate::direct_delivery::member_directory(home, member_team, workspace, team) else {
+                    // Only a local selector error may carry diagnostics. Never use
+                    // this second lookup to authorize a route or inspect a foreign team.
+                    if !crate::model::paths::canonical_run_workspace(workspace)
+                        .is_ok_and(|path| same_workspace(&path, home))
+                    {
+                        return Err(outside_scope());
+                    }
+                    let mut error = crate::direct_delivery::directory_with_reason(home, team).err()
+                        .filter(|e| matches!(e.code, "team_key_not_found" | "name_ambiguous"))
+                        .ok_or_else(outside_scope)?;
+                    diagnostic_team = Some(member_team.to_owned());
+                    error.candidates.retain(|candidate| candidate["team_key"] == member_team);
+                    return Err(error);
+                };
                 // One request has one role. A child grant cannot sign any parent address.
                 if cli_leads.is_some_and(|first| first != leads) {
                     mixed_roles = true;
