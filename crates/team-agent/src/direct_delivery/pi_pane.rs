@@ -222,7 +222,7 @@ fn observe_bound(e: &Endpoint, deadline: Instant, prior: &Value) -> Result<PiPan
             overlay,
             prior,
         );
-        if sample.rpc && editor_visible(e, deadline)? {
+        if sample.rpc && editor_visible(e, deadline)? && !session::shell_rpc(&sample) {
             return Err(UNKNOWN.into());
         }
     }

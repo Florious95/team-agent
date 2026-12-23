@@ -126,7 +126,7 @@ fn launched_rpc(pi: &PiPane, command: &str, supervisor: Option<&str>) -> bool {
         return worker_options(launch).is_some_and(|(_, tail)| literal_rpc(tail));
     }
     if pid != Some(pi.root) {
-        return shell_launch(pi, true).is_some_and(|line| literal_rpc(&line));
+        return shell_rpc(pi);
     }
     // tmux quotes both single-string commands and the script of sh -lc.
     let line = command
@@ -212,6 +212,13 @@ fn shell_child(pi: &PiPane) -> Option<u32> {
     Some(pid)
 }
 
+// A previous editor may remain visible above the prompt. Disregard it
+// only when a fresh shell capture proves the RPC launch and no editor
+// or other unexplained output follows it.
+pub(super) fn shell_rpc(pi: &PiPane) -> bool {
+    shell_launch(pi, true).is_some_and(|line| literal_rpc(&line))
+}
+
 fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<String> {
     shell_child(pi)?;
     let occupant = &pi.occupant;
@@ -265,7 +272,7 @@ fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<String> {
     // cause a backwards search for a previous process's launch.
     if !prompt
         .chars()
-        .all(|c| c.is_alphanumeric() || " ~.:@_/-[]".contains(c))
+        .all(|c| c.is_alphanumeric() || " ~.:@_/-[]()".contains(c))
     {
         return None;
     }
@@ -281,19 +288,25 @@ fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<String> {
         line.push_str(pair[1]);
         end += 1;
     }
-    // When argv was erased, only a launch followed exclusively by Pi
-    // RPC output may establish mode. This also blocks unrecognizable
-    // prompt shapes and intervening editor output.
-    if for_mode
-        && rows[end..].iter().any(|s| {
-            !s.trim().is_empty()
-                && !s.starts_with("Warning: No project session found with id '")
-                && !serde_json::from_str::<Value>(s).is_ok_and(|v| v["type"].is_string())
+    // Never borrow an older selector across a prompt we cannot parse.
+    // The alternate editor is on a different screen. A regular editor
+    // draws indented transcript rows and rulers, then its own footer.
+    let regular = !for_mode && !pi.rpc && !pi.alternate;
+    let mut tail = &rows[end..];
+    if regular {
+        if let Some(border) = tail.iter().rposition(|s| s.starts_with('─')) {
+            tail = &tail[..=border];
+        }
+    }
+    if line.split_ascii_whitespace().next()?.rsplit('/').next()? != "pi"
+        || !for_mode && !pi.rpc && literal_rpc(&line)
+        || !tail.iter().all(|s| {
+            s.trim().is_empty()
+                || s.starts_with("Warning: No project session found with id '")
+                || regular && s.starts_with([' ', '─'])
+                || serde_json::from_str::<Value>(s).is_ok_and(|v| v["type"].is_string())
         })
     {
-        return None;
-    }
-    if line.split_ascii_whitespace().next()?.rsplit('/').next()? != "pi" {
         return None;
     }
     shell_line(&line)
