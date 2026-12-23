@@ -4,7 +4,8 @@
 //! agy (Antigravity CLI 1.5.22) keeps its `>` prompt and shows `> ↑ N more lines` in place of the
 //! hidden rows; Claude Code 2.1.354 writes the count into the top border (`─── ↑ N more ───`) and the
 //! `❯` prompt row is hidden. In both, the visible rows are the end of the input, so this message's
-//! exact token on the last visible row is what identifies the paste.
+//! exact token on the last visible row is what identifies the paste. A named Claude session also
+//! draws its name at the right of that border, scrolled or not.
 //!
 //! Every case runs the shared executor or the provider's own screen reader on drawn screens.
 //! `r_*` cases are RED before the fix; `g_*` cases are guards that stay green.
@@ -35,19 +36,36 @@ const HUMAN: &str = "please refactor the parser first\nand keep the old tests\nt
 enum Tui {
     Agy,
     Claude,
+    /// Claude started with `--name m45-test`.
+    ClaudeNamed,
 }
-use Tui::{Agy, Claude};
+use Tui::{Agy, Claude, ClaudeNamed};
+
+/// The top border seen live on a named Claude seat whose brief had scrolled.
+const LIVE_NAMED_BORDER: &str = "─── ↑ 4 more ──────────────────────────────────────────────────────── m45-test ─";
 
 /// The hidden-row counts reported for each TUI.
-fn counts(tui: Tui) -> [usize; 2] {
+fn counts(tui: Tui) -> &'static [usize] {
     match tui {
-        Agy => [4, 12],
-        Claude => [3, 6],
+        Agy => &[4, 12],
+        Claude => &[3, 6],
+        ClaudeNamed => &[4],
     }
 }
 
-fn rule() -> String {
-    "─".repeat(120)
+/// The live named border is 80 columns wide; the other screens are 120.
+fn width(tui: Tui) -> usize {
+    if tui == ClaudeNamed { 80 } else { 120 }
+}
+
+fn rule(tui: Tui) -> String {
+    "─".repeat(width(tui))
+}
+
+/// The box's top border: `mark`, the line, and the session name when there is one.
+fn top_border(tui: Tui, mark: &str) -> String {
+    let name = if tui == ClaudeNamed { " m45-test ─" } else { "" };
+    format!("{mark}{}{name}", "─".repeat(width(tui) - mark.chars().count() - name.chars().count()))
 }
 
 fn indented(rows: &str) -> String {
@@ -58,13 +76,13 @@ fn indented(rows: &str) -> String {
 fn screen(tui: Tui, history: &str, above: &str, top: &str, input: &str) -> String {
     let (banner, footer) = match tui {
         Agy => ("                Antigravity CLI 1.5.22", "team-agent-seat team_fixture session="),
-        Claude => (" ▐▛███▛█   Claude Code v2.1.354", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"),
+        Claude | ClaudeNamed => (" ▐▛███▛█   Claude Code v2.1.354", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"),
     };
-    format!("{banner}\n\n{history}\n\n{above}\n{top}\n{input}\n{}\n{footer}\n", rule())
+    format!("{banner}\n\n{history}\n\n{above}\n{top}\n{input}\n{}\n{footer}\n", rule(tui))
 }
 
 fn empty(tui: Tui) -> String {
-    screen(tui, "", "", &rule(), if tui == Agy { ">" } else { "❯\u{a0}" })
+    screen(tui, "", "", &top_border(tui, ""), if tui == Agy { ">" } else { "❯\u{a0}" })
 }
 
 /// The box holding an input whose first `hidden` rows are scrolled away above `tail`.
@@ -72,12 +90,8 @@ fn scrolled(tui: Tui, hidden: usize, tail: &str) -> String {
     let tail = indented(tail);
     let tail = tail.trim_end_matches('\n');
     match tui {
-        Agy => screen(tui, "", "", &rule(), &format!("> ↑ {hidden} more lines\n{tail}")),
-        Claude => {
-            let mark = format!("─── ↑ {hidden} more ");
-            let top = format!("{mark}{}", "─".repeat(120 - mark.chars().count()));
-            screen(tui, "", "", &top, tail)
-        }
+        Agy => screen(tui, "", "", &rule(tui), &format!("> ↑ {hidden} more lines\n{tail}")),
+        Claude | ClaudeNamed => screen(tui, "", "", &top_border(tui, &format!("─── ↑ {hidden} more ")), tail),
     }
 }
 
@@ -91,9 +105,9 @@ fn submitted(tui: Tui, text: &str) -> String {
     let (first, rest) = text.split_once('\n').unwrap();
     let (prompt, busy, input) = match tui {
         Agy => (">", "✻  Generating...", ">"),
-        Claude => ("❯", "✽ Thinking… (3s · thinking)", "❯\u{a0}"),
+        Claude | ClaudeNamed => ("❯", "✽ Thinking… (3s · thinking)", "❯\u{a0}"),
     };
-    screen(tui, &format!("{prompt} {first}\n{}", indented(rest)), busy, &rule(), input)
+    screen(tui, &format!("{prompt} {first}\n{}", indented(rest)), busy, &top_border(tui, ""), input)
 }
 
 /// Message text that makes the rendered payload exactly `hidden + VISIBLE` rows: the header, two
@@ -107,9 +121,9 @@ fn payload(hidden: usize) -> String {
 }
 
 /// A permission dialog tall enough to scroll, quoting this very message above its choices.
-fn dialog(hidden: usize) -> String {
+fn dialog(tui: Tui, hidden: usize) -> String {
     let quoted = format!("{}\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel", tail(&payload(hidden), hidden));
-    scrolled(Claude, hidden, &quoted)
+    scrolled(tui, hidden, &quoted)
 }
 
 fn seat(tui: Tui) -> TargetReceipt {
@@ -131,7 +145,7 @@ fn with_provider<R>(tui: Tui, use_it: impl FnOnce(&'static ProviderDescriptor, P
             }).unwrap();
             use_it(&agy::AGY_DESCRIPTOR, adapter.hooks(), agy::interaction::PROFILE, agy::interaction::POLICY)
         }
-        Claude => {
+        Claude | ClaudeNamed => {
             let adapter = claude::ClaudeAdapter::new(claude::McpStdio {
                 executable: "/owned/candidate".into(), arguments: vec!["contract-mcp".into()], environment: Default::default(),
             }).unwrap();
@@ -247,7 +261,7 @@ fn send(tui: Tui, hidden: usize, before: String, pasted: String) -> ((usize, Vec
 }
 
 fn assert_submitted_once(tui: Tui) {
-    for hidden in counts(tui) {
+    for &hidden in counts(tui) {
         let (outcome, report) = send(tui, hidden, empty(tui), scrolled(tui, hidden, &tail(&payload(hidden), hidden)));
         assert_eq!(
             outcome,
@@ -288,9 +302,15 @@ fn r_claude_scrolled_brief_is_submitted_with_one_enter() {
 }
 
 #[test]
+fn r_named_claude_scrolled_brief_is_submitted_with_one_enter() {
+    assert_eq!(top_border(ClaudeNamed, "─── ↑ 4 more "), LIVE_NAMED_BORDER, "the drawn border is the live one");
+    assert_submitted_once(ClaudeNamed);
+}
+
+#[test]
 fn g_a_scrolled_box_showing_other_input_after_the_paste_gets_no_enter() {
-    for tui in [Agy, Claude] {
-        for hidden in counts(tui) {
+    for tui in [Agy, Claude, ClaudeNamed] {
+        for &hidden in counts(tui) {
             assert_no_enter_after_paste(tui, hidden, scrolled(tui, hidden, &other_token(hidden)), "another message's token");
             assert_no_enter_after_paste(tui, hidden, scrolled(tui, hidden, HUMAN), "a human draft without a token");
         }
@@ -299,8 +319,8 @@ fn g_a_scrolled_box_showing_other_input_after_the_paste_gets_no_enter() {
 
 #[test]
 fn g_a_scrolled_box_already_holding_input_is_never_typed_into() {
-    for tui in [Agy, Claude] {
-        for hidden in counts(tui) {
+    for tui in [Agy, Claude, ClaudeNamed] {
+        for &hidden in counts(tui) {
             assert_nothing_typed(tui, scrolled(tui, hidden, &tail(&payload(hidden), hidden)), "this token was already on screen");
             assert_nothing_typed(tui, scrolled(tui, hidden, &other_token(hidden)), "an older message left unsubmitted");
             assert_nothing_typed(tui, scrolled(tui, hidden, HUMAN), "a human's unsent draft");
@@ -310,9 +330,11 @@ fn g_a_scrolled_box_already_holding_input_is_never_typed_into() {
 
 #[test]
 fn g_a_claude_dialog_with_a_scrolled_border_is_never_answered() {
-    for hidden in counts(Claude) {
-        assert_no_enter_after_paste(Claude, hidden, dialog(hidden), "a dialog opened over the paste");
-        assert_nothing_typed(Claude, dialog(hidden), "a dialog is open");
+    for tui in [Claude, ClaudeNamed] {
+        for &hidden in counts(tui) {
+            assert_no_enter_after_paste(tui, hidden, dialog(tui, hidden), "a dialog opened over the paste");
+            assert_nothing_typed(tui, dialog(tui, hidden), "a dialog is open");
+        }
     }
 }
 
@@ -356,8 +378,8 @@ fn seen(tui: Tui, hidden: usize, before: String, text: String, after_step: Optio
 
 #[test]
 fn r_the_scrolled_paste_is_seen_only_on_its_own_attempt() {
-    for tui in [Agy, Claude] {
-        for hidden in counts(tui) {
+    for tui in [Agy, Claude, ClaudeNamed] {
+        for &hidden in counts(tui) {
             let own = scrolled(tui, hidden, &tail(&payload(hidden), hidden));
             let paste = Some(StepKind::Paste);
             assert!(seen(tui, hidden, empty(tui), own.clone(), paste), "{tui:?} ↑ {hidden}: own token on the last visible row");

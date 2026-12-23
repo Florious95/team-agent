@@ -165,18 +165,20 @@ fn r_agy_seat_holding_unsubmitted_input_is_refused_as_such() {
 
 // ---------------------------------------------------------------------------- Claude, direct path
 
-/// Draws Claude from the bytes it is given. `AFTER` picks the screen that follows the paste.
+/// Draws Claude from the bytes it is given. `AFTER` picks the screen that follows the paste;
+/// `held` is a box already scrolled by a human's draft before it. `NAME` ends the top border.
 /// Enter is recorded and refused, so no later follow-up runs against this fixture.
 const CLAUDE_TMUX: &str = r#"#!/usr/bin/env python3
 import json, os, pathlib, sys
 root = pathlib.Path(os.environ['M45_ROOT'])
-hidden, after = int(os.environ['M45_HIDDEN']), os.environ['M45_AFTER']
+hidden, after, name = int(os.environ['M45_HIDDEN']), os.environ['M45_AFTER'], os.environ['M45_NAME']
 args = sys.argv[1:]
 action = args[2] if args[0] in ('-S', '-L') else args[0]
 with (root / 'trace.jsonl').open('a') as log:
     log.write(json.dumps([action, *args]) + '\n')
-rule = '─' * 100
-def show(top, rows):
+rule = '─' * 80
+def show(mark, rows):
+    top = mark + '─' * (80 - len(mark) - len(name)) + name
     print('\n'.join(['Claude Code v2.1.354', '', top, *rows, rule, '  ? for shortcuts']))
 if action == 'display-message':
     print('0' if args[-1] == '#{pane_in_mode}' else '0|1|2|' + str(root / 'tmux.sock') + '|')
@@ -185,22 +187,25 @@ elif action == 'load-buffer':
 elif action == 'paste-buffer':
     (root / 'pasted').touch()
 elif action == 'capture-pane':
-    if not (root / 'pasted').exists():
-        show(rule, ['❯ '])
+    if after != 'held' and not (root / 'pasted').exists():
+        show('', ['❯ '])
     else:
-        rows = (root / 'buffer').read_text().split('\n')[hidden:]
-        if after == 'other':
+        rows = [] if after == 'held' else (root / 'buffer').read_text().split('\n')[hidden:]
+        if after in ('other', 'held'):
             rows = ['and keep the old tests', 'then show me the diff']
         elif after == 'dialog':
             rows += ['', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', '', 'Esc to cancel']
-        mark = '─── ↑ %d more ' % hidden
-        show(mark + '─' * (100 - len(mark)), ['  ' + row if row else '' for row in rows])
+        show('─── ↑ %d more ' % hidden, ['  ' + row if row else '' for row in rows])
 elif action == 'send-keys':
     sys.exit(1)
 "#;
 
+/// The right end of the top border on a seat started with `--name m45-test`; with `↑ 4 more` this
+/// draws the border seen live.
+const NAMED: &str = " m45-test ─";
+
 /// One `team-agent send` to a `provider: claude` seat: (pastes, send-keys calls, diagnostic).
-fn send_to_claude(hidden: usize, after: &str) -> (usize, Vec<Value>, String) {
+fn send_to_claude(hidden: usize, after: &str, name: &str) -> (usize, Vec<Value>, String) {
     let workspace = temp_workspace::TempWorkspace::new("m45-claude", after);
     let root = workspace.path();
     std::fs::create_dir_all(root.join("bin")).unwrap();
@@ -225,7 +230,8 @@ fn send_to_claude(hidden: usize, after: &str) -> (usize, Vec<Value>, String) {
         .env("HOME", root)
         .env("M45_ROOT", root)
         .env("M45_HIDDEN", hidden.to_string())
-        .env("M45_AFTER", after);
+        .env("M45_AFTER", after)
+        .env("M45_NAME", name);
     for key in ["TEAM_AGENT_ID", "TEAM_AGENT_OWNER_TEAM_ID", "TEAM_AGENT_AGENT_ID", "TEAM_AGENT_TEAM_ID", "TEAM_AGENT_WORKSPACE"] {
         command.env_remove(key);
     }
@@ -240,25 +246,41 @@ fn send_to_claude(hidden: usize, after: &str) -> (usize, Vec<Value>, String) {
     (pastes, calls.into_iter().filter(|call| call[0] == "send-keys").collect(), diagnostic)
 }
 
+fn assert_claude_enter_once(hidden: usize, name: &str) {
+    let (pastes, keys, diagnostic) = send_to_claude(hidden, "own", name);
+    assert!(
+        pastes == 1
+            && keys.len() == 1
+            && keys[0].as_array().unwrap().iter().filter(|arg| *arg == "Enter").count() == 1,
+        "↑ {hidden} more{name}: one paste and one Enter, got {pastes} and {keys:?}; {diagnostic}"
+    );
+}
+
 #[test]
 fn r_claude_direct_send_presses_enter_once_when_its_brief_scrolls_the_box() {
     for hidden in [3, 6] {
-        let (pastes, keys, diagnostic) = send_to_claude(hidden, "own");
-        assert!(
-            pastes == 1
-                && keys.len() == 1
-                && keys[0].as_array().unwrap().iter().filter(|arg| *arg == "Enter").count() == 1,
-            "↑ {hidden} more: one paste and one Enter, got {pastes} and {keys:?}; {diagnostic}"
-        );
+        assert_claude_enter_once(hidden, "");
     }
+}
+
+#[test]
+fn r_named_claude_direct_send_presses_enter_once_when_its_brief_scrolls_the_box() {
+    assert_claude_enter_once(4, NAMED);
 }
 
 #[test]
 fn g_claude_direct_send_presses_nothing_on_a_scrolled_box_that_is_not_its_paste() {
     for after in ["other", "dialog"] {
-        for hidden in [3, 6] {
-            let (pastes, keys, diagnostic) = send_to_claude(hidden, after);
-            assert_eq!((pastes, keys), (1, vec![]), "{after}, ↑ {hidden} more: no key; {diagnostic}");
+        for (hidden, name) in [(3, ""), (6, ""), (4, NAMED)] {
+            let (pastes, keys, diagnostic) = send_to_claude(hidden, after, name);
+            assert_eq!((pastes, keys), (1, vec![]), "{after}, ↑ {hidden} more{name}: no key; {diagnostic}");
         }
     }
+}
+
+/// The direct path may wait out its one-minute draft budget here before it refuses.
+#[test]
+fn g_named_claude_direct_send_types_nothing_into_a_box_already_holding_a_scrolled_draft() {
+    let (pastes, keys, diagnostic) = send_to_claude(4, "held", NAMED);
+    assert_eq!((pastes, keys), (0, vec![]), "a human's scrolled draft: no paste and no key; {diagnostic}");
 }
