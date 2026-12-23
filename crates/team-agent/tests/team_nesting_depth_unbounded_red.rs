@@ -48,6 +48,8 @@
 //!   P2 an unbound team tool refusal keeps its fields and names one of four reasons.
 //!   P3 a seat is recorded before its provider starts on create, add, restart and team restart;
 //!      a seat that cannot be recorded never starts and leaves no pane or waiting process.
+//!   M47 a seat that is the live recorded leader of a team in another workspace sends to it as
+//!      `leader`; a seat with no role there is still refused, with a usable next step.
 //!
 //! Commands originate inside long-lived private tmux terminals, not from replayed environments.
 #![cfg(unix)]
@@ -114,6 +116,8 @@ fn stub_claude(dump_dir: &Path) -> String {
 if [ "$1" = "--version" ]; then echo '2.1.322 (Claude Code)'; exit 0; fi
 id="$TMUX_PANE"
 if [ "$1" = "--fixture-root" ]; then id=root; fi
+# Workspace B has its own tmux server, whose pane numbers repeat workspace A's.
+case "$PWD" in */side/wsb) id="wsb-$TMUX_PANE";; esac
 /usr/bin/perl -e 'open(my $f, ">", $ARGV[0]) or exit 0; for my $k (sort keys %ENV) {{ print $f "$k=$ENV{{$k}}\0" }} close $f; rename $ARGV[0], $ARGV[1]' "{dump}/$id.env.tmp.$$" "{dump}/$id.env"
 printf 'Claude Code\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n'
 exec /usr/bin/perl -e '
@@ -1954,4 +1958,277 @@ fn all_inbox_contains(ws: &Path, needle: &str) -> bool {
         }
     }
     false
+}
+
+// ───────────────────────────── M47: a borrowed team in another workspace ─────────────────────────────
+//
+// Incident 2026-12-23 (Aaron e2e S4): a seat of workspace A started a team in workspace B, was
+// recorded as its leader, and then had every send to it refused with peer_not_in_scope.
+// Ruling D1: the live recorded leader of the target team sends across workspaces as "leader".
+// Ruling D2: a seat with no role in the target team is still refused before anything is stored.
+
+/// Seat n1 (team T1, workspace A = the fixture root) leads team `team` with seat b1 in B.
+struct Borrowed {
+    fx: Fixture,
+    b: PathBuf,
+    idle: PathBuf,
+    team: String,
+    /// Queue name of b1's provider.
+    seat: String,
+}
+
+fn read_state_of(ws: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(ws.join(".team/runtime/state.json")).unwrap()).unwrap()
+}
+
+/// Neither directory sits directly under A, so neither resolves to A's own .team.
+fn side_dirs(fx: &Fixture) -> (PathBuf, PathBuf) {
+    let (b, idle) = (fx.root.join("side/wsb"), fx.root.join("side/idle"));
+    for dir in [&b, &idle] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    (b, idle)
+}
+
+/// A second user terminal, unrelated to n1, leads the only team of B. Returns its key.
+fn foreign_leader(fx: &Fixture, b: &Path) -> String {
+    let claim = run_in_new_window(fx, &fx.caller_socket, "fixture-root-leader", b, "m47-foreign", "team-agent claim-leader --json");
+    assert!(claim.ok(), "fixture: another terminal must claim a team in B: {}", claim.body);
+    let state = read_state_of(b);
+    let teams: Vec<&String> = state["teams"].as_object().unwrap().keys().collect();
+    assert_eq!(teams.len(), 1, "fixture: B holds the claimed team only: {state}");
+    teams[0].clone()
+}
+
+fn borrow_team(fx: Fixture) -> Borrowed {
+    fx.start_level1();
+    let (b, idle) = side_dirs(&fx);
+    let team = format!("tnd{}b", fx.tag);
+    let start = fx.request(
+        "n1",
+        &format!(
+            "team-agent start b1 --team {team} --provider claude --model {MODEL} --bypass true --json --workspace '{}'",
+            b.display()
+        ),
+    );
+    assert!(start.ok(), "fixture: n1 must start b1 in workspace B: {}", start.body);
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let seat = loop {
+        let row = read_state_of(&b)["teams"][&team]["agents"]["b1"].clone();
+        let seat = format!("wsb-{}", row["pane_id"].as_str().unwrap_or_default());
+        if row["status"] == "running" && fx.root.join("envdump").join(&seat).with_extension("env").exists() {
+            break seat;
+        }
+        assert!(Instant::now() < deadline, "fixture: b1 never became a running seat: {row}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let node = read_state_of(&b)["teams"][&team].clone();
+    let n1 = fx.row(&fx.team(1), "n1");
+    for key in ["pane_id", "pane_pid"] {
+        assert_eq!(node["leader_receiver"][key], n1[key], "fixture: n1 is the recorded leader of {team}: {node}");
+    }
+    Borrowed { fx, b, idle, team, seat }
+}
+
+impl Borrowed {
+    /// Every directory the caller may stand in: its own workspace, neither one, the target.
+    fn places(&self) -> [(&'static str, &Path); 3] {
+        [("a", self.fx.root.as_path()), ("idle", self.idle.as_path()), ("b", self.b.as_path())]
+    }
+
+    fn n1_from(&self, cwd: &Path, command: &str) -> Res {
+        self.fx.request("n1", &format!("cd '{}' && {command}", cwd.display()))
+    }
+
+    fn assert_nothing_stored(&self, marker: &str) {
+        for ws in [&self.fx.root, &self.b] {
+            assert!(!all_inbox_contains(ws, marker), "{marker} must not be stored in {}", ws.display());
+        }
+    }
+
+    fn assert_out_of_scope(&self, res: &Res, marker: &str) {
+        assert!(
+            res.code.is_some_and(|code| code != 0) && res.body.contains("peer_not_in_scope"),
+            "{marker} must be refused with peer_not_in_scope, exit {:?}: {}",
+            res.code,
+            res.body
+        );
+        self.assert_nothing_stored(marker);
+    }
+}
+
+/// How often `marker` shows in a provider's own pane, once it has appeared at all.
+fn shown_times(marker: &str, mut capture: impl FnMut(&str) -> Res) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let screen = capture("tmux capture-pane -p -J -S - -t \"$TMUX_PANE\"");
+        assert_eq!(screen.code, Some(0), "fixture: capture the pane: {}", screen.body);
+        let count = screen.body.matches(marker).count();
+        if count > 0 || Instant::now() > deadline {
+            return count;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// R1: --workspace/--team reaches the borrowed team wherever its leader stands.
+#[test]
+fn m47_r1_a_recorded_leader_reaches_its_team_in_another_workspace_by_flags() {
+    let t = borrow_team(Fixture::new("m47r1"));
+    for (place, cwd) in t.places() {
+        let marker = format!("m47-flags-{place}");
+        let sent = t.n1_from(
+            cwd,
+            &format!("team-agent send b1 {marker} --mailbox --json --workspace '{}' --team {}", t.b.display(), t.team),
+        );
+        assert_stored_from(&sent, &t.b, &t.team, "b1", &marker, "leader");
+    }
+}
+
+/// R2: the qualified address alone selects the same team and the same leader identity.
+#[test]
+fn m47_r2_a_recorded_leader_reaches_its_team_by_qualified_address() {
+    let t = borrow_team(Fixture::new("m47r2"));
+    for (place, cwd) in t.places() {
+        let marker = format!("m47-address-{place}");
+        let sent = t.n1_from(
+            cwd,
+            &format!("team-agent send '{}::{}/b1' {marker} --mailbox --json", t.b.display(), t.team),
+        );
+        assert_stored_from(&sent, &t.b, &t.team, "b1", &marker, "leader");
+    }
+}
+
+/// R3: a normal send is typed into b1's own pane once.
+#[test]
+fn m47_r3_a_live_send_to_the_borrowed_team_is_typed_once() {
+    let t = borrow_team(Fixture::new("m47r3"));
+    let sent = t.n1_from(
+        &t.idle,
+        &format!("team-agent send b1 M47LIVE --json --workspace '{}' --team {}", t.b.display(), t.team),
+    );
+    assert!(sent.ok() && sent.json["status"] == "sent", "exit {:?}: {}", sent.code, sent.body);
+    assert_eq!(stored_row(&t.b, &t.team, "b1", "M47LIVE")["sender"], "leader");
+    assert_eq!(shown_times("M47LIVE", |command| t.fx.pane_request(&t.seat, command)), 1);
+}
+
+/// R4: a scope refusal that remains names the caller's seat and what to do next. The
+/// arguments are valid, so it never sends the caller to argument help, and it never
+/// recommends taking over a team or editing the environment.
+#[test]
+fn m47_r4_a_remaining_scope_refusal_names_the_seat_and_a_usable_next_step() {
+    let fx = Fixture::new("m47r4");
+    fx.start_level1();
+    let (b, _) = side_dirs(&fx);
+    let foreign = foreign_leader(&fx, &b);
+    let own = fx.team(1);
+    let sibling = format!("tnd{}s", fx.tag);
+    assert!(fx.root_run(&Fixture::start_args("m1", &sibling)).ok(), "fixture: a sibling team in A");
+    fx.wait_seat(&sibling, "m1");
+    for (form, target) in [
+        ("flags", format!("leader m47-refused --workspace '{}' --team {foreign}", b.display())),
+        ("address", format!("'{}::{foreign}/leader' m47-refused", b.display())),
+        ("sibling team", format!("m1 m47-refused --workspace . --team {sibling}")),
+        ("leader alias", "--to-leader someone m47-refused".to_string()),
+    ] {
+        let res = fx.request("n1", &format!("team-agent send {target} --mailbox --json"));
+        assert!(
+            res.code.is_some_and(|code| code != 0) && res.body.contains("peer_not_in_scope"),
+            "{form}: exit {:?}: {}",
+            res.code,
+            res.body
+        );
+        let said = format!("{} {}", res.json["error"], res.json["action"]);
+        assert!(said.contains("n1") && said.contains(&own), "{form}: must name the caller seat {own}/n1: {}", res.body);
+        let action = res.json["action"].as_str().unwrap_or_default();
+        assert!(action.contains("leader"), "{form}: the next step must point to a leader who can send or relay: {}", res.body);
+        assert!(!res.body.contains("--help"), "{form}: the arguments are not the problem: {}", res.body);
+        assert!(preempts_or_edits_env(&res.body).is_empty(), "{form}: {}", res.body);
+        for ws in [&fx.root, &b] {
+            assert!(!all_inbox_contains(ws, "m47-refused"), "{form}: nothing may be stored");
+        }
+    }
+}
+
+/// Guard (green on base, D2): leading one team in B gives no role in B's other team, alone
+/// or inside a batch whose first address is valid.
+#[test]
+fn m47_g1_a_seat_without_a_role_in_the_target_team_is_refused() {
+    let fx = Fixture::new("m47g1");
+    let (b, _) = side_dirs(&fx);
+    let foreign = foreign_leader(&fx, &b);
+    let t = borrow_team(fx);
+    let ws = t.b.display();
+    for (place, cwd) in t.places() {
+        for (form, target) in [
+            ("flags", format!("leader MARK --workspace '{ws}' --team {foreign}")),
+            ("address", format!("'{ws}::{foreign}/leader' MARK")),
+            ("batch", format!("--targets 'b1,{ws}::{foreign}/leader' MARK --workspace '{ws}' --team {}", t.team)),
+        ] {
+            let marker = format!("m47-norole-{place}-{form}");
+            let res = t.n1_from(cwd, &format!("team-agent send {} --mailbox --json", target.replace("MARK", &marker)));
+            t.assert_out_of_scope(&res, &marker);
+        }
+    }
+}
+
+/// Guard (green on base): the borrowed team's member gains nothing in A, and its reply
+/// still reaches n1's pane.
+#[test]
+fn m47_g2_the_borrowed_member_cannot_send_up_but_its_reply_reaches_its_leader() {
+    let t = borrow_team(Fixture::new("m47g2"));
+    let (a, own) = (t.fx.root.display(), t.fx.team(1));
+    for (form, target) in [
+        ("flags", format!("n1 m47-up-flags --workspace '{a}' --team {own}")),
+        ("address", format!("'{a}::{own}/n1' m47-up-address")),
+    ] {
+        let res = t.fx.pane_request(&t.seat, &format!("team-agent send {target} --mailbox --json"));
+        t.assert_out_of_scope(&res, &format!("m47-up-{form}"));
+    }
+    let reply = t.fx.pane_request(&t.seat, "team-agent send leader M47REPLY --json");
+    assert!(reply.ok() && reply.json["status"] == "sent", "exit {:?}: {}", reply.code, reply.body);
+    assert_eq!(stored_row(&t.b, &t.team, "leader", "M47REPLY")["sender"], "b1");
+    assert_eq!(shown_times("M47REPLY", |command| t.fx.request("n1", command)), 1);
+}
+
+/// Guard (green on base): only a live record of this very process makes n1 the leader. An
+/// ended process, or its number with another birth, gives n1 no role in the team.
+#[test]
+fn m47_g3_a_leader_record_of_another_lifetime_grants_nothing() {
+    let t = borrow_team(Fixture::new("m47g3"));
+    let path = t.b.join(".team/runtime/state.json");
+    let original = read_state_of(&t.b);
+    for (case, field, value) in [
+        ("ended", "pane_pid", Value::from(exited_pid())),
+        ("birth", "pane_birth_identity", Value::from("another-birth")),
+    ] {
+        let mut state = original.clone();
+        for record in ["team_owner", "leader_receiver"] {
+            state["teams"][&t.team][record][field] = value.clone();
+        }
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        for (place, cwd) in t.places() {
+            let marker = format!("m47-{case}-{place}");
+            let res = t.n1_from(
+                cwd,
+                &format!("team-agent send b1 {marker} --mailbox --json --workspace '{}' --team {}", t.b.display(), t.team),
+            );
+            t.assert_out_of_scope(&res, &marker);
+        }
+    }
+}
+
+/// Guard (green on base): the relaxation is for the command line. n1's own tool server stays
+/// bound to n1 of T1 in A: it cannot address B, and its replies go to A's leader.
+#[test]
+fn m47_g4_the_callers_own_tool_server_stays_bound_to_its_workspace() {
+    let t = borrow_team(Fixture::new("m47g4"));
+    let address = format!("{}::{}/b1", t.b.display(), t.team);
+    let call = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message",
+        "arguments":{"to":address,"content":"m47-tool","mailbox":true}}});
+    let rpc = t.fx.request("n1", &format!("echo '{call}' | team-agent mcp-server --workspace ."));
+    assert_eq!(refusal(&rpc.json)["reason"], "peer_not_in_scope", "{}", rpc.body);
+    t.assert_nothing_stored("m47-tool");
+    let reply = mcp_receipt(&t.fx.request("n1", REPLY_RPC));
+    assert_sent_as(&t.fx, &t.fx.team(1), "n1", &reply, "hello");
 }
