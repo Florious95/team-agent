@@ -198,12 +198,14 @@ pub(crate) fn from_state(state: &Value) -> Result<Caller, &'static str> {
 pub(crate) fn leads_for_send(workspace: &Path, key: &str, team: Value) -> bool {
     let owner = &team["team_owner"];
     let receiver = &team["leader_receiver"];
-    if team["status"].as_str().is_some_and(super::projection::team_status_is_terminal)
-        || !owner["pane_id"].is_string() || !receiver["pane_birth_identity"].is_string()
-        || receiver["authorized_team_workspace"].as_str().is_some_and(|s| !same_path(workspace, s))
-        || team["owner_epoch"].is_number() && team["owner_epoch"] != receiver["owner_epoch"]
-        || ["pane_pid", "pane_birth_identity", "binding_nonce", "pi_occupant"].iter()
-            .any(|field| owner.get(*field).is_some_and(|v| v != &receiver[*field]))
+    let retained = team["status"] == "shutdown" && receiver.is_null();
+    let record = if retained { owner } else { receiver };
+    if carrier::pane_pid(record).is_none()
+        || !owner.is_null() && !owner["pane_id"].is_string()
+        || team["workspace"].as_str().is_some_and(|s| !same_path(workspace, s))
+        || record["authorized_team_workspace"].as_str().is_some_and(|s| !same_path(workspace, s))
+        || team.get("owner_epoch").zip(record.get("owner_epoch")).is_some_and(|(a, b)| !a.is_null() && a != b)
+        || owner.get("pane_pid").is_some_and(|pid| pid != &record["pane_pid"])
     {
         return false;
     }
@@ -211,8 +213,7 @@ pub(crate) fn leads_for_send(workspace: &Path, key: &str, team: Value) -> bool {
     let chain = ancestors();
     let terminal = env_pane().and_then(|pane| locate_terminal(&pane, &chain));
     match_records(&state, &chain, terminal)
-        .and_then(|caller| check_workspace(workspace, &state, caller))
-        .is_ok_and(|caller| !caller.leaders.is_empty())
+        .is_ok_and(|caller| !caller.leaders.is_empty() || !caller.retained.is_empty())
 }
 
 fn match_records(

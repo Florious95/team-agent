@@ -733,6 +733,11 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
         "PASS",
         format!("{team} resolved; cross-workspace inspection permitted"),
     )];
+    let stopped = match field(&selected.state, "status") {
+        "shutdown" | "stopped" => !agents.values().any(running),
+        "" => !agents.is_empty() && agents.values().all(|row| row["status"] == "stopped"),
+        _ => false,
+    };
     let mut fix = None;
     #[cfg(unix)]
     if let Ok(binding) = crate::contract_runtime::backend::read_binding(workspace, team) {
@@ -747,7 +752,7 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
     // Authority is a prerequisite for lifecycle repair. Missing panes cannot be
     // repaired by restart when the native store itself was purged.
     #[cfg(unix)]
-    if agents.values().any(crate::contract_runtime::framework::is_contract) {
+    if !stopped && agents.values().any(crate::contract_runtime::framework::is_contract) {
         if let Err(error) = crate::contract_runtime::backend::authority_check(workspace, team) {
             let next = if matches!(error, crate::contract_runtime::backend::BackendError::Migration(_)) {
                 action("migrate", workspace, team)
@@ -762,22 +767,16 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
                 "native authority must be restored before lifecycle repair", args.json, started);
         }
     }
-    // Preserve the six probe verdicts: a stopped team need not have live routes.
-    let stopped = match field(&selected.state, "status") {
-        "shutdown" | "stopped" => !agents.values().any(running),
-        "" => !agents.is_empty() && agents.values().all(|row| row["status"] == "stopped"),
-        _ => false,
-    };
     let mut panes: HashMap<String, Vec<PaneInfo>> = HashMap::new();
-    let mut host_error = None;
+    let mut host_error = stopped.then(|| "team stopped on purpose".to_owned());
     let target_socket = socket(&selected.state);
     let mut endpoints = vec![if target_socket.is_empty() {
         crate::tmux_backend::socket_name_for_workspace(workspace)
     } else {
         target_socket.clone()
     }];
-    if agents.is_empty() && selected.state["leader_receiver"].get("host").is_some() {
-        endpoints.clear()
+    if stopped || agents.is_empty() && selected.state["leader_receiver"].get("host").is_some() {
+        endpoints.clear();
     }
     for (agent, _) in agents.iter().filter(|(_, v)| running(v)) {
         if let Ok(endpoint) = directory.endpoint(agent) {
@@ -795,11 +794,10 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
                 panes.insert(endpoint, observed);
             }
             Ok(_) => host_error = Some(format!("{endpoint}: host latency exceeds 500ms")),
-            Err(_) if stopped => host_error = Some("team stopped on purpose".into()),
             Err(error) => host_error = Some(format!("{endpoint}: host unreachable: {error}")),
         }
     }
-    let table = processes();
+    let table = if stopped { Ok(HashMap::new()) } else { processes() };
     if let Some(error) = &host_error {
         links.push(Link::new(2, "FAIL", short(error)));
         fix = Some(action("restart", workspace, team));
@@ -823,7 +821,7 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
     let mut faults = Vec::new();
     let mut failed_seats = std::collections::BTreeSet::new();
     let mut unknown = Vec::new();
-    let helper_records = helpers(workspace, team, agents);
+    let helper_records = if stopped { BTreeMap::new() } else { helpers(workspace, team, agents) };
     for (agent, state) in agents.iter().filter(|(_, v)| running(v)) {
         let endpoint = directory.endpoint(agent);
         let pane = endpoint.as_ref().ok().and_then(|e| {
@@ -979,13 +977,13 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
             short(&message),
         ),
     });
-    let mut dispatch = if host_error.is_some() || seat_status == "FAIL" || !links[3].pass() {
+    let mut dispatch = if links[1].status == "FAIL" || seat_status == "FAIL" || !links[3].pass() {
         Link::new(
             5,
             "BLOCKED",
             "requires live worker endpoints and verified storage",
         )
-    } else if let Err((reason, action)) = super::send::probe_scope(workspace, team) {
+    } else if let Err((reason, action)) = super::send::probe_scope(workspace) {
         fix = Some(Action::manual(action));
         Link::new(5, "FAIL", format!("{reason}: dispatch refused; no input submitted"))
     } else {

@@ -38,9 +38,6 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing,
     }
     logical_to_from_args(args, args.to_leader.as_deref())?;
     let seat = args.sender.seat_scope();
-    if let (Some(_), Some(alias)) = (seat, args.to_leader.as_deref()) {
-        return refused_outcome(args, &args.workspace, args.team.as_deref(), crate::station::send::refuse_scope(alias, &[]));
-    }
     let alias = args.to_leader.as_deref().map(read_host_leader_alias).transpose()?;
     let logical_to = logical_to_from_args(args, alias.as_ref().map(|_| "leader"))?;
     let content = args.message.join(" ");
@@ -133,7 +130,7 @@ pub(super) fn human_brief(value: &Value) -> String {
             line.push_str(&format!(
                 "\nstored in inbox only — NOT delivered live: {error}"
             ));
-            if value["retry_allowed"] != false {
+            if value["retry_allowed"] != false && value["action"].as_str().is_none_or(str::is_empty) {
                 line.push_str(&format!("\nNext Action: check {recipient}'s status, then start it if stopped and explicitly resend if still needed."));
             }
         } else {
@@ -178,22 +175,12 @@ pub(super) fn resolve_caller(
     Ok((source, caller))
 }
 
-fn scope_action(agent: &str, home: &Path, team: &str) -> String {
-    format!("{agent} belongs to team {team}. Send via your leader: team-agent send leader 'message' --team {} --workspace {}",
-        shell_quote(team), shell_quote(&home.to_string_lossy()))
-}
-
-/// Scope only: no recipient, self-target check, input, or Pi rebinding.
-pub(super) fn probe_scope(workspace: &Path, team: &str) -> Result<(), (&'static str, String)> {
+/// Check the same caller as send, without addressing a recipient or rebinding Pi.
+pub(super) fn probe_scope(workspace: &Path) -> Result<(), (&'static str, String)> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| workspace.to_owned());
-    let (home, caller) = resolve_caller(&cwd, workspace, true)
-        .map_err(|_| (crate::state::caller::CONFLICT, "Retry from the actual caller terminal".into()))?;
-    if let Some(member) = caller.member {
-        if crate::direct_delivery::member_directory(&home, &member.team, workspace, Some(team)).is_none() {
-            return Err(("peer_not_in_scope", scope_action(&member.agent, &home, &member.team)));
-        }
-    }
-    Ok(())
+    resolve_caller(&cwd, workspace, true)
+        .map(|_| ())
+        .map_err(|_| (crate::state::caller::CONFLICT, "Retry from the actual caller terminal".into()))
 }
 
 fn refused_outcome(
@@ -202,40 +189,22 @@ fn refused_outcome(
     team: Option<&str>,
     mut value: serde_json::Value,
 ) -> Result<CmdResult, CliError> {
-    if let Some((home, bound)) = args.sender.seat_scope() {
-        // Never repeat member lookups with an unscoped resolver, even for diagnostics.
-        for detail in value["invalid_details"].as_array_mut().into_iter().flatten() {
-            if detail["reason"] == "peer_not_in_scope" {
-                detail["action"] = json!(scope_action(args.sender.as_str(), home, bound));
-                detail["hint"] = detail["action"].clone();
-            }
-        }
-        if value["reason"] == "peer_not_in_scope" {
-            value["action"] = value["invalid_details"][0]["action"].clone();
-            value["hint"] = value["action"].clone();
-            return Ok(CmdResult::from_json(value, args.json));
-        }
-    }
+    // Only a bare name in the member's own workspace has an implicit team.
+    let team = team.or_else(|| {
+        let (home, bound) = args.sender.seat_scope()?;
+        let target = crate::model::paths::canonical_run_workspace(workspace).ok()?;
+        (target == home || target.canonicalize().ok().zip(home.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)).then_some(bound)
+    });
     let mut first_error = None;
     for (index, detail) in value["invalid_details"].as_array_mut().into_iter().flatten().enumerate() {
-        if matches!(detail["reason"].as_str(), Some("workspace_not_found" | "state_not_found" | "peer_not_in_scope")) { continue; }
         let raw = detail["target"].as_str().unwrap_or_default().to_string();
-        let resolved = match args.sender.seat_scope() {
-            Some((home, bound)) => {
-                // A foreign team's diagnostic is already scoped by station admission.
-                let target = crate::messaging::parse_logical_address(&raw).ok().and_then(|a| a.workspace);
-                let path = target.as_deref().unwrap_or(workspace);
-                if !crate::model::paths::canonical_run_workspace(path).is_ok_and(|ws|
-                    ws.canonicalize().ok().zip(home.canonicalize().ok()).is_some_and(|(a, b)| a == b))
-                {
-                    continue;
-                }
-                super::named_address::resolve_name_for_cli_scoped(home, &raw, team.or(Some(bound)), Some(bound))
-            }
-            None => super::named_address::resolve_name_for_cli(workspace, &raw, team),
-        };
-        if let Err(mut error) = resolved {
+        if let Err(mut error) = super::named_address::resolve_name_for_cli(workspace, &raw, team) {
             if error.kind.as_str() != detail["reason"].as_str().unwrap_or_default() { continue; }
+            // A bare diagnostic must not erase the selected directory's suggestions.
+            if error.candidates.is_empty() && detail["candidates"].as_array().is_some_and(|v| !v.is_empty()) {
+                continue;
+            }
             resolve::adapt_positional_bare_error(args, &raw, &mut error);
             if let serde_json::Value::Object(fields) = error.to_json() {
                 for (key, field) in fields {
@@ -247,7 +216,10 @@ fn refused_outcome(
     }
     if let Some((raw, error)) = first_error {
         if !args.json {
-            let (message, action) = error.human_guidance(&raw);
+            let (mut message, action) = error.human_guidance(&raw);
+            if !action.contains("Nothing was sent") {
+                message.push_str("\nNothing was sent.");
+            }
             return Err(CliError::AddressRefusal { audit: error.n38_message(), error: message, action });
         }
         if let serde_json::Value::Object(fields) = error.to_json() {
@@ -256,7 +228,7 @@ fn refused_outcome(
             }
         }
     } else if !args.json {
-        let message = value["error"].as_str().unwrap_or("recipient refused").to_string();
+        let message = format!("{}\nNothing was sent.", value["error"].as_str().unwrap_or("recipient refused"));
         let action = value["action"].as_str().unwrap_or_default().to_string();
         return Err(CliError::AddressRefusal {
             audit: format!("Error: {}: {message}\nAction: {action}\nLog: no targets attempted", value["reason"].as_str().unwrap_or("refused")),
