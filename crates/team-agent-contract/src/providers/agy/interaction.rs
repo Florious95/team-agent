@@ -7,10 +7,10 @@ use crate::runtime::delivery::{ControlDefinition, ControlInputMode, ControlKind}
 use std::time::Duration;
 
 pub const PROFILE: &str = "agy-tui-v1";
-pub const POLICY_RECIPE: &str = "agy-tui-v1/r1:public-entry+observed-antigravity;ruled-composer;owned-status-row;agent+model+trust-warnings:no-keys;paste-bracketed;enter-once;retry-never;queue-none;folded:line-count|inline:first-line;attempt+new-history+empty-composer;exit:direct+/exit;capture100ms;stable200ms;paste-floor100ms;deadline30s";
+pub const POLICY_RECIPE: &str = "agy-tui-v1/r2:public-entry+observed-antigravity;ruled-composer;owned-status-row;agent+model+trust-warnings:no-keys;paste-bracketed;enter-once;retry-never;queue-none;folded:line-count|inline:first-line|scroll:visible-body-suffix+exact-final-token;attempt+new-history+empty-composer;exit:direct+/exit;capture100ms;stable200ms;paste-floor100ms;deadline30s";
 pub const POLICY: Digest = Digest([
-    174, 39, 162, 28, 198, 96, 0, 46, 96, 132, 15, 194, 136, 166, 229, 2, 29, 2, 89, 217, 111, 35,
-    64, 233, 206, 37, 210, 13, 31, 73, 220, 244,
+    214, 172, 27, 207, 137, 138, 41, 75, 23, 155, 14, 53, 92, 110, 21, 156, 204, 242, 204, 241,
+    119, 241, 167, 57, 106, 122, 66, 95, 94, 167, 186, 147,
 ]);
 pub static PROFILES: &[InputProfile] = &[InputProfile {
     id: PROFILE,
@@ -54,6 +54,7 @@ struct Screen<'a> {
     history: &'a [&'a str],
     risk: Option<&'static str>,
     input: &'a str,
+    rest: &'a [&'a str],
     single: bool,
     footer: &'a [&'a str],
 }
@@ -81,6 +82,7 @@ fn screen<'a>(rows: &'a [&'a str]) -> Option<Screen<'a>> {
         history: &rows[..top],
         risk: risk(&rows[..top]),
         input,
+        rest,
         single,
         footer: &rows[bottom + 1..],
     })
@@ -116,6 +118,39 @@ fn busy(line: &str) -> bool {
             .is_some_and(|s| !s.starts_with(' ') && s.contains("..."))
 }
 impl Screen<'_> {
+    // In a scrolled editor the arrow replaces the protocol header. Match
+    // every visible body row backwards, allowing the TUI to wrap a line.
+    fn scrolled_paste(&self, token: &str, mut body: &str) -> bool {
+        let Some(count) = self
+            .input
+            .strip_prefix("↑ ")
+            .and_then(|s| s.strip_suffix(" more lines"))
+        else {
+            return false;
+        };
+        if count.starts_with(['0', '+']) || count.parse::<usize>().is_err() {
+            return false;
+        }
+        let mut rows = self
+            .rest
+            .iter()
+            .rev()
+            .map(|row| row.trim())
+            .filter(|row| !row.is_empty());
+        if rows.next() != Some(token) {
+            return false;
+        }
+        let mut matched = false;
+        for row in rows {
+            let Some(prefix) = body.trim_end().strip_suffix(row) else {
+                return false;
+            };
+            body = prefix;
+            matched = true;
+        }
+        matched
+    }
+
     fn surface(&self) -> InputSurface {
         if self.risk.is_some() {
             return InputSurface::StartupRiskWarning;
@@ -301,12 +336,19 @@ fn correlate(
                 && !before.text.contains(view.input)
             {
                 FOLDED
-            } else if visible(view.input, &input.first_line) {
+            } else if visible(view.input, &input.first_line)
+                || body.is_some_and(|body| view.scrolled_paste(&token, body))
+            {
                 INLINE
             } else {
                 return;
             };
             let native_identity = format!("{prefix}{key}");
+            if !matches!(frame.paste_latch, PasteLatch::NeverSeen)
+                && !matches!(&frame.paste_latch, PasteLatch::Seen { native_identity: prior } if prior == &native_identity)
+            {
+                return;
+            }
             if prefix == FOLDED {
                 observation.predicate = Some(native_identity.clone());
             }

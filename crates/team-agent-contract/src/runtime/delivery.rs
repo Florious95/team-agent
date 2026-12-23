@@ -626,12 +626,18 @@ impl Run<'_, '_> {
             return Err(ExecutionProblem::code("stale-or-noninput-capture"));
         }
         let payload = std::str::from_utf8(&self.request.input.bytes).ok();
-        let body = payload.filter(|_| self.request.input.message().is_some()).and_then(|text| {
-            let mut lines = text.lines();
-            lines.next()?; // protocol header
-            lines.next_back()?; // final token
-            lines.map(str::trim).find(|line| !line.is_empty())
-        });
+        let body = payload
+            .filter(|_| self.request.input.message().is_some())
+            .and_then(|text| {
+                let (_, payload) = text.split_once('\n')?; // protocol header
+                let (body, _) = payload.rsplit_once('\n')?; // final token
+                let body = body.trim();
+                if self.after_step == Some(StepKind::Paste) {
+                    (!body.is_empty()).then_some(body)
+                } else {
+                    body.lines().next().map(str::trim_end)
+                }
+            });
         let frame = CaptureFrame {
             scope: sample.scope.clone(),
             text: sample.text,

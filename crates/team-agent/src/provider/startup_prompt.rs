@@ -232,11 +232,19 @@ pub(crate) fn claude_composer(
     output: &str,
     pane_width: impl FnOnce() -> Option<usize>,
 ) -> Option<(InputSurface, String)> {
+    claude_composer_with_paste(output, pane_width, None)
+}
+
+pub(crate) fn claude_composer_with_paste(
+    output: &str,
+    pane_width: impl FnOnce() -> Option<usize>,
+    paste: Option<&str>,
+) -> Option<(InputSurface, String)> {
     if claude_dialog_visible(output) {
         return None;
     }
-    team_agent_contract::providers::claude::interaction::inspect_legacy_composer_with_width(
-        output, pane_width,
+    team_agent_contract::providers::claude::interaction::inspect_legacy_composer_with_paste(
+        output, pane_width, paste,
     )
 }
 
