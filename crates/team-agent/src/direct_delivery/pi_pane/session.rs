@@ -9,8 +9,7 @@ pub(in crate::direct_delivery) enum Paste {
     Unknown,
 }
 
-// The launch line scrolls away during RPC output. Its proof belongs to
-// this process lifetime only, never to a pane or a resumed session.
+// Cache scrolled-off launch evidence only for this process lifetime.
 pub(super) fn inherit_launch(prior: &Value, current: &mut Value) {
     if [
         "pid",
@@ -32,9 +31,8 @@ pub(super) fn inherit_launch(prior: &Value, current: &mut Value) {
     }
 }
 
-// SIGKILL can leave the shell in the alternate screen. A new fullscreen
-// Pi then exposes the *same* saved primary screen, including the dead
-// Pi's selector. Only a later primary position can prove a new launch.
+// After SIGKILL the alternate screen can retain the old Pi's selector.
+// Only a later primary position can prove a new fullscreen launch.
 pub(super) fn proves_launch(
     pi: &PiPane,
     old: &Value,
@@ -54,8 +52,7 @@ fn fresh_primary(pi: &PiPane, old: &Value, next: &Value) -> bool {
         })
 }
 
-// Only called after verifying that this Pi is the caller's ancestor.
-// Its own session ID outranks stale screen text, never a live selector.
+// A verified Pi ancestor's session ID outranks stale text, never a live selector.
 pub(super) fn caller_id(pi: &PiPane, prior: &Value, mut current: Value) -> Result<Value, String> {
     if let Ok(id) = std::env::var("PI_SESSION_ID") {
         if id.is_empty()
@@ -70,8 +67,7 @@ pub(super) fn caller_id(pi: &PiPane, prior: &Value, mut current: Value) -> Resul
     Ok(current)
 }
 
-// Inside an existing tmux pane the shell stays alive and Team Agent
-// itself waits for Pi. Only the original launcher's child can first bind.
+// In an existing pane only the original launcher's child can first bind.
 pub(super) fn exec_supervised(occupant: &Value, native: &Value) -> bool {
     let supervisor = &native["pi_supervisor"];
     let Some(pid) = occupant["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
