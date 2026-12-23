@@ -333,7 +333,7 @@ impl PiPane {
     fn identified(&self) -> Value {
         let mut current = self.occupant.clone();
         if !self.supervised && current["session"].is_null() {
-            current["session"] = json!(shell_session(self));
+            current["session"] = json!(shell_session(self, &mut current));
         }
         current
     }
@@ -437,7 +437,7 @@ impl PiPane {
             && session.is_none()
             && (self.supervised || session::exec_supervised(&next, &row["native_session"]));
         if (replacement || !old.is_object() && !first_launch)
-            && (session.is_none() || session != next["session"].as_str())
+            && !session::proves_launch(self, old, &next, session)
         {
             return Err(CLAIM.into());
         }

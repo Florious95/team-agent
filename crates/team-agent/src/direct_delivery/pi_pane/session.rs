@@ -12,21 +12,45 @@ pub(in crate::direct_delivery) enum Paste {
 // The launch line scrolls away during RPC output. Its proof belongs to
 // this process lifetime only, never to a pane or a resumed session.
 pub(super) fn inherit_launch(prior: &Value, current: &mut Value) {
-    if prior["rpc_launch"] == true
-        && [
-            "pid",
-            "birth",
-            "socket",
-            "server",
-            "server_birth",
-            "pane",
-            "cwd",
-        ]
-        .iter()
-        .all(|&k| prior[k] == current[k])
+    if [
+        "pid",
+        "birth",
+        "socket",
+        "server",
+        "server_birth",
+        "pane",
+        "cwd",
+    ]
+    .iter()
+    .all(|&k| prior[k] == current[k])
     {
-        current["rpc_launch"] = Value::Bool(true);
+        for key in ["rpc_launch", "primary_line"] {
+            if let Some(value) = prior.get(key) {
+                current[key] = value.clone();
+            }
+        }
     }
+}
+
+// SIGKILL can leave the shell in the alternate screen. A new fullscreen
+// Pi then exposes the *same* saved primary screen, including the dead
+// Pi's selector. Only a later primary position can prove a new launch.
+pub(super) fn proves_launch(
+    pi: &PiPane,
+    old: &Value,
+    next: &Value,
+    expected: Option<&str>,
+) -> bool {
+    if expected.is_none() || expected != next["session"].as_str() {
+        return false;
+    }
+    !pi.alternate
+        || pi.rpc
+        || next["primary_line"].as_u64().is_none_or(|line| {
+            old["primary_line"]
+                .as_u64()
+                .is_some_and(|previous| previous < line)
+        })
 }
 
 // Inside an existing tmux pane the shell stays alive and Team Agent
@@ -182,17 +206,19 @@ fn rpc_mode(args: &[&str]) -> bool {
 // pane_start_command belongs to the shell, not its current child. Only
 // consider a literal launch at its latest prompt, never an older command,
 // a turn in the editor, or the content of an RPC response.
-pub(super) fn shell_session(pi: &PiPane) -> Option<String> {
+pub(super) fn shell_session(pi: &PiPane, current: &mut Value) -> Option<String> {
     let occupant = &pi.occupant;
     let pid = shell_child(pi)?;
     let cwd = Path::new(occupant["cwd"].as_str()?);
     if let Some(argv) = live_argv(pid) {
         let args: Vec<_> = argv.iter().map(String::as_str).collect();
-        if args.iter().any(|s| is_selector(s)) {
+        if args.len() > 1 {
             return selected(&args, cwd);
         }
     }
-    selected(&words(&shell_launch(pi, false)?), cwd)
+    let (line, position) = shell_launch(pi, false)?;
+    current["primary_line"] = Value::from(position);
+    selected(&words(&line), cwd)
 }
 
 fn shell_child(pi: &PiPane) -> Option<u32> {
@@ -216,10 +242,10 @@ fn shell_child(pi: &PiPane) -> Option<u32> {
 // only when a fresh shell capture proves the RPC launch and no editor
 // or other unexplained output follows it.
 pub(super) fn shell_rpc(pi: &PiPane) -> bool {
-    shell_launch(pi, true).is_some_and(|line| literal_rpc(&line))
+    shell_launch(pi, true).is_some_and(|(line, _)| literal_rpc(&line))
 }
 
-fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<String> {
+fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<(String, u64)> {
     shell_child(pi)?;
     let occupant = &pi.occupant;
     let socket = occupant["socket"].as_str()?;
@@ -227,8 +253,15 @@ fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<String> {
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut command = tmux(socket);
     let stale = pi.alternate && pi.rpc;
-    if stale {
-        command.args(["display-message", "-p", "-t", pane, "#{cursor_y}", ";"]);
+    if pi.alternate {
+        command.args([
+            "display-message",
+            "-p",
+            "-t",
+            pane,
+            "#{history_size}:#{alternate_saved_y}:#{cursor_y}",
+            ";",
+        ]);
     }
     command.args(["capture-pane", "-p", "-t", pane]);
     if !stale {
@@ -238,13 +271,27 @@ fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<String> {
         }
     }
     let capture = output(&command, deadline).ok()?;
-    let mut rows: Vec<_> = capture.lines().collect();
+    // Sample the saved cursor and capture in one tmux command queue.
+    // Scrollback counts lines that passed the top edge. Reserve zero
+    // for a launch on the active primary, not a saved screen.
+    let mut lines = capture.lines();
+    let (position, cursor) = if pi.alternate {
+        let mut fields = lines.next()?.split(':');
+        let history = fields.next()?.parse::<u64>().ok()?;
+        let saved = fields.next()?.parse::<u64>().ok()?;
+        (
+            history.checked_add(saved)?.checked_add(1)?,
+            fields.next()?.parse().ok()?,
+        )
+    } else {
+        (0, 0)
+    };
+    let mut rows: Vec<_> = lines.collect();
     if stale {
         // A hard TUI exit can disable wrapping. Bash overwrites its own
         // prompt, but an intact selector on the launch row is still usable.
         // Ignore old editor cells after the live RPC cursor.
-        let y = rows.first()?.parse::<usize>().ok()?;
-        rows.truncate(y + 1);
+        rows.truncate(cursor);
         if rows
             .last()?
             .starts_with("Warning: No project session found with id '")
@@ -254,7 +301,7 @@ fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<String> {
         if let [.., notice, line] = rows.as_slice() {
             if notice.trim().starts_with("Killed:") || notice.trim() == "Killed" {
                 let args = line.split_once("$ ").map_or(*line, |(_, args)| args);
-                return shell_line(args);
+                return Some((shell_line(args)?, position));
             }
         }
     }
@@ -303,13 +350,33 @@ fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<String> {
         || !tail.iter().all(|s| {
             s.trim().is_empty()
                 || s.starts_with("Warning: No project session found with id '")
+                || node_warning(s)
+                // A SIGKILL can leave wrapping disabled. Only a proven
+                // RPC process may explain clipped protocol output; never
+                // use such fragments to authorize a session or a launch.
+                || for_mode && stale && pi.occupant["rpc_launch"] == true
+                    && s.len() == width
+                    && (s.starts_with(r#"{"type":""#) || s.starts_with(r#"{"id":"ta-"#))
                 || regular && s.starts_with([' ', '─'])
                 || serde_json::from_str::<Value>(s).is_ok_and(|v| v["type"].is_string())
         })
     {
         return None;
     }
-    shell_line(&line)
+    Some((shell_line(&line)?, position))
+}
+
+fn node_warning(line: &str) -> bool {
+    let Some((pid, rest)) = line
+        .strip_prefix("(node:")
+        .and_then(|s| s.split_once(") [DEP"))
+    else {
+        return false;
+    };
+    pid.parse::<u32>().is_ok()
+        && rest
+            .split_once("] DeprecationWarning: ")
+            .is_some_and(|(code, _)| code.len() == 4 && code.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn shell_line(line: &str) -> Option<String> {
