@@ -167,16 +167,28 @@ pub fn execute(req: Request<'_>, authority: Authority<'_>) -> Result<Value, Stri
 
 #[derive(Default)]
 pub(crate) struct Options<'a> {
+    /// Only a CLI member can select a different role. MCP stays on its captured binding.
+    pub(crate) cli_home: Option<&'a Path>,
     pub(crate) report_status: Option<&'a [String]>,
     pub(crate) report: Option<super::task_context::Report>,
     pub(crate) followup_notice: bool,
 }
 
-pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, framing: Framing,
+fn outside_scope() -> AddressError {
+    AddressError::new("peer_not_in_scope", "peer_not_in_scope: recipient outside caller scope. Nothing was sent.")
+}
+
+pub(crate) fn refuse_scope(target: &str, not_attempted: &[String]) -> Value {
+    let invalid = [AddressRefusal { target, error: outside_scope(), requested_team: None,
+        available_team_keys: Vec::new(), legacy: None }];
+    json!(Refusal::from_invalid(&invalid, not_attempted))
+}
+
+pub(crate) fn execute_with_framing(req: Request<'_>, mut authority: Authority<'_>, framing: Framing,
     mut options: Options<'_>) -> Result<Value, String> {
     if framing == Framing::Bare {
         validate_bare_payload(req.content)?;
-        if !matches!(authority, Authority::Operator { sender }
+        if options.cli_home.is_none() && !matches!(authority, Authority::Operator { sender }
             if sender == "operator" || message_source(authority, req.workspace).0 == "leader") {
             return Err("--bare requires a trusted leader/operator".into());
         }
@@ -199,8 +211,10 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
         Authority::Seat { team, .. } => Some(team),
         _ => None,
     };
-    let selected = req.team.or(bound_team);
-    let authorized = bound_team
+    let cli_member = options.cli_home.zip(bound_team);
+    let fixed_team = bound_team.filter(|_| cli_member.is_none());
+    let selected = req.team.or(fixed_team);
+    let authorized = fixed_team
         .map(|team| crate::direct_delivery::directory(req.workspace, Some(team)))
         .transpose()?;
     let scope_check = authorized.as_ref().map_or(Ok(()), |bound| {
@@ -211,6 +225,8 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
     });
     let addresses: Vec<_> = req.to.split(',').map(str::trim).collect();
     let mut batch = addresses.len() > 1;
+    let mut cli_leads = None;
+    let mut mixed_roles = false;
     let mut admitted = Vec::new();
     let mut invalid = Vec::new();
     let mut not_attempted = Vec::new();
@@ -218,6 +234,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
     // Admission is read-only and completes for the entire request before cleanup,
     // inbox append or physical submission. Never resolve an address again later.
     for address in addresses {
+        let mut diagnostic_team = authorized.as_ref().and_then(|bound| bound.team.clone());
         let outcome = (|| -> Result<(crate::direct_delivery::Directory, Vec<String>, bool), AddressError> {
             let parsed = crate::messaging::parse_logical_address(address).map_err(|e| AddressError::new(
                 if req.to.trim().is_empty() { "empty_target_list" } else { "name_invalid" }, e))?;
@@ -231,13 +248,27 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
             }
             // Workspace authority precedes team diagnostics, including a bad selected team.
             scope_check.clone()?;
-            let (directory, recipient) = match parsed.target {
-                crate::messaging::LogicalAddressTarget::Worker(agent) =>
-                    (crate::direct_delivery::directory_for_recipient(workspace, team, &agent)?, agent),
+            let (team, recipient) = match &parsed.target {
+                crate::messaging::LogicalAddressTarget::Worker(agent) => (team, agent.clone()),
                 crate::messaging::LogicalAddressTarget::TeamEntity { team, entity } =>
-                    (crate::direct_delivery::directory_with_reason(workspace, Some(&team))?, entity),
+                    (Some(team.as_str()), entity.clone()),
                 crate::messaging::LogicalAddressTarget::SessionWindow { .. } =>
                     return Err(AddressError::new("name_invalid", "terminal-window addressing is unsupported")),
+            };
+            let directory = if let Some((home, member_team)) = cli_member {
+                let (directory, leads) = crate::direct_delivery::member_directory(home, member_team, workspace, team)
+                    .ok_or_else(outside_scope)?;
+                // One request has one role. A child grant cannot sign any parent address.
+                if cli_leads.is_some_and(|first| first != leads) {
+                    mixed_roles = true;
+                    return Err(outside_scope());
+                }
+                cli_leads = Some(leads);
+                if leads { authority = Authority::Operator { sender: "leader" }; }
+                diagnostic_team.clone_from(&directory.team);
+                directory
+            } else {
+                crate::direct_delivery::directory_for_recipient(workspace, team, &recipient)?
             };
             if authorized.as_ref().is_some_and(|bound| directory.team != bound.team) {
                 return Err(AddressError::new("peer_not_in_scope", "seat cannot widen team scope"));
@@ -266,7 +297,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 // report_result routes implicitly to the leader, rather than
                 // accepting an explicit user-selected self target.
                 #[cfg(unix)]
-                if recipient == "leader" && !req.mailbox && req.envelope.is_none() {
+                if recipient == "leader" && cli_leads != Some(true) && !req.mailbox && req.envelope.is_none() {
                     let r = &directory.state["leader_receiver"];
                     if crate::structured::managed(r)
                         && crate::leader::start::rpc::process::native(r, &crate::state::caller::ancestors())
@@ -291,6 +322,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 not_attempted.extend(recipients.iter().map(|recipient| if broadcast { recipient.clone() } else { address.to_string() }));
                 admitted.push((workspace_key, directory, recipients));
             }
+            Err(_) if mixed_roles => return Ok(refuse_scope(address, &not_attempted)),
             Err(mut error) => {
                 if let Some(bound) = &authorized {
                     error.candidates.retain(|candidate| candidate["team_key"].as_str() == bound.team.as_deref());
@@ -327,10 +359,11 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                     }
                 }
                 let mut legacy_diagnostic = None;
-                if matches!(error.code, "name_not_resolvable" | "name_invalid" | "name_ambiguous" | "team_key_not_found") {
+                if (cli_member.is_none() || diagnostic_team.is_some())
+                    && matches!(error.code, "name_not_resolvable" | "name_invalid" | "name_ambiguous" | "team_key_not_found") {
                     // Preserve the pre-batch refusal contract, never the resolver's route.
                     if let Err(legacy) = resolve_name_for_cli_scoped(
-                        req.workspace, address, selected, authorized.as_ref().and_then(|bound| bound.team.as_deref()),
+                        req.workspace, address, selected, diagnostic_team.as_deref(),
                     ) {
                         let code = legacy.kind.as_str();
                         if code == error.code || (error.code == "team_key_not_found" && code == "name_not_resolvable") {
@@ -344,6 +377,9 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
         }
     }
     if let Some(refusal) = Refusal::from_invalid(&invalid, &not_attempted) { return Ok(json!(refusal)); }
+    if framing == Framing::Bare && matches!(authority, Authority::Seat { .. }) {
+        return Err("--bare requires a trusted leader/operator".into());
+    }
     if framing == Framing::Bare && admitted.iter().map(|(_, _, recipients)| recipients.len()).sum::<usize>() != 1 {
         return Err("--bare requires exactly one live worker".into());
     }
@@ -426,7 +462,10 @@ fn send_one(
     let (source_sender, mut origin) = message_source(authority, req.workspace);
     // One terminal can lead several teams, including teams created after MCP
     // launch. Resolve that relationship for this recipient, not the launch team.
-    if source_sender == "leader" {
+    if options.cli_home.is_some() {
+        // The member/leader signature was pinned with this directory at admission.
+        origin = directory.team.as_ref().map(|team| (directory.workspace.clone(), team.clone()));
+    } else if source_sender == "leader" {
         let caller = crate::tmux_backend::socket_name_from_tmux_env()
             .zip(std::env::var("TMUX_PANE").ok()).or_else(|| {
                 let (workspace, team) = origin.as_ref()?;
