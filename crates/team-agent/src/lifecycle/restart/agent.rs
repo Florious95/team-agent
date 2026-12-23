@@ -1925,6 +1925,8 @@ fn reset_agent_at_paths(
             .map(SessionId::as_str)
             .unwrap_or(""),
     )?;
+    crate::station::task_context::clear(workspace, &team_key, agent_id.as_str())
+        .map_err(LifecycleError::StatePersist)?;
     let start = start_agent_at_paths(
         workspace,
         spec_workspace,

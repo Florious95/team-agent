@@ -330,6 +330,25 @@ pub(crate) fn recipient_result_after(workspace: &Path, team: &str, sender: &str,
     found
 }
 
+// Retry a closing report without allowing a lookup miss to append a new
+// result under a task which may no longer be eligible.
+pub(crate) fn recent_report(workspace: &Path, team: &str, sender: &str, request: &str, envelope: &Value)
+    -> Result<Option<StoredRecord>, String> {
+    let paths = segments(&root(workspace, "leader", Some(team))?)?;
+    let mut found = None;
+    scan_recent(&paths, DEDUPE_WINDOW, |record, reference| {
+        if record["request_id"] == request && record["kind"] == "result" && record["sender"] == sender
+            && record["team"] == team && record["recipient"] == "leader"
+            && same_request(&json!({"envelope":envelope}), &json!({"envelope":record["envelope"]}))
+        {
+            found = Some(StoredRecord { record, reference, duplicate: true });
+            return Ok(false);
+        }
+        Ok(true)
+    })?;
+    Ok(found)
+}
+
 fn same_request(a: &Value, b: &Value) -> bool {
     let normalize = |v: &Value| {
         let mut v = v.clone();
@@ -391,6 +410,15 @@ pub(crate) fn referenced(root: &Path, reference: &RecordRef) -> Result<Value, St
         return Err("dedupe_reference_mismatch".into());
     }
     Ok(value)
+}
+
+pub(crate) fn referenced_request(root: &Path, token: &str, record: &Value) -> Result<StoredRecord, String> {
+    let reference = RecordRef::parse(token)?;
+    let existing = referenced(root, &reference)?;
+    if !same_request(&existing, record) {
+        return Err("dedupe_key_conflict".into());
+    }
+    Ok(StoredRecord { record: existing, reference, duplicate: true })
 }
 
 /// Under the writer lock, delimit malformed fragments for diagnostics, but
@@ -460,16 +488,7 @@ pub(crate) fn store_with_window(workspace: &Path, recipient: &str, record: &Valu
     let lock = open(&locks.join(format!("{}.lock", component(recipient)?)), true)?;
     lock.lock().map_err(|e| e.to_string())?; // flock on Unix; LockFileEx on Windows
     if let Some(token) = record["dedupe_key"].as_str() {
-        let reference = RecordRef::parse(token)?;
-        let existing = referenced(&root, &reference)?;
-        if !same_request(&existing, record) {
-            return Err("dedupe_key_conflict".into());
-        }
-        return Ok(StoredRecord {
-            record: existing,
-            reference,
-            duplicate: true,
-        });
+        return referenced_request(&root, token, record);
     }
     let paths = segments(&root)?;
     let mut last = 0;

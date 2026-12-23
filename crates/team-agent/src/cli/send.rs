@@ -8,7 +8,11 @@ use resolve::logical_to_from_args;
 
 /// Validate CLI addressing and dispatch through the current durable inbox path.
 pub fn cmd_send(args: &SendArgs) -> Result<CmdResult, CliError> {
-    cmd_send_framed(args, crate::direct_delivery::Framing::Framed)
+    cmd_send_framed(args, crate::direct_delivery::Framing::Framed, None)
+}
+
+pub(super) fn cmd_send_with_status(args: &SendArgs, statuses: &[String]) -> Result<CmdResult, CliError> {
+    cmd_send_framed(args, crate::direct_delivery::Framing::Framed, Some(statuses))
 }
 
 pub fn cmd_send_bare(args: &SendArgs) -> Result<CmdResult, CliError> {
@@ -16,10 +20,11 @@ pub fn cmd_send_bare(args: &SendArgs) -> Result<CmdResult, CliError> {
     if args.sender.as_str() != "leader" && args.sender.display_name() != "operator" {
         return Err(CliError::Usage("--bare requires a trusted leader/operator".into()));
     }
-    cmd_send_framed(args, crate::direct_delivery::Framing::Bare)
+    cmd_send_framed(args, crate::direct_delivery::Framing::Bare, None)
 }
 
-fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing) -> Result<CmdResult, CliError> {
+fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing,
+    report_status: Option<&[String]>) -> Result<CmdResult, CliError> {
     if args.pane.is_some() {
         if args.target.is_some() || args.targets.is_some() || args.to_name.is_some() || args.to_leader.is_some() {
             return Err(CliError::Usage("An agent name cannot be combined with --to-name/--pane/--to/--to-leader/--targets; choose one addressing mode".into()));
@@ -48,7 +53,7 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing) ->
         presentation: &args.presentation,
         mailbox: args.presentation.sink != crate::messaging::presentation::PresentationSink::Leader,
         envelope: None,
-    }, authority, framing);
+    }, authority, framing, crate::station::send::Options { report_status, ..Default::default() });
     let value = match outcome {
         Ok(value) if value["status"] == "refused" => return refused_outcome(args, workspace, team, value),
         Ok(value) => value,
@@ -74,10 +79,12 @@ pub(super) fn brief(value: &mut Value) {
             fields.remove("messages");
         }
     } else if let Some(fields) = value.as_object_mut() {
+        let binding_failed = fields.get("delivery_error").and_then(Value::as_str)
+            .is_some_and(|error| error.starts_with("task_binding_failed:"));
         fields.retain(|key, field| match key.as_str() {
             "ok" | "status" | "recipient" | "message_id" | "retry_allowed" => true,
             "duplicate" => field == true,
-            "submission" => !matches!(
+            "submission" => binding_failed || !matches!(
                 field.as_str(),
                 Some("physical" | "accepted" | "not_attempted")
             ),
@@ -116,7 +123,7 @@ pub(super) fn human_brief(value: &Value) -> String {
         line.push_str(" (failed)");
     }
     if let Some(error) = value["delivery_error"].as_str() {
-        if value["submission"].is_null() {
+        if value["submission"].is_null() || value["submission"] == "not_attempted" {
             line.push_str(&format!(
                 "\nstored in inbox only — NOT delivered live: {error}"
             ));
@@ -138,7 +145,7 @@ pub(super) fn human_brief(value: &Value) -> String {
             line.push_str(&format!("\n{key}: {text}"));
         }
     }
-    if value["retry_allowed"] == false || !value["submission"].is_null() {
+    if value["retry_allowed"] == false || (!value["submission"].is_null() && value["submission"] != "not_attempted") {
         line.push_str("\nDo not resend.");
     }
     line

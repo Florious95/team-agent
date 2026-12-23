@@ -162,10 +162,18 @@ pub fn validate_bare_payload(content: &str) -> Result<(), String> {
 }
 
 pub fn execute(req: Request<'_>, authority: Authority<'_>) -> Result<Value, String> {
-    execute_with_framing(req, authority, Framing::Framed)
+    execute_with_framing(req, authority, Framing::Framed, Options::default())
 }
 
-pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, framing: Framing) -> Result<Value, String> {
+#[derive(Default)]
+pub(crate) struct Options<'a> {
+    pub(crate) report_status: Option<&'a [String]>,
+    pub(crate) report: Option<super::task_context::Report>,
+    pub(crate) followup_notice: bool,
+}
+
+pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, framing: Framing,
+    mut options: Options<'_>) -> Result<Value, String> {
     if framing == Framing::Bare {
         validate_bare_payload(req.content)?;
         if !matches!(authority, Authority::Operator { sender }
@@ -372,7 +380,7 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
         for recipient in recipients {
             let outcome = bare_checks[key]
                 .clone()
-                .and_then(|()| send_one(&req, authority, directory, recipient, framing, false));
+                .and_then(|()| send_one(&req, authority, directory, recipient, framing, &mut options));
             match outcome {
                 Ok(receipt) => results.push(json!(ReceiptWire(&receipt, &req))),
                 Err(error) if batch => results.push(json!({"recipient":recipient,"ok":false,"error":error})),
@@ -412,7 +420,7 @@ fn send_one(
     directory: &crate::direct_delivery::Directory,
     recipient: &str,
     framing: Framing,
-    followup_notice: bool,
+    options: &mut Options<'_>,
 ) -> Result<SendReceipt, String> {
     // Address membership and bare dialect have already passed admission.
     let (source_sender, mut origin) = message_source(authority, req.workspace);
@@ -472,6 +480,9 @@ fn send_one(
     if let Some(task) = req.task_id {
         record["task_id"] = json!(task);
     }
+    if let Some(statuses) = options.report_status {
+        record["report_status"] = json!(statuses);
+    }
     if let Some(id) = req.message_id {
         if id.starts_with("ss1:") {
             record["dedupe_key"] = json!(id);
@@ -480,8 +491,12 @@ fn send_one(
             record["request_id"] = json!(id);
         }
     }
+    let mut report = options.report.take();
     if let Some(envelope) = req.envelope {
         record["envelope"] = envelope.clone();
+        if report.is_some() {
+            record["task_id"] = envelope["task_id"].clone();
+        }
         // Scope, caller and normalized business payload define a report retry. No
         // generated timestamp or process id can turn a retry into another report.
         let mut payload = envelope.clone();
@@ -501,6 +516,11 @@ fn send_one(
             recipient,
             payload
         ]);
+        // Only a bound result has a round. A new round must not match the
+        // closing report of a previous one, even if all business fields match.
+        if let Some(round) = report.as_ref().and_then(|report| report.round.as_ref()) {
+            identity.as_array_mut().unwrap().push(json!(round));
+        }
         identity.sort_all_objects();
         record["request_id"] = json!(format!(
             "result-{:x}",
@@ -518,14 +538,35 @@ fn send_one(
     }
     // An absent sidecar is retryable only for frames written by this protocol.
     record["submission_tracking"] = json!(1);
-    // A recovered failure notice has a stable ID even outside the ordinary retry window.
-    let stored = if followup_notice {
+    let bound = report.as_ref().is_some_and(|r| r.round.is_some() || r.duplicate.is_some());
+    let mut retry = report.as_mut().and_then(|r| r.duplicate.take());
+    if bound {
+        // Validate explicit references too, but never let a prior round's
+        // otherwise identical result consume a newly opened task.
+        if let Some(token) = record["dedupe_key"].as_str() {
+            let root = crate::inbox_store::root(&directory.workspace, recipient, directory.team.as_deref())?;
+            let explicit = crate::inbox_store::referenced_request(&root, token, &record)?;
+            if explicit.record["request_id"] == record["request_id"] {
+                retry = Some(explicit);
+            }
+            record.as_object_mut().unwrap().remove("dedupe_key");
+        }
+    }
+    let stored = if let Some(duplicate) = retry {
+        duplicate
+    } else if options.followup_notice {
+        // A recovered failure notice has a stable ID even outside the ordinary retry window.
         crate::inbox_store::store_with_window(&directory.workspace, recipient, &record, usize::MAX)?
     } else { crate::inbox_store::store(&directory.workspace, recipient, &record)? };
     let id = stored.record["message_id"]
         .as_str()
         .ok_or("stored record has no message id")?;
     let mut result = SendReceipt::stored(recipient, id, &stored.reference, stored.duplicate, framing == Framing::Bare);
+    if let Some(report) = report {
+        if let Err(error) = report.close(&stored) {
+            result.note(Diagnostic::ObservationWarning(format!("task closure failed: {error}")));
+        }
+    }
     let observe_native_history = |id: &str, result_at: bool| {
         let row = &directory.state["agents"][id];
         #[cfg(unix)]
@@ -550,6 +591,14 @@ fn send_one(
     if (req.envelope.is_none() && req.mailbox) || sink != PresentationSink::Leader {
         return Ok(result);
     }
+    if bound && stored.duplicate {
+        // Even a not-attempted or interrupted notification is not replayed.
+        let root = crate::inbox_store::root(&directory.workspace, recipient, directory.team.as_deref())?;
+        let phase = super::seat_store::read_json(&stored.reference.submission_path(&root), 4096)
+            .ok().flatten().and_then(|v| v["phase"].as_str().map(str::to_owned));
+        result.submission = phase.map(SubmissionPhase::Prior);
+        return Ok(result);
+    }
     let observe_sender = || {
         let local = match authority {
             Authority::Seat { team, .. } if directory.team.as_deref() == Some(team)
@@ -561,37 +610,74 @@ fn send_one(
         )
     };
     #[cfg(unix)]
-    if rpc || stored.record["provenance"].get("pi_rpc").is_some() {
-        rpc_delivery(directory, recipient, &stored, &mut result);
-        if result.accepted() {
-            if let Err(error) = observe_sender() { result.note(Diagnostic::ObservationWarning(error)); }
-            if let Some(task) = req.task_id.filter(|_| req.envelope.is_none()) {
-                if let Err(error) = remember_task(directory, recipient, task, id) {
-                    result.note(Diagnostic::ObservationWarning(error));
+    let rpc = rpc || stored.record["provenance"].get("pi_rpc").is_some();
+    #[cfg(not(unix))]
+    let rpc = false;
+    let task = req.task_id.filter(|_| req.envelope.is_none());
+    // The relay owns its submission lock. Serialize task-bearing RPC senders
+    // on a separate per-message inode, never on the seat's task-set lock.
+    let submission = if rpc && task.is_none() { None } else {
+        let lock = if rpc {
+            Submission::lock_with_extension(&directory.workspace, recipient, directory.team.as_deref(), &stored, "sender.lock")
+        } else {
+            Submission::lock(&directory.workspace, recipient, directory.team.as_deref(), &stored)
+        };
+        match lock {
+            Ok(submission) => Some(submission),
+            Err(error) => {
+                result.lock_error = Some(error);
+                result.submission = Some(SubmissionPhase::NotAttempted);
+                return Ok(result);
+            }
+        }
+    };
+    let mut attempt = None;
+    if let (Some(task), Some(guard)) = (task, &submission) {
+        if guard.phase == "not_attempted" {
+            match remember_task(directory, recipient, task, id, req.content, options.report_status) {
+                Ok(token) => attempt = Some(token),
+                Err(error) => {
+                    result.ok = false;
+                    result.submission = Some(SubmissionPhase::NotAttempted);
+                    result.note(Diagnostic::DeliveryError(format!("task_binding_failed: {error}")));
+                    return Ok(result);
+                }
+            }
+        } else if rpc {
+            result.submission = Some(SubmissionPhase::Prior(guard.phase.clone()));
+            return Ok(result);
+        }
+    }
+    let finish = |mut result: SendReceipt| {
+        if result.submission.as_ref().is_some_and(|phase| phase.as_str() == "not_attempted") {
+            if let Some(token) = attempt {
+                if let Err(error) = super::task_context::withdraw(directory, recipient, &token) {
+                    result.note(Diagnostic::ObservationWarning(format!("task withdrawal failed: {error}")));
                 }
             }
         }
-        return Ok(result);
-    }
-    let submission = match Submission::lock(&directory.workspace, recipient, directory.team.as_deref(), &stored) {
-        Ok(submission) => submission,
-        Err(error) => {
-            result.lock_error = Some(error);
-            result.submission = Some(SubmissionPhase::NotAttempted);
-            return Ok(result);
-        }
+        Ok(result)
     };
+    #[cfg(unix)]
+    if rpc {
+        rpc_delivery(directory, recipient, &stored, &mut result);
+        if result.accepted() {
+            if let Err(error) = observe_sender() { result.note(Diagnostic::ObservationWarning(error)); }
+        }
+        return finish(result);
+    }
+    let submission = submission.unwrap();
     let (text, body_at) = if framing == Framing::Bare { (req.content.to_owned(), 0) }
         else { render_with_body(&sender_label(sender, origin.as_ref().map(|(ws, team)| (ws.as_path(), team.as_str())), &directory.workspace, directory.team.as_deref()), req.content, id, req.envelope.is_some()) };
     // Presence of leader_receiver alone predates the native protocol. It is
     // not a capability: a running pre-upgrade Pi must still receive via tmux.
     if let Some((receiver, dir)) = pi_native_receiver(directory, recipient) {
-        if let Err(error) = pi_leader_delivery(directory, receiver, &dir, &submission, &stored, &text, &mut result) {
+        if let Err(error) = pi_leader_delivery(receiver, &dir, &submission, &stored, &text, &mut result) {
             result.note(Diagnostic::DeliveryError(error));
         } else if result.accepted() {
             if let Err(error) = observe_sender() { result.note(Diagnostic::ObservationWarning(error)); }
         }
-        return Ok(result);
+        return finish(result);
     }
     result.submission = Some(SubmissionPhase::Prior(submission.phase.clone()));
     if submission.phase != "not_attempted" {
@@ -606,18 +692,12 @@ fn send_one(
     // automatic replay of a possibly pasted/submitted prompt.
     if let Err(error) = submission.save("uncertain") {
         result.note(Diagnostic::DeliveryError(error));
-        return Ok(result);
+        return finish(result);
     }
     let mut followup = None;
     let content = text.get(body_at..).unwrap_or("");
-    match directory.send_with_framing(recipient, &text, framing, Some((&stored, &source_sender, content, req.task_id)), || {
-        if req.envelope.is_none() {
-            if let Some(task) = req.task_id {
-                remember_task(directory, recipient, task, id)?;
-            }
-        }
-        Ok(())
-    }, (!followup_notice && !req.mailbox).then_some(&mut followup)).and_then(|delivery| {
+    match directory.send_with_framing(recipient, &text, framing, Some((&stored, &source_sender, content, req.task_id)),
+        || Ok(()), (!options.followup_notice && !req.mailbox).then_some(&mut followup)).and_then(|delivery| {
         if delivery["route"] == "contract_executor" {
             result.contract_accepted = Some(delivery["accepted"] == true);
         }
@@ -679,7 +759,7 @@ fn send_one(
             Err(error) => result.note(Diagnostic::SubmissionStateError(error)),
         }
     }
-    Ok(result)
+    finish(result)
 }
 
 /// System notices use ordinary inbox and physical delivery, but never generate
@@ -689,7 +769,8 @@ pub(super) fn notify_followup(workspace: &Path, team: &str, id: &str, message: &
     let req = Request { workspace, team: Some(team), to: "leader", content: message,
         message_id: Some(id), task_id: None, presentation: &PresentationRequest::default(),
         envelope: None, mailbox: false };
-    send_one(&req, Authority::Operator { sender: "scheduler" }, &directory, "leader", Framing::Framed, true)?;
+    send_one(&req, Authority::Operator { sender: "scheduler" }, &directory, "leader", Framing::Framed,
+        &mut Options { followup_notice: true, ..Default::default() })?;
     Ok(())
 }
 
@@ -762,19 +843,17 @@ fn pi_native_receiver<'a>(directory: &'a crate::direct_delivery::Directory, reci
 
 // The inbox is authoritative. This private spool is only the handoff to the Pi
 // instance which owns the addressed seat. A timeout is not permission to replay.
-fn pi_leader_delivery(directory: &crate::direct_delivery::Directory, receiver: &Value, dir: &Path, submission: &Submission,
+fn pi_leader_delivery(receiver: &Value, dir: &Path, submission: &Submission,
     stored: &crate::inbox_store::StoredRecord, text: &str, result: &mut SendReceipt) -> Result<(), String> {
     let key = format!("{:020}-{:x}", stored.reference.seq, Sha256::digest(stored.reference.token().as_bytes()));
     let id = &stored.record["message_id"];
     result.submission = Some(SubmissionPhase::Prior(submission.phase.clone()));
     if submission.phase != "not_attempted" && submission.phase != "native_pending" { return Ok(()); }
     if submission.phase == "not_attempted" {
-        if stored.record["envelope"].is_null() {
-            if let Some(task) = stored.record["task_id"].as_str() {
-                remember_task(directory, "leader", task, id.as_str().ok_or("missing message ID")?)?;
-            }
-        }
         submission.save("native_pending")?;
+        if stored.record["kind"] == "message" && stored.record["task_id"].is_string() {
+            result.submission = Some(SubmissionPhase::NativePending);
+        }
         super::seat_store::write_json(&dir.join(format!("{key}.ready")), &json!({
             "id":id, "text":text, "epoch":receiver["owner_epoch"], "pane":receiver["pane_id"]
         }), 512 * 1024)?;
@@ -916,6 +995,10 @@ struct Submission {
 }
 impl Submission {
     fn lock(workspace: &Path, recipient: &str, team: Option<&str>, stored: &crate::inbox_store::StoredRecord) -> Result<Self, String> {
+        Self::lock_with_extension(workspace, recipient, team, stored, "lock")
+    }
+    fn lock_with_extension(workspace: &Path, recipient: &str, team: Option<&str>,
+        stored: &crate::inbox_store::StoredRecord, extension: &str) -> Result<Self, String> {
         let path = stored.reference.submission_path(&crate::inbox_store::root(workspace, recipient, team)?);
         super::seat_store::private_dir(path.parent().unwrap())?;
         let mut options = std::fs::OpenOptions::new();
@@ -924,7 +1007,7 @@ impl Submission {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
         }
-        let lock = options.open(path.with_extension("lock")).map_err(|e| e.to_string())?;
+        let lock = options.open(path.with_extension(extension)).map_err(|e| e.to_string())?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             match lock.try_lock() {
@@ -953,31 +1036,10 @@ fn remember_task(
     recipient: &str,
     task: &str,
     message_id: &str,
-) -> Result<(), String> {
-    use std::io::Write;
-    let path =
-        crate::inbox_store::task_path(&directory.workspace, recipient, directory.team.as_deref())?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let value = json!({"v":1,"task_id":task,"message_id":message_id,
-        "endpoint":directory.endpoint(recipient)?,
-        "pid":directory.state.pointer(&format!("/agents/{recipient}/pid")).unwrap_or(&Value::Null)});
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut file = options.open(&temp).map_err(|e| e.to_string())?;
-    file.write_all(&serde_json::to_vec(&value).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
-    std::fs::rename(&temp, &path).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    std::fs::File::open(path.parent().unwrap())
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    content: &str,
+    report_status: Option<&[String]>,
+) -> Result<String, String> {
+    super::task_context::register(directory, recipient, task, message_id, content, report_status)
 }
 
 #[cfg(test)]
@@ -1015,41 +1077,4 @@ mod origin_presentation_tests {
         assert_eq!(message_source(Authority::Operator { sender: "operator" }, Path::new("/destination")),
             ("operator".into(), None));
     }
-}
-
-/// An advisory, already-submitted task may label a result. Absence is never a
-/// readiness gate, and no coordinator/SQLite query is required to report work.
-pub fn submitted_task(workspace: &Path, team: &str, agent: &str) -> Option<String> {
-    let directory = crate::direct_delivery::directory(workspace, Some(team)).ok()?;
-    if let Ok(path) =
-        crate::inbox_store::task_path(&directory.workspace, agent, directory.team.as_deref())
-    {
-        if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                let endpoint = directory
-                    .endpoint(agent)
-                    .ok()
-                    .and_then(|e| serde_json::to_value(e).ok());
-                if value["v"] == 1
-                    && endpoint.as_ref() == value.get("endpoint")
-                    && value.get("pid")
-                        == directory
-                            .state
-                            .pointer(&format!("/agents/{agent}/pid"))
-                            .or(Some(&Value::Null))
-                {
-                    if let Some(task) = value["task_id"].as_str().filter(|s| !s.is_empty()) {
-                        return Some(task.to_string());
-                    }
-                }
-            }
-        }
-    }
-    let seat = directory.state.get("agents")?.get(agent)?;
-    let value = seat.get("last_submitted_task")?;
-    value
-        .as_str()
-        .or_else(|| value.get("task_id").and_then(Value::as_str))
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }

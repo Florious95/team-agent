@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `send --task ID` opens a task before live submission. `report_result` closes it when the result is stored and asks for an ID if several tasks are open. Use `--report-status done,failed` to limit accepted statuses.
+
 - Programs can resume a read-only inbox stream with `inbox AGENT --after CURSOR --json` and wait up to an hour for new messages with `--wait SECONDS`. Ordinary inbox reads are unchanged.
 
 ## [0.7.4]
