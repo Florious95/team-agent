@@ -346,13 +346,13 @@ fn prepare_control_args(command: &str, args: &[String], cwd: &Path) -> Result<su
     Ok(checked)
 }
 
-// Raw sends have no workspace in which to create a CLI error log.
-fn emit_raw_send_error(error: String, as_json: bool) -> ExitCode {
+// Raw sends and read-only lookups must not create a workspace error log.
+fn emit_unlogged_error(command: &str, error: String, action: &str, as_json: bool) -> ExitCode {
     let safe = crate::redaction::redact_external_text(&error);
     if as_json {
-        let mut payload = CliError::Runtime(error).to_payload(Path::new(""), "send");
+        let mut payload = CliError::Runtime(error).to_payload(Path::new(""), command);
         payload.error = safe;
-        payload.action = "Check the tmux socket and inspect the pane before sending again.".into();
+        payload.action = action.into();
         println!(
             "{}",
             crate::redaction::redact_external_value(&json!(payload))
@@ -400,7 +400,9 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
                 );
                 Ok(match receipt {
                     Ok(value) => emit_result(CmdResult::from_json(value, parsed.json)),
-                    Err(error) => emit_raw_send_error(error, parsed.json),
+                    Err(error) => emit_unlogged_error(
+                        command, error, "Check the tmux socket and inspect the pane before sending again.", parsed.json,
+                    ),
                 })
             } else {
                 let request = send_args(args, cwd)?;
@@ -434,7 +436,19 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
         Locate => {
             let parsed = parse_args(args);
             let workspace = workspace(&parsed, cwd);
-            let mut value = crate::direct_delivery::locate(&workspace, parsed.team.as_deref()).map_err(CliError::Usage)?;
+            let team = parsed.team.as_deref();
+            let mut value = match crate::direct_delivery::locate(&workspace, team) {
+                Ok(value) => value,
+                Err(_) if crate::direct_delivery::directory_with_reason(&workspace, team)
+                    .is_err_and(|e| matches!(e.code, "team_key_not_found" | "state_not_found" | "workspace_not_found")) =>
+                {
+                    let error = team.map_or_else(|| "team not started".into(), |name| format!("team not started: {name}"));
+                    return Ok(emit_unlogged_error(
+                        command, error, "Use team-agent start AGENT [--team TEAM] before looking up endpoints.", parsed.json,
+                    ));
+                }
+                Err(error) => return Err(CliError::Usage(error)),
+            };
             if parsed.json {
                 let state = crate::direct_delivery::snapshot(&workspace).map_err(CliError::Usage)?;
                 value["shared_rosters"] = crate::state::roster_siblings::shared_rosters(&workspace, &state, parsed.team.as_deref());
@@ -591,7 +605,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
     }
     let (details, examples, next) = match name {
         "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane TARGET [--dialect PROVIDER] pastes straight into any tmux pane without team state or caller checks. The snapshot provider, or for raw sends the pane's running command, selects the native sequence: Claude/Cursor/Antigravity 100ms, Grok 150ms, Pi/Codex no floor, then one Enter; unknown programs get one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. A raw send presses one extra Enter only when its text is provably still in the composer; nothing is retyped and there is never a third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\n--task ID opens a task for the recipient before live submission. Add --report-status done,failed to restrict report_result to a comma-separated list of exact, case-sensitive statuses. A stored result closes the task.\nUse --detail when sending for the full receipt (including dedupe_key and delivery evidence). Do not resend to get details.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. In --detail, accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
-            "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send leader 'Status update from my team' --workspace ../other-project --team other-team\nteam-agent send worker 'Read this when next available' --mailbox",
+            "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send leader 'Status update from my team' --workspace ../other-project --team other-team\nteam-agent send worker 'Read this when next available' --mailbox\nteam-agent send worker --stdin <<'EOF'\nReview `src/main.rs` and report back.\nEOF",
             "Physical submission is not acceptance or completion. Wait for pushed replies; use inbox/status/doctor only for a deliberate one-shot inspection, never polling or repeated sends."),
         "locate" => ("Read the endpoint snapshot and list live tmux panes without starting or contacting the coordinator.",
             "team-agent locate --workspace . --json\nteam-agent locate --team help-demo", "Use the socket, pane_id and dialect for raw send, or the agent name for workspace-scoped send."),

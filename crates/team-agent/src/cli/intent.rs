@@ -512,6 +512,10 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
     if executed_start && result.exit == ExitCode::Ok {
         if let CmdOutput::Json(value) = &mut result.output {
             value["task_note"] = json!(START_TASK_NOTE);
+            #[cfg(unix)]
+            if let Some(hint) = start_send_hint(&upgrade_workspace, value) {
+                value["send_hint"] = json!(hint);
+            }
         }
     }
     let team = match &result.output {
@@ -538,6 +542,33 @@ pub(super) fn append_roster_warning(mut result: CmdResult, workspace: &Path, tea
     result
 }
 
+#[cfg(unix)]
+fn start_send_hint(workspace: &Path, value: &Value) -> Option<String> {
+    let mut started = Vec::new();
+    for step in value["steps"].as_array()? {
+        match step["status"].as_str() {
+            Some("created" | "running") => started.extend(step["agent"].as_str()),
+            Some("pending_tool_load") => {
+                started.extend(step["agent_ids"].as_array()?.iter().filter_map(Value::as_str));
+            }
+            _ => {}
+        }
+    }
+    if started.is_empty() { return None; }
+    let team = value["scope"]["team"].as_str()?;
+    let directory = crate::direct_delivery::directory(workspace, Some(team)).ok()?;
+    // Only framed terminal sends wait for this launch's Pi editor generation.
+    started.retain(|id| {
+        let row = &directory.state["agents"][*id];
+        row["status"] == "running"
+            && crate::direct_delivery::pi_pane::is_pi(row)
+            && !crate::structured::managed(row)
+            && row["pane_id"].as_str().is_some_and(|id| !id.is_empty())
+            && row["pi_editor_generation"].as_str().is_some_and(|s| !s.trim().is_empty())
+    });
+    (!started.is_empty()).then(|| format!("For {}, you can send now.", started.join(", ")))
+}
+
 fn intent_human(value: &Value) -> String {
     if value["reason"] == "roster_shared_with_captured_sibling" {
         let first = &value["siblings"][0];
@@ -560,6 +591,9 @@ fn intent_human(value: &Value) -> String {
     }
     if let Some(note) = value["task_note"].as_str() {
         lines.push(note.into());
+    }
+    if let Some(hint) = value["send_hint"].as_str() {
+        lines.push(hint.into());
     }
     let binding = value["leader_bind_ok"].as_bool().or_else(|| {
         steps
