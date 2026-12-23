@@ -72,13 +72,13 @@ In Codex App, run:
 
     team-agent pair-leader codex
 
-For Pi, export the optional bridge:
-
-    team-agent structured pi-extension > ./pi-inbound.ts
-
-Launch `pi --mode rpc -e ./pi-inbound.ts`, then run in that session:
+For an existing Pi TUI or RPC session in tmux, run this in that session (no extension required):
 
     team-agent pair-leader pi
+
+Only for an explicit extension-based RPC bridge, export the optional extension and load it with `pi --mode rpc -e ./pi-inbound.ts`:
+
+    team-agent structured pi-extension > ./pi-inbound.ts
 
 ### Supplemental canonical forms and negative probes — NOT blanket execution authorization
 The following forms supplement the daily recipes. Intentionally invalid flag combinations remain negative probes, not supported operational advice. Historical compatibility evidence is not renamed to claim coverage for canonical spellings; new forms require their own evidence.

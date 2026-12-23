@@ -83,7 +83,12 @@ pub(super) fn exec_supervised(occupant: &Value, native: &Value) -> bool {
 // Team Agent's one-shot supervisor runs Pi as a direct child, then
 // writes its exit receipt and becomes an inert tail, never another Pi.
 // Check the *live parent's* invocation, not a pane's historical launch.
-pub(super) fn supervised(pid: u32, root: u32, agent: &str) -> Option<String> {
+pub(super) fn supervised(
+    pid: u32,
+    root: u32,
+    agent: &str,
+    cwd: &Path,
+) -> Option<(Option<String>, bool)> {
     if pid == root || crate::platform::argv::parent_pid(pid)? != root {
         return None;
     }
@@ -91,23 +96,84 @@ pub(super) fn supervised(pid: u32, root: u32, agent: &str) -> Option<String> {
     let [sh, flag, script] = argv.as_slice() else {
         return None;
     };
-    if sh.rsplit('/').next()? != "sh" || flag != "-lc" {
+    if sh.rsplit('/').next()? != "sh" {
         return None;
     }
     let (launch, receipt) = script.rsplit_once(" ; rc=$?; tmux ")?;
+    if !receipt.contains(crate::tmux_backend::PROVIDER_EXIT_STATUS_OPTION) {
+        return None;
+    }
+    if flag == "-c" {
+        return direct_launch(launch, agent, cwd);
+    }
+    if flag != "-lc" {
+        return None;
+    }
     let launch = launch.strip_suffix(" 9>&-").unwrap_or(launch);
     let name = launch
         .rsplit_once(" --name ")?
         .1
         .split_ascii_whitespace()
         .next()?;
-    if !receipt.contains(crate::tmux_backend::PROVIDER_EXIT_STATUS_OPTION)
-        || name.trim_matches('\'') != agent
-    {
+    if name.trim_matches('\'') != agent {
         return None;
     }
     let (_, args) = launch.split_once(" pi -e ")?;
-    Some(format!("pi -e {args}"))
+    let args = format!("pi -e {args}");
+    let rpc = worker_options(&args).is_some_and(|(_, tail)| literal_rpc(tail));
+    Some((launch_session(&args, cwd), rpc))
+}
+
+// Only accept literal words as emitted by shell_quote or an all-quoted
+// re-launch. Never interpret shell syntax or scan the role text as options.
+fn direct_launch(launch: &str, agent: &str, cwd: &Path) -> Option<(Option<String>, bool)> {
+    static WORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\A(?:'((?:[^']|'\\'')*)'|([a-zA-Z0-9_./:=-]+))(?: |\z)").unwrap()
+    });
+    let (_, body) = launch.strip_suffix(" )")?.split_once(" && ( ")?;
+    let mut rest = body.strip_prefix("exec ").or_else(|| {
+        body.strip_prefix("if [ -n \"${_ta_initial_")?
+            .split_once("; fi; exec ")
+            .map(|(_, args)| args)
+    })?;
+    let mut args = Vec::new();
+    while !rest.is_empty() {
+        let word = WORD.captures(rest)?;
+        let value = word.get(1).or_else(|| word.get(2))?.as_str();
+        args.push(value.replace("'\\''", "'"));
+        rest = &rest[word.get(0)?.end()..];
+    }
+    let mut args = args.iter().map(String::as_str);
+    if args.next()? != "pi" {
+        return None;
+    }
+    let (mut extension, mut named, mut rpc) = (false, false, false);
+    let mut session = None;
+    while let Some(flag) = args.next() {
+        match flag {
+            "-e" if !extension && Path::new(args.next()?).ends_with("team-mcp.ts") => {
+                extension = true;
+            }
+            "--name" if !named && args.next()? == agent => named = true,
+            "--mode" if !rpc && args.next()? == "rpc" => rpc = true,
+            "--session" | "--session-id" if session.is_none() => {
+                session = Some(selected(&[flag, args.next()?], cwd)?);
+            }
+            "--append-system-prompt"
+            | "--session-dir"
+            | "--model"
+            | "--thinking"
+            | "--use-theme"
+            | "--tui-mode"
+            | "--provider"
+            | "--api-key" => {
+                args.next()?;
+            }
+            "--offline" | "--no-skills" | "--no-prompt-templates" | "--no-themes" => {}
+            _ => return None,
+        }
+    }
+    (extension && named && session.is_some()).then_some((session, rpc))
 }
 
 // On tmux 3.3-3.6 a missing bracket flag is not an off flag. A raw
@@ -118,7 +184,7 @@ pub(super) fn classify_legacy(
     version: &str,
     current: &str,
     command: &str,
-    supervisor: Option<&str>,
+    supervisor: Option<bool>,
     overlay: bool,
     prior: &Value,
 ) {
@@ -147,7 +213,7 @@ pub(super) fn classify_legacy(
     pi.rpc = matches!(pi.paste, Paste::LegacyRpc(_));
 }
 
-fn launched_rpc(pi: &PiPane, command: &str, supervisor: Option<&str>) -> bool {
+fn launched_rpc(pi: &PiPane, command: &str, supervisor: Option<bool>) -> bool {
     let pid = pi.occupant["pid"]
         .as_u64()
         .and_then(|p| u32::try_from(p).ok());
@@ -159,8 +225,8 @@ fn launched_rpc(pi: &PiPane, command: &str, supervisor: Option<&str>) -> bool {
     if pi.occupant["rpc_launch"] == true {
         return true;
     }
-    if let Some(launch) = supervisor {
-        return worker_options(launch).is_some_and(|(_, tail)| literal_rpc(tail));
+    if let Some(rpc) = supervisor {
+        return rpc;
     }
     if pid != Some(pi.root) {
         return shell_rpc(pi);

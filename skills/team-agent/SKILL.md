@@ -7,7 +7,7 @@ requires_team_agent: ">=0.5.0"
 
 Use the authorized **Leader's** native tool context for lifecycle operations. Workers report through their team-scoped MCP tools; loading this skill does not promote a worker to Leader. Operate in the workspace root, not inside another team's role directory.
 
-For an external Leader, run `team-agent pair-leader codex` in Codex App or `team-agent pair-leader pi` in Pi RPC, then `team-agent start reviewer --provider pi`. Codex queues follow-ups; desktop polling is unverified. For Pi, first export `team-agent structured pi-extension > ./pi-inbound.ts` and launch `pi --mode rpc -e ./pi-inbound.ts`; direct MCP tools need `"exposure":"direct"` in mcp.json.
+For an external Leader, run `team-agent pair-leader codex` in Codex App or `team-agent pair-leader pi` in the current tmux-hosted Pi TUI or RPC session, then `team-agent start reviewer --provider pi`. Pi pairs directly in tmux; no inbound extension or relaunch is required. Only for an optional RPC bridge, export `team-agent structured pi-extension > ./pi-inbound.ts` and launch `pi --mode rpc -e ./pi-inbound.ts`; direct MCP tools need `"exposure":"direct"` in mcp.json. Codex queues follow-ups; desktop polling is unverified.
 
 ## Do not poll
 

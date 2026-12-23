@@ -133,6 +133,43 @@ fn identifier(key: &str) -> bool {
         && bytes.all(|c| c == b'_' || c.is_ascii_alphanumeric())
 }
 
+// Only the initial spawn owns a private environment handoff and publication
+// barrier. The live supervisor must expose the actual program, not sh -c
+// ... exec "$@": a native mode change re-runs this script in the same pane.
+// An external respawn starts in its own tmux environment, still scrubbed;
+// no private operator values are retained for replay or passed to the tail.
+fn direct_pi(argv: &[String], cwd: &Path, unset: &[String], file: Option<&Path>) -> Option<String> {
+    let [sh, flag, wait, channel, executable, ..] = argv else {
+        return None;
+    };
+    if sh != "sh" || flag != "-c" || wait != PUBLISH_WAIT || executable != "pi" {
+        return None;
+    }
+    let pi = argv[4..]
+        .iter()
+        .map(|a| shell_quote(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (bootstrap, load) = if let Some(path) = file {
+        // The random variable exists only in this invocation. Its value is
+        // the path, not its contents. A replacement never sources an old path.
+        let key = format!("_ta_initial_{}", path.file_name()?.to_str()?);
+        (
+            format!("{key}={} ", shell_quote(&path.to_string_lossy())),
+            format!(r#"if [ -n "${{{key}-}}" ]; then . "${key}" || exit 126; unset {key}; fi; "#),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+    let supervisor = worker_script(format!("( {load}exec {pi} )"), cwd, unset, "pi");
+    Some(format!(
+        r#"{} tmux -S "${{TMUX%%,*}}" wait-for {} && {bootstrap}exec sh -c {}"#,
+        server_scrub(true, unset),
+        shell_quote(channel),
+        shell_quote(&supervisor),
+    ))
+}
+
 pub(super) fn with_command<T>(
     kind: Invocation<'_>,
     argv: &[String],
@@ -184,14 +221,18 @@ pub(super) fn with_command<T>(
         }
         _ => argv,
     };
-    let cmd = match kind {
+    let direct = match kind {
+        Invocation::Exec | Invocation::Worker("pi") => direct_pi(argv, cwd, unset, path),
+        _ => None,
+    };
+    let cmd = direct.unwrap_or_else(|| match kind {
         Invocation::Exec => shell_command_with_env_file(argv, cwd, &public, unset, path),
         Invocation::Worker(label) => {
             worker_shell_wrapper_command(wrapped, cwd, &public, unset, label)
         }
         Invocation::Leader(label, None) => leader_shell_wrapper_command(wrapped, cwd, &public, unset, label),
         Invocation::Leader(label, Some(pipe)) => watched_leader_shell_wrapper(wrapped, cwd, &public, unset, label, Some(pipe)),
-    };
+    });
 
     let result = spawn(&cmd)?;
     // Acknowledging pane creation does not imply the login shell is running.

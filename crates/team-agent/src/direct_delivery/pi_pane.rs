@@ -177,14 +177,12 @@ fn observe_bound(e: &Endpoint, deadline: Instant, prior: &Value) -> Result<PiPan
     let birth = carrier::birth_identity(pid).ok_or(UNKNOWN)?;
     let cwd = tty_cwd(pid, tty, deadline)?;
     let supervisor = (*status == "running")
-        .then(|| session::supervised(pid, root, &e.agent))
+        .then(|| session::supervised(pid, root, &e.agent, &cwd))
         .flatten();
-    let session = if pid == root {
-        launch_session(command, &cwd)
-    } else {
-        supervisor
-            .as_deref()
-            .and_then(|args| launch_session(args, &cwd))
+    let (session, supervisor) = match supervisor {
+        Some((session, rpc)) => (session, Some(rpc)),
+        None if pid == root => (launch_session(command, &cwd), None),
+        None => (None, None),
     };
     // Copy mode shows the overlay's paste flag (zero). Only a real raw
     // editor can take the TUI path; the actuator rechecks after cancellation.
@@ -210,6 +208,11 @@ fn observe_bound(e: &Endpoint, deadline: Instant, prior: &Value) -> Result<PiPan
         root_birth: carrier::birth_identity(root).ok_or(UNKNOWN)?,
         occupant,
     };
+    // A same-generation replacement may still have the last editor receipt.
+    // During startup, do not treat a verified TUI launch as an RPC surface.
+    if !legacy && e.agent != "leader" && supervisor == Some(false) && rpc {
+        sample.paste = Paste::Unknown;
+    }
     if legacy {
         // Identity is usable by an early MCP child before the editor is
         // drawn. Only settled() authorizes input on a proven surface.
@@ -218,7 +221,7 @@ fn observe_bound(e: &Endpoint, deadline: Instant, prior: &Value) -> Result<PiPan
             version,
             current,
             command,
-            supervisor.as_deref(),
+            supervisor,
             overlay,
             prior,
         );

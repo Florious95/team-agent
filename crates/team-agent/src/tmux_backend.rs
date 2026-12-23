@@ -63,6 +63,8 @@ mod native_input;
 mod spawn_env;
 use spawn_env::{with_command, Invocation};
 
+const PUBLISH_WAIT: &str = r#"tmux -S "${TMUX%%,*}" wait-for "$0" && exec "$@""#;
+
 pub const PANE_BINDING_NONCE_METADATA_KEY: &str = "TEAM_AGENT_PANE_BINDING_NONCE";
 pub(crate) const KEEPALIVE_WINDOW_NAME: &str = "[team-agent keepalive]";
 const TMUX_PANE_BINDING_NONCE_OPTION: &str = "@team_agent_pane_binding_nonce";
@@ -1649,8 +1651,16 @@ pub fn worker_shell_wrapper_command(
     env_unset: &[String],
     provider_label: &str,
 ) -> String {
-    let unset_set: std::collections::BTreeSet<&str> =
-        env_unset.iter().map(String::as_str).collect();
+    let mut launch: Vec<_> = env
+        .iter()
+        .filter(|(key, _)| !env_unset.contains(key) && !framework_identity(key))
+        .map(|(key, value)| format!("{key}={}", shell_quote(value)))
+        .collect();
+    launch.extend(argv.iter().map(|arg| shell_quote(arg)));
+    worker_script(launch.join(" "), cwd, env_unset, provider_label)
+}
+
+fn worker_script(launch: String, cwd: &Path, env_unset: &[String], provider_label: &str) -> String {
     let mut parts = vec![server_scrub(true, env_unset), format!(
         "{{ tmux -S \"${{TMUX%%,*}}\" set-option -p -t \"$TMUX_PANE\" {PROVIDER_EXIT_STATUS_OPTION} running >/dev/null 2>&1 || :; }} &&"
     )];
@@ -1662,13 +1672,7 @@ pub fn worker_shell_wrapper_command(
         parts.push(key.clone());
         parts.push("&&".to_string());
     }
-    for (key, value) in env {
-        if unset_set.contains(key.as_str()) || framework_identity(key) {
-            continue;
-        }
-        parts.push(format!("{key}={}", shell_quote(value)));
-    }
-    parts.extend(argv.iter().map(|arg| shell_quote(arg)));
+    parts.push(launch);
     parts.push(";".to_string());
     parts.push("rc=$?;".to_string());
     parts.push(format!(
@@ -1860,7 +1864,7 @@ impl Transport for TmuxBackend {
         let mut staged = vec![
             "sh".into(),
             "-c".into(),
-            r#"tmux -S "${TMUX%%,*}" wait-for "$0" && exec "$@""#.into(),
+            PUBLISH_WAIT.into(),
             format!("team-agent-publish-{generation}"),
         ];
         staged.extend_from_slice(argv);
