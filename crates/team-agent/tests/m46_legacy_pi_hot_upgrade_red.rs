@@ -13,14 +13,16 @@
 
 #[path = "support/direct_fixture.rs"]
 mod direct_fixture;
+#[path = "support/hermetic.rs"]
+mod hermetic;
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use hermetic::HermeticTestEnv;
 use serde_json::{json, Value};
 use team_agent_contract::host::process::process_birth_identity;
 
@@ -95,6 +97,7 @@ struct Seat {
 }
 
 struct Rig {
+    env: HermeticTestEnv,
     root: PathBuf,
     ws: PathBuf,
     socket: String,
@@ -103,19 +106,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "m46-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let env = HermeticTestEnv::enter("m46");
+        let root = env.root().to_path_buf();
         let ws = root.join("ws");
-        for dir in [
-            ws.join(".team/runtime"),
-            root.join("home"),
-            root.join("bin"),
-            root.join("old"),
-        ] {
+        for dir in [ws.join(".team/runtime"), root.join("bin"), root.join("old")] {
             std::fs::create_dir_all(dir).unwrap();
         }
         let driver = DRIVER.replace("@EDITOR@", direct_fixture::PI_EDITOR);
@@ -137,12 +131,14 @@ impl Rig {
         std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
         symlink("/bin/bash", root.join("old/team-agent")).unwrap();
         let mut rig = Self {
+            env,
             socket: root.join("t.sock").to_str().unwrap().to_owned(),
             leader: (String::new(), 0),
             root,
             ws,
         };
         rig.leader = rig.pane(true, "leader", "exec tail -f /dev/null");
+        rig.env.register_owned_tmux_socket(rig.socket.as_ref());
         rig
     }
 
@@ -150,7 +146,7 @@ impl Rig {
         let mut command = Command::new("tmux");
         command
             .env_clear()
-            .env("HOME", self.root.join("home"))
+            .env("HOME", self.env.home())
             .env("SHELL", "/bin/sh");
         for key in ["PATH", "TMPDIR", "USER", "LANG"] {
             if let Some(value) = std::env::var_os(key) {
@@ -419,15 +415,6 @@ impl Rig {
     }
 }
 
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = Command::new("tmux")
-            .args(["-S", &self.socket, "kill-server"])
-            .output();
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 /// The first tool migrates the row; the same old receipt then serves the others.
 fn old_server_is_served(tools: [&str; 3]) {
     let rig = Rig::new();
@@ -468,7 +455,7 @@ fn old_server_is_served(tools: [&str; 3]) {
 /// A new server's start-up capture already migrates this very row, and its receipt equals the one
 /// the tests below hand over. A red test below is therefore the established-server path alone.
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn control_a_fresh_capture_migrates_the_row_and_yields_the_same_receipt() {
     let rig = Rig::new();
     let seat = rig.pi("seat", SESSION);
@@ -489,19 +476,19 @@ fn control_a_fresh_capture_migrates_the_row_and_yields_the_same_receipt() {
 // ---- Positive: red on 0c117ab8 ----
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn get_team_status_first_after_the_upgrade_migrates_the_seat() {
     old_server_is_served(["get_team_status", "send_message", "report_result"]);
 }
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn send_message_first_after_the_upgrade_migrates_the_seat() {
     old_server_is_served(["send_message", "report_result", "get_team_status"]);
 }
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn report_result_first_after_the_upgrade_migrates_the_seat() {
     old_server_is_served(["report_result", "get_team_status", "send_message"]);
 }
@@ -509,7 +496,7 @@ fn report_result_first_after_the_upgrade_migrates_the_seat() {
 // ---- Negative: must stay refused ----
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn a_pi_launched_for_another_session_is_refused() {
     let rig = Rig::new();
     let seat = rig.pi("seat", OTHER_SESSION);
@@ -525,7 +512,7 @@ fn a_pi_launched_for_another_session_is_refused() {
 }
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn a_pi_now_in_another_session_is_refused() {
     let rig = Rig::new();
     let seat = rig.pi("seat", SESSION);
@@ -541,7 +528,7 @@ fn a_pi_now_in_another_session_is_refused() {
 }
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn a_row_whose_nonce_is_not_the_live_panes_is_refused() {
     let rig = Rig::new();
     let seat = rig.pi("seat", SESSION);
@@ -558,7 +545,7 @@ fn a_row_whose_nonce_is_not_the_live_panes_is_refused() {
 }
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn a_receipt_from_an_earlier_binding_of_the_seat_is_refused() {
     for (key, stale) in [
         ("binding_nonce", json!("m46-earlier-nonce")),
@@ -581,7 +568,7 @@ fn a_receipt_from_an_earlier_binding_of_the_seat_is_refused() {
 }
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn a_dead_pi_is_refused_from_its_orphan_and_from_the_surviving_pane_shell() {
     let rig = Rig::new();
     let seat = rig.pi("seat", SESSION);
@@ -630,7 +617,7 @@ fn a_dead_pi_is_refused_from_its_orphan_and_from_the_surviving_pane_shell() {
 }
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn a_caller_beneath_the_pane_shell_but_not_the_live_pi_is_refused() {
     let rig = Rig::new();
     let seat = rig.pi("seat", SESSION);
@@ -646,7 +633,7 @@ fn a_caller_beneath_the_pane_shell_but_not_the_live_pi_is_refused() {
 }
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn a_pi_in_another_pane_cannot_use_the_seats_receipt() {
     let rig = Rig::new();
     let seat = rig.pi("seat", SESSION);
@@ -663,7 +650,7 @@ fn a_pi_in_another_pane_cannot_use_the_seats_receipt() {
 }
 
 #[test]
-#[serial_test::serial]
+#[serial_test::serial(env)]
 fn a_row_that_mixes_two_panes_is_refused() {
     let rig = Rig::new();
     let seat = rig.pi("seat", SESSION);
