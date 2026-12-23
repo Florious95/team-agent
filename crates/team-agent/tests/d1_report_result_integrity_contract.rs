@@ -153,7 +153,7 @@ fn report(envelope: Value) -> Value {
         .report_result_with_presentation(
             Some(&envelope),
             None,
-            Some("success"),
+            None,
             None,
             None,
             None,

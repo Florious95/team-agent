@@ -1,10 +1,9 @@
     #[test]
     fn result_status_alias_chain() {
-        // cr verdict (refined, 2026-06-10) three-way split: missing/null/empty stays
-        // the parity-locked implicit success (Python :107); a NON-EMPTY unknown
-        // literal is Partial, never silent success (MUST-NOT-13, diverges from :123).
-        assert_eq!(normalize_result_status(None), ResultStatus::Success);
-        assert_eq!(normalize_result_status(Some("")), ResultStatus::Success);
+        // report_result v2: a missing or empty status is never an implicit success;
+        // like a non-empty unknown literal it reads as Partial.
+        assert_eq!(normalize_result_status(None), ResultStatus::Partial);
+        assert_eq!(normalize_result_status(Some("")), ResultStatus::Partial);
         assert_eq!(normalize_result_status(Some("weird")), ResultStatus::Partial);
         // ok/done/complete/completed/passed/pass → success
         for a in ["ok", "DONE", "complete", "completed", "passed", "pass"] {
@@ -80,8 +79,8 @@
         assert_eq!(env.schema_version, "result_envelope_v1");
         assert_eq!(env.task_id, TaskId::new("manual")); // bug-085: NOT None
         assert_eq!(env.agent_id, AgentId::new("unknown"));
-        assert_eq!(env.status, ResultStatus::Success);
-        assert_eq!(env.summary, "completed"); // empty summary → "completed"
+        assert_eq!(env.status, ResultStatus::Partial); // v2: never an implicit success
+        assert_eq!(env.summary, ""); // v2: no invented summary
         assert!(env.changes.is_empty());
         assert!(env.tests.is_empty());
         assert!(env.risks.is_empty());
@@ -91,7 +90,7 @@
 
     #[test]
     fn report_envelope_regularizes_children_and_blank_ids() {
-        // blank summary/task_id/agent_id collapse to fallbacks; status alias "done"→success;
+        // blank task_id/agent_id collapse to fallbacks, a blank summary stays empty; status alias "done"→success;
         // change uses file/action/summary aliases + keyword; bare test str → not_run.
         let env = normalize_report_envelope(&json!({
             "summary": "   ",
@@ -101,7 +100,7 @@
             "changes": [{"file": "a.rs", "action": "add", "summary": "added a.rs"}],
             "tests": ["cargo test"],
         }));
-        assert_eq!(env.summary, "completed");
+        assert_eq!(env.summary, "");
         assert_eq!(env.task_id, TaskId::new("manual"));
         assert_eq!(env.agent_id, AgentId::new("unknown"));
         assert_eq!(env.status, ResultStatus::Success);

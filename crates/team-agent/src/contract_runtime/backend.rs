@@ -2802,7 +2802,7 @@ mod tests {
         for (id, name, arguments) in [
             (1, "send_message", serde_json::json!({"to":"leader","content":"unbound native callback","mailbox":true})),
             (2, "get_team_status", serde_json::json!({})),
-            (3, "report_result", serde_json::json!({"summary":"independent native result"})),
+            (3, "report_result", serde_json::json!({"status":"success","summary":"independent native result"})),
         ] {
             let request = serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
             let result = super::super::mcp::direct_request(&mut backend.store, &context, &request, &tools).unwrap().unwrap();

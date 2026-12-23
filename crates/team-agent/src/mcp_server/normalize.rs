@@ -17,14 +17,7 @@ use super::types::{
 // These are contract-callable: RED tests pass alias strings and assert the enum.
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// `_normalize_result_status` (`normalize.py:106-123`) — cr verdict (refined,
-/// 2026-06-10) three-way split:
-/// * status missing/null/empty → `Success` — **parity lock** (Python :107
-///   `or "success"`: the implicit-success convention, exit-code-0 equivalent).
-/// * recognized aliases → mapped (Python alias table verbatim).
-/// * a truly UNKNOWN non-empty literal → `Partial` (uncertain ≠ silent success;
-///   MUST-NOT-13 — deliberate divergence from Python :123's fallback "success",
-///   P7-type RS-first fix; the raw literal is observable via the `_observed` variant).
+/// Only an explicit success alias counts as success. Missing or unknown status is partial.
 pub fn normalize_result_status(value: Option<&str>) -> ResultStatus {
     normalize_result_status_observed(value).0
 }
@@ -34,7 +27,7 @@ pub fn normalize_result_status(value: Option<&str>) -> ResultStatus {
 fn normalize_result_status_observed(value: Option<&str>) -> (ResultStatus, Option<String>) {
     let token = normalize_token(value);
     if token.is_empty() {
-        return (ResultStatus::Success, None);
+        return (ResultStatus::Partial, None);
     }
     match token.as_str() {
         "success" | "ok" | "done" | "complete" | "completed" | "passed" | "pass" => {
@@ -102,7 +95,7 @@ pub fn normalize_risk_severity(value: Option<&str>) -> RiskSeverity {
 /// Contracts assert the returned [`NormalizedReportEnvelope`] (status enum, fixed
 /// schema_version, `"manual"`/`"unknown"` fallbacks, normalized child lists).
 pub fn normalize_report_envelope(env: &Value) -> NormalizedReportEnvelope {
-    let summary = text_field(env, "summary").unwrap_or_else(|| "completed".to_string());
+    let summary = text_field(env, "summary").unwrap_or_default();
     let task_id = text_field(env, "task_id").unwrap_or_else(|| "manual".to_string());
     let agent_id = text_field(env, "agent_id").unwrap_or_else(|| "unknown".to_string());
     let (presentation_request, presentation_error) =
@@ -137,10 +130,11 @@ pub(crate) fn report_result_integrity_warnings(
         .cloned()
         .unwrap_or_default();
 
+    let tests_supplied = source.get("tests").is_some();
     match normalized.status {
         ResultStatus::Success => {
-            if normalized.tests.is_empty()
-                || normalized
+            if tests_supplied
+                && normalized
                     .tests
                     .iter()
                     .all(|test| test.status == TestStatus::NotRun)
@@ -160,11 +154,12 @@ pub(crate) fn report_result_integrity_warnings(
             }
         }
         ResultStatus::Partial | ResultStatus::Blocked => {
-            if normalized.tests.is_empty()
-                || normalized
-                    .tests
-                    .iter()
-                    .any(|test| test.status == TestStatus::NotRun)
+            if tests_supplied
+                && (normalized.tests.is_empty()
+                    || normalized
+                        .tests
+                        .iter()
+                        .any(|test| test.status == TestStatus::NotRun))
             {
                 push_integrity_warning(&mut warnings, "result_not_verified", "tests");
             }

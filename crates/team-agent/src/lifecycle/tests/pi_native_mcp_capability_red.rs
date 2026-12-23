@@ -290,7 +290,7 @@ esac
     let result_marker = format!("N1_NATIVE_MCP_RESULT_{}", std::process::id());
     let report = client.call_tool(
         "report_result",
-        json!({"task_id":"task_mcp","summary":result_marker}),
+        json!({"task_id":"task_mcp","status":"success","summary":result_marker}),
     );
     assert!(
         !report.is_error,

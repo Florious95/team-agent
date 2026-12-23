@@ -34,7 +34,7 @@ fn tool_contract(tool: McpTool, team: Option<&str>) -> Value {
         ),
         McpTool::ReportResult => (
             "Report task completion with a durable result envelope. Optional presentation routing controls live leader display, not persistence.",
-            Vec::new(),
+            vec!["status", "summary"],
         ),
         McpTool::GetTeamStatus => ("Return machine-readable team status.", Vec::new()),
     };
@@ -69,31 +69,11 @@ fn tool_properties(tool: McpTool) -> serde_json::Map<String, Value> {
             );
         }
         McpTool::ReportResult => {
-            insert_property(
-                &mut properties,
-                "envelope",
-                object_property("Optional full result envelope."),
-            );
+            insert_property(&mut properties, "status", string_property("Result status."));
             insert_property(
                 &mut properties,
                 "summary",
                 string_property("Short result summary."),
-            );
-            insert_property(&mut properties, "status", string_property("Result status."));
-            insert_property(
-                &mut properties,
-                "changes",
-                array_property("Changed files or artifacts."),
-            );
-            insert_property(
-                &mut properties,
-                "tests",
-                array_property("Tests or checks performed."),
-            );
-            insert_property(
-                &mut properties,
-                "risks",
-                array_property("Risks or blockers."),
             );
             insert_property(
                 &mut properties,
@@ -102,25 +82,13 @@ fn tool_properties(tool: McpTool) -> serde_json::Map<String, Value> {
             );
             insert_property(
                 &mut properties,
-                "next_actions",
-                array_property("Suggested next actions."),
+                "presentation",
+                presentation_property("Optional durable presentation routing."),
             );
             insert_property(
                 &mut properties,
                 "task_id",
                 string_property("Optional task id override."),
-            );
-            insert_property(
-                &mut properties,
-                "agent_id",
-                string_property(
-                    "Optional reporting agent id; must match the verified server identity.",
-                ),
-            );
-            insert_property(
-                &mut properties,
-                "presentation",
-                presentation_property("Optional durable presentation routing."),
             );
         }
         McpTool::GetTeamStatus => {}
@@ -138,10 +106,6 @@ fn string_property(description: &str) -> Value {
 
 fn boolean_property(description: &str) -> Value {
     serde_json::json!({"type": "boolean", "description": description})
-}
-
-fn object_property(description: &str) -> Value {
-    serde_json::json!({"type": "object", "description": description, "additionalProperties": true})
 }
 
 fn presentation_property(description: &str) -> Value {

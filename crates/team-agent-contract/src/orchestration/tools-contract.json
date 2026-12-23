@@ -19,16 +19,9 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "envelope": {"type":"object","description":"Optional full result envelope.","additionalProperties":true},
-        "summary": {"type":"string","description":"Short result summary."},
         "status": {"type":"string","description":"Result status."},
-        "changes": {"type":"array","description":"Changed files or artifacts.","items":{"type":"object","additionalProperties":true}},
-        "tests": {"type":"array","description":"Tests or checks performed.","items":{"type":"object","additionalProperties":true}},
-        "risks": {"type":"array","description":"Risks or blockers.","items":{"type":"object","additionalProperties":true}},
+        "summary": {"type":"string","description":"Short result summary."},
         "artifacts": {"type":"array","description":"Artifact references.","items":{"type":"object","additionalProperties":true}},
-        "next_actions": {"type":"array","description":"Suggested next actions.","items":{"type":"object","additionalProperties":true}},
-        "task_id": {"type":"string","description":"Optional task id override."},
-        "agent_id": {"type":"string","description":"Optional reporting agent id; must match the verified server identity."},
         "presentation": {
           "type":"object","description":"Optional durable presentation routing.",
           "properties": {
@@ -37,9 +30,10 @@
             "case_id":{"type":"string"}
           },
           "required":["sink","class"],"additionalProperties":false
-        }
+        },
+        "task_id": {"type":"string","description":"Optional task id override."}
       },
-      "required": [],
+      "required": ["status","summary"],
       "additionalProperties": false
     }
   },
