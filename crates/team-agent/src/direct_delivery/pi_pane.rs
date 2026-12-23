@@ -236,27 +236,23 @@ fn editor_visible(e: &Endpoint, deadline: Instant) -> Result<bool, String> {
 
 // Explicit claims and first starts already verified a terminal caller.
 // Capture Pi separately when it is an ancestor (not merely a pane label).
-pub(crate) fn stamp_caller(row: &mut Value) {
+pub(crate) fn stamp_caller(row: &mut Value) -> Result<bool, String> {
     if !is_pi(row) || crate::structured::managed(row) {
-        return;
+        return Ok(false);
     }
-    let (Some(socket), Some(pane)) = (row["tmux_socket"].as_str(), row["pane_id"].as_str()) else {
-        return;
-    };
     let e = Endpoint {
         agent: "leader".into(),
-        socket: socket.into(),
-        pane_id: pane.into(),
+        socket: row["tmux_socket"].as_str().ok_or(CLAIM)?.into(),
+        pane_id: row["pane_id"].as_str().ok_or(CLAIM)?.into(),
         dialect: "pi".into(),
     };
-    let Ok(pi) = observe(&e, Instant::now() + Duration::from_secs(2)) else {
-        return;
-    };
-    if carrier::pane_pid(row) == Some(pi.root) {
-        if let Ok(occupant) = pi.caller(&crate::state::caller::ancestors()) {
-            pi.stamp(row, occupant);
-        }
+    let pi = observe(&e, Instant::now() + Duration::from_secs(2))?;
+    if carrier::pane_pid(row) != Some(pi.root) {
+        return Err(CLAIM.into());
     }
+    let occupant = pi.caller_after(&crate::state::caller::ancestors(), &row["pi_occupant"])?;
+    pi.stamp(row, occupant);
+    Ok(true)
 }
 
 impl PiPane {
@@ -330,26 +326,23 @@ impl PiPane {
         Ok(sample)
     }
 
-    fn identified(&self) -> Value {
+    fn identified(&self, prior: &Value) -> Value {
         let mut current = self.occupant.clone();
         if !self.supervised && current["session"].is_null() {
-            current["session"] = json!(shell_session(self, &mut current));
+            current["session"] = json!(shell_session(self, &mut current, prior));
         }
         current
     }
 
     pub(crate) fn caller(&self, chain: &[u32]) -> Result<Value, String> {
+        self.caller_after(chain, &Value::Null)
+    }
+
+    fn caller_after(&self, chain: &[u32], prior: &Value) -> Result<Value, String> {
         if !chain.iter().skip(1).any(|&p| self.occupant["pid"] == p) {
             return Err(CLAIM.into());
         }
-        let mut current = self.identified();
-        if let Ok(id) = std::env::var("PI_SESSION_ID") {
-            if id.is_empty() || current["session"].is_string() && current["session"] != id {
-                return Err(CLAIM.into());
-            }
-            current["session"] = json!(id);
-        }
-        Ok(current)
+        session::caller_id(self, prior, self.identified(prior))
     }
 
     pub(crate) fn stamp(&self, row: &mut Value, occupant: Value) {
@@ -381,14 +374,14 @@ impl PiPane {
         }
         let old = &row["pi_occupant"];
         let mut next = match caller {
-            Some(chain) => self.caller(chain)?,
+            Some(chain) => self.caller_after(chain, old)?,
             None if old["session"].is_string()
                 && old["pid"] == self.occupant["pid"]
                 && old["birth"] == self.occupant["birth"] =>
             {
                 self.occupant.clone()
             }
-            None => self.identified(),
+            None => self.identified(old),
         };
         let prev = carrier::pane_pid(row).ok_or(CLAIM)?;
         let carrier_changed = self.root != prev

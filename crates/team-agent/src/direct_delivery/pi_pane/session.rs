@@ -41,9 +41,10 @@ pub(super) fn proves_launch(
     next: &Value,
     expected: Option<&str>,
 ) -> bool {
-    if expected.is_none() || expected != next["session"].as_str() {
-        return false;
-    }
+    expected.is_some() && expected == next["session"].as_str() && fresh_primary(pi, old, next)
+}
+
+fn fresh_primary(pi: &PiPane, old: &Value, next: &Value) -> bool {
     !pi.alternate
         || pi.rpc
         || next["primary_line"].as_u64().is_none_or(|line| {
@@ -51,6 +52,22 @@ pub(super) fn proves_launch(
                 .as_u64()
                 .is_some_and(|previous| previous < line)
         })
+}
+
+// Only called after verifying that this Pi is the caller's ancestor.
+// Its own session ID outranks stale screen text, never a live selector.
+pub(super) fn caller_id(pi: &PiPane, prior: &Value, mut current: Value) -> Result<Value, String> {
+    if let Ok(id) = std::env::var("PI_SESSION_ID") {
+        if id.is_empty()
+            || current["session"].is_string()
+                && current["session"] != id
+                && fresh_primary(pi, prior, &current)
+        {
+            return Err(super::CLAIM.into());
+        }
+        current["session"] = Value::String(id);
+    }
+    Ok(current)
 }
 
 // Inside an existing tmux pane the shell stays alive and Team Agent
@@ -206,7 +223,7 @@ fn rpc_mode(args: &[&str]) -> bool {
 // pane_start_command belongs to the shell, not its current child. Only
 // consider a literal launch at its latest prompt, never an older command,
 // a turn in the editor, or the content of an RPC response.
-pub(super) fn shell_session(pi: &PiPane, current: &mut Value) -> Option<String> {
+pub(super) fn shell_session(pi: &PiPane, current: &mut Value, prior: &Value) -> Option<String> {
     let occupant = &pi.occupant;
     let pid = shell_child(pi)?;
     let cwd = Path::new(occupant["cwd"].as_str()?);
@@ -218,6 +235,14 @@ pub(super) fn shell_session(pi: &PiPane, current: &mut Value) -> Option<String> 
     }
     let (line, position) = shell_launch(pi, false)?;
     current["primary_line"] = Value::from(position);
+    // An explicit claim may replace the Pi without advancing the saved
+    // primary. Never attach the previous conversation to the new PID.
+    if prior.is_object() && !fresh_primary(pi, prior, current) {
+        if prior["pid"] != current["pid"] || prior["birth"] != current["birth"] {
+            return None;
+        }
+        return prior["session"].as_str().map(str::to_owned);
+    }
     selected(&words(&line), cwd)
 }
 
@@ -347,10 +372,11 @@ fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<(String, u64)> {
     }
     if line.split_ascii_whitespace().next()?.rsplit('/').next()? != "pi"
         || !for_mode && !pi.rpc && literal_rpc(&line)
-        || !tail.iter().all(|s| {
+        || !tail.iter().enumerate().all(|(i, s)| {
             s.trim().is_empty()
                 || s.starts_with("Warning: No project session found with id '")
                 || node_warning(s)
+                || stale && i > 0 && s.len() == width && clipped_reply(tail[i - 1], s)
                 // A SIGKILL can leave wrapping disabled. Only a proven
                 // RPC process may explain clipped protocol output; never
                 // use such fragments to authorize a session or a launch.
@@ -364,6 +390,25 @@ fn shell_launch(pi: &PiPane, for_mode: bool) -> Option<(String, u64)> {
         return None;
     }
     Some((shell_line(&line)?, position))
+}
+
+// With wrapping disabled even the first get_state response can be
+// clipped. Require its intact, immediately preceding request echo.
+fn clipped_reply(request: &str, line: &str) -> bool {
+    let Ok(request) = serde_json::from_str::<Value>(request) else {
+        return false;
+    };
+    if !request["type"].is_string() {
+        return false;
+    }
+    let id = request
+        .get("id")
+        .map(|id| format!(r#""id":{id},"#))
+        .unwrap_or_default();
+    line.starts_with(&format!(
+        r#"{{{id}"type":"response","command":{},"success":"#,
+        request["type"]
+    ))
 }
 
 fn node_warning(line: &str) -> bool {

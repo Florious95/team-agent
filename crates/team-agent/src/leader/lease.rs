@@ -282,7 +282,7 @@ pub(crate) fn attach_leader_to_state_with_target_and_controls(
     }
     #[cfg(unix)]
     if matches!(source, LeaseSource::QuickStart) {
-        crate::direct_delivery::pi_pane::stamp_caller(&mut receiver_value);
+        let _ = crate::direct_delivery::pi_pane::stamp_caller(&mut receiver_value);
     }
     let mut write =
         crate::state::ownership::OwnershipWrite::new().with_leader_receiver(receiver_value);
@@ -729,9 +729,21 @@ fn claim_lease_no_incident_with_target(
         apply_launch_metadata(state, team_id.as_str(), launch_metadata);
         #[cfg(unix)]
         if let Some(pane) = caller_pane_info.filter(|_| launch_metadata.is_none()) {
-            crate::direct_delivery::pi_pane::stamp_caller(&mut state["teams"][team_id.as_str()]["leader_receiver"]);
             crate::structured::nested::bind(workspace, state, team_id.as_str(), pane)
                 .map_err(LeaderError::Validation)?;
+            let team = &mut state["teams"][team_id.as_str()];
+            if crate::direct_delivery::pi_pane::stamp_caller(&mut team["leader_receiver"])
+                .map_err(LeaderError::Validation)?
+            {
+                for key in ["team_owner", "leader_client"] {
+                    let receiver = &team["leader_receiver"];
+                    if team[key]["pane_id"] == receiver["pane_id"]
+                        && team[key]["leader_session_uuid"] == receiver["leader_session_uuid"]
+                    {
+                        team[key]["pi_occupant"] = receiver["pi_occupant"].clone();
+                    }
+                }
+            }
         }
         write_claim_state(workspace, state, scoped_team, team, expected)
     };
