@@ -93,10 +93,6 @@ impl Lab {
         out
     }
 
-    fn start(&self, agent: &str, flags: &[&str], tail: &[&str]) -> TaResult {
-        self.run(&[&["start", agent], flags, tail].concat())
-    }
-
     #[track_caller]
     fn started(&self, agent: &str, flags: &[&str], tail: &[&str]) -> TaResult {
         self.ok(&[&["start", agent], flags, tail].concat())
@@ -214,8 +210,9 @@ fn other_providers_previews_and_failed_starts_are_not_told_to_send_now() {
     let preview = lab.started("w1", &PI, &["--dry-run", "--json"]);
     let machine = lab.started("f1", &FAKE, &["--json"]);
     let human = lab.started("f2", &FAKE, &[]);
-    // This terminal stand-in cannot complete the RPC handshake, so the start is refused.
-    let failed = lab.start("r1", &PI, &["--cli-args", r#"["--mode","rpc"]"#, "--json"]);
+    // This terminal stand-in cannot complete the relay's RPC handshake, so the start is refused.
+    let args = [&["start", "r1"][..], &PI, &["--cli-args", r#"["--mode","rpc"]"#, "--json"]].concat();
+    let failed = run_ta_env(&lab.ws, &args, &[("PATH", &lab.path), ("TEAM_AGENT_PI_RPC_RELAY", "1")]);
     assert_ne!(failed.exit_code, 0, "fixture: {}", failed.stdout);
     for (case, out) in [("dry run", preview), ("fake", machine), ("fake, human", human), ("failed Pi", failed)] {
         assert!(!says(&everything(&out), SEND_NOW), "{case}: {}", everything(&out));
