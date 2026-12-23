@@ -54,7 +54,7 @@
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:leader-channel",
-      "plan": "Pair from an opted-in Pi RPC session and verify delivery to the same live bridge and session."
+      "plan": "Pair from a tmux-hosted Pi TUI or RPC session without an extension and verify delivery to the same live session."
     },
     {
       "command": "team-agent structured pi-extension > ./pi-inbound.ts",
@@ -90,6 +90,20 @@
       "covered": false,
       "owner": "runtime-owner:lifecycle",
       "plan": "Start reviewer from a paired Leader and verify the Pi worker is bound to a managed tmux pane."
+    },
+    {
+      "command": "team-agent start reviewer --provider pi --cli-args '[\"--mode\",\"rpc\"]'",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:provider-lifecycle",
+      "plan": "Check that a new RPC worker runs directly in tmux, accepts an ordinary send and does not expose a relay."
+    },
+    {
+      "command": "team-agent pi-rpc attach reviewer --team TEAM",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:provider-lifecycle",
+      "plan": "Attach to an opted-in relay, verify bidirectional JSONL after restart and reject a direct seat."
     },
     {
       "command": "team-agent stop <agent>",

@@ -80,6 +80,15 @@ Only for an explicit extension-based RPC bridge, export the optional extension a
 
     team-agent structured pi-extension > ./pi-inbound.ts
 
+### Pi RPC workers
+For a new worker, request native RPC directly in tmux:
+
+    team-agent start reviewer --provider pi --cli-args '["--mode","rpc"]'
+
+Use ordinary `send`. The prompt omits the inbox reference; a truncation notice means the full message is in the inbox. For a bidirectional JSONL client, set `TEAM_AGENT_PI_RPC_RELAY=1` on the first start instead. Only relay seats support:
+
+    team-agent pi-rpc attach reviewer --team TEAM
+
 ### Supplemental canonical forms and negative probes — NOT blanket execution authorization
 The following forms supplement the daily recipes. Intentionally invalid flag combinations remain negative probes, not supported operational advice. Historical compatibility evidence is not renamed to claim coverage for canonical spellings; new forms require their own evidence.
 
