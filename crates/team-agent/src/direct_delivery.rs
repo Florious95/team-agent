@@ -436,6 +436,9 @@ impl Directory {
 
     pub(crate) fn recovery_action(&self, agent: &str, error: &str) -> Option<String> {
         if agent == "leader" && error.starts_with("leader_identity_") {
+            if error.starts_with("leader_identity_self_collision:") {
+                return Some("stored in your inbox; this is your own terminal".into());
+            }
             return Some(format!("team-agent claim-leader --workspace {}{}",
                 crate::cli::shell_quote(&self.workspace.to_string_lossy()),
                 self.team.as_deref().map(|team| format!(" --team {}", crate::cli::shell_quote(team))).unwrap_or_default()));

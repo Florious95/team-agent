@@ -1026,7 +1026,9 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
 
     // L6 uses the same fail-closed caller gate as start, then independently
     // probes the receiver. A reachable receiver cannot validate a stale caller.
-    let caller_resolution = crate::state::caller::probe(&selected.run_workspace);
+    let caller_conflict = crate::state::caller::probe(&selected.run_workspace).map_or(true, |caller| {
+        caller.displaced && caller.leaders.is_empty() && caller.retained.is_empty()
+    });
     let registered = directory
         .endpoint("leader")
         .map(|endpoint| address(&endpoint.pane_id, &endpoint.socket))
@@ -1040,23 +1042,22 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
     } else {
         registered
     };
-    let return_link = if receiver.get("host").is_some(){
-        if caller_resolution.is_ok() && crate::leader::start::rpc::process::live(workspace,receiver){
+    let return_link = if caller_conflict {
+        if fix.is_none() {
+            fix = Some(Action::manual("Retry from the actual leader terminal".into()));
+        }
+        Link::new(6, "FAIL", crate::state::caller::CONFLICT.to_string())
+    } else if stopped {
+        fix.get_or_insert_with(|| action("restart", workspace, team));
+        Link::new(6, "BLOCKED", "team stopped on purpose")
+    } else if receiver.get("host").is_some() {
+        if crate::leader::start::rpc::process::live(workspace,receiver){
             Link::new(6,"PASS","current leader conversation reachable")
         }else{
             if fix.is_none(){fix=Some(Action::manual("Verify the owning leader conversation and registration".into()))}
             Link::new(6,"FAIL","leader conversation or caller unverified")
         }
     }else{match directory.probe("leader", Instant::now() + BUDGET) {
-        _ if caller_resolution.as_ref().is_err()
-            || caller_resolution.as_ref().is_ok_and(|caller| {
-                caller.displaced && caller.leaders.is_empty() && caller.retained.is_empty()
-            }) => {
-            if fix.is_none() {
-                fix = Some(Action::manual("Retry from the actual leader terminal".into()));
-            }
-            Link::new(6, "FAIL", crate::state::caller::CONFLICT.to_string())
-        }
         Err(error) => {
             if fix.is_none() {
                 fix = Some(action("claim-leader", workspace, team));
