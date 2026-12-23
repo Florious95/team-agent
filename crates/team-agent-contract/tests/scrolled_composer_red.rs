@@ -82,16 +82,26 @@ fn screen(tui: Tui, history: &str, above: &str, top: &str, input: &str) -> Strin
 }
 
 fn empty(tui: Tui) -> String {
-    screen(tui, "", "", &top_border(tui, ""), if tui == Agy { ">" } else { "❯\u{a0}" })
+    empty_after(tui, "")
+}
+
+/// The empty box below `earlier` turns.
+fn empty_after(tui: Tui, earlier: &str) -> String {
+    screen(tui, earlier, "", &top_border(tui, ""), if tui == Agy { ">" } else { "❯\u{a0}" })
 }
 
 /// The box holding an input whose first `hidden` rows are scrolled away above `tail`.
 fn scrolled(tui: Tui, hidden: usize, tail: &str) -> String {
+    scrolled_after(tui, "", hidden, tail)
+}
+
+/// The scrolled box below `earlier` turns.
+fn scrolled_after(tui: Tui, earlier: &str, hidden: usize, tail: &str) -> String {
     let tail = indented(tail);
     let tail = tail.trim_end_matches('\n');
     match tui {
-        Agy => screen(tui, "", "", &rule(tui), &format!("> ↑ {hidden} more lines\n{tail}")),
-        Claude | ClaudeNamed => screen(tui, "", "", &top_border(tui, &format!("─── ↑ {hidden} more ")), tail),
+        Agy => screen(tui, earlier, "", &rule(tui), &format!("> ↑ {hidden} more lines\n{tail}")),
+        Claude | ClaudeNamed => screen(tui, earlier, "", &top_border(tui, &format!("─── ↑ {hidden} more ")), tail),
     }
 }
 
@@ -100,14 +110,19 @@ fn tail(text: &str, hidden: usize) -> String {
     text.lines().skip(hidden).collect::<Vec<_>>().join("\n")
 }
 
-/// After Enter: the turn in the history, the model working, the box empty.
-fn submitted(tui: Tui, text: &str) -> String {
+/// `text` as a submitted turn in the history.
+fn turn(tui: Tui, text: &str) -> String {
     let (first, rest) = text.split_once('\n').unwrap();
-    let (prompt, busy, input) = match tui {
-        Agy => (">", "✻  Generating...", ">"),
-        Claude | ClaudeNamed => ("❯", "✽ Thinking… (3s · thinking)", "❯\u{a0}"),
+    format!("{} {first}\n{}\n", if tui == Agy { ">" } else { "❯" }, indented(rest))
+}
+
+/// After Enter: the turn below the `earlier` ones, the model working, the box empty.
+fn submitted(tui: Tui, earlier: &str, text: &str) -> String {
+    let (busy, input) = match tui {
+        Agy => ("✻  Generating...", ">"),
+        Claude | ClaudeNamed => ("✽ Thinking… (3s · thinking)", "❯\u{a0}"),
     };
-    screen(tui, &format!("{prompt} {first}\n{}", indented(rest)), busy, &top_border(tui, ""), input)
+    screen(tui, &format!("{earlier}{}", turn(tui, text)), busy, &top_border(tui, ""), input)
 }
 
 /// Message text that makes the rendered payload exactly `hidden + VISIBLE` rows: the header, two
@@ -156,10 +171,12 @@ fn with_provider<R>(tui: Tui, use_it: impl FnOnce(&'static ProviderDescriptor, P
 
 // ------------------------------------------------------------------------------- the executor
 
-/// The seat's pane: `before` until the paste, `pasted` until a key, then the submitted turn.
+/// The seat's pane: `before` until the paste, `pasted` until a key, then the submitted turn below
+/// the `earlier` ones.
 struct Pane {
     inner: FakeTransport,
     tui: Tui,
+    earlier: String,
     before: String,
     pasted: String,
 }
@@ -175,7 +192,7 @@ impl PhysicalTransport for Pane {
         capture.text = match self.inner.pasted.first() {
             None => self.before.clone(),
             Some(_) if self.inner.keys.is_empty() => self.pasted.clone(),
-            Some(bytes) => submitted(self.tui, std::str::from_utf8(bytes).unwrap()),
+            Some(bytes) => submitted(self.tui, &self.earlier, std::str::from_utf8(bytes).unwrap()),
         };
         Ok(capture)
     }
@@ -198,7 +215,7 @@ impl PhysicalTransport for Pane {
 
 /// One ordinary send of `brief(hidden)` through the shared executor.
 /// Returns (pastes, keys, disposition) and the report for diagnostics.
-fn send(tui: Tui, hidden: usize, before: String, pasted: String) -> ((usize, Vec<PhysicalKey>, InjectionDisposition), String) {
+fn send(tui: Tui, hidden: usize, earlier: &str, before: String, pasted: String) -> ((usize, Vec<PhysicalKey>, InjectionDisposition), String) {
     let target = seat(tui);
     let operation = Operation::OrdinarySend;
     let envelope = envelope(MESSAGE, &brief(hidden));
@@ -206,7 +223,7 @@ fn send(tui: Tui, hidden: usize, before: String, pasted: String) -> ((usize, Vec
     let attempt = AttemptId::new("attempt-one").unwrap();
     let clock = FakeClock::default();
     let proto = protocol(&target, clock.now());
-    let mut pane = Pane { inner: FakeTransport::new(target.clone(), "single", MESSAGE), tui, before, pasted };
+    let mut pane = Pane { inner: FakeTransport::new(target.clone(), "single", MESSAGE), tui, earlier: earlier.into(), before, pasted };
     let mut journal = MemoryJournal::default();
     let report = with_provider(tui, |descriptor, hooks, profile_id, policy_sha256| {
         let evidence = CapabilityEvidence {
@@ -262,18 +279,23 @@ fn send(tui: Tui, hidden: usize, before: String, pasted: String) -> ((usize, Vec
 
 fn assert_submitted_once(tui: Tui) {
     for &hidden in counts(tui) {
-        let (outcome, report) = send(tui, hidden, empty(tui), scrolled(tui, hidden, &tail(&payload(hidden), hidden)));
-        assert_eq!(
-            outcome,
-            (1, vec![PhysicalKey::Enter], InjectionDisposition::NativeAccepted),
-            "{tui:?}: a brief with {hidden} rows scrolled away is this attempt's paste: one paste, one Enter, accepted; {report}"
-        );
+        assert_submitted_once_after(tui, hidden, "");
     }
+}
+
+fn assert_submitted_once_after(tui: Tui, hidden: usize, earlier: &str) {
+    let pasted = scrolled_after(tui, earlier, hidden, &tail(&payload(hidden), hidden));
+    let (outcome, report) = send(tui, hidden, earlier, empty_after(tui, earlier), pasted);
+    assert_eq!(
+        outcome,
+        (1, vec![PhysicalKey::Enter], InjectionDisposition::NativeAccepted),
+        "{tui:?}: a brief with {hidden} rows scrolled away is this attempt's paste: one paste, one Enter, accepted; {report}"
+    );
 }
 
 /// After the paste the screen shows something that is not this attempt's input: no key.
 fn assert_no_enter_after_paste(tui: Tui, hidden: usize, pasted: String, what: &str) {
-    let ((pastes, keys, disposition), report) = send(tui, hidden, empty(tui), pasted);
+    let ((pastes, keys, disposition), report) = send(tui, hidden, "", empty(tui), pasted);
     assert_eq!((pastes, keys), (1, vec![]), "{tui:?}: {what}: no Enter; {report}");
     assert_ne!(disposition, InjectionDisposition::NativeAccepted, "{tui:?}: {what}; {report}");
 }
@@ -282,7 +304,7 @@ fn assert_no_enter_after_paste(tui: Tui, hidden: usize, pasted: String, what: &s
 fn assert_nothing_typed(tui: Tui, before: String, what: &str) {
     let hidden = counts(tui)[0];
     let own = scrolled(tui, hidden, &tail(&payload(hidden), hidden));
-    let ((pastes, keys, disposition), report) = send(tui, hidden, before, own);
+    let ((pastes, keys, disposition), report) = send(tui, hidden, "", before, own);
     assert_eq!((pastes, keys), (0, vec![]), "{tui:?}: {what}: no paste and no key; {report}");
     assert_ne!(disposition, InjectionDisposition::NativeAccepted, "{tui:?}: {what}; {report}");
 }
@@ -305,6 +327,22 @@ fn r_claude_scrolled_brief_is_submitted_with_one_enter() {
 fn r_named_claude_scrolled_brief_is_submitted_with_one_enter() {
     assert_eq!(top_border(ClaudeNamed, "─── ↑ 4 more "), LIVE_NAMED_BORDER, "the drawn border is the live one");
     assert_submitted_once(ClaudeNamed);
+}
+
+/// The rows the box shows may already be in the history: a brief sent again, or another brief with
+/// the same closing paragraph. The fresh token is what tells the new paste apart.
+#[test]
+fn r_a_scrolled_brief_ending_like_an_earlier_one_is_submitted_with_one_enter() {
+    for tui in [Agy, Claude, ClaudeNamed] {
+        for &hidden in counts(tui) {
+            let same = payload(hidden).replace(&format!("[team-agent-token:{MESSAGE}]"), "[team-agent-token:message-zero]");
+            let same_ending = same.replace("1. check item 1 and note the result\n", "first read the parser notes\n");
+            assert_ne!(same, same_ending);
+            for earlier in [same, same_ending] {
+                assert_submitted_once_after(tui, hidden, &turn(tui, &earlier));
+            }
+        }
+    }
 }
 
 #[test]
