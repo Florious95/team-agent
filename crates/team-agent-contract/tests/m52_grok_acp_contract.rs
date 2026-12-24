@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::PathBuf
 use team_agent_contract::{
     contract::{descriptor::*, hooks::ReadBounds, types::ContractError},
     host::command::PublicCommand,
-    providers::{structured_leaf, Installation, Launch, Session, StructuredLeaf, Tools},
+    providers::{structured_leaf, Installation, Launch, ModelVerification, Session, StructuredLeaf, Tools},
     structured::{Dialect, Event},
 };
 
@@ -131,9 +131,9 @@ fn a_running_prompt_id_is_the_only_vendor_receipt() {
 #[test]
 fn the_session_must_report_the_chosen_model() {
     let accept = launch().accept_model;
-    assert!(accept("m1", Some("m1")));
+    assert!(matches!(accept("m1", Some("m1")), Ok(ModelVerification::Verified)));
     for other in [None, Some(""), Some("m2"), Some("m1-fast")] {
-        assert!(!accept("m1", other), "{other:?}");
+        assert!(accept("m1", other).is_err(), "{other:?}");
     }
 }
 
