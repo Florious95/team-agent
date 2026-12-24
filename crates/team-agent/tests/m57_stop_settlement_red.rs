@@ -6,6 +6,9 @@
 //! timed-out stop leaves in the seat's native store. How a real stop gets there is not shown here;
 //! the M57 end-to-end test covers that.
 //!
+//! Isolation from the real-machine environment: the lab sets a private HOME, and `ta()` strips every
+//! TMUX* and TEAM_AGENT_* variable (TEAM_AGENT_WORKSPACE among them) before it runs the binary.
+//!
 //! `r_*` cases are RED on ef4e167a; `g_*` cases are guards that stay green.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
