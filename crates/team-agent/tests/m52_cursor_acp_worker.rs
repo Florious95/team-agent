@@ -36,7 +36,7 @@ exec -a "$0" "$here/node" "$here/index.js" "$@"
 
 /// The engine stays the provider process: it owns stdin's lifetime and reports how it was ended.
 const ENGINE: &str = r#"here="$(cd "$(dirname "$0")" && pwd)"
-[ "$*" = "--version" ] && exec "@PYTHON@" "$here/peer.py" --version
+[ "$*" = "--version" ] && { "@PYTHON@" "$here/peer.py" --version; exit; }
 [ "${!#}" = "acp" ] || { echo "$*" >> "$here/refused.log"; exit 64; }
 echo $$ >> "$here/native.pid"
 exec 3<&0
