@@ -29,8 +29,15 @@ pub(crate) fn row<'a>(state: &'a Value, team: &str) -> &'a Value {
     state["teams"].get(team).unwrap_or(state)
 }
 
+fn shell_quote(value: &str) -> String {
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-:".contains(&b)) {
+        value.into()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
 pub(crate) fn mismatch(workspace: &Path, team: &str) -> Value {
-    use crate::cli::shell_quote;
     let node = caller().map_or(String::new(), |name| format!(" --node {name}"));
     let action = format!(
         "team-agent claim-leader{node} --workspace {} --team {} --confirm",
@@ -58,7 +65,14 @@ pub(crate) fn guard(workspace: &Path, team: Option<&str>, acquire: bool) -> Opti
     if !crate::leader::lease::vacant(&selected.state) {
         return Some(mismatch(&selected.run_workspace, &selected.team_key));
     }
-    if acquire {
+    // An empty workspace also resolves to "current". Only creation may
+    // publish its first owner, never the pre-planning lifecycle guard.
+    let state = &selected.state;
+    let exists = state["teams"][&selected.team_key].is_object()
+        || state["team_owner"].is_object()
+        || state["session_name"].is_string()
+        || state["agents"].as_object().is_some_and(|rows| !rows.is_empty());
+    if acquire && exists {
         match crate::leader::lease::claim_node(&selected, false) {
             Ok(value) if value["ok"] == true => (),
             _ => return Some(mismatch(&selected.run_workspace, &selected.team_key)),
@@ -85,7 +99,6 @@ pub(crate) fn replies(
     cursor: Option<&str>,
     launch: bool,
 ) {
-    use crate::cli::shell_quote;
     let (Some(node), Some(cursor)) = (caller(), cursor) else {
         return;
     };

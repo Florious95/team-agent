@@ -71,7 +71,7 @@ fn execute(request: Request, bytes: Vec<u8>, cwd: &Path) -> Option<ExitCode> {
     // This machine entry runs a single request, before launching any workers.
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();
-        if matches!(&*name, "TMUX" | "TMUX_PANE") || name.starts_with("TEAM_AGENT_") {
+        if matches!(&*name, "TMUX" | "TMUX_PANE") || crate::layout::worker_env::framework_identity(&name) {
             std::env::remove_var(key);
         }
     }
