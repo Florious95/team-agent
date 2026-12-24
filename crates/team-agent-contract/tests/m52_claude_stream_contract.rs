@@ -388,7 +388,7 @@ fn another_session_or_model_is_an_error_and_stops_submission() {
 fn message_uuids_never_repeat_across_restarts_of_the_same_session() {
     let mut seen = BTreeSet::new();
     for restart in 0..3 {
-        let mut talk = Talk::ready_with(Session { resume: Some(OLD.into()), ..session(2) });
+        let mut talk = Talk::ready_with(Session { resume: Some(OLD.into()), ..session(2 + restart) });
         for turn in 0..3 {
             let id = talk.accepted(&format!("{restart}-{turn}"));
             assert!(seen.insert(id.clone()), "{id} was used before");

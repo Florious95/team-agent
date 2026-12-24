@@ -214,10 +214,10 @@ impl Lab {
     /// The start or restart failed, no message was given to Claude, no other kind of Claude was
     /// tried instead, and none of its processes is left.
     #[track_caller]
-    fn assert_failed_cleanly(&self, out: &TaResult) {
+    fn assert_failed_cleanly(&self, out: &TaResult, named: &str) {
         let said = everything(out);
         assert!(!out.is_success(), "{said}");
-        assert!(said.contains(ID), "the error names the provider: {said}");
+        assert!(said.contains(named), "the error names {named}: {said}");
         assert!(!said.contains(self.bin.join("native").to_str().unwrap()), "an install path leaked: {said}");
         assert_eq!(self.prompts(), Vec::<String>::new(), "no business message is a probe");
         for start in self.starts() {
@@ -298,8 +298,7 @@ fn a_start_without_the_claude_command_names_it_and_creates_nothing() {
     let mut lab = Lab::new("m52-missing", json!({}));
     lab.path = lab.path.split(':').filter(|dir| !dir.starts_with(lab.bin.to_str().unwrap())).collect::<Vec<_>>().join(":");
     let out = lab.run(&lab.start_args());
-    lab.assert_failed_cleanly(&out);
-    assert!(everything(&out).replace(ID, "").contains("claude"), "the missing command is named: {}", everything(&out));
+    lab.assert_failed_cleanly(&out, "unavailable: claude");
     assert!(!lab.ws.state_json_path().exists() || !state_has_agent(&lab.ws.read_state(), "worker"));
 }
 
@@ -309,7 +308,7 @@ fn assert_start_fails(tag: &str, script: Value) {
     let lab = Lab::new(tag, script);
     let out = lab.run(&lab.start_args());
     assert_eq!(lab.seats().len(), 1, "tried once: {}", everything(&out));
-    lab.assert_failed_cleanly(&out);
+    lab.assert_failed_cleanly(&out, ID);
 }
 
 #[test]
@@ -456,7 +455,8 @@ fn a_reader_sees_typed_frames_and_is_cut_off_when_it_writes() {
     let mut reader = lab.attach(&["--jsonl-envelope"]);
     let mut lines = BufReader::new(reader.stdout.take().unwrap()).lines().map(|line| line.unwrap());
     let first: Value = serde_json::from_str(&lines.next().expect("the opening state")).unwrap();
-    assert_eq!((&first["provider"], &first["payload"]["model"]), (&json!(ID), &json!("m1")), "{first}");
+    // Claude's handshake does not say which model is active, so none is claimed.
+    assert_eq!((&first["provider"], &first["payload"]["model"]), (&json!(ID), &Value::Null), "{first}");
     assert_accepted(&lab.send("watched task"));
     lab.release("go");
     let mut kinds = Vec::new();
