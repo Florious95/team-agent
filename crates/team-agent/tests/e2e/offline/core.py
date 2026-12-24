@@ -15,6 +15,11 @@ import time
 from wire import Wire
 
 
+# Lanes older than the NATIVE declaration. New lanes declare it in their own file.
+UNDECLARED = {"pi_rpc": "pi", "nested_rpc": "pi", "pi_frame": "pi", "claude_startup": "claude", "claude_resume": "claude",
+              "codex_protocol": "codex", "structured": "codex", "renewal": "codex"}
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -145,9 +150,11 @@ def main(name, fd, scenario="smoke"):
         case.preflight()
         if name != "egress":
             report["candidate"] = case.call("team-agent", "--version")
-            native = {"pi_rpc": "pi", "nested_rpc": "pi", "pi_frame": "pi", "claude_startup": "claude", "claude_resume": "claude", "codex_protocol": "codex", "structured": "codex", "renewal": "codex"}.get(name, name)
-            report["version"] = case.call(native, "--version")
-            importlib.import_module(name).run(case)
+            lane = importlib.import_module(name)
+            native = getattr(lane, "NATIVE", UNDECLARED.get(name, name))
+            if native:  # None: the lane installs a scripted peer itself
+                report["version"] = case.call(native, "--version")
+            lane.run(case)
         wire.check()
         report["ok"] = True
     except Exception as error:

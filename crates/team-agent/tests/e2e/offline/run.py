@@ -1,5 +1,6 @@
 """Explicit macOS entry point. Never import a lane outside its sandbox."""
 import argparse
+import ast
 import concurrent.futures
 import hashlib
 import json
@@ -13,6 +14,26 @@ import subprocess
 import sys
 import tempfile
 import time
+
+SUITE = Path(__file__).resolve().parent
+# `--provider all`: the every-round matrix. Other lanes are named explicitly.
+ROUND = ("pi", "claude", "codex")
+
+
+def lanes(folder=SUITE):
+    """Lane name -> its private directories. Lanes are read here, never imported."""
+    found = {}
+    for path in sorted(folder.glob("*.py")):
+        body = ast.parse(path.read_text()).body
+        if path.name in ("run.py", "core.py") or not any(
+                isinstance(node, ast.FunctionDef) and node.name == "run" for node in body):
+            continue
+        dirs = next((ast.literal_eval(node.value) for node in body if isinstance(node, ast.Assign)
+                     and any(isinstance(t, ast.Name) and t.id == "DIRS" for t in node.targets)), ())
+        if any(not d or d.startswith(".") or Path(d).name != d for d in dirs):
+            raise ValueError(f"DIRS of {path.stem} must be plain directory names")
+        found[path.stem] = tuple(dirs)
+    return found
 
 
 def owned(root):
@@ -46,10 +67,10 @@ def reap(root):
 
 
 def launch(root, name, scenario, args):
-    for d in ("h", "w", "t", "bin", "code", "agenda", "pi", "claude", "codex"):
+    for d in ("h", "w", "t", "bin", "code", "agenda", "pi", "claude", "codex", *lanes().get(name, ())):
         (root / d).mkdir(mode=0o700)
-    source = Path(__file__).resolve().parent
-    for path in [*source.glob("*.sb"), *source.glob("*.py")]:
+    peers = SUITE.parents[1] / "fixtures/m52"  # scripted protocol peers, for lanes that use one
+    for path in [*SUITE.glob("*.sb"), *SUITE.glob("*.py"), *peers.glob("*.py")]:
         shutil.copyfile(path, root / "code" / path.name)
     # Seatbelt refuses setuid /bin/ps. Same system binary, strictly fewer privileges.
     for src, dest in [("/bin/ps", "ps"), (args.bin, "team-agent")]:
@@ -61,9 +82,14 @@ def launch(root, name, scenario, args):
     tools = args.tools.resolve() if args.tools else root / "bin"
     if not tools.is_dir() or (args.tools and (tools.name != ".bin" or tools.parent.name != "node_modules")):
         raise ValueError("--tools must be the isolated npm node_modules/.bin")
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+    prefixes = [p.resolve(strict=True) for p in args.prefix]
+    if len(prefixes) > 2 or any(p in (home, *home.parents) for p in prefixes):
+        raise ValueError("--prefix: at most two private install directories, never the home directory")
+    private = "".join(f"{p / d}:" for p in prefixes for d in ("bin", ".local/bin") if (p / d).is_dir())
     env = dict(HOME=str(root / "h"), USER="fixture", LANG="en_US.UTF-8", SHELL="/bin/sh",
                TERM="xterm-256color", TMPDIR=str(root / "t"), TMUX_TMPDIR=str(root / "t"),
-               PATH=f"{root}/bin:{tools}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+               PATH=f"{root}/bin:{private}{tools}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                TEAM_AGENT_TEST_TMP=str(root / "t"), TEAM_AGENT_AGENDA_RUNTIME_DIR=str(root / "agenda"),
                XDG_CONFIG_HOME=str(root / "h/config"), XDG_CACHE_HOME=str(root / "h/cache"),
                npm_config_offline="true")
@@ -75,11 +101,11 @@ def launch(root, name, scenario, args):
         host, port = listener.getsockname()
         if host != "127.0.0.1":
             raise RuntimeError("unsafe listener")
-        home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
         if py.parent.parent in (home, *home.parents):
             raise RuntimeError("Python read grant would expose the home directory")
         params = dict(BASE=root, REAL=home,
-                      PYTHON=py.parent.parent, TOOLS=tools.parent, DEST=f"localhost:{port}")
+                      PYTHON=py.parent.parent, TOOLS=tools.parent, DEST=f"localhost:{port}",
+                      **{f"PREFIX{i}": p for i, p in enumerate((prefixes + [root, root])[:2], 1)})
         profile = "code/pin.sb"
         if uds(name, scenario):
             # Only `--listen` cases get the local-UDS delta; stdio cases keep strict pin.sb.
@@ -206,10 +232,12 @@ def lane(name, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--provider", choices=("pi", "pi_rpc", "pi_frame", "nested_rpc", "renewal", "claude", "claude_startup", "claude_resume", "codex", "codex_protocol", "structured", "all"))
+    mode.add_argument("--provider", choices=(*lanes(), "all"))
     mode.add_argument("--self-test", action="store_true")
     parser.add_argument("--bin", type=Path, help="exact candidate executable, never resolved via PATH")
     parser.add_argument("--tools", type=Path, help="private npm node_modules/.bin")
+    parser.add_argument("--prefix", type=Path, action="append", default=[],
+                        help="private install directory of a client outside --tools, read-only (repeatable)")
     parser.add_argument("--scratch", default="/private/tmp")
     parser.add_argument("--case", help="run one case of the lane; separate invocations may run in parallel")
     parser.add_argument("--timeout", type=int, default=120)
@@ -218,9 +246,9 @@ def main():
         parser.error("macOS sandbox-exec is mandatory")
     if args.provider and (not args.bin or not os.access(args.bin, os.X_OK)):
         parser.error("provide a built candidate via --bin")
-    lanes = ("pi", "claude", "codex") if args.provider == "all" else [args.provider or "egress"]
-    with concurrent.futures.ThreadPoolExecutor(len(lanes)) as pool:
-        reports = [r for group in pool.map(lambda name: lane(name, args), lanes) for r in group]
+    chosen = ROUND if args.provider == "all" else [args.provider or "egress"]
+    with concurrent.futures.ThreadPoolExecutor(len(chosen)) as pool:
+        reports = [r for group in pool.map(lambda name: lane(name, args), chosen) for r in group]
     for report in reports:
         print(json.dumps(report, ensure_ascii=False), flush=True)
     return int(not all(r["ok"] for r in reports))

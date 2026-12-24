@@ -38,8 +38,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        self.send_response(204 if self.path == "/health" else 404)
+        models = self.server.models if self.path == "/v1/models" else None
+        body = json.dumps(dict(object="list", data=[dict(id=m, object="model") for m in models])).encode() if models else b""
+        self.send_response(204 if self.path == "/health" else 200 if models else 404)
+        if models:
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         try:
@@ -76,6 +82,7 @@ class Wire(http.server.ThreadingHTTPServer):
         self.records = []
         self.error = None
         self.script = None
+        self.models = ()  # ids a lane wants listed at /v1/models
         self.thread = threading.Thread(target=self.serve_forever, args=(0.05,), daemon=True)
         self.thread.start()
 

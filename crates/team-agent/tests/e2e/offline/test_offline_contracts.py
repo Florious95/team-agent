@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 from unittest import SkipTest
 
@@ -12,7 +13,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from core import checked_base, require
 from protocols import encode
-from run import run
+from run import ROUND, lanes, run
 from wire import Reply
 
 
@@ -30,9 +31,31 @@ def _cases():
     return {(r["lane"], r["scenario"]): r for r in rows}
 
 
+def test_lanes_are_discovered_from_the_folder():
+    assert set(ROUND) == {"pi", "claude", "codex"}
+    assert {*ROUND, "pi_rpc", "nested_rpc", "pi_frame", "claude_startup", "claude_resume", "codex_protocol",
+            "structured", "renewal"} <= set(lanes())
+    assert not {"run", "core", "wire", "protocols", "appserver", "test_offline_contracts"} & set(lanes())
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "extra.py"
+        # Reading a lane must not execute it on the host.
+        path.write_text('raise RuntimeError("imported")\nDIRS = ("extra-home",)\ndef run(case): pass\n')
+        assert lanes(Path(folder)) == {"extra": ("extra-home",)}
+        for escape in ("../out", "/tmp", "a/b", ".."):
+            path.write_text(f"DIRS = ({escape!r},)\ndef run(case): pass\n")
+            try:
+                lanes(Path(folder))
+            except ValueError:
+                continue
+            raise AssertionError("escaping lane directory accepted")
+    refused = subprocess.run([sys.executable, "-IB", str(ROOT / "run.py"), "--provider", "no_such_lane"],
+                             capture_output=True, text=True)
+    assert refused.returncode == 2 and "invalid choice" in refused.stderr
+
+
 def test_loopback_only_or_stop():
     _opt_in()
-    args = SimpleNamespace(scratch="/private/tmp", tools=None, bin=None, timeout=15)
+    args = SimpleNamespace(scratch="/private/tmp", tools=None, bin=None, prefix=[], timeout=15)
     row = run("egress", "smoke", args)
     require(row["ok"] and row["cleanup"] == "clean" and row["requests"] == 0, "egress gate failed")
     proof = row["egress"]
@@ -111,7 +134,7 @@ def test_parallel_runs_require_full_coverage():
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("assertions must be enabled")
-    for test in (test_loopback_only_or_stop, test_wire_requests_drive_tool_replay,
+    for test in (test_lanes_are_discovered_from_the_folder, test_loopback_only_or_stop, test_wire_requests_drive_tool_replay,
                  test_startup_and_busy_input_races, test_parallel_runs_require_full_coverage):
         test()
         print("PASS", test.__name__, flush=True)

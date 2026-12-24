@@ -118,7 +118,21 @@ normal success and failure. Check the JSON status, not just pane text.
 
 ## Adding independent cases
 
-Each provider owns its own `<provider>.py` with `run(case)`. Optionally add
+Every `<lane>.py` here with a top-level `run(case)` is a lane: `--provider <lane>`
+finds it, with no edit to the runner, the shared core or another lane. `all` stays
+the Pi, Claude Code and Codex matrix. The host reads these two optional
+literals without importing the lane:
+
+- `NATIVE = "grok"`: the real command whose `--version` is reported (default: the lane
+  name). Use `None` when the lane installs a scripted peer into `case.root / "bin"`.
+- `DIRS = ("grok-home",)`: extra private directories, created in `case.root`.
+
+A client installed outside `--tools` is passed as `--prefix DIR` (at most two). The
+sandbox may read it but not write it, and its `bin` and `.local/bin` go on PATH.
+Scripted peers from `tests/fixtures/m52` are copied to `case.root / "code"`. Set
+`case.wire.models` if the client lists models at `/v1/models` first.
+
+Optionally add
 `<provider>.cases` listing distinct case IDs separated by whitespace (default
 `smoke`). Each ID runs in a fresh sandbox and is available as `case.scenario`.
 Lanes run concurrently; cases within a lane run in order. Set
