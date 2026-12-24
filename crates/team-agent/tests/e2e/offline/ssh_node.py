@@ -148,7 +148,7 @@ class Computer:
         files = {}
         for base in (self.home, self.work):
             for path in sorted(base.rglob("*")):
-                if path.is_file() and path.parent / path.stem != self.home / ".team-agent/nodes":  # the registry and its lock
+                if path.is_file() and path.parent / path.stem != self.work / ".team/nodes":  # the registry and its lock
                     files[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
         return files, self.seats()
 
@@ -335,11 +335,12 @@ def heal(w):
 def journey(w):
     c, far, token = w.c, w.far, w.c.token
     w.twin()
-    store = w.here.home / ".team-agent/nodes.json"
+    store = w.here.work / ".team/nodes.json"
     added = w.add().ok()
     require(added["status"] == "added" and added["version"] and added["workspace"] == str(far.work), f"add receipt: {added}")
     require(store.stat().st_mode & 0o777 == 0o600 and json.loads(store.read_text()) == {
         "schema_version": 1, "nodes": {"mini": {"ssh_target": "mini-ssh", "workspace": str(far.work)}}}, "node store")
+    require(not (w.here.home / ".team-agent/nodes.json").exists(), "the node was registered for the whole account")
     saved = store.read_bytes()
     require(w.add().ok()["status"] == "unchanged" and store.read_bytes() == saved, "same node added twice")
     w.add(target="dead-ssh").refused("node_exists")
@@ -384,7 +385,7 @@ def journey(w):
 
 def refusals(w):
     """Definite failures: nothing done there, nothing changed here, and never a local fallback."""
-    far, store = w.far, w.here.home / ".team-agent/nodes.json"
+    far, store = w.far, w.here.work / ".team/nodes.json"
     w.twin()
     before = far.snapshot()
     w.on("stop", "worker", name="ghost").refused("node_not_found")

@@ -121,6 +121,44 @@ In every case but `control`, a local team with the same names must stay unchange
 Both sides are one machine, account and binary. A pass does not prove a cross-machine
 network, version skew, a real login environment, provider login or keychain access.
 
+## Replies return from the other computer (M54)
+
+`--provider node_return --old BASELINE --timeout 600` is a separate lane, not part of `all`.
+`BASELINE` is a 1650860e build, used by the `skew-*` cases. The leader is a real Pi opened with
+`team-agent pi`; the worker is a real Pi started with `--node` and a local role file. The scripted
+model keeps no state: the leader's shell runs the `team-agent` command it was typed, and the worker
+calls its real `send_message` and `report_result`. Without a command from the leader, each reply must
+be in the terminal, the leader's Pi transcript, its model input and the local inbox, once.
+
+- `control`: no M54 behaviour. The link, both clients, the worker's role and tools, the four
+  checks above and manual collection from a plain shell. It must pass on any build.
+- `journey`: automatic replies, workspace registration, holder, one of two teammates stopped,
+  the last one stopped, start again, team stop.
+- `outage`, `outage-long`, `lost-receipt`: three replies sent while the link is down; more than five
+  minutes without it (one notice); a start whose answer is lost.
+- `crash`: the waiting process is killed while waiting, and as soon as a page was fetched, a reply was
+  stored, or it was typed. The kill follows an observed state, so it is close to the step, not exactly on it.
+- `leaders`, `shell`: a second leader and a plain shell never move the replies; an explicit claim does.
+- `hostile`, `bad-peer`, `unreadable`: forged origins and active text; dishonest or endless answers
+  and a lost mailbox; a mailbox position that cannot be read.
+- `away`, `local-stop`: node removed, leader gone, local team stopped. The remote team goes on.
+- `skew-*`: a new build with a 1650860e node, and the reverse.
+
+Failures listed in `failures` (error `product: ...`) are product results. An error starting with
+`fixture:` proves nothing. A build without M54 fails every case but `control` and `skew-old-here`.
+`e2e/test_offline_node_return.py` runs the lane with `TEAM_AGENT_OFFLINE_BIN` and `TEAM_AGENT_OFFLINE_OLD`.
+
+### Two computers
+
+`cross_computer.py --bin CANDIDATE --old BASELINE [--host macmini] [--case NAME]`, run on the MacBook, drives
+the same cases with the leader there and the worker on the Mac mini. It is not a lane and is never collected
+by the regular regression. Build on the Mac mini; the MacBook only runs the finished binary. The baseline
+control runs first, and a failure there stops the run. The product reaches a throwaway `sshd` through a local
+tunnel that belongs to the test; dropping the tunnel is the outage. Each side has its own mock model and
+sandbox. Before and after, both computers must show the same port 9900 owner, `~/.ssh` file sizes and
+times (contents are never read), installed binary, account-wide node file and proxy settings.
+This does not cover the installed candidate or the account's real login: that is segment B, after the merge.
+
 ## Isolation and diagnostics
 
 The parent binds 127.0.0.1:0, passes the listening descriptor to the sandbox
@@ -133,7 +171,7 @@ or edited on the host by the test. A fresh tmux pane must verify the pinned
 endpoint, wrong-port and external TCP/UDP denial, failed DNS, rejected missing
 or malformed origins, and working ps **before** a client launches.
 `--self-test` runs these checks without clients. No network-policy fallback.
-Only `ssh_node` allows two more loopback ports: its `sshd` and a port that refuses
+Only the SSH lanes (`ssh_node`, `node_return`) allow two more loopback ports: its `sshd` and a port that refuses
 connections. That `sshd` runs outside the profile; every command it accepts enters it.
 
 The in-memory recorder retains sanitized requests. Failure JSON includes the
