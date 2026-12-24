@@ -390,7 +390,7 @@ fn endpoint_batches_and_classification() {
     );
     assert_tree(&b, &f.inputs());
 
-    // A shell on an observed live Pi pane is idle independently of turn history.
+    // A shell in front of a live Pi pane says nothing: without a transcript its activity is unknown.
     f.seed(json!({"worker":seat("b","%1","pi")}), false);
     let before = f.inputs();
     let (rc, out, err) = f.cli(&["status", "worker", "--json"]);
@@ -398,8 +398,8 @@ fn endpoint_batches_and_classification() {
     let result: Value = serde_json::from_str(&out).unwrap();
     let node = &result["nodes"][0];
     assert_eq!(node["runtime_status"], "running");
-    assert_eq!(node["activity"], "idle");
-    assert_eq!(node["health"], "normal");
+    assert_eq!(node["activity"], "unknown");
+    assert_eq!(node["health"], "unknown");
     assert_tree(&before, &f.inputs());
 }
 
@@ -481,7 +481,7 @@ fn mcp_status_scope_and_readiness() {
                 assert_eq!(rc, 0);
                 let v: Value = serde_json::from_str(&out).unwrap();
                 assert_eq!(v["nodes"][0]["runtime_status"], "running");
-                assert_eq!(v["nodes"][0]["health"], "normal");
+                assert_eq!(v["nodes"][0]["health"], "unknown");
                 assert_tree(&before, &f.inputs());
             }
             let before = f.inputs();

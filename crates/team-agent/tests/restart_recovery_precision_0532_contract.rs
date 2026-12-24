@@ -95,7 +95,7 @@ fn restart_clears_stale_working_activity_and_health_after_shutdown_keep_logs() {
         pane, case.old_worker_pane,
         "restart must create a fresh worker pane"
     );
-    // Drive the accepted working probe with the real post-restart pane ID.
+    // Drive the accepted probe with the real post-restart pane ID. Its command name is not activity evidence.
     brief_probe::install_native_tmux(
         &case.fake_bin,
         case.new_socket(),
@@ -147,8 +147,8 @@ fn restart_clears_stale_working_activity_and_health_after_shutdown_keep_logs() {
     );
     assert_eq!(
         status_node.get("activity").and_then(Value::as_str),
-        Some("working"),
-        "R1: only the accepted current probe may provide working activity after restart; status_node={status_node}"
+        Some("unknown"),
+        "R1: neither stale facts nor a command name may provide activity after restart; status_node={status_node}"
     );
 
     let health = case.agent_health_row();
@@ -171,13 +171,13 @@ fn restart_clears_stale_working_activity_and_health_after_shutdown_keep_logs() {
     );
     assert_eq!(
         status_node.get("activity").and_then(Value::as_str),
-        Some("working"),
-        "R1: accepted post-restart probe must provide a current activity value; status_node={status_node}"
+        Some("unknown"),
+        "R1: a fake worker publishes no activity evidence; status_node={status_node}"
     );
     assert_eq!(
         status_node.get("health").and_then(Value::as_str),
-        Some("normal"),
-        "R1: accepted post-restart probe must provide a current health value; status_node={status_node}"
+        Some("unknown"),
+        "R1: a terminal seat has no health evidence; status_node={status_node}"
     );
 
     let human = case.run_ta(&[
@@ -191,7 +191,8 @@ fn restart_clears_stale_working_activity_and_health_after_shutdown_keep_logs() {
     let human_text = output_text(&human);
     assert!(
         human_text.contains("runtime_status: running")
-            && human_text.contains("activity: working")
+            && human_text.contains("activity: unknown")
+            && !human_text.contains("activity: working")
             && !human_text.contains("activity: idle"),
         "R1: human status must render the same accepted English seven-field projection after restart; output={human_text}; status_json={status_json}"
     );

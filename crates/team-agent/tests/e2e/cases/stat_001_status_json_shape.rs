@@ -49,12 +49,14 @@ fn assert_brief_shape(value: &serde_json::Value, names: &[&str], detail: bool) {
                 "health",
                 "model",
                 "name",
+                "next_action",
+                "observation_reason",
                 "provider",
                 "runtime_status",
                 "session_name",
                 "tmux_command",
             ],
-            "status node must be the exact nine-field projection: {node}"
+            "a running terminal seat has the nine fields plus its reason and next step: {node}"
         );
         assert_eq!(node.get("name").and_then(|v| v.as_str()), Some(*expected_name));
         assert_eq!(node.get("model").and_then(|v| v.as_str()), Some("fake"));
