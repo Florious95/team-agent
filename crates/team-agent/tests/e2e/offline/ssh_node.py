@@ -29,6 +29,8 @@ LOGIN = """\
 if [ -e ssh/bare.on ]; then HOME=@/far/bare; else HOME=@/far/h; fi
 USER=fixture SHELL=/bin/sh LANG=en_US.UTF-8 PATH=/usr/bin:/bin TMPDIR=@/far/t TMUX_TMPDIR=@/far/t
 export HOME USER SHELL LANG PATH TMPDIR TMUX_TMPDIR
+# Not an identity, so it must reach the command: the sandbox denies the default lock directory.
+export TEAM_AGENT_AGENDA_RUNTIME_DIR=@/agenda
 export TMUX=/nowhere/default,1,0 TMUX_PANE=%77 TEAM_AGENT_AGENT_ID=stranger TEAM_AGENT_TEAM_ID=elsewhere
 if [ ! -e ssh/cut.on ]; then cd "$HOME" && exec /bin/sh -c "$ASKED"; fi
 # Withhold the closing control line until the driver has killed the client.
@@ -231,10 +233,6 @@ exec /usr/bin/ssh -F {self.ssh}/client.conf "$@"
         (self.ssh / "cut.release").touch()
         self.far.close()
         self.here.close()
-        # The agenda locks of the other computer's teams are named after their directories. Remove only those.
-        for path in (self.far.work / ".team" / kind / team for kind in ("agenda", "submit-followups") for team in ("current", "ops")):
-            name = f"team-agent.agenda.{hashlib.sha256(str(path).encode()).hexdigest()}.lock"
-            Path(f"/private/tmp/ta-agenda-{os.getuid()}", name).unlink(missing_ok=True)
 
 
 def values(data, key):
@@ -428,7 +426,7 @@ def disconnect(w):
     far, token = w.far, w.c.token
     w.twin()
     w.add().ok()
-    w.on("start", "worker", *FAKE, "--role", "REMOTE").ok()
+    w.on("agent", "add", "worker", *FAKE, "--role", "REMOTE").ok()  # the first teammate, with no team named
     worker = far.seat("worker")
     require(worker, "no remote worker pane")
 
