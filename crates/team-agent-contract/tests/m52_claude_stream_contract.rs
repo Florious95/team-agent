@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use team_agent_contract::contract::{descriptor::OmittedModel, types::Support};
-use team_agent_contract::providers::{structured_leaf, Invocation, Launch, Session, StructuredLeaf, Tools};
+use team_agent_contract::providers::{structured_leaf, Invocation, Launch, ModelVerification, Session, StructuredLeaf, Tools};
 use team_agent_contract::structured::{Dialect, Event};
 
 const ID: &str = "claude_stream";
@@ -257,8 +257,9 @@ fn it_is_ready_only_after_the_matching_control_answer() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["ready"], talk.session);
     let model = events[0]["model"].as_str();
-    assert!((launch().accept_model)(MODEL, model), "the reported model {model:?} is the role's");
-    assert!(!(launch().accept_model)(MODEL, Some("claude-opus-5-6")), "another model is not");
+    let verified = (launch().accept_model)(MODEL, model).unwrap_or_else(|e| panic!("the reported model {model:?} is the role's: {e}"));
+    assert_eq!(matches!(verified, ModelVerification::Verified), model.is_some(), "only a reported model is verified");
+    assert!((launch().accept_model)(MODEL, Some("claude-opus-5-6")).is_err(), "another model is not");
     talk.submit("t1", "work");
 }
 
