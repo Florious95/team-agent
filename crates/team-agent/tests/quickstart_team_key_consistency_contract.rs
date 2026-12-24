@@ -267,6 +267,9 @@ fn brief_node_for<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
         "health",
         "model",
         "name",
+        // A running terminal seat has no health evidence, so it also carries its reason and next step.
+        "next_action",
+        "observation_reason",
         "provider",
         "runtime_status",
         "session_name",

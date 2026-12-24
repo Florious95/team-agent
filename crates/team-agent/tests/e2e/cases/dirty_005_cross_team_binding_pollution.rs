@@ -95,10 +95,10 @@ fn dirty_005_cross_team_binding_pollution_keeps_explicit_team_scope() {
     assert_eq!(nodes[0].get("runtime_status").and_then(Value::as_str), Some("running"));
     assert_eq!(
         nodes[0].get("activity").and_then(Value::as_str),
-        Some("working"),
-        "native tmux sampling reports the live fake worker command as working"
+        Some("unknown"),
+        "a fake worker publishes no activity evidence; its command name is not evidence"
     );
-    assert_eq!(nodes[0].get("health").and_then(Value::as_str), Some("normal"));
+    assert_eq!(nodes[0].get("health").and_then(Value::as_str), Some("unknown"));
     assert_eq!(nodes[0].get("session_name").and_then(Value::as_str), Some(session));
     assert!(
         nodes[0]
@@ -116,7 +116,7 @@ fn dirty_005_cross_team_binding_pollution_keeps_explicit_team_scope() {
     keys.sort();
     assert_eq!(
         keys,
-        vec!["activity", "effort", "health", "model", "name", "provider", "runtime_status", "session_name", "tmux_command"]
+        vec!["activity", "effort", "health", "model", "name", "next_action", "observation_reason", "provider", "runtime_status", "session_name", "tmux_command"]
     );
     let dump = serde_json::to_string(&j).unwrap();
     assert!(
