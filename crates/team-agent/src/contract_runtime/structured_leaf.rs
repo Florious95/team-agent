@@ -8,7 +8,7 @@ use team_agent_contract::{
     providers::{structured_leaf, Launch, Session, Tools, UNVERIFIED},
 };
 
-pub(super) fn admit(id: &ProviderId) -> Result<(), ConfigError> {
+pub(crate) fn admit(id: &ProviderId) -> Result<(), ConfigError> {
     if let Some(leaf) = structured_leaf(id.as_str()) {
         if let Support::Unverified(reason) | Support::Unsupported(reason) = &leaf.launch {
             return Err(ConfigError::Unsupported(reason.message));
