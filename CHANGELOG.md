@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Register SSH hosts with `node add`, `node list` and `node remove`. Use `--node NAME` to run team operations remotely and read mailbox-led team replies with the returned `reply_command`.
+
 - `send --task ID` opens a task before live submission. `report_result` closes it when the result is stored and asks for an ID if several tasks are open. Use `--report-status done,failed` to limit accepted statuses.
 
 - Programs can resume a read-only inbox stream with `inbox AGENT --after CURSOR --json` and wait up to an hour for new messages with `--wait SECONDS`. Ordinary inbox reads are unchanged.

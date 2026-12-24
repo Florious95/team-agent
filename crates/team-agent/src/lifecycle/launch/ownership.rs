@@ -55,6 +55,15 @@ pub(crate) fn ensure_owner_allowed_for_state(
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| crate::state::projection::team_state_key(state));
+    if crate::state::node_owner::caller().is_some() {
+        if crate::state::node_owner::is_node(&state["team_owner"]) || crate::leader::lease::vacant(state) {
+            return Ok(());
+        }
+        return Err(LifecycleError::OwnerRefused("team_owner_mismatch".into()));
+    }
+    if crate::state::node_owner::is_node(&state["team_owner"]) {
+        return Err(LifecycleError::OwnerRefused("team_owner_mismatch".into()));
+    }
     let binding = crate::state::caller::from_state(state)
         .map_err(|error| LifecycleError::OwnerRefused(error.into()))?;
     if binding.member.as_ref().is_some_and(|seat| {
@@ -98,7 +107,7 @@ pub(crate) fn ensure_stop_owner_allowed_for_state(
     target_role: Option<&AgentId>,
 ) -> Result<(), LifecycleError> {
     let direct = ensure_owner_allowed_for_state(state, target_role);
-    if direct.is_ok() {
+    if direct.is_ok() || crate::state::node_owner::caller().is_some() || crate::state::node_owner::is_node(&state["team_owner"]) {
         return direct;
     }
     let Ok(binding) = crate::state::caller::from_state(state) else {

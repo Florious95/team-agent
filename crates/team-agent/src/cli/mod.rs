@@ -25,6 +25,7 @@ pub(crate) use guidance::{leader_claim_action, send_command, shell_quote};
 #[cfg(test)]
 pub(crate) use guidance::split_shell_argv;
 mod arguments;
+mod node;
 #[cfg(test)]
 pub(crate) mod guidance_oracle;
 mod intent;

@@ -526,6 +526,9 @@ impl Directory {
     pub(crate) fn send_with_framing(&self, agent: &str, text: &str, framing: Framing,
         stored: Option<(&crate::inbox_store::StoredRecord, &str, &str, Option<&str>)>, submitted: impl FnOnce() -> Result<(), String>, capture: Option<&mut Option<followup::Target>>,
     ) -> Result<Value, String> {
+        if agent == "leader" && stored.is_some() && crate::state::node_owner::is_node(&self.state["leader_receiver"]) {
+            return Ok(json!({"ok":true,"status":"stored","live":false}));
+        }
         #[cfg(unix)]
         if self.requires_structured(agent) {
             return Err("pi_rpc requires a stored record reference".into());

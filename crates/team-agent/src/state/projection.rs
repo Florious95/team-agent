@@ -331,6 +331,7 @@ fn team_has_live_leader_binding(team: &Value) -> bool {
 }
 
 fn team_has_attached_leader_receiver(team: &Value) -> bool {
+    if super::node_owner::attached(team) { return true; }
     if team["leader_receiver"]["status"] == "attached"
         && team["leader_receiver"]["host"].is_string()
     {
@@ -439,7 +440,7 @@ pub fn read_owner<'a>(state: &'a Value, team_key: Option<&str>) -> Option<&'a Va
         Some(team) => team_entry_from_state(state, team).and_then(|entry| entry.get("team_owner")),
         None => state.get("team_owner"),
     }?;
-    if owner.get("host").is_some() || owner["transport_kind"] == "codex_app_server" {
+    if super::node_owner::is_node(owner) || owner.get("host").is_some() || owner["transport_kind"] == "codex_app_server" {
         return Some(owner);
     }
     let pane_id = owner.get("pane_id").and_then(Value::as_str)?;

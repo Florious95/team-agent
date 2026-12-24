@@ -70,6 +70,9 @@ pub fn resolve_live_leader_channel(
     receiver: &Value,
     transport: &dyn Transport,
 ) -> LeaderChannelResolution {
+    if crate::state::node_owner::is_node(receiver) {
+        return LeaderChannelResolution::Unbound(LeaderChannelUnbound::ReceiverNotAttached);
+    }
     if receiver
         .get("status")
         .and_then(Value::as_str)

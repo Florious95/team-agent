@@ -323,6 +323,12 @@ fn scoped_seat_command(request: &StartRequest, action: &str) -> String {
     command
 }
 
+fn managed_role(request: &StartRequest) -> PathBuf {
+    let directory = crate::state::node_owner::select(&request.workspace, request.team.as_deref())
+        .map(|selected| selected.team_dir).unwrap_or_else(|| bootstrap_directory(request));
+    directory.join("agents").join(format!("{}.md", request.agent))
+}
+
 fn fresh_command(request: &StartRequest) -> String {
     let mut args = vec![
         "team-agent".into(),
@@ -346,7 +352,8 @@ fn fresh_command(request: &StartRequest) -> String {
         args.extend(["--bypass".into(), bypass.to_string()]);
     }
     if let Some(source) = &request.role_file {
-        args.extend(["--role-file".into(), source.to_string_lossy().into_owned()]);
+        let path = if crate::state::node_owner::caller().is_some() { managed_role(request) } else { source.clone() };
+        args.extend(["--role-file".into(), path.to_string_lossy().into_owned()]);
     }
     args.extend([
         "--workspace".into(),
@@ -1149,13 +1156,18 @@ fn converge(
         )?
         .backend;
         let report = create_existing_team_seat(request, selected, &declaration, &transport)?;
-        result["role_file"] = json!(report.role_file);
+        result["role_file"] = if crate::state::node_owner::caller().is_some() && request.role_file.is_some() {
+            json!(managed_role(request))
+        } else { json!(report.role_file) };
         result["start_mode"] = json!(report.start_mode);
         if report.startup_blocked {
             mark_startup_blocked(&mut result);
         }
     } else {
         bootstrap(request, &declaration, &mut result)?;
+        if crate::state::node_owner::caller().is_some() && request.role_file.is_some() && result["ok"] == true {
+            result["role_file"] = json!(managed_role(request));
+        }
     }
     Ok(result)
 }

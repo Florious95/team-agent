@@ -186,7 +186,7 @@ pub(super) fn help(command: &str) -> String {
     let subteam_help = if matches!(command, "start" | "stop") {
         "\nSub-teams: A teammate can start and lead a sub-team from its own terminal via `team-agent start AGENT --team <NAME>`.\nTeardown: `team-agent stop --team <NAME>` cascades deepest-first to all recorded descendant sub-teams; unrelated teams and the calling leader remain running."
     } else { "" };
-    format!("Purpose:\n{purpose}\nUsage: team-agent {command} {usage}\n\nOptions:\n{options}{subteam_help}{source_help}\n\nExamples:\n{examples}\n\nNext Action:\n{next}")
+    format!("Purpose:\n{purpose}\nUsage: team-agent {command} {usage} [--node NAME]\n\nOptions:\n{options}{subteam_help}{source_help}\n{}\n\nExamples:\n{examples}\n\nNext Action:\n{next}", super::node::HELP)
 }
 
 fn usage(message: impl Into<String>) -> CliError {
@@ -393,7 +393,9 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
     }
     // Pin the physical caller before any claim, recovery or migration. A bare
     // selector would otherwise address the last writer's root projection.
-    let (caller_team, unverified_caller) = if !intent.pinned_workspace || crate::state::persist::runtime_state_path(&intent.workspace).is_file() {
+    let (caller_team, unverified_caller) = if crate::state::node_owner::caller().is_some() {
+        (None, false)
+    } else if !intent.pinned_workspace || crate::state::persist::runtime_state_path(&intent.workspace).is_file() {
         match crate::state::selector::lifecycle_caller_team(&intent.workspace) {
             Ok(team) => (team, false),
             Err(crate::state::StateError::TeamSelect(_)) if has_explicit_team => (None, true),
@@ -417,6 +419,15 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
             return Ok(result);
         }
     }
+    if let Some(value) = crate::state::node_owner::guard(&intent.workspace, intent.team.as_deref(),
+        !intent.dry_run && intent.verb != Verb::Stop) {
+        return Ok(CmdResult::from_json(value, intent.json));
+    }
+    let reply_workspace = intent.workspace.clone();
+    let reply_team = intent.team.clone();
+    let cursor = if intent.verb != Verb::Stop && !intent.dry_run {
+        crate::state::node_owner::cursor(&reply_workspace, reply_team.as_deref())
+    } else { None };
     // Planning must not mistake a creator's provisional spec or roster for a committed team.
     let _creation = match &intent.subject {
         Subject::Agent(id) if !intent.dry_run && intent.verb == Verb::Start =>
@@ -424,7 +435,7 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
                 .map_err(|error| refusal(error.to_string()))?,
         _ => None,
     };
-    if !intent.dry_run {
+    if !intent.dry_run && crate::state::node_owner::caller().is_none() {
         if let Ok(selected) = crate::state::selector::resolve_active_team_readonly(
             &intent.workspace, intent.team.as_deref(), crate::state::selector::SelectorMode::RuntimeOnly,
         ) {
@@ -454,10 +465,15 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
     }
     #[cfg(unix)]
     if intent.verb == Verb::Restart && matches!(intent.subject, Subject::Team { .. }) {
-        if let Some(result) = crate::contract_runtime::recovery::restart(
+        if let Some(mut result) = crate::contract_runtime::recovery::restart(
             &intent.workspace, intent.team.as_deref(),
             checked.tokens.iter().any(|token| token == "--allow-fresh"), intent.dry_run, intent.json,
-        )? { return Ok(append_roster_warning(result, &intent.workspace, intent.team.as_deref())); }
+        )? {
+            if let CmdOutput::Json(value) = &mut result.output {
+                crate::state::node_owner::replies(value, &reply_workspace, reply_team.as_deref(), cursor.as_deref(), true);
+            }
+            return Ok(append_roster_warning(result, &intent.workspace, intent.team.as_deref()));
+        }
     }
     #[cfg(unix)]
     if !intent.dry_run {
@@ -508,6 +524,9 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
             }
             result.exit = ExitCode::Error;
         }
+    }
+    if let CmdOutput::Json(value) = &mut result.output {
+        crate::state::node_owner::replies(value, &reply_workspace, reply_team.as_deref(), cursor.as_deref(), true);
     }
     if executed_start && result.exit == ExitCode::Ok {
         if let CmdOutput::Json(value) = &mut result.output {
@@ -600,7 +619,10 @@ fn intent_human(value: &Value) -> String {
             .iter()
             .find_map(|step| step["leader_bind_ok"].as_bool())
     });
-    if let Some(bound) = binding {
+    if let Some(command) = value["reply_command"].as_str() {
+        lines.push("Leader: mailbox.".into());
+        lines.push(format!("Replies: {command}"));
+    } else if let Some(bound) = binding {
         lines.push(if bound { "Leader: bound." } else { "Leader: binding pending; live replies are not attached." }.into());
     }
     if steps

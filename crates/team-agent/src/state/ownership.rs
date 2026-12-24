@@ -248,6 +248,12 @@ pub struct OwnershipWrite {
     pub owner_epoch: Option<u64>,
 }
 
+pub(crate) fn write_node_owner(state: &mut Value, team_key: &str, epoch: u64) {
+    let record = serde_json::json!({"kind":"node","owner_epoch":epoch});
+    write_owner(state, team_key, OwnershipWrite::new()
+        .with_team_owner(record.clone()).with_leader_receiver(record).with_owner_epoch(epoch));
+}
+
 impl OwnershipWrite {
     pub fn new() -> Self {
         Self::default()

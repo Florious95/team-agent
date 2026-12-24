@@ -649,7 +649,9 @@ fn restart_with_selected_team_and_transport(
         transport
             .kill_session(&session_name)
             .map_err(|e| LifecycleError::Transport(e.to_string()))?;
-        mark_leader_receiver_rebind_required(&mut state, &session_name);
+        if !crate::state::node_owner::attached(&state) {
+            mark_leader_receiver_rebind_required(&mut state, &session_name);
+        }
         mark_restart_targets_stopped_after_teardown(&mut state, &plan.decisions);
         let topology_authority_agent_ids = plan
             .decisions
@@ -2145,6 +2147,9 @@ fn try_autobind_leader_after_restart(
     let team_key = team.unwrap_or("");
     let persisted = load_restart_bind_state(workspace, team_key);
     let state = persisted.as_ref().unwrap_or(state);
+    if crate::state::node_owner::is_node(&state["team_owner"]) {
+        return Ok((None, None));
+    }
     #[cfg(unix)]
     if state["team_owner"].get("host").is_some(){
         crate::leader::start::rpc::process::renew(workspace,team_key).map_err(|error|RestartAttachFailure{reason:"structured_owner_unverified".into(),error})?;

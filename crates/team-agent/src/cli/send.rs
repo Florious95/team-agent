@@ -48,6 +48,7 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing,
         Some((_, team)) => crate::station::send::Authority::Seat { sender: args.sender.as_str(), team },
         None => crate::station::send::Authority::Operator { sender: args.sender.display_name() },
     };
+    let cursor = crate::state::node_owner::cursor(workspace, team);
     let outcome = crate::station::send::execute_with_framing(crate::station::send::Request {
         workspace, team, to: &logical_to, content: &content,
         task_id: args.task.as_deref(), message_id: args.message_id.as_deref(),
@@ -57,7 +58,7 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing,
     }, authority, framing, crate::station::send::Options {
         cli_home: seat.map(|(workspace, _)| workspace), report_status, ..Default::default()
     });
-    let value = match outcome {
+    let mut value = match outcome {
         Ok(value) if value["status"] == "refused" => return refused_outcome(args, workspace, team, value),
         Ok(value) => value,
         // Addressing refusals already carry a typed envelope above. Storage/I/O
@@ -66,6 +67,9 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing,
             return Err(CliError::Usage(error)),
         Err(error) => return Err(CliError::Runtime(error)),
     };
+    if value["recipient"] != "leader" && alias.is_none() {
+        crate::state::node_owner::replies(&mut value, workspace, team, cursor.as_deref(), false);
+    }
     Ok(CmdResult::from_json(value, args.json))
 }
 
@@ -85,7 +89,7 @@ pub(super) fn brief(value: &mut Value) {
         let binding_failed = fields.get("delivery_error").and_then(Value::as_str)
             .is_some_and(|error| error.starts_with("task_binding_failed:"));
         fields.retain(|key, field| match key.as_str() {
-            "ok" | "status" | "recipient" | "message_id" | "retry_allowed" => true,
+            "ok" | "status" | "recipient" | "message_id" | "retry_allowed" | "reply_command" => true,
             "duplicate" => field == true,
             "submission" => binding_failed || !matches!(
                 field.as_str(),
@@ -102,6 +106,14 @@ pub(super) fn brief(value: &mut Value) {
 }
 
 pub(super) fn human_brief(value: &Value) -> String {
+    let mut line = human_delivery(value);
+    if let Some(command) = value["reply_command"].as_str() {
+        line.push_str(&format!("\nReplies: {command}"));
+    }
+    line
+}
+
+fn human_delivery(value: &Value) -> String {
     if let Some(rows) = value["results"].as_array() {
         let mut lines = vec![format!(
             "{}: {} sent, {} stored",

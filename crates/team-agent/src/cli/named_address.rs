@@ -997,6 +997,15 @@ fn resolve_leader(
     let socket = string_field(receiver, "tmux_socket")
         .map(str::to_string)
         .or_else(|| transport.tmux_endpoint());
+    let mailbox = || ResolvedNamedAddress {
+        raw_name: parsed.display_name(), target_kind: NamedTargetKind::Leader,
+        sender_workspace: sender_workspace.to_path_buf(), target_workspace: target_workspace.to_path_buf(),
+        team_key: Some(team.to_string()), agent_id: None, pane_id: String::new(),
+        session_name: None, window_name: None, tmux_endpoint: None,
+        transport_kind: string_field(receiver, "transport_kind").map(str::to_owned),
+        app_server: None, state_pane_id: None, state_pane_stale: false, agent_status: None, warning: None,
+    };
+    if crate::state::node_owner::is_node(receiver) { return Ok(mailbox()); }
     match crate::messaging::resolve_live_leader_channel(target_workspace, receiver, transport) {
         crate::messaging::LeaderChannelResolution::Live(
             crate::messaging::LiveLeaderChannel::DirectTmux(channel),
@@ -1029,24 +1038,7 @@ fn resolve_leader(
         #[cfg(unix)]
         crate::messaging::LeaderChannelResolution::Live(
             crate::messaging::LiveLeaderChannel::Structured,
-        ) => Ok(ResolvedNamedAddress {
-            raw_name: parsed.display_name(),
-            target_kind: NamedTargetKind::Leader,
-            sender_workspace: sender_workspace.to_path_buf(),
-            target_workspace: target_workspace.to_path_buf(),
-            team_key: Some(team.to_string()),
-            agent_id: None,
-            pane_id: String::new(),
-            session_name: None,
-            window_name: None,
-            tmux_endpoint: None,
-            transport_kind: string_field(receiver, "transport_kind").map(str::to_owned),
-            app_server: None,
-            state_pane_id: None,
-            state_pane_stale: false,
-            agent_status: None,
-            warning: None,
-        }),
+        ) => Ok(mailbox()),
         crate::messaging::LeaderChannelResolution::Unbound(reason) => {
             let pane_id = string_field(receiver, "pane_id");
             let mut err = leader_not_attached_third_party(
