@@ -245,8 +245,10 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False, po
         print("received in TUI and inbox:", replies[0]["message_id"], code, flush=True)
         status = observe("status", "--detail")
         node, = status["nodes"]
-        require(node["name"] == "echo" and node["runtime_status"] == "running" and node["health"] == "normal",
-                "worker not healthy")
+        # Only the Codex contract seat has health evidence.
+        expected_health = "normal" if provider == "codex" else "unknown"
+        require(node["name"] == "echo" and node["runtime_status"] == "running" and node["health"] == expected_health,
+                "unexpected worker status")
         if provider == "codex":
             seat = status["contract_seats"]["echo"]
             require(seat["mcp_binding_source"] == "NativeToolRoundtrip"
@@ -254,7 +256,7 @@ def test_codex_leader(provider=None, managed=False, require_borderless=False, po
         health = observe("doctor")
         require(health["ok"] and [(link["id"], link["status"]) for link in health["links"]]
                 == [(f"L{i}", "PASS") for i in range(1, 7)], "doctor failed")
-        print("status running/normal; doctor six PASS", flush=True)
+        print(f"status running/{expected_health}; doctor six PASS", flush=True)
         stopped = receipt("team-agent stop", "stop.json")["steps"][0]
         require(stopped["session_closed"] and not any(stopped["residuals"].values()), "unclean stop")
         remaining = call(*worker, "list-panes", "-a", "-F", "#{pane_id}", check=False).splitlines()

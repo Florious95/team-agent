@@ -158,8 +158,8 @@ fn stale_snapshot_cannot_flip_status_or_diagnose_ok_readiness() {
     assert_eq!(node.get("name").and_then(Value::as_str), Some(WORKER));
     assert_eq!(node.get("provider").and_then(Value::as_str), Some("fake"));
     assert_eq!(node.get("runtime_status").and_then(Value::as_str), Some("running"));
-    assert_eq!(node.get("activity").and_then(Value::as_str), Some("idle"));
-    assert_eq!(node.get("health").and_then(Value::as_str), Some("normal"));
+    assert_eq!(node.get("activity").and_then(Value::as_str), Some("unknown"));
+    assert_eq!(node.get("health").and_then(Value::as_str), Some("unknown"));
     assert_eq!(node.get("session_name").and_then(Value::as_str), Some(SESSION));
     assert!(
         node.get("tmux_command")
