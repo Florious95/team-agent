@@ -86,7 +86,8 @@ class Sshd:
                 self.port = probe.getsockname()[1]
             if self.port != 9900:
                 break
-        self.params = dict(SSHD=f"localhost:{self.port}", DEAD=f"localhost:{self.dead.getsockname()[1]}")
+        self.params = dict(SSHD=f"localhost:{self.port}", DEAD=f"localhost:{self.dead.getsockname()[1]}",
+                           AGENDA=f"/private/tmp/ta-agenda-{os.getuid()}")
 
     def start(self, params, profile):
         d, q = self.folder, shlex.quote

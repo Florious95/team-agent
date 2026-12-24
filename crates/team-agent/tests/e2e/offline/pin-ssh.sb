@@ -1,12 +1,14 @@
 (version 1)
 ; pin.sb plus two loopback ports: the case's own throwaway sshd and one closed port (a dead node).
+; AGENDA is the product's per-user lock directory: the remote login has no override for it, and the case
+; removes its own empty lock files.
 ; sshd itself runs outside; its forced command enters this same profile before anything else runs.
 (allow default)
 (deny file-read-data (subpath (param "REAL")))
 (allow file-read-data (subpath (param "BASE")) (subpath (param "TOOLS"))
     (subpath (param "PYTHON")) (subpath (param "PREFIX1")) (subpath (param "PREFIX2")))
 (deny file-write*)
-(allow file-write* (subpath (param "BASE"))
+(allow file-write* (subpath (param "BASE")) (subpath (param "AGENDA"))
     (literal "/dev/null") (literal "/dev/ptmx") (literal "/dev/tty")
     (regex #"^/dev/ttys[0-9]+$"))
 (deny network*)

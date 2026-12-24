@@ -146,7 +146,7 @@ class Computer:
         files = {}
         for base in (self.home, self.work):
             for path in sorted(base.rglob("*")):
-                if path.is_file() and path != self.home / ".team-agent/nodes.json":
+                if path.is_file() and path.parent / path.stem != self.home / ".team-agent/nodes":  # the registry and its lock
                     files[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
         return files, self.seats()
 
@@ -182,9 +182,9 @@ exec /usr/bin/ssh -F {self.ssh}/client.conf "$@"
         """Arguments of every SSH connection so far."""
         return [p.read_text().split("\0")[:-1] for p in self.ssh.glob("argv.*")]
 
-    def raw(self, host, command):
+    def raw(self, host, command, text=""):
         p = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host, command],
-                           env=self.here.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                           env=self.here.env, input=text, capture_output=True, text=True, timeout=30)
         return Out([host, command], p.returncode, p.stdout, p.stderr)
 
     def twin(self):
@@ -231,6 +231,10 @@ exec /usr/bin/ssh -F {self.ssh}/client.conf "$@"
         (self.ssh / "cut.release").touch()
         self.far.close()
         self.here.close()
+        # The agenda locks of the other computer's teams are named after their directories. Remove only those.
+        for path in (self.far.work / ".team" / kind / team for kind in ("agenda", "submit-followups") for team in ("current", "ops")):
+            name = f"team-agent.agenda.{hashlib.sha256(str(path).encode()).hexdigest()}.lock"
+            Path(f"/private/tmp/ta-agenda-{os.getuid()}", name).unlink(missing_ok=True)
 
 
 def values(data, key):
@@ -243,6 +247,11 @@ def values(data, key):
 
 def job(token, name):
     return 'TEAM_AGENT_MESSAGE {"message_id":"%s%s"}' % (name, token)
+
+
+def reported(message):
+    """The teammate's report_result envelope arrived, not just a line of text."""
+    return message["kind"] == "result" and message["envelope"]["status"] == "success"
 
 
 def lifecycle(w, do):
@@ -295,7 +304,7 @@ def control(w):
     text = f"first {token}\n{job(token, 'control')}\n"
     pane("send", "worker", text).ok()
     reply, = pane("inbox", "leader", "--after", cursor, "--wait", "20").ok()["messages"]
-    require(reply["sender"] == "worker" and f"control{token}" in reply["content"], f"the fake teammate's report: {reply}")
+    require(reply["sender"] == "worker" and f"control{token}" in reply["content"] and reported(reply), f"the fake teammate's report: {reply}")
     require([m["content"] for m in w.far.inbox("worker")] == [text], "stored text differs")
     # The cut: a lost client yields 255, and work already started on the other side goes on.
     (w.ssh / "cut.on").touch()
@@ -360,7 +369,7 @@ def journey(w):
             and "--after" in argv and "--wait" in argv and argv[-1] == "--json", f"reply command: {argv}")
     replies = w.node(*argv[1:-1]).ok()
     reply, = replies["messages"]
-    require(reply["sender"] == "worker" and f"job{token}" in reply["content"] and replies["cursor"], f"reply: {replies}")
+    require(reply["sender"] == "worker" and f"job{token}" in reply["content"] and reported(reply) and replies["cursor"], f"reply: {replies}")
     require(not (c.root / "pwned").exists(), "message text was executed")
     c.wait(lambda: far.seat("worker") == worker, "the worker did not outlive the connections", 1)
     require(w.on("send", "leader", "note " + token).ok()["status"] == "stored", "mail to a mailbox leader")
@@ -404,6 +413,13 @@ def refusals(w):
     for args in (("status", "--workspace", "relative/dir"), ("route",), ("start", "x", "--from", "./team")):
         w.node(*args, "--node", "mini").refused("", 2)
     require(len(w.calls()) == count, "a usage error opened a connection")
+    # The entry on the other computer refuses a request that names a further node. The same request without it runs.
+    count, token = len(w.calls()), "0" * 32
+    for code, extra in ((0, []), (2, ["--node=mini"])):
+        ask = json.dumps({"node": "mini", "argv": ["leaders", "--json", *extra], "content_len": 0}) + "\n"
+        out = w.raw("mini-ssh", f"exec \"$SHELL\" -lc 'exec team-agent __node-exec {token}'", ask)
+        require(out.code == code and out.out.endswith(f"\nteam-agent-node end {token} {code}\n"), f"chained node: {out}")
+    require(len(w.calls()) == count + 2, "a chained node was contacted")
     require(far.snapshot() == before, "a refused command changed the other computer")
 
 

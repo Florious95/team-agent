@@ -202,9 +202,10 @@ fn a_team_started_through_a_node_is_led_by_its_mailbox() {
     assert!(rig.host.registry_entries().is_empty(), "a mailbox is not registered as a terminal leader");
     assert_eq!(rig.worker(), "running");
     let state = rig.state().to_string();
-    assert!(state.contains("Only written here 团队"), "the local role is used: {state}");
-    let role = rig.team()["agents"]["worker"]["dynamic_role_file"].as_str().map(PathBuf::from).expect("role path");
+    let role = values(&start, "role_file").first().and_then(Value::as_str).map(PathBuf::from).expect("role path");
     assert!(role.starts_with(&rig.ws) && role.is_file(), "only the managed role file is recorded: {}", role.display());
+    let text = fs::read_to_string(&role).unwrap();
+    assert!(text.contains("Only written here 团队"), "the local role is used: {text}");
     for foreign in ["builder@mini", "role.md\"", "ghost", "/m53/absent"] {
         assert!(!state.contains(foreign) && !start.to_string().contains(foreign), "{foreign}: {start} {state}");
     }
