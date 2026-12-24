@@ -233,7 +233,7 @@ impl Connection {
         Err(unreachable(target, &detail))
     }
 
-    fn outcome(&mut self, request: &Request) -> Result<Output, Failure> {
+    fn read_output(&mut self, request: &Request) -> Result<Output, Failure> {
         let prefix = format!("team-agent-node end {} ", self.token);
         let mut stdout = Vec::new();
         while let Ok(event) = self.events.recv() {
@@ -279,5 +279,5 @@ pub(super) fn execute(target: &str, request: &Request, content: &str) -> Result<
         .and_then(|()| input.write_all(content.as_bytes()))
         .map_err(|_| Failure::unknown(request))?;
     drop(input);
-    conn.outcome(request)
+    conn.read_output(request)
 }

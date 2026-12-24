@@ -206,13 +206,16 @@ fn every_dispatch_command_has_a_closed_control_schema() {
         };
         let checked = super::super::arguments::parse(schema, &strings(&["--help"])).unwrap();
         assert!(checked.help, "{} must have a schema", spec.name);
-        let compatibility =
-            super::super::arguments::parse(schema, &strings(&["--no-display"])).unwrap();
-        assert!(
-            compatibility.tokens.is_empty(),
-            "explicit legacy no-display control: {}",
-            spec.name
-        );
+        let compatibility = super::super::arguments::parse(schema, &strings(&["--no-display"]));
+        if spec.name == "node" {
+            assert!(matches!(compatibility, Err(CliError::Usage(_))));
+        } else {
+            assert!(
+                compatibility.unwrap().tokens.is_empty(),
+                "explicit legacy no-display control: {}",
+                spec.name
+            );
+        }
         assert!(super::super::arguments::parse(schema, &strings(&["--unknown"])).is_err());
     }
     for command in ["wait", "coordinator", "attach-app-server-leader"] {
