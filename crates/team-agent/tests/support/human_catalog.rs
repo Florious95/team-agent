@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 /// 34d41fc7 published the canonical root help (25 commands, launchers included);
-/// M34 adds the `agy` leader launcher (26). Compatibility verbs moved to HIDDEN_COMPAT_COMMANDS.
+/// M34 adds the `agy` leader launcher (26); M53 adds `node` (27). Compatibility verbs moved to HIDDEN_COMPAT_COMMANDS.
 pub const HUMAN_COMMANDS: &[&str] = &[
     "start",
     "send",
@@ -24,6 +24,7 @@ pub const HUMAN_COMMANDS: &[&str] = &[
     "leader-role",
     "profile",
     "install-skill",
+    "node",
     "claim-leader",
     "pi",
     "codex",

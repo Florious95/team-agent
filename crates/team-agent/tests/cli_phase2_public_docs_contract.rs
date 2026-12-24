@@ -478,6 +478,37 @@ fn send_input_sources_are_public_in_help_skill_and_command_inventory() {
 }
 
 #[test]
+#[serial_test::serial(env)]
+fn node_commands_are_public_in_help_skill_and_command_inventory() {
+    let case = Case::new();
+    let root = String::from_utf8(case.run(&["--help"]).stdout).unwrap();
+    let row = "node          Register SSH hosts to run Team Agent commands on";
+    assert!(root.lines().any(|line| line.trim() == row), "root help must list: {row}\n{root}");
+    let help = case.run(&["node", "--help"]);
+    assert!(help.status.success(), "{help:?}");
+    let help = String::from_utf8(help.stdout).unwrap();
+    let compact = read(&skill().join("SKILL.md"));
+    let handbook = read(&repo().join("docs/reference/team-agent-operator.md"));
+    let coverage: Value =
+        serde_json::from_str(&read(&skill().join("command-coverage.json"))).unwrap();
+    let commands: Vec<&str> = coverage["commands"].as_array().unwrap().iter()
+        .map(|entry| entry["command"].as_str().unwrap()).collect();
+    for form in ["team-agent node add ", "team-agent node list", "team-agent node remove "] {
+        assert!(help.contains(form), "node --help omits {form}");
+        assert!(
+            commands.iter().any(|command| command.starts_with(form) && handbook.contains(command)),
+            "the handbook and coverage inventory need a common {form} example"
+        );
+    }
+    assert!(compact.contains("team-agent node add ") && compact.contains("--node "), "the skill must show how to use a node");
+    assert!(
+        commands.iter().any(|command| command.contains(" --node ") && handbook.contains(command)),
+        "the handbook and coverage inventory need a common --node example"
+    );
+    assert!(!root.contains("__node-exec") && !help.contains("__node-exec"), "the remote entry is not for people");
+}
+
+#[test]
 fn existing_handbook_mirrors_and_new_coverage_promises_are_synchronized() {
     let canonical = fs::read(repo().join("docs/reference/team-agent-operator.md")).unwrap();
     assert!(

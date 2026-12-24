@@ -1,4 +1,4 @@
-//! G0 hard discovery gate, aligned with Issue #289 Human29/Machine3 separation.
+//! G0 hard discovery gate, aligned with the Issue #289 human/Machine3 separation.
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeSet;
@@ -37,6 +37,6 @@ fn visible_command_count_stays_within_g0_limit() {
     );
     assert_eq!(
         commands, expected,
-        "G0 must equal the exact Human29 published set, including launchers and excluding Machine3"
+        "G0 must equal the exact published human set, including launchers and excluding Machine3"
     );
 }
