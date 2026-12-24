@@ -63,6 +63,7 @@ fn g1_catalog() {
         "leader-role",
         "profile",
         "install-skill",
+        "node",
         "claim-leader",
         "kiro",
         "pi",

@@ -61,6 +61,7 @@ const HUMAN: &[&str] = &[
     "leader-role",
     "profile",
     "install-skill",
+    "node",
     "inbox",
 ];
 /// M4 maintenance command: in the catalog and its own help, hidden from root help.
@@ -119,6 +120,7 @@ fn canary_path(env: &HermeticTestEnv) -> String {
         "cursor",
         "gh",
         "tmux",
+        "ssh",
         "kiro-cli",
         "kiro-cli-chat",
     ] {
@@ -493,6 +495,7 @@ human_properties! {
     restart => "restart", stop_agent => "stop-agent",
     doctor => "doctor", approvals => "approvals", leaders => "leaders",
     route => "route", leader_prompt => "leader-role", profile => "profile", install_skill => "install-skill",
+    node => "node",
     claim_leader => "claim-leader",
     pi => "pi", codex => "codex", claude => "claude", copilot => "copilot", grok => "grok", kiro => "kiro", inbox => "inbox",
 }
