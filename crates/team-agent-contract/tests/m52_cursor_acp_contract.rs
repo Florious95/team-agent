@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use team_agent_contract::contract::{descriptor::*, types::Support};
-use team_agent_contract::providers::{owned_relay_worker, structured_leaf, Launch, Session, Tools};
+use team_agent_contract::providers::{owned_relay_worker, structured_leaf, Launch, ModelVerification, Session, Tools};
 use team_agent_contract::structured::{Dialect, Event};
 
 const ID: &str = "cursor_acp";
@@ -138,7 +138,8 @@ fn a_resumed_session_is_loaded_by_id_without_the_role() {
 #[test]
 fn a_reported_model_must_match_and_stopping_is_bounded() {
     let accept = launch().accept_model;
-    assert!(accept("model-x", Some("model-x")) && accept("model-x", None));
-    assert!(!accept("model-x", Some("model-y")));
+    assert!(matches!(accept("model-x", Some("model-x")), Ok(ModelVerification::Verified)));
+    assert!(matches!(accept("model-x", None), Ok(ModelVerification::Unverified)));
+    assert!(accept("model-x", Some("model-y")).is_err());
     assert!(launch().eof_grace > Duration::ZERO && launch().eof_grace <= Duration::from_secs(10));
 }
