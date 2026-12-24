@@ -42,7 +42,7 @@ pub(super) fn supervise(
                 relay_pid: proof.relay,
             };
             worker.session(&ready)?;
-            Some(Single::new(ready, worker.launch()?.eof_grace))
+            Some(Single::new(ready, worker.leaf_launch()?.eof_grace))
         }
     } else {
         None

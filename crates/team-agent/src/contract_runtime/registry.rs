@@ -216,7 +216,7 @@ impl NativeProvider {
             Self::Pi => Ok(pi::server_key(identity)),
             Self::Claude => Ok(claude::server_key(identity)),
             Self::Agy => Ok(agy::server_name(identity)),
-            Self::Structured(d) => Ok((structured_leaf::launch(d)?.server_key)(identity)),
+            Self::Structured(d) => Ok((structured_leaf::leaf_launch(d)?.server_key)(identity)),
             Self::Kiro | Self::Cursor => Ok(self.server_key()?.into()),
         }
     }

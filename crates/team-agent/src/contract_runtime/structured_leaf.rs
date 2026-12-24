@@ -20,7 +20,7 @@ pub(crate) fn admit(id: &ProviderId) -> Result<(), ConfigError> {
     Ok(())
 }
 
-pub(super) fn launch(d: &ProviderDescriptor) -> Result<&'static Launch, ContractError> {
+pub(super) fn leaf_launch(d: &ProviderDescriptor) -> Result<&'static Launch, ContractError> {
     structured_leaf(d.identity.id)
         .ok_or(ContractError::UnknownProvider)?
         .launch
@@ -33,7 +33,7 @@ pub(super) fn discover(
     cwd: &Path,
     bounds: ReadBounds,
 ) -> Result<Discovery, ContractError> {
-    let installation = (launch(d)?.discover)(&command, cwd, bounds)?;
+    let installation = (leaf_launch(d)?.discover)(&command, cwd, bounds)?;
     let catalog = &installation.catalog;
     catalog.native.validate()?;
     if catalog.provider.as_str() != d.identity.id
@@ -115,7 +115,7 @@ impl PlanHook for Adapter {
                 .as_ref()
                 .map(|v| v.binding.native_session.as_str().into()),
         };
-        let invocation = (launch(self.descriptor)?.invocation)(&session)?;
+        let invocation = (leaf_launch(self.descriptor)?.invocation)(&session)?;
         // The first relay argument is transferred into relay-grant by the host
         // before constructing the launch script. All others are native argv.
         let grant =

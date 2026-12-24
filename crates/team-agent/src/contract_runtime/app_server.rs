@@ -42,12 +42,12 @@ impl Worker {
         &self,
     ) -> Result<Option<Box<dyn team_agent_contract::structured::Dialect>>, String> {
         match &self.session {
-            Some(session) => (self.launch()?.dialect)(session).map(Some),
+            Some(session) => (self.leaf_launch()?.dialect)(session).map(Some),
             None => Ok(None),
         }
     }
 
-    pub(crate) fn launch(&self) -> Result<&'static team_agent_contract::providers::Launch, String> {
+    pub(crate) fn leaf_launch(&self) -> Result<&'static team_agent_contract::providers::Launch, String> {
         team_agent_contract::providers::structured_leaf(
             self.grant["observation"]["provider"]
                 .as_str()
@@ -59,7 +59,7 @@ impl Worker {
 
     pub(crate) fn model(&self, actual: Option<String>) -> Result<Option<String>, String> {
         if let Some(session) = &self.session {
-            if !(self.launch()?.accept_model)(&session.model, actual.as_deref()) {
+            if !(self.leaf_launch()?.accept_model)(&session.model, actual.as_deref()) {
                 return Err(INVALID.into());
             }
             return Ok(Some(session.model.clone()));
