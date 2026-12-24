@@ -10,7 +10,7 @@ The current daily forms below are coverage authorities, not permission to execut
 ### Current documented forms
 ```text
 team-agent --version
-team-agent node add build builder --workspace ~/project
+team-agent node add build builder --workspace '~/project'
 team-agent node list --json
 team-agent node remove build
 team-agent start reviewer --node build --team review
@@ -157,11 +157,11 @@ For an Antigravity worker, use `provider: agy` and choose a model ID from `team-
 
 ## Operate a team over SSH
 
-Use `node add NAME SSH_TARGET [--workspace REMOTE_DIR]` with a configured SSH alias, `user@host` or `ssh://[user@]host[:port]`. Verify host trust in your terminal first. Registration checks noninteractive login and the remote Team Agent protocol, not workspace existence. Only the target and optional workspace are stored under `~/.team-agent/nodes.json`. `node list` and `node remove NAME` work locally. Removing a node does not stop its teams. All three accept `--json`.
+Use `node add NAME SSH_TARGET [--workspace REMOTE_DIR]` with a configured SSH alias, `user@host` or `ssh://[user@]host[:port]`. Verify host trust in your terminal first. Registration checks noninteractive login and the remote Team Agent protocol, not workspace existence. The current local workspace stores the address and optional remote directory in `.team/nodes.json`. Register again in each workspace after upgrading; the old global file is ignored. `node list` and `node remove NAME` work locally. Removing a node ends automatic replies here without stopping its remote teams. All three accept `--json`.
 
 Put `--node NAME` after the operation on start, stop, restart, team, agent, send, schedule, status, inbox, locate, leaders, doctor, approvals, profile, claim-leader, models or migrate. There is no local fallback. Use absolute remote paths or quote `'~/project'` so the remote login expands it. Supply `--workspace` if none was registered. Message files, stdin and role files are read locally. Provider launch and installation are local operations.
 
-A team created this way has a mailbox leader, not a leader pane. Read replies once using the returned `reply_command`; keep the same node on follow-ups. To change owners use `claim-leader --team TEAM` and confirm only an authorized takeover. If the connection drops after submission, check remote status before repeating a mutation. A send can be retried with identical content and the same `--message-id`.
+A remote team has a mailbox leader, not a leader pane. When a single local team leader starts or claims it, member replies arrive in that conversation automatically, labelled with the node. Sending alone never redirects replies. Otherwise use the returned `reply_command` once; keep the same node on follow-ups. Use `team-agent claim-leader --node NAME --team TEAM --confirm` only for an authorized takeover. If the connection drops after submission, check remote status before repeating a mutation. A send can be retried with identical content and the same `--message-id`.
 
 ## Configure once, use start/stop
 

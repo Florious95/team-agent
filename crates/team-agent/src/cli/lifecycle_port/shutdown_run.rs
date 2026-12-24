@@ -59,6 +59,11 @@ pub(super) fn shutdown_with_transport_and_state(
         Some(state) => state,
         None => shutdown_state_for_team(&run_workspace, team)?,
     };
+    let selected = crate::state::projection::team_state_key(&state);
+    let return_residuals = crate::cli::node::returns::stop(&run_workspace, |route| {
+        route.team == selected || team.is_none() && state["session_name"].is_string()
+            && state["teams"][&route.team]["session_name"] == state["session_name"]
+    }, deadline.remaining());
     let _followups = crate::station::agenda::Store::stop_submits(&run_workspace,
         &crate::state::projection::team_state_key(&state), None).map_err(CliError::Runtime)?;
     #[cfg(unix)]
@@ -384,13 +389,14 @@ pub(super) fn shutdown_with_transport_and_state(
     // the world; #248 post-verify facts must be current, not the entry view).
     let verify_table =
         shutdown_table_snapshot(&run_workspace, &mut probe_degraded, "post_verify");
-    let process_residuals = process_residuals(
+    let mut process_residuals = process_residuals(
         &run_workspace,
         team,
         &root_pids,
         &process_protection,
         &verify_table,
     );
+    process_residuals.extend(return_residuals);
     deadline.check("stop_coordinator")?;
     let mut coordinator_timeout = false;
     let mut coordinator_post_stop = CoordinatorStopObservation::NotNeeded;

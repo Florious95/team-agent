@@ -27,9 +27,7 @@ struct Registry {
 pub(super) fn check_name(name: &str) -> Result<(), CliError> {
     if name.len() <= 64
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
     {
         Ok(())
     } else {
@@ -67,8 +65,7 @@ fn valid_target(target: &str) -> bool {
             _ => return false,
         }
     } else {
-        host.split_once(':')
-            .map_or((host, None), |(host, port)| (host, Some(port)))
+        host.split_once(':').map_or((host, None), |(host, port)| (host, Some(port)))
     };
     !host.is_empty() && port.is_none_or(|p| url.is_some() && p.parse::<u16>().is_ok_and(|n| n > 0))
 }
@@ -81,21 +78,15 @@ fn invalid(path: &Path) -> Failure {
     )
 }
 
-fn path() -> Result<PathBuf, Failure> {
-    let home = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| invalid(Path::new("~/.team-agent/nodes.json")))?;
-    Ok(PathBuf::from(home).join(".team-agent/nodes.json"))
+fn path(workspace: &Path) -> PathBuf {
+    workspace.join(".team/nodes.json")
 }
 
 fn read(path: &Path) -> Result<Registry, Failure> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(Registry {
-                schema_version: 1,
-                nodes: BTreeMap::new(),
-            })
+            return Ok(Registry { schema_version: 1, nodes: BTreeMap::new() })
         }
         Err(_) => return Err(invalid(path)),
     };
@@ -122,7 +113,7 @@ pub(super) fn private_file(path: &Path) -> io::Result<fs::File> {
     options.write(true).create_new(true).open(path)
 }
 
-fn save(path: &Path, registry: &Registry) -> io::Result<()> {
+pub(super) fn save(path: &Path, registry: &impl Serialize) -> io::Result<()> {
     let temp = path.with_extension(format!("{}.tmp", client::nonce()));
     let mut file = private_file(&temp)?;
     let result = (|| {
@@ -139,27 +130,22 @@ fn save(path: &Path, registry: &Registry) -> io::Result<()> {
 
 impl Registry {
     fn missing(&self, name: &str) -> Failure {
-        let names = self
-            .nodes
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let names = self.nodes.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
         Failure::new(
             "node_not_found",
             format!("No node named {name}. Registered nodes: [{names}]."),
-            "Run team-agent node list or team-agent node add NAME SSH_TARGET.",
+            "Nodes are registered per workspace. Run team-agent node list or team-agent node add NAME SSH_TARGET [--workspace REMOTE_DIR].",
         )
     }
 }
 
-pub(super) fn lookup(name: &str) -> Result<Node, Failure> {
-    let mut registry = read(&path()?)?;
+pub(super) fn lookup(workspace: &Path, name: &str) -> Result<Node, Failure> {
+    let mut registry = read(&path(workspace))?;
     registry.nodes.remove(name).ok_or_else(|| registry.missing(name))
 }
 
-fn update(name: &str, node: Option<Node>) -> Result<Value, Failure> {
-    let path = path()?;
+pub(super) fn lock(workspace: &Path) -> Result<fs::File, Failure> {
+    let path = path(workspace);
     let dir = path.parent().ok_or_else(|| invalid(&path))?;
     fs::create_dir_all(dir).map_err(|_| invalid(&path))?;
     let lock = fs::OpenOptions::new()
@@ -169,7 +155,14 @@ fn update(name: &str, node: Option<Node>) -> Result<Value, Failure> {
         .open(dir.join("nodes.lock"))
         .map_err(|_| invalid(&path))?;
     lock.lock().map_err(|_| invalid(&path))?;
+    Ok(lock)
+}
+
+fn update(workspace: &Path, name: &str, node: Option<Node>) -> Result<Value, Failure> {
+    let path = path(workspace);
+    let _lock = lock(workspace)?;
     let mut registry = read(&path)?;
+    let remove = node.is_none();
     let receipt = if let Some(node) = node {
         let previous = registry.nodes.get(name);
         if previous.is_some_and(|n| n != &node) {
@@ -188,18 +181,24 @@ fn update(name: &str, node: Option<Node>) -> Result<Value, Failure> {
         registry.nodes.insert(name.into(), node);
         receipt
     } else {
-        registry
-            .nodes
-            .remove(name)
-            .ok_or_else(|| registry.missing(name))?;
+        registry.nodes.remove(name).ok_or_else(|| registry.missing(name))?;
         json!({"ok":true, "status":"removed", "node":name})
     };
     save(&path, &registry).map_err(|_| invalid(&path))?;
+    if remove {
+        let residuals =
+            super::returns::stop(workspace, |route| route.node == name, std::time::Duration::from_secs(10));
+        if !residuals.is_empty() {
+            return Ok(
+                json!({"ok":false, "status":"failed","node":name, "residuals":{"processes":residuals}}),
+            );
+        }
+    }
     Ok(receipt)
 }
 
-fn list() -> Result<Value, Failure> {
-    let registry = read(&path()?)?;
+fn list(workspace: &Path) -> Result<Value, Failure> {
+    let registry = read(&path(workspace))?;
     let nodes: Vec<_> = registry
         .nodes
         .into_iter()
@@ -208,22 +207,32 @@ fn list() -> Result<Value, Failure> {
     Ok(json!({"ok":true,"nodes":nodes}))
 }
 
-pub(super) fn manage(args: &[String], as_json: bool) -> Result<ExitCode, CliError> {
+pub(super) fn manage(local: &Path, args: &[String], as_json: bool) -> Result<ExitCode, CliError> {
     let words = positions(args).map(|i| args[i].as_str()).collect::<Vec<_>>();
     let workspace = option(args, "--workspace");
     let result = match words.as_slice() {
-        ["list"] if workspace.is_none() => list(),
+        ["list"] if workspace.is_none() => list(local),
         ["remove", name] if workspace.is_none() => {
             check_name(name)?;
-            update(name, None)
+            update(local, name, None)
         }
         ["add", name, target] => {
             check_name(name)?;
-            if !valid_target(target) { return Err(usage("invalid SSH_TARGET; use a host alias, user@host or ssh://[user@]host[:port] without a password")); }
-            if let Some(path) = workspace { check_path(path)?; }
-            update(name, Some(Node { ssh_target: target.to_string(), workspace: workspace.map(str::to_string) }))
+            if !valid_target(target) {
+                return Err(usage("invalid SSH_TARGET; use a host alias, user@host or ssh://[user@]host[:port] without a password"));
+            }
+            if let Some(path) = workspace {
+                check_path(path)?;
+            }
+            update(
+                local,
+                name,
+                Some(Node { ssh_target: target.to_string(), workspace: workspace.map(str::to_string) }),
+            )
         }
-        _ => return Err(usage("Use team-agent node add NAME SSH_TARGET [--workspace REMOTE_DIR], node list or node remove NAME")),
+        _ => return Err(usage(
+            "Use team-agent node add NAME SSH_TARGET [--workspace REMOTE_DIR], node list or node remove NAME",
+        )),
     };
     let value = match result {
         Ok(value) => value,
@@ -244,11 +253,7 @@ pub(super) fn manage(args: &[String], as_json: bool) -> Result<ExitCode, CliErro
             );
         }
     } else {
-        println!(
-            "Node {} {}.",
-            words[1],
-            value["status"].as_str().unwrap_or_default()
-        );
+        println!("Node {} {}.", words[1], value["status"].as_str().unwrap_or_default());
     }
-    Ok(ExitCode::Ok)
+    Ok(if value["ok"] == false { ExitCode::Error } else { ExitCode::Ok })
 }

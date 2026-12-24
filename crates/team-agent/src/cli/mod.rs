@@ -26,6 +26,9 @@ pub(crate) use guidance::{leader_claim_action, send_command, shell_quote};
 pub(crate) use guidance::split_shell_argv;
 mod arguments;
 mod node;
+#[doc(hidden)]
+pub use node::returns::run as run_node_return;
+pub(crate) use node::returns::registered as registered_node_return;
 #[cfg(test)]
 pub(crate) mod guidance_oracle;
 mod intent;

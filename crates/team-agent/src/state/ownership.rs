@@ -249,7 +249,13 @@ pub struct OwnershipWrite {
 }
 
 pub(crate) fn write_node_owner(state: &mut Value, team_key: &str, epoch: u64) {
-    let record = serde_json::json!({"kind":"node","owner_epoch":epoch});
+    let mut record = serde_json::json!({"kind":"node","owner_epoch":epoch});
+    let previous = &super::node_owner::row(state, team_key)["team_owner"];
+    if let Some(id) = super::node_owner::holder(team_key)
+        .or_else(|| previous["holder"].as_str().filter(|_| super::node_owner::is_node(previous)))
+    {
+        record["holder"] = serde_json::json!(id);
+    }
     write_owner(state, team_key, OwnershipWrite::new()
         .with_team_owner(record.clone()).with_leader_receiver(record).with_owner_epoch(epoch));
 }

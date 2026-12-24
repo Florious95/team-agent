@@ -11,7 +11,7 @@ For an external Leader, run `team-agent pair-leader codex` in Codex App or `team
 
 ## SSH nodes
 
-Register a trusted SSH host with `team-agent node add build builder --workspace ~/project` (quote the remote path in a shell). Use `team-agent node list --json` to check registrations. Add `--node build` to the requested operation and follow-ups; paths are remote except for message and role inputs. A remote mailbox leader receives stored replies: use the returned `reply_command` once. `team-agent node remove build` only forgets the local registration.
+Register a trusted SSH host per local workspace with `team-agent node add build builder --workspace '~/project'`. Check `team-agent node list --json`. Add `--node build` to operations and follow-ups; paths are remote except for message and role inputs. If you lead one local team and start or claim a remote team, member replies return automatically to this conversation. Sending alone does not redirect replies. Otherwise use the returned `reply_command` once. `team-agent node remove build` stops local replies, not the remote team.
 
 ## Do not poll
 

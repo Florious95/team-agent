@@ -1,5 +1,7 @@
 //! Route checked arguments before workspace selection. Only content is local.
 mod client;
+mod page;
+pub(super) mod returns;
 mod serve;
 mod store;
 
@@ -78,9 +80,7 @@ fn check_path(path: &str) -> Result<(), CliError> {
     if remote_path(path) {
         Ok(())
     } else {
-        Err(usage(format!(
-            "remote path must be absolute or start with ~/: {path}"
-        )))
+        Err(usage(format!("remote path must be absolute or start with ~/: {path}")))
     }
 }
 
@@ -120,12 +120,11 @@ pub(super) fn dispatch(command: &str, args: &[String], cwd: &Path) -> Result<Exi
     }
     let mut tokens = checked.tokens;
     let as_json = option(&tokens, "--json").is_some();
+    let local = crate::model::paths::canonical_run_workspace(cwd).map_err(|e| usage(e.to_string()))?;
     if command == "node" {
-        return store::manage(&tokens, as_json);
+        return store::manage(&local, &tokens, as_json);
     }
-    let name = option(&tokens, "--node")
-        .ok_or_else(|| usage("missing --node"))?
-        .to_owned();
+    let name = option(&tokens, "--node").ok_or_else(|| usage("missing --node"))?.to_owned();
     store::check_name(&name)?;
     if let Some(i) = tokens.iter().position(|s| s.starts_with("--node=")) {
         tokens.remove(i);
@@ -155,7 +154,7 @@ pub(super) fn dispatch(command: &str, args: &[String], cwd: &Path) -> Result<Exi
             return Err(usage("raw send conflicts with --mailbox"));
         }
     }
-    let node = match store::lookup(&name) {
+    let node = match store::lookup(&local, &name) {
         Ok(node) => node,
         Err(failure) => return Ok(failure.emit(&name, as_json, true)),
     };
@@ -164,9 +163,7 @@ pub(super) fn dispatch(command: &str, args: &[String], cwd: &Path) -> Result<Exi
         || command == "send" && option(&tokens, "--to-leader").is_some()
         || command == "restart" && directory.is_some();
     if !unscoped && option(&tokens, "--workspace").is_none() {
-        let remote = node
-            .workspace
-            .ok_or_else(|| usage("provide a remote --workspace PATH"))?;
+        let remote = node.workspace.ok_or_else(|| usage("provide a remote --workspace PATH"))?;
         tokens.insert(0, format!("--workspace={remote}"));
     }
     let mut content = String::new();
@@ -189,6 +186,11 @@ pub(super) fn dispatch(command: &str, args: &[String], cwd: &Path) -> Result<Exi
             return Err(usage("invalid --role-file"));
         }
     }
+    let eligible = requests_return(operation, &tokens);
+    let team = eligible.then(|| returns::leader(&local)).flatten();
+    let recognized = team.is_some();
+    let leader = team.and_then(|team| returns::identify(&local, team));
+    let stopping = matches!(operation, "stop" | "stop-agent") && option(&tokens, "--dry-run").is_none();
     let mut argv = vec![command.to_owned()];
     if matches!(command, "team" | "agent") {
         argv.push(operation.to_owned());
@@ -198,11 +200,81 @@ pub(super) fn dispatch(command: &str, args: &[String], cwd: &Path) -> Result<Exi
         node: name,
         argv,
         content_len: content.len(),
+        reply: leader.as_ref().map(|l| Return { holder: l.holder.clone(), hold: false }),
     };
-    Ok(match client::execute(&node.ssh_target, &request, &content) {
-        Ok(result) => result.emit(&request.node, as_json),
-        Err(failure) => failure.emit(&request.node, as_json, true),
-    })
+    let target = &node.ssh_target;
+    let mut answer = None;
+    let result = client::execute(target, &request, &content, &mut answer);
+    let (_, _, args) = split(command, &request.argv[1..]);
+    let ready = answer
+        .as_ref()
+        .filter(|a| a["status"] == "ready")
+        .and_then(|a| serde_json::from_value::<Scope>(a.clone()).ok())
+        .filter(Scope::valid);
+    let mut receipt = Replies::default();
+    let mut result = match result {
+        Ok(output) => output,
+        Err(failure) => {
+            if let (Some(leader), Some(scope)) = (&leader, ready.as_ref()) {
+                returns::activate(&local, leader, &request.node, target, scope, true);
+            }
+            return Ok(failure.emit(&request.node, as_json, true));
+        }
+    };
+    if result.code == ExitCode::Ok && eligible {
+        let manual = result.manual(&request.node, as_json);
+        let unavailable = "The reply connection could not be started on this computer.";
+        if let Some(leader) = &leader {
+            let reason = answer.as_ref().and_then(|a| a["reason"].as_str());
+            if let Some(scope) = ready.as_ref().filter(|_| manual.is_none()) {
+                receipt.auto = returns::activate(&local, leader, &request.node, target, scope, false);
+                if !receipt.auto {
+                    receipt.command = Some(scope.command(&request.node));
+                    receipt.note = Some(unavailable.into());
+                }
+            } else if operation != "send" {
+                // A racing holder can win the compare-and-save after scope
+                // was announced. Its manual receipt supersedes that offer.
+                let conflict = ready.is_some() && manual.is_some();
+                receipt.note = match reason {
+                    Some("held_by_another") => takeover_note(&request.node, manual.as_ref(), args),
+                    None if conflict => takeover_note(&request.node, manual.as_ref(), args),
+                    Some("cursor_unreadable") => Some(
+                        "The node mailbox position could not be read, so automatic replies were not set up."
+                            .into(),
+                    ),
+                    None if answer.is_none() => Some(
+                        "This node's team-agent does not support automatic replies. Upgrade it to use them."
+                            .into(),
+                    ),
+                    _ => None,
+                };
+            }
+        } else if recognized && operation != "send" {
+            receipt.note = Some(unavailable.into());
+        }
+    }
+    if result.code == ExitCode::Ok && stopping {
+        let outcome = serde_json::from_slice::<Value>(&result.stdout).unwrap_or(Value::Null);
+        let stopped = &outcome["scope"];
+        let team = option(args, "--team").or_else(|| stopped["team"].as_str());
+        if let Some(ws) = stopped["workspace"].as_str().or_else(|| option(args, "--workspace")) {
+            if let Some(scope) = returns::drain(&local, target, ws, team, positions(args).next().is_none()) {
+                let command = scope.command(&request.node);
+                receipt.note =
+                    Some(format!("Some replies may still be in the node mailbox. Read them with: {command}"));
+                receipt.command = Some(command);
+            }
+        }
+    }
+    Ok(result.emit(&request.node, as_json, receipt))
+}
+
+fn takeover_note(node: &str, manual: Option<&Scope>, args: &[String]) -> Option<String> {
+    let ws = manual.map(|s| s.workspace.as_str()).or_else(|| option(args, "--workspace"))?;
+    let team = manual.map(|s| s.team.as_str()).or_else(|| option(args, "--team"))?;
+    Some(format!("Replies already return to another leader. To take over, run: team-agent claim-leader --node {node} --workspace {} --team {} --confirm",
+        super::shell_quote(ws),super::shell_quote(team)))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -210,6 +282,86 @@ struct Request {
     node: String,
     argv: Vec<String>,
     content_len: usize,
+    #[serde(rename = "return", skip_serializing_if = "Option::is_none")]
+    reply: Option<Return>,
+}
+
+fn requests_return(op: &str, args: &[String]) -> bool {
+    matches!(
+        op,
+        "start"
+            | "restart"
+            | "add"
+            | "reset"
+            | "clone"
+            | "fork"
+            | "reset-agent"
+            | "clone-agent"
+            | "fork-agent"
+            | "claim-leader"
+            | "send"
+    ) && option(args, "--dry-run").is_none()
+        && option(args, "--pane").is_none()
+        && option(args, "--to-leader").is_none()
+}
+
+fn valid_holder(token: &str) -> bool {
+    token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Return {
+    holder: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hold: bool,
+}
+
+#[derive(Default)]
+struct Replies {
+    auto: bool,
+    command: Option<String>,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Scope {
+    workspace: String,
+    team: String,
+    after: String,
+}
+
+impl Scope {
+    fn valid(&self) -> bool {
+        self.workspace.starts_with('/')
+            && !self.workspace.chars().any(char::is_control)
+            && crate::model::paths::encode_scope_component(&self.team).is_ok()
+            && page::position(&self.after)
+    }
+
+    fn command(&self, node: &str) -> String {
+        format!(
+            "team-agent inbox leader --node {node} --workspace {} --team {} --after {} --wait 600 --json",
+            super::shell_quote(&self.workspace),
+            super::shell_quote(&self.team),
+            self.after
+        )
+    }
+
+    // Older peers convey the position only in a manual receipt. Recognise
+    // exactly that grammar, then rebuild it with the locally registered name.
+    fn manual(text: &str) -> Option<Self> {
+        let unquote = |s: &str| {
+            s.strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .map_or_else(|| s.to_owned(), |s| s.replace("'\\''", "'"))
+        };
+        let (name, tail) =
+            text.strip_prefix("team-agent inbox leader --node ")?.split_once(" --workspace ")?;
+        let (tail, after) = tail.strip_suffix(" --wait 600 --json")?.rsplit_once(" --after ")?;
+        let (workspace, team) = tail.rsplit_once(" --team ")?;
+        let scope = Self { workspace: unquote(workspace), team: unquote(team), after: after.into() };
+        (store::check_name(name).is_ok() && scope.valid() && text == scope.command(name)).then_some(scope)
+    }
 }
 
 struct Failure {
@@ -225,12 +377,7 @@ fn note(name: &str) -> String {
 
 impl Failure {
     fn new(reason: &'static str, error: impl Into<String>, action: impl Into<String>) -> Self {
-        Self {
-            reason,
-            error: error.into(),
-            action: action.into(),
-            message_id: None,
-        }
+        Self { reason, error: error.into(), action: action.into(), message_id: None }
     }
 
     fn unknown(request: &Request) -> Self {
@@ -247,11 +394,7 @@ impl Failure {
                 && positions(args).next().is_some_and(|i| args[i] == "list")
             || option(args, "--dry-run").is_some();
         let action = if let Some(id) = id {
-            format!(
-                "Resend the same message with --node {} --message-id {}.",
-                request.node,
-                shell_quote(id)
-            )
+            format!("Resend the same message with --node {} --message-id {}.", request.node, shell_quote(id))
         } else if readonly {
             format!("You can safely rerun this query with --node {}.", request.node)
         } else {

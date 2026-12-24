@@ -438,9 +438,19 @@ fn provider_mcp_process_orphans(scope: &OrphanScanScope, commands: ProcessTable,
     protected: &BTreeSet<u32>, owned: &BTreeSet<u32>) -> Vec<OrphanRecord> {
     commands.into_rows().into_iter()
         .filter(|row| !protected.contains(&row.pid) && (is_provider_or_mcp_workspace_command(&row.command)
+            || row.command.contains(" __node-return --workspace ")
             || row.command.contains(" submit-owner --workspace ") || row.command.contains(" submit-executor --workspace ")))
         .filter_map(|process| {
             let argv = crate::platform::argv::argv_tokens(process.pid);
+            if let Some(registered) = argv.as_deref().and_then(|args|
+                crate::cli::registered_node_return(scope.workspace(), process.pid, args))
+            {
+                return (!registered).then(|| OrphanRecord {
+                    kind: "node_return", pid: Some(Pid::new(process.pid)), session: None,
+                    tmux_socket: None, workspace: Some(scope.workspace().to_owned()),
+                    command: Some(process.command), action: "report", reason: OrphanReason::Unowned,
+                });
+            }
             let submit = argv.as_deref().and_then(|args|
                 crate::station::agenda::registered_submit_runtime(scope.workspace(), process.pid, args));
             if submit == Some(true) || (submit.is_none() && !is_provider_or_mcp_workspace_command(&process.command)) {
