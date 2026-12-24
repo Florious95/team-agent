@@ -18,7 +18,7 @@ use team_agent_contract::host::{
     command::*,
     digest, digest_hex,
     materialize::ScopedMaterializer,
-    process::{fingerprint_file, resolve_cwd},
+    process::{fingerprint_file, resolve_cwd, sample_process, ProcessState},
     tmux::{HostLimits, SharedTmux, TmuxHost},
     transport::PhysicalTransport,
 };
@@ -909,9 +909,15 @@ pub(crate) fn start_needs_reconciliation(workspace: &Path, team: &str, seat: &Se
         || (seat.status == SeatStatus::Starting && seat.physical.is_none())
         || row.get("session_id").and_then(serde_json::Value::as_str) != seat.session.as_ref().map(|session| session.native_session.as_str())
         || (seat.status == SeatStatus::Stopped && row.get("status").and_then(serde_json::Value::as_str) != Some("stopped"))
-        || (seat.status != SeatStatus::Stopped && row.get("status").and_then(serde_json::Value::as_str) != Some("running")))
-        || matches!(class, Some(ExistingStart::FinishReceipt(_) | ExistingStart::Pending(_) | ExistingStart::Blocked(_)));
+        || (seat.status != SeatStatus::Stopped && row.get("status").and_then(serde_json::Value::as_str) != Some("running")));
     if needs_projection { return Ok(true); }
+    if matches!(class, Some(ExistingStart::FinishReceipt(_) | ExistingStart::Pending(_) | ExistingStart::Blocked(_))) {
+        // Only a confirmed late exit may pass planning to start's locked recovery.
+        return Ok(!current.as_ref().zip(record).is_some_and(|(seat, op)| matches!(
+            unfinished_stop_process(seat, std::slice::from_ref(op)),
+            Some(ProcessState::Exited | ProcessState::Replaced)
+        )));
+    }
     if let Some(current) = current.filter(|current| current.status != SeatStatus::Stopped) {
         if let Some(target) = current.physical.as_ref().filter(|target| target.shared_endpoint
             && team_agent_contract::host::process::sample_process(&target.process) == team_agent_contract::host::process::ProcessState::Alive) {
@@ -969,6 +975,25 @@ pub(super) fn native_seat_lock(workspace: &Path, team: &str, seat: &SeatId, addi
 
 pub(crate) fn involves_seat(operation: &OperationRecord, seat: &SeatId) -> bool {
     operation.target.identity.seat == *seat || operation.parent.as_ref().is_some_and(|parent| parent.identity.seat == *seat)
+}
+
+/// A late exit is a stop only for the exact generation under teardown.
+pub(crate) fn unfinished_stop_process(
+    seat: &SeatRecord,
+    operations: &[OperationRecord],
+) -> Option<ProcessState> {
+    let stopping = operations.iter().any(|op| {
+        op.kind == TransactionKind::Teardown
+            && op.target.identity == seat.identity
+            && matches!(op.outcome, Outcome::Running | Outcome::NeedsRecovery)
+    });
+    stopping.then(|| match &seat.physical {
+        Some(target) => sample_process(&target.process),
+        None => ProcessState::Unknown(team_agent_contract::host::HostError::new(
+            "native process receipt",
+            team_agent_contract::host::HostErrorKind::Unknown,
+        )),
+    })
 }
 
 fn recover_incomplete(backend: &mut Backend, seat: &SeatId) -> Result<Option<OperationRecord>, BackendError> {

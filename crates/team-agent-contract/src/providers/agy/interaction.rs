@@ -64,16 +64,22 @@ fn screen<'a>(rows: &'a [&'a str]) -> Option<Screen<'a>> {
         .enumerate()
         .rev()
         .filter(|(_, line)| !line.is_empty() && line.chars().all(|c| c == '─'));
-    let (bottom, _) = rules.next()?;
+    let (bottom, rule) = rules.next()?;
     let (top, _) = rules.next()?;
-    let (first, rest) = rows[top + 1..bottom].split_first()?;
-    let first = if *first == ">" {
+    let (row, rest) = rows[top + 1..bottom].split_first()?;
+    let first = if *row == ">" {
         ""
     } else {
-        first.strip_prefix("> ")?
+        row.strip_prefix("> ")?
     };
     let single = rest.iter().all(|row| row.is_empty());
-    let input = if single && first.ends_with("(shift+tab to cycle)") {
+    const AUTO: &str = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)";
+    let clipped = rest.is_empty()
+        && first.strip_suffix("...").is_some_and(|prefix| {
+            !prefix.is_empty() && prefix != AUTO && AUTO.starts_with(prefix)
+        })
+        && row.chars().count() + 1 == rule.chars().count();
+    let input = if clipped || (single && first.ends_with("(shift+tab to cycle)")) {
         ""
     } else {
         first
