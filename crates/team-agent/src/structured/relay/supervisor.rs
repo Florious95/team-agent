@@ -21,7 +21,10 @@ pub(super) fn supervise(
         child.stdout.take().ok_or(FAILED)?,
         identity::nonce()?,
         target.protocol.clone(),
-        worker.map(|w| w.dialect()).transpose()?.flatten(),
+        worker
+            .map(|w| w.dialect().map_err(|e| w.session_failure(proof.pi, &e)))
+            .transpose()?
+            .flatten(),
     );
     let queue = target.protocol.start(&pipe, params)?;
     let single = if let Some(worker) = worker {
@@ -29,19 +32,23 @@ pub(super) fn supervise(
             worker.session(&native.initial(&pipe, proof.pi)?)?;
             None
         } else {
-            let (session_id, model) = pipe.open()?;
+            let (session_id, model) = pipe
+                .open()
+                .map_err(|e| worker.session_failure(proof.pi, &e))?;
             let ready = Probe {
                 session_id,
                 session_file: None,
                 cwd: target.scope.workspace.clone(),
-                model: worker.model(model)?,
+                model,
                 is_streaming: false,
                 is_compacting: false,
                 pending_message_count: 0,
                 pi_pid: proof.pi,
                 relay_pid: proof.relay,
             };
-            worker.session(&ready)?;
+            worker
+                .session(&ready)
+                .map_err(|e| worker.session_failure(proof.pi, &e))?;
             Some(Single::new(ready, worker.leaf_launch()?.eof_grace))
         }
     } else {

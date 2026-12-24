@@ -672,6 +672,16 @@ pub(super) fn request(
     })
 }
 
+/// A named bootstrap has no team config yet. Validate the same public
+/// command as full startup before taking any seat or team lock.
+pub(crate) fn preflight_structured(provider: &ProviderId, workspace: &Path) -> Result<(), BackendError> {
+    super::structured_leaf::admit(provider)?;
+    if team_agent_contract::providers::structured_leaf(provider.as_str()).is_some() {
+        discovery::discover_for_start(provider, workspace)?;
+    }
+    Ok(())
+}
+
 /// Team-wide native discovery/admission before the shared launcher creates any
 /// seats (including legacy peers). Bounded read-only native commands run; no
 /// runtime store, worker config, private socket, or worker process is created.
@@ -1115,10 +1125,7 @@ pub fn start(
 pub(crate) fn start_with_peer_transfer(
     workspace: &Path, team: &str, role: &RoleConfig, members: &[MemberRoute], transfer_peer: bool,
 ) -> Result<(Binding, OperationRecord), BackendError> {
-    super::structured_leaf::admit(&role.provider)?;
-    if team_agent_contract::providers::structured_leaf(role.provider.as_str()).is_some() {
-        discovery::discover_for_start(&role.provider, workspace)?;
-    }
+    preflight_structured(&role.provider, workspace)?;
     let _ownership = native_seat_lock(workspace, team, &role.id, false)?;
     let cwd = resolve_cwd(workspace)?;
     let scope = scope_for(&cwd, team)?;

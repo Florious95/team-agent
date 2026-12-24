@@ -640,22 +640,46 @@ impl LifecycleHost for PhysicalRuntime<'_> {
                     .create_file("relay-open", target.binding.as_bytes())
                     .map_err(|_| Error::Fence)?;
             }
+            let structured = crate::providers::structured_leaf(seat.provider.as_str()).is_some();
             loop {
-                if self.clock.now() >= deadline {
+                let expired = self.clock.now() >= deadline;
+                if expired && !structured {
                     return Err(Error::Host("app-server thread not confirmed"));
                 }
-                if let Ok(bytes) = std::fs::read(target.directory.path.join("relay-session")) {
+                // The supervisor publishes a terminal error on the same bound
+                // receipt as readiness. Fail immediately; the child may already
+                // have exited, so don't require liveness to report a refusal.
+                let receipt = std::fs::read(target.directory.path.join("relay-session"))
+                    .ok().filter(|bytes| !bytes.is_empty());
+                if let Some(bytes) = receipt {
                     let receipt: serde_json::Value = serde_json::from_slice(&bytes)?;
                     if receipt["pid"] != target.process.identity.pid
                         || receipt["binding"] != target.binding
                         || receipt["cwd"] != serde_json::json!(seat.cwd.path)
-                        || !receipt["model"].is_string()
                     {
                         return Err(Error::Fence);
                     }
+                    if structured {
+                        if let Some(reason) = receipt["error"].as_str() {
+                            if reason.len() > 2048 || reason.chars().any(char::is_control) {
+                                return Err(Error::Fence);
+                            }
+                            return Err(Error::StartupTimeout(format!("structured session failed: {reason}")));
+                        }
+                        match receipt["model_verification"].as_str() {
+                            Some("verified") if receipt["model"].is_string() => {}
+                            Some("unverified") if receipt["model"].is_null() || receipt["model"].is_string() => {}
+                            _ => return Err(Error::Fence),
+                        }
+                    } else if !receipt["model"].is_string() {
+                        return Err(Error::Fence);
+                    }
+                    if expired {
+                        break;
+                    }
                     host.validate_target(&target, self.clock, deadline)
                         .map_err(host_error)?;
-                    let source = if crate::providers::structured_leaf(seat.provider.as_str()).is_some() {
+                    let source = if structured {
                         "relay-session"
                     } else {
                         "codex-thread"
@@ -671,8 +695,12 @@ impl LifecycleHost for PhysicalRuntime<'_> {
                         CaptureOrigin::CurrentNativeSession,
                     ));
                 }
+                if expired {
+                    break;
+                }
                 self.clock.sleep(self.settings.limits.poll_interval)
             }
+            return Err(Error::Host("structured session not confirmed"));
         }
         let capture = |host: &mut TmuxHost<RealCommandRunner>| {
             host.capture(&target, self.clock, deadline, self.settings.freshness)

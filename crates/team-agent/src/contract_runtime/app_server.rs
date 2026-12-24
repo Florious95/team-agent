@@ -16,7 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 use team_agent_contract::{
-    contract::types::SeatId, host::process::process_parent_birth, providers::owned_relay_worker,
+    contract::types::SeatId,
+    host::process::process_parent_birth,
+    orchestration::store::SeatRecord,
+    providers::{owned_relay_worker, structured_leaf, ModelVerification},
 };
 
 fn wait(path: &Path) -> Result<Vec<u8>, String> {
@@ -47,7 +50,9 @@ impl Worker {
         }
     }
 
-    pub(crate) fn leaf_launch(&self) -> Result<&'static team_agent_contract::providers::Launch, String> {
+    pub(crate) fn leaf_launch(
+        &self,
+    ) -> Result<&'static team_agent_contract::providers::Launch, String> {
         team_agent_contract::providers::structured_leaf(
             self.grant["observation"]["provider"]
                 .as_str()
@@ -57,15 +62,6 @@ impl Worker {
         .ok_or_else(|| INVALID.into())
     }
 
-    pub(crate) fn model(&self, actual: Option<String>) -> Result<Option<String>, String> {
-        if let Some(session) = &self.session {
-            if !(self.leaf_launch()?.accept_model)(&session.model, actual.as_deref()) {
-                return Err(INVALID.into());
-            }
-            return Ok(Some(session.model.clone()));
-        }
-        Ok(actual)
-    }
     pub(crate) fn release(
         &self,
         proof: &Proof,
@@ -105,16 +101,33 @@ impl Worker {
         if self.grant["resume"]
             .as_str()
             .is_some_and(|id| id != state.session_id)
-            || self.grant["model"] != json!(state.model)
+            || (self.session.is_none() && self.grant["model"] != json!(state.model))
         {
             return Err(INVALID.into());
         }
-        identity::create(
-            &self.dir.join("relay-session"),
-            &json!({"thread":state.session_id,"cwd":state.cwd,"pid":state.pi_pid,"model":state.model,
-            "binding":self.grant["observation"]["binding"]}),
-        )?;
+        let mut receipt = json!({"thread":state.session_id,"cwd":state.cwd,"pid":state.pi_pid,
+            "model":state.model,"binding":self.grant["observation"]["binding"]});
+        if let Some(session) = &self.session {
+            let verified = self
+                .leaf_launch()?
+                .verify_model(&session.model, state.model.as_deref())?;
+            receipt["model_verification"] = json!(verified);
+        }
+        identity::create(&self.dir.join("relay-session"), &receipt)?;
         Ok(())
+    }
+
+    pub(crate) fn session_failure(&self, pid: u32, reason: &str) -> String {
+        let reason = structured::failure_reason(reason);
+        if self.session.is_some() {
+            let _ = identity::create(
+                &self.dir.join("relay-session"),
+                &json!({"pid":pid,"binding":self.grant["observation"]["binding"],
+                    "cwd":self.grant["observation"]["cwd"]["path"],
+                    "error":reason}),
+            );
+        }
+        reason
     }
 }
 
@@ -236,6 +249,51 @@ pub(crate) fn carrier(
     ))
 }
 
+/// Only a receipt belonging to this physical session can attest its model.
+fn model_evidence(
+    seat: &SeatRecord,
+    requested: &str,
+    receipt: &Value,
+) -> Option<ModelVerification> {
+    let target = seat.physical_target().ok()?;
+    let session = seat.session.as_ref()?;
+    if receipt["thread"] != session.native_session.as_str()
+        || receipt["pid"] != target.process.identity.pid
+        || receipt["binding"] != target.binding
+        || receipt["cwd"] != json!(seat.cwd.path)
+        || !(receipt["model"].is_string() || receipt["model"].is_null())
+    {
+        return None;
+    }
+    let leaf = structured_leaf(seat.provider.as_str())?;
+    let outcome = leaf
+        .launch
+        .require("launch")
+        .ok()?
+        .verify_model(requested, receipt["model"].as_str())
+        .ok()?;
+    (receipt["model_verification"] == json!(outcome)).then_some(outcome)
+}
+
+pub(super) fn project_model(seat: &SeatRecord, requested: &str, row: &mut Value) {
+    if structured_leaf(seat.provider.as_str()).is_none() {
+        return;
+    }
+    let evidence = seat
+        .physical_target()
+        .ok()
+        .and_then(|target| identity::load(&target.directory.path.join("relay-session")).ok())
+        .and_then(|(receipt, _)| model_evidence(seat, requested, &receipt).map(|v| (receipt, v)));
+    row["requested_model"] = json!(requested);
+    row["model"] = evidence
+        .as_ref()
+        .map(|(r, _)| r["model"].clone())
+        .unwrap_or(Value::Null);
+    row["model_verification"] = json!(evidence
+        .map(|(_, v)| v)
+        .unwrap_or(ModelVerification::Unverified));
+}
+
 pub(crate) fn target(
     d: &crate::direct_delivery::Directory,
     agent: &str,
@@ -277,7 +335,21 @@ pub(crate) fn target(
     };
     let grant = read("relay-grant")?;
     let native = read("relay-native")?;
-    let observed = read("relay-session")?;
+    let (observed, _) = identity::load::<Value>(&physical.directory.path.join("relay-session"))?;
+    let requested = backend::read_role(&backend.binding, &seat.identity)
+        .map_err(|_| INVALID)?
+        .model;
+    if structured_leaf(seat.provider.as_str()).is_some() {
+        let verification = model_evidence(&seat, &requested, &observed).ok_or(INVALID)?;
+        if grant["model"] != requested
+            || row["requested_model"] != requested
+            || row["model_verification"] != json!(verification)
+        {
+            return Err(INVALID.into());
+        }
+    } else if row["model"] != requested {
+        return Err(INVALID.into());
+    }
     if row[seat.provider.as_str()] != native["marker"]
         || row["provider"] != seat.provider.as_str()
         || grant["observation"]["provider"] != seat.provider.as_str()
@@ -285,10 +357,6 @@ pub(crate) fn target(
         || row["explicit_stop"] == true
         || row["pane_pid"] != physical.process.parent
         || row["pane_birth_identity"] != grant["observation"]["birth_identity"]
-        || row["model"]
-            != backend::read_role(&backend.binding, &seat.identity)
-                .map_err(|_| INVALID)?
-                .model
     {
         return Err(INVALID.into());
     }

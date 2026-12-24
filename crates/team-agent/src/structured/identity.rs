@@ -107,7 +107,7 @@ pub(crate) fn create(path: &Path, value: &impl Serialize) -> Result<Stamp> {
     Ok(stamp(&f.metadata().map_err(|_| FAILED)?))
 }
 
-pub(super) fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<(T, Stamp)> {
+pub(crate) fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<(T, Stamp)> {
     let m = metadata(path, 0o600)?;
     if !m.is_file() || m.nlink() != 1 || m.len() > 64 * 1024 {
         return Err(INVALID.into());

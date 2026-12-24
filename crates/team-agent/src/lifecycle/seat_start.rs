@@ -673,11 +673,11 @@ pub(crate) fn preflight(
         if meta.get("model").and_then(Yaml::as_str).is_none() {
             return Err(refused("this native provider requires an explicit --model"));
         }
-        // Bootstrap has no selected team yet. Check static launch authority
-        // here, before the creation guard writes its first lock.
+        // Bootstrap has no full-team preflight before its first lock.
         let id = team_agent_contract::contract::types::ProviderId::new(provider(&declaration.compiled.agent))
             .map_err(rejected)?;
-        crate::contract_runtime::admit_structured(&id).map_err(rejected)?;
+        crate::contract_runtime::backend::preflight_structured(&id, &request.workspace)
+            .map_err(rejected)?;
         if let Some(selected) =
             selected.filter(|selected| !super::launch::surface_is_leader_bootstrap(&selected.state))
         {

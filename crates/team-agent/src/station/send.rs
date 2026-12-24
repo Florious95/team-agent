@@ -952,7 +952,9 @@ fn rpc_delivery(
     }
     if phase == "uncertain" {
         result.note(Diagnostic::NoRetry);
-        result.note(Diagnostic::DeliveryError(format!("uncertain: {} confirmation unavailable; do not replay", result.rpc_route)));
+        let detail = evidence["error"].as_str().filter(|_| evidence["rid"].as_str() == rid.as_deref().ok())
+            .map(structured::failure_reason).unwrap_or_else(|| "confirmation unavailable".into());
+        result.note(Diagnostic::DeliveryError(format!("uncertain: {} {detail}; do not replay", result.rpc_route)));
     } else if phase == "not_attempted" {
         let error = reply
             .err()
@@ -975,6 +977,10 @@ impl RpcSubmission {
     pub fn begin(&self, rid: &str) -> Result<(), String> {
         crate::inbox_store::referenced(&self.root, &self.reference)?;
         self.save(rid, "uncertain", None)
+    }
+    pub fn failed(&self, rid: &str, reason: &str) -> Result<(), String> {
+        super::seat_store::write_json(&self.submission.path,
+            &json!({"v":1,"phase":"uncertain","rid":rid,"error":reason}), 4096)
     }
     pub fn reject(&self) -> Result<(), String> {
         self.submission.save("not_attempted")

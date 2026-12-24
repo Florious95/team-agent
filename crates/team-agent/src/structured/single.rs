@@ -165,9 +165,20 @@ impl Ticket {
         )?;
         // A lost binding, disconnection or timeout never grants a second write.
         // Stay here until terminal evidence even when the sender has gone away.
+        let mut accepted = false;
         for event in events {
             match event {
+                Event::Failed { reason } => {
+                    if !accepted {
+                        submit.failed(&self.rid, &reason)?;
+                        if let Some(tx) = reply {
+                            let _ = tx.try_send(Err(reason));
+                        }
+                    }
+                    break;
+                }
                 Event::Accepted { token } if token == self.rid => {
+                    accepted = true;
                     let result = relay
                         .verify()
                         .and_then(|_| submit.accept(&token, "started"))

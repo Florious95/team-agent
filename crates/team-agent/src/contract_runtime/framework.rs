@@ -291,9 +291,7 @@ pub(crate) fn project_seat_with_row(
     let relay: Option<(u32, String, Value)> = None;
     let pane_pid = relay.as_ref().map(|v| v.0)
         .or_else(|| carrier.map(|p| p.pid));
-    let pane_birth = relay
-        .as_ref()
-        .map(|v| &v.1)
+    let pane_birth = relay.as_ref().map(|v| &v.1)
         .or_else(|| carrier.map(|p| &p.birth_identity));
     let alive = seat
         .physical
@@ -337,7 +335,7 @@ pub(crate) fn project_seat_with_row(
         "generation":seat.identity.generation,"owner_team_id":team,"team_key":team,
         "session_observation":if seat.session.is_some() { "observed" } else { "unobserved" },
         "session_warning":session_warning,"native_recovery_required":needs_recovery,
-        "session_id":seat.session.map(|session| session.native_session),
+        "session_id":seat.session.as_ref().map(|session| &session.native_session),
         "native_endpoint":seat.endpoint,"native_pane":seat.pane,
         "pane_pid":pane_pid,
         "pane_birth_identity":pane_birth,
@@ -346,6 +344,8 @@ pub(crate) fn project_seat_with_row(
         "mcp_binding":binding_status,"mcp_binding_source":binding_source,"mcp_tools":tools,
         "bootstrap_used":seat.bootstrap_used});
     if let Some((_,_,marker))=relay{projected[seat.provider.as_str()]=marker;}
+    #[cfg(unix)]
+    super::app_server::project_model(&seat, &role.model, &mut projected);
     Ok(projected)
 }
 

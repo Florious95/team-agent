@@ -124,8 +124,9 @@ impl Acp {
         if let Some(error) = frame.get("error") {
             let reason = error["message"]
                 .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| error.to_string());
+                .or_else(|| error.as_str())
+                .unwrap_or("native protocol error")
+                .to_owned();
             if matches!(self.phase, Phase::Initialize | Phase::Session) {
                 return self.fail(&reason);
             }

@@ -94,6 +94,7 @@ struct State {
     frozen: bool,
     session: Option<String>,
     failed: bool,
+    terminal_reason: Option<String>,
     capture: bool,
     protocol: Protocol,
     dialect: Option<Box<dyn Dialect>>,
@@ -398,7 +399,17 @@ impl Pipe {
                         break
                     }
                 if let Ok(mut s) = state.lock() {
-                    if s.receive(v, &reject).is_err() {
+                    if let Err(reason) = s.receive(v, &reject) {
+                        // Deliver the terminal diagnostic before fail() drops the
+                        // waiter. Neither a gone caller nor a full queue may block stdout.
+                        let reason = super::failure_reason(&reason);
+                        if let Some(tx) = &s.events {
+                            let _ = tx.try_send(Event::Failed {
+                                reason: reason.clone(),
+                            });
+                        }
+                        s.terminal_reason = Some(reason);
+                        s.fail();
                         break;
                     }
                 }
@@ -490,6 +501,9 @@ impl Pipe {
         let (tx, rx) = mpsc::sync_channel(1);
         {
             let mut s = self.lock();
+            if s.failed {
+                return Err(s.terminal_reason.clone().unwrap_or_else(|| FAILED.into()));
+            }
             s.events = Some(tx);
             for v in s.dialect.as_mut().ok_or(FAILED)?.open() {
                 self.notify(v)?;
@@ -497,7 +511,12 @@ impl Pipe {
         }
         match rx.recv_timeout(TIMEOUT) {
             Ok(Event::Ready { session, model }) if !session.is_empty() => Ok((session, model)),
-            _ => Err(FAILED.into()),
+            Ok(Event::Failed { reason }) => Err(reason),
+            _ => Err(self
+                .lock()
+                .terminal_reason
+                .clone()
+                .unwrap_or_else(|| FAILED.into())),
         }
     }
 

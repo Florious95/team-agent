@@ -23,6 +23,18 @@ pub(crate) const INVALID: &str = "pi_rpc: generation or identity not verified";
 pub(crate) const FAILED: &str = "pi_rpc: channel unavailable";
 pub(crate) const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Only expose a bounded diagnostic, never a raw native frame or configuration.
+pub(crate) fn failure_reason(reason: &str) -> String {
+    if reason.trim().is_empty() || reason.len() > 4096 {
+        return "structured channel failed".into();
+    }
+    crate::redaction::redact_external_text(reason)
+        .chars()
+        .take(512)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 pub(crate) fn row<'a>(state: &'a Value, agent: &str) -> &'a Value {
     if agent == "leader" {
         &state["leader_receiver"]

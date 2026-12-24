@@ -77,15 +77,40 @@ pub struct Invocation {
     pub environment: EnvironmentDelta,
 }
 
+/// Admission is separate from evidence. A leaf may allow a session even
+/// when the peer cannot confirm the requested model, or reject it with Err.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelVerification {
+    Verified,
+    Unverified,
+}
+
 pub struct Launch {
     pub discover: fn(&PublicCommand, &Path, ReadBounds) -> Result<Installation, ContractError>,
     pub server_key: fn(&InstanceIdentity) -> String,
     pub invocation: fn(&Session) -> Result<Invocation, ContractError>,
     pub dialect: fn(&Session) -> Result<Box<dyn Dialect>, String>,
-    pub accept_model: fn(&str, Option<&str>) -> bool,
+    pub accept_model: fn(&str, Option<&str>) -> Result<ModelVerification, String>,
     /// Close stdin first. Escalate to TERM after this grace period, then
     /// enforce the supervisor's hard deadline.
     pub eof_grace: Duration,
+}
+
+impl Launch {
+    pub fn verify_model(
+        &self,
+        requested: &str,
+        observed: Option<&str>,
+    ) -> Result<ModelVerification, String> {
+        let observed = observed.filter(|id| !id.trim().is_empty());
+        let outcome = (self.accept_model)(requested, observed)?;
+        Ok(if observed.is_some() {
+            outcome
+        } else {
+            ModelVerification::Unverified
+        })
+    }
 }
 
 pub const UNVERIFIED: Reason = Reason {
