@@ -131,7 +131,8 @@ class FarEnd:
 
     def mailbox(self, action):
         """Damage the leader mailbox the way a disk or an administrator would."""
-        path = self.pc.work / ".team/inbox"
+        path = self.pc.work / ".team/inbox/current/leader"
+        require(path.is_dir(), f"fixture: no leader mailbox at {path}")
         if action == "drop":
             for item in sorted(path.rglob("*"), reverse=True):
                 item.unlink() if item.is_file() else item.rmdir()
@@ -570,6 +571,7 @@ def journey(w):
     w.ask("j4", say("FOUR" + token))
     w.arrive(["FOUR" + token])
     w.expect(sum(words[0] in m["content"] for m in w.leader.stored()) <= 1, "an old reply came again after a restart")
+    w.waiting()
     engine = w.engine()
     w.finish()
     w.ended("the team stopped", engine)
@@ -652,6 +654,10 @@ def crash(w):
                 w.expect(False, f"{point}: the waiting process was already gone")
         w.settled([say(word)])
         w.ended(f"killed when {point}", engine)
+        # Killed between typing and Enter, the text stays in the input box as a draft. Send it, as a person would
+        # before typing something else; with an empty box this does nothing.
+        w.c.tmux("send-keys", "-t", w.leader.name, "Enter")
+        time.sleep(1)
         w.automatic(w.ask(f"k{n}b", say(f"AFTER{point}{token}")), "send after a crash")
         w.arrive([word, f"AFTER{point}{token}"], once=False)
     w.finish()
@@ -688,10 +694,12 @@ def shell(w):
     token = w.token
     if not w.begin():
         return
+    w.waiting()
     engine = w.engine()
     sent = w.pc.run("send", "worker", job("s1", say("SHELL" + token)), "--node", "mini", "--json").ok()
     w.expect(sent.get("reply_command") and "replies" not in sent and "reply_note" not in sent, f"a plain shell's receipt: {sent}")
     w.arrive(["SHELL" + token])
+    w.waiting()  # between two pages there is no connection to find it by
     w.expect(w.engine() == engine, "a plain shell changed the waiting process")
     other = w.c.root / "op/other"
     other.mkdir()
@@ -758,6 +766,7 @@ def bad_peer(w):
         w.ask(f"p{n}", say(f"GOOD{kind}{token}"))
         w.arrive([f"GOOD{kind}{token}"])
     # The mailbox itself is lost: say so once, then start again without replaying anything.
+    w.waiting()
     engine = w.engine()
     w.far.mailbox("drop")
     w.nudge("pz", say("FRESH" + token))
@@ -801,6 +810,7 @@ def unreadable(w):
         return
     w.ask("u1", say("OLD" + token))
     w.arrive(["OLD" + token])
+    w.waiting()
     engine = w.engine()
     w.finish()
     w.ended("the team stopped", engine)
@@ -810,10 +820,17 @@ def unreadable(w):
         out = other.on("claim-leader", "--team", "current", "--confirm")
     finally:
         w.far.mailbox("show")
-    w.expect("replies" not in out.out and "reply_command" not in out.out, f"a binding without a position: {out}")
+    w.expect("replies" not in out.data and "reply_command" not in out.data and "could not be read" in out.data.get("reply_note", ""),
+             f"a binding without a position: {out}")
     time.sleep(3)
     w.expect(not clients(w.c, True), "a wait was started without a position")
     w.silent(["OLD" + token], other, 1)
+
+
+def stop_far(w):
+    """The case left the other team running on purpose; stop it from a plain shell, so its own helpers leave too."""
+    w.pc.run("team", "stop", "--node", "mini", "--json").ok()
+    require(not w.far.seats(), "a teammate outlived the team stop")
 
 
 def away(w):
@@ -830,6 +847,7 @@ def away(w):
     w.register(w.leader)
     w.automatic(w.leader.on("start", "worker").ok(), "start after the node came back")
     w.arrive(["KEPT" + token])
+    w.waiting()
     engine = w.engine()
     w.leader.quit()
     w.ended("the leader left", engine, 15)
@@ -839,6 +857,7 @@ def away(w):
     w.expect(len(w.leader.stored()) == stored, "mail was taken from the other computer after the leader left")
     w.expect("GONE" + token not in w.leader.history() and not (w.c.root / "pwned").exists(), "text reached the leader's old terminal")
     w.expect("worker" in w.far.seats(), "the remote team did not outlive the local leader")
+    stop_far(w)
 
 
 def local_stop(w):
@@ -849,12 +868,14 @@ def local_stop(w):
     w.leader.run("start", "helper", *FAKE, "--role", "HELPER", "--team", w.leader.team, "--json").ok()
     w.ask("t1", say("BEFORE" + token))
     w.arrive(["BEFORE" + token])
+    w.waiting()
     engine = w.engine()
     w.leader.run("team", "stop", "--team", w.leader.team, "--json").ok()
     w.ended("the local team stopped", engine, 1)
     w.nudge("t2", say("KEPT" + token))
     w.silent(["KEPT" + token], seconds=2)
     w.expect("worker" in w.far.seats(), "the remote team did not outlive the local team")
+    stop_far(w)
 
 
 def skew(w):
