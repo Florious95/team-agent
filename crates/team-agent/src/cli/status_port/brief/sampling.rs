@@ -39,11 +39,18 @@ pub(super) fn sample_native_panes(
     let exited = panes.iter().filter(|fields| {
         native_pane_pid(fields[3]).and_then(|pid| processes.get(&pid)).is_some_and(|p| p.zombie)
     }).map(|fields| (fields[0].to_string(), fields[1].to_string(), fields[2].to_string())).collect();
-    let nodes = panes
-        .into_iter()
-        .filter_map(|fields| parse_native_pane(fields, endpoint, registered, &processes))
-        .collect();
-    ProbeResult { nodes, exited }
+    let mut result = ProbeResult { exited, ..ProbeResult::default() };
+    for fields in panes {
+        let Some(node) = parse_native_pane(fields, endpoint, registered, &processes) else {
+            continue;
+        };
+        if let Some(pid) = native_pane_pid(fields[3]) {
+            let key = (node.session.clone(), node.window.clone(), node.pane.clone());
+            result.pane_pids.insert(key, pid);
+        }
+        result.nodes.push(node);
+    }
+    result
 }
 
 pub(super) fn native_pane_fields(line: &str) -> Option<[&str; 5]> {
@@ -91,7 +98,7 @@ fn parse_native_pane(
     registered: &[RegisteredNode],
     processes: &BTreeMap<u32, ProcessSnapshot>,
 ) -> Option<ProbeNode> {
-    let [session, window, pane, pid, command] = fields;
+    let [session, window, pane, pid, _] = fields;
     let session = session.to_string();
     let window = window.to_string();
     let pane = pane.to_string();
@@ -110,21 +117,14 @@ fn parse_native_pane(
     let provider = matched
         .map(|node| node.provider.clone())
         .unwrap_or_else(|| "unknown".to_string());
-    let activity = if command.is_empty() {
-        "unknown"
-    } else if matches!(command, "bash" | "fish" | "sh" | "zsh" | "-bash" | "-zsh") {
-        "idle"
-    } else {
-        "working"
-    };
     Some(ProbeNode {
         socket: endpoint.to_string(),
         session: session.clone(),
         window: window.clone(),
         pane,
         provider,
-        activity: activity.to_string(),
-        health: "normal".to_string(),
+        activity: "unknown".to_string(),
+        health: "unknown".to_string(),
         session_name: Some(session),
         evidence_method: Some("native_tmux".to_string()),
     })

@@ -35,6 +35,7 @@ fn parse_process_info(line: &str) -> Option<ProcessRow> {
 pub(crate) enum TableQuery {
     Shutdown,
     Parents,
+    LiveParents,
     Commands,
 }
 
@@ -81,6 +82,7 @@ impl ProcessTable {
         let (args, label): (&[&str], _) = match query {
             TableQuery::Shutdown => (&["-axo", "pid=,ppid=,pgid=,sess=,command="], "ps_table"),
             TableQuery::Parents => (&["-axo", "pid=,ppid="], "ps_parent"),
+            TableQuery::LiveParents => (&["-axo", "pid=,ppid=,stat=,comm="], "ps_parent"),
             TableQuery::Commands => (&["-axww", "-o", "pid=,command="], "ps_table"),
         };
         Self::sample_with(|| {
@@ -133,10 +135,18 @@ impl ProcessTable {
             let line = line.as_ref().trim();
             let row = match query {
                 TableQuery::Shutdown => parse_process_info(line),
-                TableQuery::Parents | TableQuery::Commands => (|| {
+                TableQuery::Parents | TableQuery::LiveParents | TableQuery::Commands => (|| {
                     let (pid, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
                     let (ppid, command) = match query {
                         TableQuery::Parents => (rest.trim().parse().ok()?, String::new()),
+                        TableQuery::LiveParents => {
+                            let mut fields = rest.split_whitespace();
+                            let ppid = fields.next()?.parse().ok()?;
+                            if fields.next()?.contains('Z') {
+                                return None;
+                            }
+                            (ppid, String::new())
+                        }
                         _ => (0, rest.trim().to_owned()),
                     };
                     Some(ProcessRow {
