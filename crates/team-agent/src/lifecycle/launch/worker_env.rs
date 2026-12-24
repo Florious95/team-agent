@@ -382,6 +382,11 @@ pub(crate) fn persist_command_plan_state(
             "_pending_session_id".to_string(),
             serde_json::json!(session_id.as_str()),
         );
+        if state.contains_key(super::add_agent_state::FORK_PARENT_SESSION_ID)
+            && plan.argv.iter().any(|arg| arg == "--fork-session")
+        {
+            state.insert("forked_session_id".into(), session_id.as_str().into());
+        }
     }
     let projects_root = plan
         .provider_projects_root

@@ -1654,11 +1654,11 @@ pub(crate) fn session_identity_probe_for_agent(
 }
 
 /// ---
-/// purpose: 将合法 Pi fork 血统纳入共享会话身份判定
+/// purpose: 将 Claude 分叉会话和合法 Pi fork 血统纳入共享会话身份判定
 /// params:
 ///   workspace/state/agent: 当前被验证席位及同队来源记录
 ///   rollout_path: 当前席位的精确 backing
-/// returns: 字面身份一致，或经独立 Pi backing 与 fork 血统验证后合法继承时为 true
+/// returns: 字面身份一致、Claude 分叉会话与文件名相符或 Pi 血统核验通过时为 true
 /// ---
 pub(crate) fn session_identity_probe_for_agent_with_fork_ancestry(
     workspace: &Path,
@@ -1669,6 +1669,15 @@ pub(crate) fn session_identity_probe_for_agent_with_fork_ancestry(
     rollout_path: Option<&RolloutPath>,
 ) -> SessionIdentityProbeResult {
     let mut probe = session_identity_probe_for_agent(agent_id, provider, rollout_path);
+    if crate::provider::wire::is_claude_family(provider)
+        && agent_session_id(agent).is_some_and(|id| {
+            agent["forked_session_id"] == id.as_str()
+                && probe.rollout_path.as_deref().and_then(Path::file_name)
+                    .is_some_and(|name| name == format!("{}.jsonl", id.as_str()).as_str())
+        })
+    {
+        probe.identity_ok = Some(true);
+    }
     if probe.identity_ok != Some(false)
         || !pi_fork_ancestor_identity_is_valid(
             workspace,

@@ -92,9 +92,9 @@ pub(super) fn shutdown_with_transport_and_state(
     };
     let native_failed_panes = native_failure_panes(&native_receipts, transport);
     deadline.check("refresh_provider_sessions")?;
-    let captured_missing_sessions =
-        crate::lifecycle::restart::refresh_missing_provider_sessions(&mut state)
-            .map_err(|e| CliError::Runtime(e.to_string()))?;
+    crate::session_capture::backfill_claude_fork_sessions(&run_workspace, &mut state, None);
+    let captured_missing_sessions = crate::lifecycle::restart::refresh_missing_provider_sessions(&mut state)
+        .map_err(|e| CliError::Runtime(e.to_string()))?;
     let session_name = state
         .get("session_name")
         .and_then(Value::as_str)

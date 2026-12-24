@@ -240,7 +240,7 @@ where
 ///     - name: capture_missing_provider_sessions_once
 ///       what: 写权威四元组的唯一常规通道(另一条是 event-log 修复)
 /// boundary:
-///   - 候选的 embedded worker id 与本席位不符 → 记 identity_mismatch 并跳过，绝不写会话
+///   - 除精确匹配的 Claude 分叉会话外，候选的 embedded worker id 与本席位不符时拒收
 ///   - 候选 session id 与 pending expected id 不符 → 记 ambiguous 并跳过，绝不写会话
 ///   - _pending_session_id 与行上 session_id 不一致时不 stamp captured——重开在途，旧会话不得被宣告为新席位的权威
 ///   - 不发事件;transcript_missing 只进报告
@@ -453,6 +453,45 @@ pub(crate) fn record_native_history(
     ).map_err(|error| error.to_string())
 }
 
+/// Older Claude forks only recorded the native fork in their spawn event.
+pub(crate) fn backfill_claude_fork_sessions(
+    workspace: &Path,
+    state: &mut Value,
+    ids: Option<&[&str]>,
+) {
+    let Some(agents) = state.get_mut("agents").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let mut events = None;
+    for (id, row) in agents {
+        let Some(pending) = row["_pending_session_id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if ids.is_some_and(|ids| !ids.contains(&id.as_str()))
+            || !row["forked_session_id"].is_null()
+            || !resumable_capture_provider(row, &mut crate::provider::get_adapter, false)
+                .is_some_and(is_claude_family)
+        {
+            continue;
+        }
+        let events = events.get_or_insert_with(|| {
+            crate::event_log::EventLog::new(workspace)
+                .tail(0)
+                .unwrap_or_default()
+        });
+        if events.iter().rev().any(|event| {
+            event["event"] == crate::event_log::PROVIDER_WORKER_SPAWN_ARGV
+                && event["agent_id"] == id.as_str()
+                && event["expected_session_id"] == pending
+                && event["argv"]
+                    .as_array()
+                    .is_some_and(|args| args.iter().any(|arg| arg == "--fork-session"))
+        }) {
+            row["forked_session_id"] = pending.into();
+        }
+    }
+}
+
 /// Successful physical delivery is the observation boundary, not inbox storage
 /// or queue acceptance. Metadata failure never changes the delivery receipt.
 pub(crate) fn observe_physical_delivery(
@@ -500,6 +539,7 @@ pub(crate) fn observe_physical_delivery(
         return Ok(());
     }
     // One bounded pass, outside the state lock; no convergence wait on a send.
+    backfill_claude_fork_sessions(workspace, &mut observed, Some(&ids));
     capture_missing_provider_sessions_once(
         &mut observed,
         &mut crate::provider::get_adapter,
@@ -526,6 +566,13 @@ pub(crate) fn observe_physical_delivery(
                     }
                     if row["first_send_at"].is_null() {
                         row["first_send_at"] = observed["agents"][id]["first_send_at"].clone();
+                    }
+                    let fork = &observed["agents"][id]["forked_session_id"];
+                    if fork.is_string()
+                        && row["forked_session_id"].is_null()
+                        && row["_pending_session_id"] == *fork
+                    {
+                        row["forked_session_id"] = fork.clone();
                     }
                     // Never overwrite a concurrent capture with an uncaptured snapshot.
                     if observed["agents"][id]["capture_state"] == "captured"
@@ -687,10 +734,16 @@ where
             continue;
         };
         if let Some(candidate) = assignments.get(&item.agent_id) {
+            // A native Claude fork copies the ancestor's worker prompt into the child.
+            let own_fork = is_claude_family(item.provider)
+                && item.context.expected_session_id.as_ref().is_some_and(|id| {
+                    agent_obj.get("forked_session_id").and_then(Value::as_str) == Some(id.as_str())
+                        && candidate.captured.session_id.as_ref() == Some(id)
+                });
             if let Some(embedded_agent_id) = candidate
                 .embedded_agent_id
                 .as_deref()
-                .filter(|embedded| *embedded != item.agent_id.as_str())
+                .filter(|embedded| !own_fork && *embedded != item.agent_id.as_str())
             {
                 report.identity_mismatches.push(SessionIdentityMismatch {
                     agent_id: item.agent_id.clone(),
