@@ -175,9 +175,16 @@ impl Rig {
     /// A start that must fail before any mail, leave nothing behind and never open the terminal UI.
     #[track_caller]
     fn assert_start_refused(&self, out: &TaResult) -> String {
+        let text = self.assert_refused_for_cause(out);
+        assert!(text.contains(ID), "the refusal names {ID}: {text}");
+        text
+    }
+
+    /// Discovery refusals owe the cause, not the provider ID.
+    #[track_caller]
+    fn assert_refused_for_cause(&self, out: &TaResult) -> String {
         let text = format!("{}{}", out.stdout, out.stderr);
         assert!(!out.is_success(), "{text}");
-        assert!(text.contains(ID), "the refusal names {ID}: {text}");
         assert!(!text.contains("launch is unverified"), "refused for its own reason: {text}");
         assert!(!text.contains(self.peer.to_str().unwrap()), "an install path leaked: {text}");
         assert_eq!(self.prompts(), Vec::<String>::new(), "business mail before readiness");
@@ -438,14 +445,14 @@ fn a_missing_command_is_refused_by_name() {
     let rig = Rig::new("m52-g-missing", json!({}));
     fs::remove_file(rig.wrapper.join("grok")).unwrap();
     fs::remove_file(rig.peer.join("grok")).unwrap();
-    let text = rig.assert_start_refused(&rig.try_start("true"));
+    let text = rig.assert_refused_for_cause(&rig.try_start("true"));
     assert!(text.replace(ID, "").contains("grok"), "the refusal names the missing command: {text}");
 }
 
 #[test]
 fn an_unrecognised_version_is_refused_before_the_agent_runs() {
     let rig = Rig::new("m52-g-version", json!({"version": "2026.12.23-045d656"}));
-    let text = rig.assert_start_refused(&rig.try_start("true"));
+    let text = rig.assert_refused_for_cause(&rig.try_start("true"));
     assert!(text.to_lowercase().contains("version"), "the refusal names the version: {text}");
     assert_eq!(rig.launches(), Vec::<Value>::new());
 }
