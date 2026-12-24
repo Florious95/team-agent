@@ -9,6 +9,8 @@ use team_agent_contract::contract::{
     plan::{CatalogObservation, LaunchEntrypoint, LaunchPlan, ResolvedLaunch},
     types::{ContractError, NativeIdentity},
 };
+use team_agent_contract::providers::{self, Installation, Tools};
+use super::structured_leaf;
 use team_agent_contract::kiro::{self, KiroAdapter, KIRO_DESCRIPTOR};
 use team_agent_contract::providers::agy::{self, AgyAdapter, AGY_DESCRIPTOR};
 use team_agent_contract::providers::codex::{self, CodexAdapter, CODEX_DESCRIPTOR};
@@ -55,6 +57,7 @@ pub enum NativeRuntime {
     Pi(pi::launcher::RuntimeInstallation),
     Claude(claude::launcher::RuntimeInstallation),
     Agy(agy::native::RuntimeInstallation),
+    Structured(Installation),
 }
 
 impl NativeRuntime {
@@ -67,6 +70,7 @@ impl NativeRuntime {
             Self::Pi(runtime) => runtime.launcher(),
             Self::Claude(runtime) => runtime.launcher(),
             Self::Agy(runtime) => runtime.launcher(),
+            Self::Structured(runtime) => runtime.launcher.clone(),
         }
     }
 
@@ -79,6 +83,7 @@ impl NativeRuntime {
             Self::Pi(runtime) => &runtime.engine,
             Self::Claude(runtime) => &runtime.engine,
             Self::Agy(runtime) => &runtime.engine,
+            Self::Structured(runtime) => &runtime.engine,
         }
     }
 
@@ -91,6 +96,7 @@ impl NativeRuntime {
             Self::Pi(runtime) => &runtime.native,
             Self::Claude(runtime) => &runtime.native,
             Self::Agy(runtime) => &runtime.native,
+            Self::Structured(runtime) => &runtime.catalog.native,
         }
     }
 
@@ -103,6 +109,11 @@ impl NativeRuntime {
             Self::Pi(runtime) => runtime.bind_catalog(catalog),
             Self::Claude(runtime) => runtime.bind_catalog(catalog),
             Self::Agy(runtime) => runtime.bind_catalog(catalog),
+            Self::Structured(runtime) => if &runtime.catalog == catalog {
+                Ok(catalog.clone())
+            } else {
+                Err(ContractError::Mismatch("structured catalog"))
+            },
         }
     }
 }
@@ -118,6 +129,7 @@ pub(super) enum NativeProvider {
     Pi,
     Claude,
     Agy,
+    Structured(&'static ProviderDescriptor),
 }
 
 impl NativeProvider {
@@ -131,6 +143,7 @@ impl NativeProvider {
             Self::Pi => &PI_DESCRIPTOR,
             Self::Claude => &CLAUDE_DESCRIPTOR,
             Self::Agy => &AGY_DESCRIPTOR,
+            Self::Structured(d) => d,
         }
     }
 
@@ -145,7 +158,7 @@ impl NativeProvider {
             | Self::CodexAppServer
             | Self::Pi
             | Self::Claude
-            | Self::Agy => 90,
+            | Self::Agy | Self::Structured(_) => 90,
         })
     }
 
@@ -155,7 +168,7 @@ impl NativeProvider {
             Self::Cursor => cursor::interaction::CONTROLS,
             Self::GrokBuild => grok_build::interaction::CONTROLS,
             Self::Codex => codex::interaction::CONTROLS,
-            Self::CodexAppServer=>&[],
+            Self::CodexAppServer | Self::Structured(_) => &[],
             Self::Pi => pi::interaction::CONTROLS,
             Self::Claude => claude::interaction::CONTROLS,
             Self::Agy => agy::CONTROLS,
@@ -174,14 +187,14 @@ impl NativeProvider {
                 | Self::CodexAppServer
                 | Self::Pi
                 | Self::Claude
-                | Self::Agy
+                | Self::Agy | Self::Structured(_)
         )
     }
 
     pub fn startup(self) -> Option<&'static StartupDefinition> {
         match self {
             Self::GrokBuild => Some(&grok_build::interaction::STARTUP),
-            Self::CodexAppServer=>None,
+            Self::CodexAppServer | Self::Structured(_) => None,
             Self::Kiro | Self::Cursor | Self::Codex | Self::Pi | Self::Claude | Self::Agy => None,
         }
     }
@@ -189,7 +202,7 @@ impl NativeProvider {
     pub fn session_panel(self) -> Option<&'static SessionPanelPolicy> {
         match self {
             Self::GrokBuild => Some(&grok_build::interaction::SESSION_PANEL),
-            Self::CodexAppServer=>None,
+            Self::CodexAppServer | Self::Structured(_) => None,
             // `/status` and `/session` print history cards, not modals: nothing to close.
             Self::Kiro | Self::Cursor | Self::Codex | Self::Pi | Self::Claude | Self::Agy => None,
         }
@@ -203,6 +216,7 @@ impl NativeProvider {
             Self::Pi => Ok(pi::server_key(identity)),
             Self::Claude => Ok(claude::server_key(identity)),
             Self::Agy => Ok(agy::server_name(identity)),
+            Self::Structured(d) => Ok((structured_leaf::launch(d)?.server_key)(identity)),
             Self::Kiro | Self::Cursor => Ok(self.server_key()?.into()),
         }
     }
@@ -221,6 +235,9 @@ impl NativeProvider {
         environment: BTreeMap<String, String>,
     ) -> Result<NativeAdapter, ContractError> {
         match self {
+            Self::Structured(d) => Ok(NativeAdapter::Structured(structured_leaf::Adapter {
+                descriptor: d, catalog: None, tools: Tools { executable, arguments, environment },
+            })),
             Self::Kiro => KiroAdapter::new(kiro::McpStdio {
                 executable, arguments, environment,
             }).map(NativeAdapter::Kiro),
@@ -254,6 +271,7 @@ pub(super) enum NativeAdapter {
     Pi(PiAdapter),
     Claude(ClaudeAdapter),
     Agy(AgyAdapter),
+    Structured(structured_leaf::Adapter),
 }
 
 impl NativeAdapter {
@@ -263,6 +281,14 @@ impl NativeAdapter {
         runtime: Option<NativeRuntime>,
     ) -> Result<Self, ContractError> {
         match self {
+            Self::Structured(mut a) => {
+                match runtime {
+                    Some(NativeRuntime::Structured(i)) if i.catalog.provider.as_str() == a.descriptor.identity.id => a.catalog = Some(i.catalog),
+                    None => (),
+                    _ => return Err(ContractError::Mismatch("native runtime provider")),
+                }
+                Ok(Self::Structured(a))
+            }
             // Kiro plans from the framework-resolved launch paths alone.
             Self::Kiro(adapter) if matches!(runtime, None | Some(NativeRuntime::Kiro(_))) => Ok(Self::Kiro(adapter)),
             Self::Kiro(_) => Err(ContractError::Mismatch("native runtime provider")),
@@ -325,6 +351,7 @@ impl NativeAdapter {
             Self::Pi(adapter) => adapter.hooks(),
             Self::Claude(adapter) => adapter.hooks(),
             Self::Agy(adapter) => adapter.hooks(),
+            Self::Structured(adapter) => adapter.hooks(),
         }
     }
 
@@ -337,6 +364,7 @@ impl NativeAdapter {
             Self::Pi(adapter) => adapter.plan(request),
             Self::Claude(adapter) => adapter.plan(request),
             Self::Agy(adapter) => adapter.plan(request),
+            Self::Structured(adapter) => adapter.plan(request),
         }
     }
 }
@@ -352,12 +380,16 @@ pub(super) fn provider(key: &str) -> Result<NativeProvider, ContractError> {
         "pi_tui" => Ok(NativeProvider::Pi),
         "claude_tui" => Ok(NativeProvider::Claude),
         agy::ID => Ok(NativeProvider::Agy),
-        _ => Err(ContractError::Invalid("contract provider dispatcher")),
+        id => providers::structured_leaf(id).map(|leaf| NativeProvider::Structured(&leaf.descriptor))
+            .ok_or(ContractError::Invalid("contract provider dispatcher")),
     }
 }
 
 pub(crate) fn descriptors() -> &'static [&'static ProviderDescriptor] {
-    DESCRIPTORS
+    static ALL: std::sync::LazyLock<Vec<&ProviderDescriptor>> = std::sync::LazyLock::new(|| {
+        DESCRIPTORS.iter().copied().chain(providers::STRUCTURED.iter().map(|leaf| &leaf.descriptor)).collect()
+    });
+    &ALL
 }
 
 pub fn descriptor(key: &str) -> Option<&'static ProviderDescriptor> {
@@ -403,7 +435,7 @@ pub(super) fn seat_label(id: &str) -> &str {
 pub fn recognizes(key: &str) -> bool {
     let key = key.trim();
     TRANSITION.iter().any(|(retired, _)| retired.eq_ignore_ascii_case(key))
-        || DESCRIPTORS.iter().any(|descriptor| {
+        || descriptors().iter().any(|descriptor| {
             descriptor.identity.id.eq_ignore_ascii_case(key)
                 || descriptor
                     .identity

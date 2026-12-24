@@ -10,3 +10,4 @@ pub mod kiro;
 pub mod orchestration;
 pub mod providers;
 pub mod runtime;
+pub mod structured;

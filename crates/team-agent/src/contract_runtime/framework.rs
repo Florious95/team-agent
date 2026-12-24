@@ -289,9 +289,7 @@ pub(crate) fn project_seat_with_row(
         .flatten();
     #[cfg(not(unix))]
     let relay: Option<(u32, String, Value)> = None;
-    let pane_pid = relay
-        .as_ref()
-        .map(|v| v.0)
+    let pane_pid = relay.as_ref().map(|v| v.0)
         .or_else(|| carrier.map(|p| p.pid));
     let pane_birth = relay
         .as_ref()
@@ -347,7 +345,7 @@ pub(crate) fn project_seat_with_row(
         "pane_id":seat.pane,"tmux_endpoint":seat.endpoint,"window":null,"session_name":null,
         "mcp_binding":binding_status,"mcp_binding_source":binding_source,"mcp_tools":tools,
         "bootstrap_used":seat.bootstrap_used});
-    if let Some((_,_,marker))=relay{projected["codex_app_server"]=marker;}
+    if let Some((_,_,marker))=relay{projected[seat.provider.as_str()]=marker;}
     Ok(projected)
 }
 

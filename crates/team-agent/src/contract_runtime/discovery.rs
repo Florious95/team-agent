@@ -16,6 +16,8 @@ use super::registry::{self, NativeProvider, NativeRuntime};
 
 #[derive(Debug, Error)]
 pub enum DiscoveryError {
+    #[error("{0}")]
+    Unavailable(super::config::ConfigError),
     #[error("required executable is unavailable: {0}")]
     Executable(&'static str),
     #[error("native discovery failed: {0}")]
@@ -79,13 +81,12 @@ pub fn public_command(name: &'static str) -> Result<PublicCommand, DiscoveryErro
 pub fn discover(provider: &ProviderId, workspace: &Path) -> Result<Discovery, DiscoveryError> {
     let selected = registry::provider(provider.as_str()).map_err(DiscoveryError::Contract)?;
     let descriptor = selected.descriptor();
-    let bounds = ReadBounds {
-        deadline: std::time::Duration::from_secs(30),
-        max_output_bytes: 1024 * 1024,
-    };
+    let bounds = ReadBounds { deadline: Duration::from_secs(30), max_output_bytes: 1024 * 1024 };
+    super::structured_leaf::admit(provider).map_err(DiscoveryError::Unavailable)?;
     // Every metadata probe runs the PATH-selected entry, wrappers included.
     let command = public_command(descriptor.identity.binary)?;
     let native = match selected {
+        NativeProvider::Structured(d) => return super::structured_leaf::discover(d, command, workspace, bounds).map_err(DiscoveryError::Contract),
         NativeProvider::Agy => agy::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
         NativeProvider::Kiro => kiro::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
         NativeProvider::Cursor => cursor::probe_launcher(&command, &mut RealCommandRunner::default(), bounds)?,
@@ -112,6 +113,7 @@ pub fn discover(provider: &ProviderId, workspace: &Path) -> Result<Discovery, Di
     let hooks = adapter.hooks();
     let catalog_hook = hooks.catalog.require("H1 catalog").map_err(DiscoveryError::Contract)?;
     let catalog = match selected {
+        NativeProvider::Structured(_) => unreachable!("structured discovery returned above"),
         NativeProvider::Agy => {
             let mut host = agy::NativeCatalog::new(request.clone(), RealCommandRunner::default())
                 .map_err(DiscoveryError::Contract)?;
@@ -186,6 +188,7 @@ pub(super) fn discover_runtime(provider: &ProviderId, workspace: &Path) -> Resul
     let home = || std::env::var_os("HOME").map(PathBuf::from)
         .ok_or(DiscoveryError::Executable("HOME for native subscription"));
     let runtime = match selected {
+        NativeProvider::Structured(_) => return Ok(discovery),
         NativeProvider::Agy => NativeRuntime::Agy(
             agy::probe_runtime(&discovery.command, &home()?, &mut RealCommandRunner::default(), bounds)?),
         NativeProvider::Kiro => NativeRuntime::Kiro(

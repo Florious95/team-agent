@@ -34,9 +34,38 @@ fn wait(path: &Path) -> Result<Vec<u8>, String> {
 pub(crate) struct Worker {
     dir: PathBuf,
     grant: Value,
+    session: Option<team_agent_contract::providers::Session>,
 }
 
 impl Worker {
+    pub(crate) fn dialect(
+        &self,
+    ) -> Result<Option<Box<dyn team_agent_contract::structured::Dialect>>, String> {
+        match &self.session {
+            Some(session) => (self.launch()?.dialect)(session).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn launch(&self) -> Result<&'static team_agent_contract::providers::Launch, String> {
+        team_agent_contract::providers::structured_leaf(
+            self.grant["observation"]["provider"]
+                .as_str()
+                .ok_or(INVALID)?,
+        )
+        .and_then(|leaf| leaf.launch.require("launch").ok())
+        .ok_or_else(|| INVALID.into())
+    }
+
+    pub(crate) fn model(&self, actual: Option<String>) -> Result<Option<String>, String> {
+        if let Some(session) = &self.session {
+            if !(self.launch()?.accept_model)(&session.model, actual.as_deref()) {
+                return Err(INVALID.into());
+            }
+            return Ok(Some(session.model.clone()));
+        }
+        Ok(actual)
+    }
     pub(crate) fn release(
         &self,
         proof: &Proof,
@@ -52,9 +81,13 @@ impl Worker {
             != self.grant["observation"]["binding"]
                 .as_str()
                 .map(str::as_bytes)
-            || params["model"] != self.grant["model"]
+            || (self.session.is_none() && params["model"] != self.grant["model"])
         {
             return Err(INVALID.into());
+        }
+        if self.session.is_some() {
+            proof.verify(marker)?;
+            return Ok(Value::Null);
         }
         if self.grant["resume"].is_string() {
             params["threadId"] = self.grant["resume"].clone()
@@ -86,12 +119,9 @@ impl Worker {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<i32, String> {
-    let [dir, command, mode, ..] = args else {
+    let [dir, command, tail @ ..] = args else {
         return Err(INVALID.into());
     };
-    if command != "codex" || mode != "app-server" {
-        return Err(INVALID.into());
-    }
     let dir = PathBuf::from(dir);
     let grant: Value =
         serde_json::from_slice(&wait(&dir.join("relay-grant"))?).map_err(|_| INVALID)?;
@@ -111,11 +141,38 @@ pub(crate) fn run(args: &[String]) -> Result<i32, String> {
     {
         return Err(INVALID.into());
     }
-    let key = args
-        .iter()
-        .find_map(|v| v.strip_prefix("mcp_servers.team_orchestrator.args="))
-        .ok_or(INVALID)?;
-    let tools = serde_json::from_str::<Vec<String>>(key).map_err(|_| INVALID)?;
+    let id = observation["provider"].as_str().ok_or(INVALID)?;
+    let (session, tools) = if let Some(leaf) = team_agent_contract::providers::structured_leaf(id) {
+        let launch = leaf.launch.require("launch").map_err(|_| INVALID)?;
+        let session: team_agent_contract::providers::Session =
+            serde_json::from_value(grant["session"].clone()).map_err(|_| INVALID)?;
+        if command != leaf.descriptor.identity.binary
+            || session.cwd != cwd
+            || json!(session.resume) != grant["resume"]
+            || session.model != grant["model"]
+            || session.bypass != grant["bypass"]
+            || (launch.invocation)(&session)
+                .map_err(|_| INVALID)?
+                .arguments
+                != tail
+        {
+            return Err(INVALID.into());
+        }
+        let tools = session.tools.arguments.clone();
+        (Some(session), tools)
+    } else {
+        if command != "codex" || tail.first().is_none_or(|m| m != "app-server") {
+            return Err(INVALID.into());
+        }
+        let key = tail
+            .iter()
+            .find_map(|v| v.strip_prefix("mcp_servers.team_orchestrator.args="))
+            .ok_or(INVALID)?;
+        (
+            None,
+            serde_json::from_str::<Vec<String>>(key).map_err(|_| INVALID)?,
+        )
+    };
     let read = |name: &str| {
         tools
             .windows(2)
@@ -127,6 +184,7 @@ pub(crate) fn run(args: &[String]) -> Result<i32, String> {
     let agent = read("--seat")?;
     if owner["seat"] != agent
         || owner["instance"] != read("--instance")?
+        || (session.is_some() && owner["generation"].as_u64() != read("--generation")?.parse().ok())
         || read("--workspace")? != cwd.to_string_lossy()
     {
         return Err(INVALID.into());
@@ -141,7 +199,16 @@ pub(crate) fn run(args: &[String]) -> Result<i32, String> {
         },
         observation,
     )?;
-    structured::relay::serve_native(target, command, &args[2..], Some(&Worker { dir, grant }))
+    structured::relay::serve_native(
+        target,
+        command,
+        &args[2..],
+        Some(&Worker {
+            dir,
+            grant,
+            session,
+        }),
+    )
 }
 
 /// The pane and the native image have different PIDs; never project one as the other.
@@ -211,7 +278,9 @@ pub(crate) fn target(
     let grant = read("relay-grant")?;
     let native = read("relay-native")?;
     let observed = read("relay-session")?;
-    if row["codex_app_server"] != native["marker"]
+    if row[seat.provider.as_str()] != native["marker"]
+        || row["provider"] != seat.provider.as_str()
+        || grant["observation"]["provider"] != seat.provider.as_str()
         || row["status"] != "running"
         || row["explicit_stop"] == true
         || row["pane_pid"] != physical.process.parent
@@ -239,7 +308,7 @@ pub(crate) fn target(
     if tools
         && !pump::status_worker_readiness(&mut backend, agent, row).is_ok_and(|(ready, _)| ready)
     {
-        return Err("codex_app_server: team tools not loaded".into());
+        return Err(format!("{}: team tools not loaded", seat.provider.as_str()));
     }
     Target::contract(
         Scope {

@@ -21,7 +21,7 @@ pub(super) fn bind_cwd(
     previous: Option<&CwdIdentity>,
 ) -> Result<CwdIdentity, BackendError> {
     match provider {
-        NativeProvider::Pi | NativeProvider::Claude | NativeProvider::Codex | NativeProvider::CodexAppServer | NativeProvider::GrokBuild | NativeProvider::Agy =>
+        NativeProvider::Pi | NativeProvider::Claude | NativeProvider::Codex | NativeProvider::CodexAppServer | NativeProvider::Structured(_) | NativeProvider::GrokBuild | NativeProvider::Agy =>
             current_cwd(binding, previous.unwrap_or(&binding.workspace)),
         // Explicit release boundary: preserve these providers' existing config isolation.
         NativeProvider::Kiro => current_cwd(binding, previous.unwrap_or(&binding.workspace)),

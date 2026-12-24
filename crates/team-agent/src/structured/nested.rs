@@ -91,7 +91,9 @@ pub(crate) fn bind(
     let mut receiver = r.clone();
     receiver["mode"] = json!("structured");
     receiver["transport_kind"] = json!("structured");
-    let provider = if target.codex {
+    let provider = if target.protocol.single() {
+        return Err(INVALID.into());
+    } else if target.protocol == super::host::Protocol::Methods {
         Provider::Codex
     } else {
         Provider::Pi
@@ -122,7 +124,7 @@ fn verify(row: &Value, team: &str, target: &Target) -> Result<()> {
         || row["parent_team_key"].as_str().is_some_and(|p| p != s.team)
         || r["nested_worker"]["team"] != s.team
         || r["nested_worker"]["agent"] != s.agent
-        || (r["provider"] == "codex") != target.codex
+        || r["provider"] != target.protocol.provider()
         || *super::marker(r) != json!(s.marker)
         || !target.matches_pane(r)
     {

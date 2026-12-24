@@ -132,8 +132,13 @@ impl<R: ReportFields> Serialize for ReceiptWire<'_, R> {
         wire.serialize_entry("message_id", &r.id)?;
         wire.serialize_entry("accepted", &r.accepted().then_some(true))?;
         if r.contract_accepted.is_some() { wire.serialize_entry("route", "contract_executor")?; }
-        if let Some(disposition) = &r.rpc_disposition {
+        let show_route = r.rpc_disposition.is_some();
+        #[cfg(unix)]
+        let show_route = show_route || team_agent_contract::providers::structured_leaf(r.rpc_route).is_some();
+        if show_route {
             wire.serialize_entry("route", r.rpc_route)?;
+        }
+        if let Some(disposition) = &r.rpc_disposition {
             wire.serialize_entry("disposition", disposition)?;
         }
         wire.serialize_entry("duplicate", &r.duplicate)?;

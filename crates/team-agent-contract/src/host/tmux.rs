@@ -905,9 +905,21 @@ impl<R: CommandRunner> TmuxHost<R> {
             }
         }
         let relay = crate::providers::owned_relay_worker(descriptor.identity.id);
+        let mut session = None;
         let script = if relay {
+            let mut native;
+            let argv = if crate::providers::structured_leaf(descriptor.identity.id).is_some() {
+                native = plan.clone();
+                session = Some(native.arguments.first().and_then(|a| a.to_str())
+                    .and_then(|s| serde_json::from_str::<crate::providers::Session>(s).ok())
+                    .ok_or_else(|| HostError::new("relay session", HostErrorKind::Invalid))?);
+                native.arguments.remove(0);
+                &native
+            } else {
+                plan
+            };
             super::shell::launch_with_relay(
-                plan,
+                argv,
                 &inherited_identity_keys,
                 Some((&candidate, &self.directory.receipt().path)),
             )?
@@ -1097,12 +1109,16 @@ impl<R: CommandRunner> TmuxHost<R> {
                 } else {
                     None
                 };
-                let grant = serde_json::to_vec(&serde_json::json!({
+                let mut grant = serde_json::json!({
                     "observation": observation,
                     "resume": resume,
                     "model": resolved.model(),
                     "bypass": resolved.request().bypass,
-                }))
+                });
+                if let Some(session) = &session {
+                    grant["session"] = serde_json::json!(session);
+                }
+                let grant = serde_json::to_vec(&grant)
                 .map_err(|_| HostError::new("app-server grant", HostErrorKind::Invalid))?;
                 self.directory
                     .create_file("relay-grant", &grant)

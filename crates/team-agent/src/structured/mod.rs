@@ -1,12 +1,13 @@
 //! Generation-scoped JSONL channels. Host proof is separate from native protocol.
 mod client;
-mod host;
+pub(crate) mod host;
 pub(crate) mod identity;
 mod lifecycle;
 pub(crate) mod nested;
 pub(crate) mod protocol;
 pub(crate) mod queue;
 pub(crate) mod relay;
+mod single;
 
 pub use client::{attach, connect, probe, Client};
 pub(crate) use client::{inject, provenance};
@@ -30,7 +31,18 @@ pub(crate) fn row<'a>(state: &'a Value, agent: &str) -> &'a Value {
     }
 }
 
+fn registered(row: &Value) -> Option<&'static str> {
+    [&row["contract_provider"], &row["provider"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find_map(team_agent_contract::providers::structured_leaf)
+        .map(|leaf| leaf.descriptor.identity.id)
+}
+
 pub(crate) fn route(row: &Value) -> &'static str {
+    if let Some(id) = registered(row) {
+        return id;
+    }
     match (row["provider"].as_str(), row["host"].as_str()) {
         (Some("codex"), Some("external")) => "codex_queue",
         (Some("codex" | "codex_app_server"), _) => "codex_app_server",
@@ -57,7 +69,9 @@ pub(crate) fn route_error(route: &str, error: String) -> String {
 }
 
 pub(crate) fn marker(row: &Value) -> &Value {
-    if row["provider"] == "codex"
+    if let Some(id) = registered(row) {
+        &row[id]
+    } else if row["provider"] == "codex"
         || row["contract_provider"]
             .as_str()
             .is_some_and(owned_relay_worker)
@@ -123,11 +137,16 @@ pub(crate) fn managed(row: &Value) -> bool {
 }
 
 pub(crate) fn envelope(provider: &str, generation: &str, seq: u64, payload: &Value) -> Value {
+    let kind = native_kind(payload);
+    serde_json::json!({"v":1,"provider":provider,"generation":generation,"seq":seq,"kind":kind,"payload":payload})
+}
+
+pub(crate) fn native_kind(payload: &Value) -> &'static str {
     let name = payload["method"]
         .as_str()
         .or_else(|| payload["type"].as_str())
         .unwrap_or_default();
-    let kind = match name {
+    match name {
         "error" | "turn/error" => "error",
         _ if payload.get("error").is_some() || payload["success"] == false => "error",
         "" if payload.get("id").is_some() && payload.get("result").is_some() => "response",
@@ -139,6 +158,5 @@ pub(crate) fn envelope(provider: &str, generation: &str, seq: u64, payload: &Val
         _ if name.ends_with("/delta") => "delta",
         _ if name.starts_with("tool_") || name.starts_with("item/") => "tool",
         _ => "activity",
-    };
-    serde_json::json!({"v":1,"provider":provider,"generation":generation,"seq":seq,"kind":kind,"payload":payload})
+    }
 }
