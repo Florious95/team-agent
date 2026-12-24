@@ -22,6 +22,48 @@
   },
   "commands": [
     {
+      "command": "team-agent node add build builder --workspace ~/project",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:public-cli",
+      "plan": "Verify noninteractive SSH and protocol compatibility before saving the address."
+    },
+    {
+      "command": "team-agent node list --json",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:public-cli",
+      "plan": "Check sorted local registrations without opening SSH."
+    },
+    {
+      "command": "team-agent node remove build",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:public-cli",
+      "plan": "Remove only the local mapping; verify the remote team remains intact."
+    },
+    {
+      "command": "team-agent start reviewer --node build --team review",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:public-cli",
+      "plan": "Check remote team creation with a mailbox leader and a managed role file."
+    },
+    {
+      "command": "team-agent send reviewer \"Review this change\" --node build --team review --json",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:public-cli",
+      "plan": "Verify delivery, the pre-send reply cursor and idempotent replay by message ID."
+    },
+    {
+      "command": "team-agent status --node build --team review --json",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:public-cli",
+      "plan": "Check the remote status receipt and node hint without touching a local workspace."
+    },
+    {
       "command": "team-agent claim-leader --confirm",
       "bucket": "declared_gap",
       "covered": false,

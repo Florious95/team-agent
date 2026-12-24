@@ -98,6 +98,7 @@ fn schema(command: &str) -> Option<Schema> {
             ],
             1,
         ),
+        "node" => (&[], 3),
         "locate" | "migrate" => (&[], 0),
         "restart" => (
             &[
@@ -197,7 +198,7 @@ fn schema(command: &str) -> Option<Schema> {
         workspace: !matches!(command, "models" | "install-skill" | "kiro"),
         team: !matches!(
             command,
-            "models" | "leaders" | "install-skill" | "kiro" | "wait"
+            "models" | "leaders" | "node" | "install-skill" | "kiro" | "wait"
         ),
     })
 }
@@ -214,7 +215,9 @@ fn canonical_flag<'a>(command: &str, flag: &'a str) -> &'a str {
 
 fn option(schema: &Schema, command: &str, flag: &str) -> Option<ValueKind> {
     match flag {
+        "--no-display" if command == "node" => None,
         "--help" | "--json" | "--no-display" => Some(Switch),
+        "--node" if super::node::accepts(command.strip_prefix("intent-").unwrap_or(command)) => Some(Token),
         "--workspace" if schema.workspace => Some(Path),
         "--team" if schema.team => Some(Token),
         "--allow-fresh" if command == "add-agent" => None,
@@ -435,6 +438,7 @@ pub(super) fn has_flag(command: &str, args: &[String], needle: &str) -> bool {
                 "stop" => "intent-stop",
                 "restart" => "intent-restart",
                 "status" if command == "team" => "status",
+                "add" if needle == "--node" => "intent-start",
                 "add" => "add-agent",
                 "remove" => "remove-agent",
                 "reset" => "reset-agent",
@@ -462,7 +466,7 @@ pub(super) fn has_flag(command: &str, args: &[String], needle: &str) -> bool {
             .split_once('=')
             .map_or((raw.as_str(), None), |(key, value)| (key, Some(value)));
         let flag = canonical_flag(command, key);
-        if flag == needle && (inline.is_none() || needle == "--cli-args") {
+        if flag == needle && (inline.is_none() || matches!(needle, "--cli-args" | "--node")) {
             return true;
         }
         if let Some(kind) = option(&schema, command, flag) {

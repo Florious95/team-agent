@@ -1024,15 +1024,17 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
 
     // L6 uses the same fail-closed caller gate as start, then independently
     // probes the receiver. A reachable receiver cannot validate a stale caller.
-    let caller_conflict = crate::state::caller::probe(&selected.run_workspace).map_or(true, |caller| {
+    let receiver = &selected.state["leader_receiver"];
+    let mailbox = crate::state::node_owner::is_node(receiver)
+        || crate::state::node_owner::is_node(&selected.state["team_owner"]);
+    let caller_conflict = !mailbox && crate::state::caller::probe(&selected.run_workspace).map_or(true, |caller| {
         caller.displaced && caller.leaders.is_empty() && caller.retained.is_empty()
     });
-    let registered = directory
+    let registered = if mailbox { String::new() } else { directory
         .endpoint("leader")
         .map(|endpoint| address(&endpoint.pane_id, &endpoint.socket))
-        .unwrap_or_else(|_| address("unbound", &receiver_socket(&selected.state)));
+        .unwrap_or_else(|_| address("unbound", &receiver_socket(&selected.state))) };
     let caller_address = address(field(&caller, "pane"), field(&caller, "socket"));
-    let receiver = &selected.state["leader_receiver"];
     #[cfg(unix)]
     let registered = if receiver.get("nested_worker").is_some() {
         let route = crate::structured::route(receiver);
@@ -1048,6 +1050,13 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
     } else if stopped {
         fix.get_or_insert_with(|| action("restart", workspace, team));
         Link::new(6, "BLOCKED", "team stopped on purpose")
+    } else if mailbox {
+        if crate::state::node_owner::attached(&selected.state) {
+            Link::new(6, "PASS", "leader mailbox")
+        } else {
+            fix.get_or_insert_with(|| action("claim-leader", workspace, team));
+            Link::new(6, "FAIL", "node_leader_mismatch")
+        }
     } else if receiver.get("host").is_some() {
         if crate::leader::start::rpc::process::live(workspace,receiver){
             Link::new(6,"PASS","current leader conversation reachable")

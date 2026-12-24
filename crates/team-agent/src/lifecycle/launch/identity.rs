@@ -381,6 +381,7 @@ pub(super) fn is_quick_start_leader_bootstrap(state: &serde_json::Value) -> bool
     {
         return false;
     }
+    if crate::state::node_owner::attached(state) { return true; }
     #[cfg(unix)]
     if state["leader_receiver"].get("host").is_some() {
         return crate::leader::start::rpc::process::valid(

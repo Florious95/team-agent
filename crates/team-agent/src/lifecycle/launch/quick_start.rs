@@ -930,6 +930,7 @@ fn preflight_fresh_leader_identity(
     workspace: &Path,
     transport: &dyn Transport,
 ) -> Option<(String, Vec<String>, Vec<String>)> {
+    if crate::state::node_owner::caller().is_some() { return None; }
     let pane = std::env::var("TMUX_PANE")
         .ok()
         .filter(|pane| !pane.is_empty());
@@ -1463,6 +1464,9 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
     if let Some(bootstrap) = &leader_bootstrap {
         preserve_quick_start_bootstrap_binding(&mut state, bootstrap, &state_team_key);
     }
+    if crate::state::node_owner::caller().is_some() && leader_bootstrap.is_none() {
+        crate::state::ownership::write_node_owner(&mut state, &state_team_key, 1);
+    }
     // Keep this attempt-local seed separate from persisted `claimed_via`;
     // historical quick-start rows are never sufficient cleanup authority.
     let seeded_owner = state
@@ -1529,6 +1533,10 @@ pub(crate) fn quick_start_with_transport_in_workspace_pi_preflight(
             attached =
                 Some(crate::leader::start::rpc::verify_caller(&workspace, &state_team_key, r).is_ok());
         }
+        let attached = attached.or_else(|| crate::state::node_owner::caller().map(|_| {
+            crate::state::node_owner::select(&workspace, Some(&state_team_key))
+                .is_some_and(|selected| crate::state::node_owner::attached(&selected.state))
+        }));
         launch.leader_receiver_attached = match attached {
             Some(bound) => bound,
             None => bind_fresh_quick_start_leader(

@@ -952,7 +952,8 @@ fn claim_lease_no_incident_with_target(
     // an explicit takeover at this same address.
     let same_retained_address = caller_target.as_deref().and_then(|target| target.endpoint.as_deref())
         .zip(caller_pane_info).is_some_and(|(endpoint, pane)| retained_owner_at(state, endpoint, pane));
-    let owner_live = if state["team_owner"].get("host").is_some()
+    let owner_live = if crate::state::node_owner::is_node(&state["team_owner"])
+        || state["team_owner"].get("host").is_some()
         || state["team_owner"]["transport_kind"] == "codex_app_server"
     {
         observed_bound_leader_live(state)?.unwrap_or(true)
@@ -1002,7 +1003,8 @@ fn claim_lease_no_incident_with_target(
             ));
         }
         let locked_bound_pane = bound_pane(&locked);
-        let locked_owner_live = if locked["team_owner"].get("host").is_some()
+        let locked_owner_live = if crate::state::node_owner::is_node(&locked["team_owner"])
+            || locked["team_owner"].get("host").is_some()
             || locked["team_owner"]["transport_kind"] == "codex_app_server"
             || caller_target.as_deref().and_then(|target| target.endpoint.as_ref()).is_some()
         {
@@ -1669,6 +1671,7 @@ fn observed_bound_leader_live_with_budget(
     state: &Value,
     budget: std::time::Duration,
 ) -> Result<Option<bool>, LeaderError> {
+    if crate::state::node_owner::is_node(&state["team_owner"]) { return Ok(Some(true)); }
     #[cfg(unix)]
     if state["team_owner"].get("host").is_some() {
         return Ok(super::start::rpc::process::alive(&state["team_owner"]));
@@ -2624,6 +2627,44 @@ fn commit_binding(
         .map_err(|error| LeaderError::Start(format!("legacy coordinator retirement failed: {error}")))?;
     crate::state::repository::StateRepository::new(workspace).save(intent, state)?;
     Ok(())
+}
+
+pub(crate) fn vacant(state: &Value) -> bool {
+    if state["team_owner"].is_null() && state["leader_receiver"].is_null() { return true; }
+    matches!(observed_bound_leader_live(state), Ok(Some(false)))
+}
+
+#[expect(clippy::result_large_err, reason = "LeaderError exposes PromptError by value")]
+pub(crate) fn claim_node(selected: &crate::state::selector::SelectedTeam, confirm: bool) -> Result<Value, LeaderError> {
+    let state = &selected.state;
+    let team = &selected.team_key;
+    let mut epoch = state["owner_epoch"].as_u64().or_else(|| state["team_owner"]["owner_epoch"].as_u64()).unwrap_or(0);
+    if !crate::state::node_owner::attached(state) {
+        if !confirm && !vacant(state) {
+            return Ok(json!({"ok":false,"status":"refused","reason":"force_confirm_required",
+                "team":team,"action":crate::state::node_owner::mismatch(&selected.run_workspace, team)["action"]}));
+        }
+        epoch += 1;
+        let mut next = state.clone();
+        crate::state::ownership::write_node_owner(&mut next, team, epoch);
+        let intent = crate::state::repository::StateWriteIntent::ScopedClaimLeaderFreshCaller {
+            team_key:team, expected_owner:&state["team_owner"], expected_receiver:&state["leader_receiver"],
+        };
+        // Retire only the old discovery entry; a later winning claim may
+        // publish a new pane while this commit is returning.
+        let old_index = super::registry::registry_dir().and_then(|dir| {
+            let hash = super::registry::workspace_hash(&selected.run_workspace);
+            let path = dir.join(format!("{hash}__{team}.json"));
+            let bytes = std::fs::read(&path).ok()?;
+            Some(super::registry::RegistryWriteReceipt { path, bytes })
+        });
+        commit_binding(&selected.run_workspace, &next, intent)?;
+        if let Some(entry) = old_index {
+            let _ = super::registry::restore_entry_if_current_matches(&entry, None);
+        }
+    }
+    Ok(json!({"ok":true,"status":"claimed","team":team,"owner_epoch":epoch,
+        "team_owner":{"kind":"node","owner_epoch":epoch},"leader_receiver":{"kind":"node","owner_epoch":epoch}}))
 }
 
 fn apply_launch_metadata(state: &mut Value, team_key: &str, metadata: Option<&Value>) {

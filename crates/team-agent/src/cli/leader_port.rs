@@ -23,6 +23,12 @@ pub fn claim_leader(
             "hint": "specify an active team id",
         }));
     };
+    if crate::state::node_owner::caller().is_some() {
+        let selected = crate::state::selector::resolve_active_team_readonly(
+            workspace, team, crate::state::selector::SelectorMode::RuntimeOnly)?;
+        return crate::leader::lease::claim_node(&selected, confirm)
+            .map_err(|error| CliError::Runtime(error.to_string()));
+    }
     if !positive_caller_pane_env_present() {
         let bind = crate::leader::bind_owner_from_caller_pane(workspace, &team_id, None)
             .map_err(|e| CliError::Runtime(e.to_string()))?;

@@ -9,6 +9,10 @@ Use the authorized **Leader's** native tool context for lifecycle operations. Wo
 
 For an external Leader, run `team-agent pair-leader codex` in Codex App or `team-agent pair-leader pi` in the current tmux-hosted Pi TUI or RPC session, then `team-agent start reviewer --provider pi`. Pi pairs directly in tmux; no inbound extension or relaunch is required. Only for an optional RPC bridge, export `team-agent structured pi-extension > ./pi-inbound.ts` and launch `pi --mode rpc -e ./pi-inbound.ts`; direct MCP tools need `"exposure":"direct"` in mcp.json. Codex queues follow-ups; desktop polling is unverified.
 
+## SSH nodes
+
+Register a trusted SSH host with `team-agent node add build builder --workspace ~/project` (quote the remote path in a shell). Use `team-agent node list --json` to check registrations. Add `--node build` to the requested operation and follow-ups; paths are remote except for message and role inputs. A remote mailbox leader receives stored replies: use the returned `reply_command` once. `team-agent node remove build` only forgets the local registration.
+
 ## Do not poll
 
 Do not run `inbox`, `status` or `doctor` repeatedly: no loops, sleep/retry loops or repeated tool calls. Team Agent pushes live messages directly to terminals. Finish the current work, stop issuing tool calls, and wait for the next incoming message. Check again only after a new event, relevant state-changing action or explicit user request; an empty inbox or busy status is not a reason. Mailbox-only messages require deliberate history review.

@@ -10,6 +10,12 @@ The current daily forms below are coverage authorities, not permission to execut
 ### Current documented forms
 ```text
 team-agent --version
+team-agent node add build builder --workspace ~/project
+team-agent node list --json
+team-agent node remove build
+team-agent start reviewer --node build --team review
+team-agent send reviewer "Review this change" --node build --team review --json
+team-agent status --node build --team review --json
 team-agent claim-leader --confirm
 team-agent pi
 team-agent agy
@@ -148,6 +154,14 @@ Only the authorized Leader operates team lifecycle. Check the chosen binary's `s
 Open an Antigravity Leader with `team-agent agy`. Team Agent launches the public `agy` command on PATH and supplies a private agent file for that session. The Leader uses the `team-agent` CLI, not a team MCP server. Pass native options after `--`; extra `--add-dir` values are allowed, but `--agent` and `--settings` are reserved. There is no `agy` route key.
 
 For an Antigravity worker, use `provider: agy` and choose a model ID from `team-agent models --provider agy`. The model ID controls reasoning effort; a separate effort setting is ignored.
+
+## Operate a team over SSH
+
+Use `node add NAME SSH_TARGET [--workspace REMOTE_DIR]` with a configured SSH alias, `user@host` or `ssh://[user@]host[:port]`. Verify host trust in your terminal first. Registration checks noninteractive login and the remote Team Agent protocol, not workspace existence. Only the target and optional workspace are stored under `~/.team-agent/nodes.json`. `node list` and `node remove NAME` work locally. Removing a node does not stop its teams. All three accept `--json`.
+
+Put `--node NAME` after the operation on start, stop, restart, team, agent, send, schedule, status, inbox, locate, leaders, doctor, approvals, profile, claim-leader, models or migrate. There is no local fallback. Use absolute remote paths or quote `'~/project'` so the remote login expands it. Supply `--workspace` if none was registered. Message files, stdin and role files are read locally. Provider launch and installation are local operations.
+
+A team created this way has a mailbox leader, not a leader pane. Read replies once using the returned `reply_command`; keep the same node on follow-ups. To change owners use `claim-leader --team TEAM` and confirm only an authorized takeover. If the connection drops after submission, check remote status before repeating a mutation. A send can be retried with identical content and the same `--message-id`.
 
 ## Configure once, use start/stop
 

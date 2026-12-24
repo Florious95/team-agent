@@ -255,6 +255,8 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
             }
             // Pin the signature with this directory. A same-named seat in a different
             // team or workspace is neither a self target nor excluded from a broadcast.
+            let leads = leads || crate::state::node_owner::caller().is_some()
+                && crate::state::node_owner::is_node(&directory.state["team_owner"]);
             let authority = if leads { Authority::Operator { sender: "leader" } } else { authority };
             let broadcast = recipient == "*";
             let sender = if cli_member.is_some_and(|(home, team)| {
@@ -282,7 +284,8 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 // report_result routes implicitly to the leader, rather than
                 // accepting an explicit user-selected self target.
                 #[cfg(unix)]
-                if recipient == "leader" && !leads && !req.mailbox && req.envelope.is_none() {
+                if recipient == "leader" && !leads && !req.mailbox && req.envelope.is_none()
+                    && !crate::state::node_owner::is_node(&directory.state["leader_receiver"]) {
                     let r = &directory.state["leader_receiver"];
                     if crate::structured::managed(r)
                         && crate::leader::start::rpc::process::native(r, &crate::state::caller::ancestors())
@@ -618,7 +621,8 @@ fn send_one(
             }
         }
     }
-    if (req.envelope.is_none() && req.mailbox) || sink != PresentationSink::Leader {
+    if (recipient == "leader" && crate::state::node_owner::is_node(&directory.state["leader_receiver"]))
+        || (req.envelope.is_none() && req.mailbox) || sink != PresentationSink::Leader {
         return Ok(result);
     }
     if bound && stored.duplicate {

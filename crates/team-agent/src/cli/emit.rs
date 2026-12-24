@@ -80,6 +80,12 @@ pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>, cwd: Option<&Path>
         let error = CliError::Usage("--cli-args requires valid UTF-8 JSON".into());
         return emit_parser_usage(&argv[0], &argv[1..], &error);
     }
+    if let Some((command, args)) = argv.split_first().filter(|(cmd, args)| super::node::routed(cmd, args)) {
+        if invalid_utf8 && !super::arguments::has_flag(command, args, "--help") {
+            return emit_parser_usage(command, args, &CliError::Usage("invalid UTF-8 arguments".into()));
+        }
+        return run(&argv, cwd.unwrap_or(Path::new(".")));
+    }
     if let Some(cwd) = cwd {
         return run(&argv, cwd);
     }
@@ -111,6 +117,13 @@ fn run_scoped(argv: &[String], cwd: &Path) -> ExitCode {
         println!("{}", default_help());
         return ExitCode::Ok;
     };
+    if command == "__node-exec" {
+        return super::node::serve(&argv[1..], cwd);
+    }
+    if super::node::routed(command, &argv[1..]) {
+        return super::node::dispatch(command, &argv[1..], cwd)
+            .unwrap_or_else(|error| emit_parser_usage(command, &argv[1..], &error));
+    }
     if command == "route" {
         return super::route::run(&argv[1..]);
     }
@@ -175,7 +188,7 @@ fn run_scoped(argv: &[String], cwd: &Path) -> ExitCode {
             DispatchKind::InstallSkill => Some(PreparedCommand::InstallSkill),
             DispatchKind::Profile => Some(PreparedCommand::Profile),
             DispatchKind::Start | DispatchKind::Stop | DispatchKind::Team | DispatchKind::Agent
-            | DispatchKind::AddAgent | DispatchKind::StartAgent | DispatchKind::Route | DispatchKind::LeaderRole => None,
+            | DispatchKind::Node | DispatchKind::AddAgent | DispatchKind::StartAgent | DispatchKind::Route | DispatchKind::LeaderRole => None,
         },
         Some(CommandKind::LeaderPassthrough { .. }) | None => MachineCommand::parse(command).map(PreparedCommand::Machine),
     };
@@ -278,7 +291,16 @@ fn observation_help_keeps_the_one_shot_reminder() {
 }
 
 pub(super) fn emit_result(r: CmdResult) -> ExitCode {
-    let text = emit_with_json_order(&r.output, r.as_json, r.preserve_json_order);
+    let mut text = emit_with_json_order(&r.output, r.as_json, r.preserve_json_order);
+    if !r.as_json {
+        if let CmdOutput::Json(value) = &r.output {
+            if let Some(cmd) = value["reply_command"].as_str() {
+                let output = text.get_or_insert_with(String::new);
+                if value["leader_bind_ok"] == true { output.push_str("\nLeader: mailbox."); }
+                output.push_str(&format!("\nReplies: {cmd}"));
+            }
+        }
+    }
     write_result(&r, text)
 }
 
@@ -381,6 +403,9 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
             "Provide the agent name, task message or required command settings; see Usage and Examples below".to_string(),
         ));
     }
+    if matches!(kind, StopAgent | ResetAgent | CloneAgent | ForkAgent | RemoveAgent) {
+        if let Some(refused) = guard_alias(command, args, cwd) { return Ok(emit_result(refused)); }
+    }
     match kind {
         Send => {
             let parsed = parse_args(args);
@@ -423,7 +448,11 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
                 }
                 if !parsed.detail {
                     if let CmdOutput::Json(value) = &mut result.output {
+                        let mailbox_leader = value["recipient"] == "leader" && value["status"] == "stored"
+                            && crate::state::node_owner::select(&request.workspace, request.team.as_deref())
+                                .is_some_and(|selected| crate::state::node_owner::is_node(&selected.state["team_owner"]));
                         send::brief(value);
+                        if mailbox_leader { value["live"] = json!(false); }
                         if !result.as_json {
                             let text = send::human_brief(&crate::redaction::redact_external_value(value));
                             return Ok(write_result(&result, Some(text)));
@@ -470,7 +499,19 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
         Schedule => super::schedule::run(args, cwd).map(emit_result),
         Status => cmd_status_for_team(&status_args(args, cwd), parse_args(args).team.as_deref())
             .map(emit_result),
-        Restart => cmd_restart(&restart_args(args, cwd)?).map(emit_result),
+        Restart => {
+            let request = restart_args(args, cwd)?;
+            let team = request.team.as_deref();
+            if let Some(value) = crate::state::node_owner::guard(&request.workspace, team, true) {
+                return Ok(emit_result(CmdResult::from_json(value, request.json)));
+            }
+            let cursor = crate::state::node_owner::cursor(&request.workspace, team);
+            let mut result = cmd_restart(&request)?;
+            if let CmdOutput::Json(value) = &mut result.output {
+                crate::state::node_owner::replies(value, &request.workspace, team, cursor.as_deref(), true);
+            }
+            Ok(emit_result(result))
+        },
         StopAgent => cmd_stop_agent(&stop_agent_args(args, cwd)?).map(emit_result),
         ResetAgent => cmd_reset_agent(&reset_agent_args(args, cwd)?).map(emit_result),
         CloneAgent => cmd_clone_agent(&clone_agent_args(args, cwd)?).map(emit_result),
@@ -546,7 +587,7 @@ pub(crate) fn default_help() -> String {
     append_help_section(
         &mut out,
         "Configuration",
-        &["route", "leader-role", "profile", "install-skill"],
+        &["route", "leader-role", "profile", "install-skill", "node"],
     );
     append_help_section(
         &mut out,
@@ -604,6 +645,8 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         return super::leader_prompt::HELP.to_string();
     }
     let (details, examples, next) = match name {
+        "node" => ("team-agent node add NAME SSH_TARGET [--workspace REMOTE_DIR] [--json]\nteam-agent node list [--json]\nteam-agent node remove NAME [--json]\nVerify SSH login and team-agent before registration. Use an absolute remote path or ~/. No credentials are stored. Removing a node does not stop teams.",
+            "team-agent node add build builder --workspace '~/project'\nteam-agent node list --json\nteam-agent node remove build", "Add --node NAME to follow-up commands. SSH failures never run the command locally."),
         "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane TARGET [--dialect PROVIDER] pastes straight into any tmux pane without team state or caller checks. The snapshot provider, or for raw sends the pane's running command, selects the native sequence: Claude/Cursor/Antigravity 100ms, Grok 150ms, Pi/Codex no floor, then one Enter; unknown programs get one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. A raw send presses one extra Enter only when its text is provably still in the composer; nothing is retyped and there is never a third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\n--task ID opens a task for the recipient before live submission. Add --report-status done,failed to restrict report_result to a comma-separated list of exact, case-sensitive statuses. A stored result closes the task.\nUse --detail when sending for the full receipt (including dedupe_key and delivery evidence). Do not resend to get details.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. In --detail, accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
             "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send leader 'Status update from my team' --workspace ../other-project --team other-team\nteam-agent send worker 'Read this when next available' --mailbox\nteam-agent send worker --stdin <<'EOF'\nReview `src/main.rs` and report back.\nEOF",
             "Physical submission is not acceptance or completion. Wait for pushed replies; use inbox/status/doctor only for a deliberate one-shot inspection, never polling or repeated sends."),
@@ -663,13 +706,16 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         "Use --json for the structured capability refusal. Native arguments and attach options cannot enable this capability."
     } else if matches!(spec.kind, CommandKind::LeaderPassthrough { .. }) {
         "Use --json for structured output. --workspace/--team are not launcher options here; they pass to the native provider."
+    } else if name == "node" {
+        "Use --json for structured output."
     } else if name == "leaders" {
         "Use --json for structured output; --workspace PATH limits discovery to one workspace."
     } else {
         "Use --json for structured output. --workspace selects the project; supported commands use --team to select the team."
     };
+    let node = if super::node::accepts(name) { format!("{}\n", super::node::HELP) } else { String::new() };
     let mut out = format!(
-        "Purpose:\n{}.\nUsage: {}\n\nOptions:\n{}\n{}\nExamples:\n{}\n\nNext Action:\n{}",
+        "Purpose:\n{}.\nUsage: {}\n\nOptions:\n{}\n{}\n{node}Examples:\n{}\n\nNext Action:\n{}",
         spec.summary, spec.usage, details, scope, examples, next
     );
     if name == "restart" {
@@ -1386,6 +1432,16 @@ fn send_message(parsed: &ParsedArgs, cwd: &Path, start: usize) -> Result<Vec<Str
     Ok(message)
 }
 
+pub(super) fn node_message(args: &[String], cwd: &Path) -> Result<String, CliError> {
+    let parsed = parse_args(args);
+    let start = usize::from(parsed.targets.is_none() && parsed.pane.is_none()
+        && parsed.to_name.is_none() && parsed.to_leader.is_none());
+    if parsed.positionals.len() < start {
+        return Err(CliError::Usage("Provide a recipient agent name".into()));
+    }
+    Ok(send_message(&parsed, cwd, start)?.join(" "))
+}
+
 fn send_args(args: &[String], cwd: &Path) -> Result<SendArgs, CliError> {
     validate_send_flags(args)?;
     warn_send_legacy_delivery_flags(args);
@@ -1463,6 +1519,7 @@ fn trusted_cli_sender(
 ) -> Result<(TrustedSender, Option<String>), CliError> {
     let destination = crate::model::paths::canonical_run_workspace(workspace)
         .map_err(|e| CliError::Usage(e.to_string()))?;
+    if crate::state::node_owner::caller().is_some() { return Ok((TrustedSender::operator(), None)); }
     let (source, caller) = send::resolve_caller(cwd, &destination, false)?;
     if let Some(member) = &caller.member {
         // Keep the original seat until each address has selected its own team.
@@ -1677,6 +1734,12 @@ pub(super) fn intent_role_patch(args: &[String]) -> Result<crate::lifecycle::rol
     role_agent_args(args).map(|(_, patch)| patch)
 }
 
+fn guard_alias(command: &str, args: &[String], cwd: &Path) -> Option<CmdResult> {
+    let parsed = parse_args(args);
+    crate::state::node_owner::guard(&workspace(&parsed, cwd), parsed.team.as_deref(), command != "stop-agent")
+        .map(|value| CmdResult::from_json(value, parsed.json))
+}
+
 /// Explicit object aliases reuse the same syntax checks, typed builders and handlers.
 pub(super) fn intent_alias(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult, CliError> {
     let mut checked = prepare_control_args(command, args, cwd)?;
@@ -1690,6 +1753,9 @@ pub(super) fn intent_alias(command: &str, args: &[String], cwd: &Path) -> Result
         }
     }
     let args = checked.tokens.as_slice();
+    if command != "status" {
+        if let Some(refused) = guard_alias(command, args, cwd) { return Ok(refused); }
+    }
     match command {
         "status" => {
             let parsed = status_args(args, cwd);
@@ -2374,7 +2440,7 @@ mod tests {
             .collect();
         assert_eq!(
             expected.len(),
-            26,
+            27,
             "the default catalog excludes retired recovery verbs and hidden compatibility spellings"
         );
         for spec_name in &expected {

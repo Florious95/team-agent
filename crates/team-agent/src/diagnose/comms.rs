@@ -98,7 +98,7 @@ fn receiver_binding_snapshot(workspace: &Path, team: Option<&TeamKey>) -> Value 
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
     let structured = state["leader_receiver"].get("host").is_some();
-    let mut mismatches = if structured {
+    let mut mismatches = if structured || crate::state::node_owner::is_node(&state["leader_receiver"]) {
         Vec::new()
     } else {
         receiver_binding_mismatches(&owner_pane_id, &caller_pane_id, &pane_id)
@@ -134,7 +134,9 @@ fn receiver_binding_snapshot(workspace: &Path, team: Option<&TeamKey>) -> Value 
     if receiver.is_none() {
         mismatches.push(json!("leader_receiver_missing"));
     }
-    if !structured && pane_id.as_str().filter(|s| !s.is_empty()).is_none() {
+    if crate::state::node_owner::is_node(&state["leader_receiver"]) || crate::state::node_owner::is_node(&state["team_owner"]) {
+        if !crate::state::node_owner::attached(&state) { mismatches.push(json!("node_leader_mismatch")); }
+    } else if !structured && pane_id.as_str().filter(|s| !s.is_empty()).is_none() {
         mismatches.push(json!("leader_receiver_pane_missing"));
     }
     if let (Some(socket), Some(pane)) = (tmux_socket.as_deref(), pane_id.as_str()) {

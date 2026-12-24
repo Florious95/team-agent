@@ -249,6 +249,11 @@ pub(crate) fn classify_leader_binding_at(
     state: &serde_json::Value,
     transport: Option<&dyn crate::transport::Transport>,
 ) -> LeaderBindingClass {
+    let row = crate::state::node_owner::row(state, team_key);
+    if crate::state::node_owner::is_node(&row["team_owner"]) || crate::state::node_owner::is_node(&row["leader_receiver"]) {
+        return if crate::state::node_owner::attached(row) { LeaderBindingClass::Attached }
+            else { LeaderBindingClass::Unknown };
+    }
     let registry = registry_deliverability(workspace, team_key);
     let receiver = selected_team_leader_receiver(state, team_key);
     #[cfg(unix)]

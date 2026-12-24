@@ -62,6 +62,12 @@ pub fn check_team_owner(
     if !owner.is_object() || owner.as_object().is_none_or(serde_json::Map::is_empty) {
         return None;
     }
+    if super::node_owner::is_node(owner) {
+        return super::node_owner::caller().is_none().then(|| json!({
+            "ok":false, "status":"refused", "reason":"team_owner_mismatch",
+            "error":"not_owner", "action":"team-agent claim-leader --confirm"
+        }));
+    }
     let owner_uuid = owner
         .get("leader_session_uuid")
         .and_then(Value::as_str)

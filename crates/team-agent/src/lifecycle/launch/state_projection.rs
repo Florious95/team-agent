@@ -482,6 +482,7 @@ pub(super) fn promote_launched_binding_from_team_entry(
 ///   state: 就地删 leader_receiver、team_owner 与 owner_epoch
 /// ---
 pub(super) fn drop_unbound_top_level_owner(state: &mut serde_json::Value) {
+    if crate::state::node_owner::is_node(&state["team_owner"]) { return; }
     let pane = state
         .get("team_owner")
         .and_then(|owner| owner.get("pane_id"))
