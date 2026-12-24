@@ -120,7 +120,7 @@ fn native_ps_partial_selection_preserves_a_live_pid() {
 }
 
 #[test]
-fn single_pane_has_no_health_or_activity_from_its_command_name() {
+fn single_pane_keeps_its_native_health_and_activity() {
     let registered = vec![registered("e1", "%1")];
     let result = sample_native_panes("hp\tw\t%1\t11\tsh\n", "e1", &registered, |pids| {
         assert_eq!(pids, &BTreeSet::from([11]));
