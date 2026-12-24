@@ -293,10 +293,7 @@ pub(crate) fn project_seat_with_row(
         .or_else(|| carrier.map(|p| p.pid));
     let pane_birth = relay.as_ref().map(|v| &v.1)
         .or_else(|| carrier.map(|p| &p.birth_identity));
-    let alive = seat
-        .physical
-        .as_ref()
-        .is_some_and(|target| sample_process(&target.process) == ProcessState::Alive);
+    let alive = || seat.physical.as_ref().is_some_and(|t| sample_process(&t.process) == ProcessState::Alive);
     // Present only individually proven tools. A successful report_result
     // never turns send_message/get_team_status into invented discoveries.
     let mut observed = Vec::new();
@@ -316,10 +313,15 @@ pub(crate) fn project_seat_with_row(
         (team_agent_contract::contract::types::LogicalTool::GetTeamStatus, "get_team_status"),
     ].into_iter().map(|(tool, name)| (name.into(), json!(if observed.contains(&tool) { "observed" } else { "unknown" }))).collect();
     let binding_status = if observed.len() == 3 { "observed" } else if observed.is_empty() { "unverified" } else { "partial" };
-    let needs_recovery = backend.store.unfinished()?.iter().any(|record|
+    let unfinished = backend.store.unfinished()?;
+    let needs_recovery = unfinished.iter().any(|record|
         record.outcome == Outcome::NeedsRecovery && (record.target.identity == seat.identity
             || record.parent.as_ref().is_some_and(|parent| parent.identity == seat.identity)));
-    let status = runtime_status(seat.status, alive, needs_recovery);
+    let status = match row.and_then(|_| backend::unfinished_stop_process(&seat, &unfinished)) {
+        Some(ProcessState::Exited | ProcessState::Replaced) => "stopped",
+        Some(_) => "unknown",
+        None => runtime_status(seat.status, alive(), needs_recovery),
+    };
     let (activity, health) = activity_status((status == "running")
         .then(|| backend::observe_activity(&backend.binding, &seat)).and_then(Result::ok).flatten());
     let session_warning = if seat.session.is_none() {

@@ -3,11 +3,12 @@ use super::{CmdOutput, CmdResult, DoctorArgs};
 use crate::transport::PaneInfo;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use team_agent_contract::host::process::ProcessState;
 
 const BUDGET: Duration = Duration::from_millis(500);
 
@@ -115,9 +116,24 @@ fn action(command: &str, workspace: &Path, team: &str) -> Action {
     }
 }
 fn restart_action(workspace: &Path, team: &str, seat: Option<&str>) -> Action {
-    let mut action = action("restart", workspace, team);
+    seat_action("restart", workspace, team, seat)
+}
+fn seat_action(command: &str, workspace: &Path, team: &str, seat: Option<&str>) -> Action {
+    let mut action = action(command, workspace, team);
     if let Some(seat) = seat { action.argv.insert(2, seat.into()); }
     action
+}
+#[cfg(unix)]
+fn stopping_process(workspace: &Path, team: &str, agent: &str, row: &Value) -> Option<ProcessState> {
+    use crate::contract_runtime::{backend, framework};
+    use team_agent_contract::contract::types::SeatId;
+
+    if !framework::is_contract(row) {
+        return None;
+    }
+    let native = backend::Backend::open_readonly(workspace, team).ok()?;
+    let seat = native.store.seat(&SeatId::new(agent).ok()?).ok()??;
+    backend::unfinished_stop_process(&seat, &native.store.unfinished().ok()?)
 }
 fn address(pane: &str, socket: &str) -> String {
     format!("{pane}@{socket}")
@@ -778,10 +794,28 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
     if stopped || agents.is_empty() && selected.state["leader_receiver"].get("host").is_some() {
         endpoints.clear();
     }
-    for (agent, _) in agents.iter().filter(|(_, v)| running(v)) {
-        if let Ok(endpoint) = directory.endpoint(agent) {
-            endpoints.push(endpoint.socket);
+    let mut routes = Vec::new();
+    let mut stopping = BTreeSet::new();
+    for (agent, state) in agents.iter().filter(|(_, v)| running(v)) {
+        #[cfg(unix)]
+        let pending = stopping_process(workspace, team, agent, state);
+        #[cfg(not(unix))]
+        let pending: Option<ProcessState> = None;
+        let route = if let Some(process) = pending {
+            let reason = match process {
+                ProcessState::Exited | ProcessState::Replaced => continue,
+                ProcessState::Alive => "process still running",
+                ProcessState::Unknown(_) => "process state unverified",
+            };
+            stopping.insert(agent.as_str());
+            Err(format!("stop not finished; {reason}"))
+        } else {
+            directory.endpoint(agent)
+        };
+        if let Ok(endpoint) = &route {
+            endpoints.push(endpoint.socket.clone());
         }
+        routes.push((agent, state, route));
     }
     endpoints.sort();
     endpoints.dedup();
@@ -817,19 +851,22 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
         }
     }
     let mut live = 0;
-    let total = agents.values().filter(|v| running(v)).count();
+    let total = routes.len();
     let mut faults = Vec::new();
-    let mut failed_seats = std::collections::BTreeSet::new();
+    let mut failed_seats = BTreeSet::new();
     let mut unknown = Vec::new();
     let helper_records = if stopped { BTreeMap::new() } else { helpers(workspace, team, agents) };
-    for (agent, state) in agents.iter().filter(|(_, v)| running(v)) {
-        let endpoint = directory.endpoint(agent);
-        let pane = endpoint.as_ref().ok().and_then(|e| {
-            panes
-                .get(&e.socket)
-                .and_then(|all| all.iter().find(|p| p.pane_id.as_str() == e.pane_id))
-        });
-        let Some(pane) = pane else {
+    for &(agent, state, ref route) in &routes {
+        let endpoint = match route {
+            Ok(endpoint) => endpoint,
+            Err(reason) => {
+                failed_seats.insert(agent.clone());
+                faults.push(format!("{agent}: {reason}"));
+                continue;
+            }
+        };
+        let Some(all) = panes.get(&endpoint.socket) else { continue };
+        let Some(pane) = all.iter().find(|p| p.pane_id.as_str() == endpoint.pane_id) else {
             failed_seats.insert(agent.clone());
             faults.push(format!("{agent}: pane missing"));
             continue;
@@ -951,17 +988,18 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
     } else {
         format!(
             "{live}/{total} running ({}); pane/PID birth verified",
-            agents
+            routes
                 .iter()
-                .filter(|(_, v)| running(v))
-                .map(|(id, _)| id.as_str())
+                .map(|(id, _, _)| id.as_str())
                 .collect::<Vec<_>>()
                 .join(",")
         )
     };
     links.push(Link::new(3, seat_status, seat_message));
     if seat_status == "FAIL" && fix.is_none() {
-        fix = Some(restart_action(workspace, team, failed_seats.first().map(String::as_str)));
+        let seat = failed_seats.first().map(String::as_str);
+        let command = if seat.is_some_and(|id| stopping.contains(id)) { "stop" } else { "restart" };
+        fix = Some(seat_action(command, workspace, team, seat));
     }
 
     // L4 depends only on scope, not host/seat/dispatch health.
@@ -989,7 +1027,7 @@ pub(super) fn run(args: &DoctorArgs) -> CmdResult {
     } else {
         let mut errors = Vec::new();
         let mut dialects = Vec::new();
-        for (agent, state) in agents.iter().filter(|(_, v)| running(v)) {
+        for (agent, state, _) in routes {
             let provider = field(state, "provider");
             if crate::provider::wire::parse_provider(provider).is_none()
                 && crate::contract_runtime::registry::descriptor(provider).is_none()
