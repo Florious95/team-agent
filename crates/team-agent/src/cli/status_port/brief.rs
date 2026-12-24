@@ -224,7 +224,9 @@ fn project_status_nodes(
                 let activity = if node.provider.eq_ignore_ascii_case("pi") {
                     pi_session_activity(rows, &node.name)
                 } else if parse_provider(&node.provider).is_some_and(is_claude_family) {
-                    claude_activity::session_activity(sample, target, &rows[&node.name])
+                    let activity = claude_activity::session_activity(sample, target, &rows[&node.name]);
+                    brief.health = if activity.is_some() { "normal" } else { "unknown" }.into();
+                    activity
                 } else {
                     return (brief, attach);
                 };
