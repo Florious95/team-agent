@@ -2,11 +2,13 @@
 import argparse
 import ast
 import concurrent.futures
+import getpass
 import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
+import shlex
 import shutil
 import signal
 import socket
@@ -66,6 +68,101 @@ def reap(root):
     return False
 
 
+class Sshd:
+    """One throwaway loopback sshd for `ssh_node`: own keys, config, port and login home.
+
+    It runs outside the sandbox because its pre-authentication child enters a sandbox of its own,
+    and those cannot nest. Its only key is tied to a forced command that enters `profile` first.
+    """
+
+    def __init__(self, root):
+        self.root, self.folder, self.child = root, root / "ssh", None
+        self.folder.mkdir(mode=0o700)
+        self.dead = socket.socket()  # bound but never listening: a connection is refused
+        self.dead.bind(("127.0.0.1", 0))
+        while True:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                self.port = probe.getsockname()[1]
+            if self.port != 9900:
+                break
+        self.params = dict(SSHD=f"localhost:{self.port}", DEAD=f"localhost:{self.dead.getsockname()[1]}")
+
+    def start(self, params, profile):
+        d, q = self.folder, shlex.quote
+        for key in ("host", "client"):
+            subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f", str(d / key)],
+                           env={}, stdin=subprocess.DEVNULL, check=True, timeout=10)
+        host, client = ((d / f"{key}.pub").read_text() for key in ("host", "client"))
+        wall = " ".join(q(part) for key, value in params.items() for part in ("-D", f"{key}={value}"))
+        # The lane supplies `login`; sshd's own environment and the account's real home are dropped here.
+        (d / "enter").write_text(f"""#!/bin/sh
+cd {q(str(self.root))} || exit 1
+exec /usr/bin/env -i ASKED="$SSH_ORIGINAL_COMMAND" /usr/bin/sandbox-exec {wall} -f {q(str(self.root / profile))} /bin/sh ssh/login
+""")
+        (d / "enter").chmod(0o500)
+        (d / "authorized").write_text(f'restrict,command="{d}/enter" {client}')
+        (d / "known").write_text(f"[127.0.0.1]:{self.port} {host}")
+        (d / "nobody").write_text("")
+        (d / "sshd.conf").write_text(f"""ListenAddress 127.0.0.1
+Port {self.port}
+HostKey {d}/host
+PidFile none
+AuthorizedKeysFile {d}/authorized
+AuthenticationMethods publickey
+UsePAM no
+StrictModes no
+PermitUserRC no
+PermitUserEnvironment no
+SetEnv ZDOTDIR={d}
+""")
+        common = f"""HostName 127.0.0.1
+User {getpass.getuser()}
+IdentityFile {d}/client
+IdentitiesOnly yes
+IdentityAgent none
+GlobalKnownHostsFile /dev/null
+StrictHostKeyChecking yes
+"""
+        (d / "client.conf").write_text("".join(
+            f"Host {name}\nPort {port}\nUserKnownHostsFile {d}/{known}\n{common}" for name, port, known in (
+                ("mini-ssh", self.port, "known"), ("stranger-ssh", self.port, "nobody"),
+                ("dead-ssh", self.dead.getsockname()[1], "known"))))
+        with (d / "sshd.log").open("wb") as log:
+            self.child = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(d / "sshd.conf")], env={}, cwd=self.root,
+                                          stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        for _ in range(100):
+            if b"Server listening" in (d / "sshd.log").read_bytes():
+                return
+            if self.child.poll() is not None:
+                break
+            time.sleep(0.05)
+        self.close()
+        raise RuntimeError("fixture: sshd did not start")
+
+    def close(self):
+        """Stop the server and any connection it still serves. True when no connection was left."""
+        self.dead.close()
+        if not self.child:
+            return True
+        deadline = time.monotonic() + 5
+        while True:
+            table = [tuple(map(int, row.split())) for row in subprocess.check_output(
+                ["/bin/ps", "-axo", "pid=,ppid="], env={}, text=True).splitlines()]
+            left = [pid for pid, parent in table if parent == self.child.pid]
+            if not left or time.monotonic() > deadline:
+                break
+            time.sleep(0.1)
+        self.child.terminate()
+        self.child.wait(timeout=5)
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        return not left
+
+
 def launch(root, name, scenario, args):
     for d in ("h", "w", "t", "bin", "code", "agenda", "pi", "claude", "codex", *lanes().get(name, ())):
         (root / d).mkdir(mode=0o700)
@@ -111,10 +208,16 @@ def launch(root, name, scenario, args):
             # Only `--listen` cases get the local-UDS delta; stdio cases keep strict pin.sb.
             params["DAEMON"] = DAEMON
             profile = "code/pin-uds.sb"
+        sshd = Sshd(root) if name == "ssh_node" else None
+        if sshd:
+            params.update(sshd.params)
+            profile = "code/pin-ssh.sb"
         cmd = ["/usr/bin/sandbox-exec"]
         for key, value in params.items():
             cmd.extend(["-D", f"{key}={value}"])
         cmd.extend(["-f", profile, str(py), "-BsES", "code/core.py", name, str(listener.fileno()), scenario])
+        if sshd:
+            sshd.start(params, profile)
         child = subprocess.Popen(cmd, cwd=root, env=env, pass_fds=(listener.fileno(),),
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, start_new_session=True)
@@ -133,11 +236,15 @@ def launch(root, name, scenario, args):
             if not (root / "result.json").exists():
                 raise RuntimeError("case deadline exceeded")
             status = child.returncode
+        finally:
+            quiet = not sshd or sshd.close()
         if status or not (root / "result.json").exists():
             raise RuntimeError(f"sandbox driver exited {status} without report")
     report = json.loads((root / "result.json").read_text())
     if timed_out:
         report.update(ok=False, error="case deadline exceeded")
+    if not quiet:
+        report.update(ok=False, error=report.get("error") or "an SSH connection outlived the case")
     if args.bin:
         report["binary_sha256"] = hashlib.sha256((root / "bin/team-agent").read_bytes()).hexdigest()
     return report
