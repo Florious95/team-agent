@@ -2639,14 +2639,23 @@ pub(crate) fn claim_node(selected: &crate::state::selector::SelectedTeam, confir
     let state = &selected.state;
     let team = &selected.team_key;
     let mut epoch = state["owner_epoch"].as_u64().or_else(|| state["team_owner"]["owner_epoch"].as_u64()).unwrap_or(0);
-    if !crate::state::node_owner::attached(state) {
-        if !confirm && !vacant(state) {
+    use crate::state::node_owner::{attached, holder, is_node};
+    let old = &state["team_owner"];
+    let node = is_node(old) && (attached(state)
+        || state["leader_receiver"].is_null() && state["status"] == "shutdown");
+    let requested = holder(team);
+    let changed = requested.is_some_and(|id| old["holder"] != id);
+    let takeover = node && changed && !old["holder"].is_null();
+    let mut record = old.clone();
+    if !attached(state) || changed {
+        if !confirm && (takeover || !node && !vacant(state)) {
             return Ok(json!({"ok":false,"status":"refused","reason":"force_confirm_required",
                 "team":team,"action":crate::state::node_owner::mismatch(&selected.run_workspace, team)["action"]}));
         }
-        epoch += 1;
+        if !node || takeover { epoch += 1; }
         let mut next = state.clone();
         crate::state::ownership::write_node_owner(&mut next, team, epoch);
+        record = next["teams"][team]["team_owner"].clone();
         let intent = crate::state::repository::StateWriteIntent::ScopedClaimLeaderFreshCaller {
             team_key:team, expected_owner:&state["team_owner"], expected_receiver:&state["leader_receiver"],
         };
@@ -2664,7 +2673,7 @@ pub(crate) fn claim_node(selected: &crate::state::selector::SelectedTeam, confir
         }
     }
     Ok(json!({"ok":true,"status":"claimed","team":team,"owner_epoch":epoch,
-        "team_owner":{"kind":"node","owner_epoch":epoch},"leader_receiver":{"kind":"node","owner_epoch":epoch}}))
+        "team_owner":record,"leader_receiver":record}))
 }
 
 fn apply_launch_metadata(state: &mut Value, team_key: &str, metadata: Option<&Value>) {

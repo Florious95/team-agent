@@ -294,9 +294,11 @@ pub(super) fn emit_result(r: CmdResult) -> ExitCode {
     let mut text = emit_with_json_order(&r.output, r.as_json, r.preserve_json_order);
     if !r.as_json {
         if let CmdOutput::Json(value) = &r.output {
+            if value["leader_bind_ok"] == true && crate::state::node_owner::caller().is_some() {
+                text.get_or_insert_with(String::new).push_str("\nLeader: mailbox.");
+            }
             if let Some(cmd) = value["reply_command"].as_str() {
                 let output = text.get_or_insert_with(String::new);
-                if value["leader_bind_ok"] == true { output.push_str("\nLeader: mailbox."); }
                 output.push_str(&format!("\nReplies: {cmd}"));
             }
         }

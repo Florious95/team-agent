@@ -622,6 +622,8 @@ fn intent_human(value: &Value) -> String {
     if let Some(command) = value["reply_command"].as_str() {
         lines.push("Leader: mailbox.".into());
         lines.push(format!("Replies: {command}"));
+    } else if binding == Some(true) && crate::state::node_owner::caller().is_some() {
+        lines.push("Leader: mailbox.".into());
     } else if let Some(bound) = binding {
         lines.push(if bound { "Leader: bound." } else { "Leader: binding pending; live replies are not attached." }.into());
     }

@@ -5,6 +5,9 @@ fn main() -> anyhow::Result<()> {
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned());
     let command = args.next();
+    if command.as_deref() == Some("__node-return") {
+        return team_agent::cli::run_node_return(&args.collect::<Vec<_>>()).map_err(anyhow::Error::msg);
+    }
     #[cfg(unix)]
     if command.as_deref() == Some("__pi-launch-env") {
         return team_agent::tmux_backend::pi_launch_env(&args.collect::<Vec<_>>())

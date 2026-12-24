@@ -89,7 +89,7 @@ pub(super) fn brief(value: &mut Value) {
         let binding_failed = fields.get("delivery_error").and_then(Value::as_str)
             .is_some_and(|error| error.starts_with("task_binding_failed:"));
         fields.retain(|key, field| match key.as_str() {
-            "ok" | "status" | "recipient" | "message_id" | "retry_allowed" | "reply_command" => true,
+            "ok" | "status" | "recipient" | "message_id" | "retry_allowed" | "reply_command" | "reply_note" => true,
             "duplicate" => field == true,
             "submission" => binding_failed || !matches!(
                 field.as_str(),
