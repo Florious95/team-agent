@@ -177,6 +177,8 @@ def launch(root, name, scenario, args):
         if src:
             copy = root / "bin" / dest
             shutil.copyfile(src, copy)
+            if dest == "ps":  # with SIP on, macOS kills a moved Apple binary until it has a signature of its own
+                subprocess.run(["/usr/bin/codesign", "-f", "-s", "-", str(copy)], check=True, capture_output=True, timeout=30)
             copy.chmod(0o555)
     py = Path(sys.executable).resolve()
     tools = args.tools.resolve() if args.tools else root / "bin"
