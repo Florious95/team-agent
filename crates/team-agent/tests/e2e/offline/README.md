@@ -98,6 +98,29 @@ in the same pane. The fixture sets no private pane option. `--case` runs one cas
 Product assertions accumulate in `product_failures`; an error starting with
 `fixture:` means the case proved nothing.
 
+## A team on another computer over SSH (M53)
+
+`--provider ssh_node --timeout 300` is a separate lane, not part of `all`. The runner starts
+a throwaway loopback `sshd` for each case, with its own keys and config and an unused port.
+A `ssh` wrapper on the case's PATH adds `-F <case config>`. The real `~/.ssh` is never used.
+Each side has its own home, workspace and tmux directory. Teammates use the `fake` provider.
+
+- `control`: the server, both homes, the fake teammate, a pane-led team there and the
+  simulated disconnect. It must pass on any build. A failure is a fixture fault.
+- `journey`: register, start from a local role file, add, clone, stop, start, restart,
+  message, collect the reply, restart and stop the team, remove the node.
+- `refusals`: unknown node, dead port, unknown host key, no Team Agent there, wrong use.
+- `disconnect`: the client dies after the work is done. The result is
+  `node_outcome_unknown`, and a send retried with its message ID is stored once.
+- `pane-led`: a team led from a pane there accepts mail, refuses lifecycle commands,
+  and changes leader only through an explicit takeover.
+
+In every case but `control`, a local team with the same names must stay unchanged.
+`e2e/test_offline_ssh_node.py` runs the lane when `TEAM_AGENT_OFFLINE_BIN` is set.
+
+Both sides are one machine, account and binary. A pass does not prove a cross-machine
+network, version skew, a real login environment, provider login or keychain access.
+
 ## Isolation and diagnostics
 
 The parent binds 127.0.0.1:0, passes the listening descriptor to the sandbox
@@ -110,6 +133,8 @@ or edited on the host by the test. A fresh tmux pane must verify the pinned
 endpoint, wrong-port and external TCP/UDP denial, failed DNS, rejected missing
 or malformed origins, and working ps **before** a client launches.
 `--self-test` runs these checks without clients. No network-policy fallback.
+Only `ssh_node` allows two more loopback ports: its `sshd` and a port that refuses
+connections. That `sshd` runs outside the profile; every command it accepts enters it.
 
 The in-memory recorder retains sanitized requests. Failure JSON includes the
 wire timeline, paths, header names, payload fields, roles and tool names,
