@@ -47,7 +47,7 @@ fn roster_team(command: &str, args: &[String], workspace: &Path) -> Option<Strin
     Some(roster.get("team")?.get("name")?.as_str()?.to_string())
 }
 
-fn scope(command: &str, op: &str, args: &[String], holder: &str) -> (Value, Option<(String, String)>) {
+fn prepare_return(command: &str, op: &str, args: &[String], holder: &str) -> (Value, Option<(String, String)>) {
     let unavailable = |reason: &str| json!({"status":"unavailable","reason":reason});
     let denied = || (unavailable("not_node_led"), None);
     if !super::requests_return(op, args) {
@@ -244,7 +244,7 @@ fn execute(request: Request, bytes: Vec<u8>, cwd: &Path, token: &str) -> Option<
         }
     }
     let binding = request.reply.as_ref().and_then(|reply| {
-        let (answer, binding) = scope(command, op, &tokens, &reply.holder);
+        let (answer, binding) = prepare_return(command, op, &tokens, &reply.holder);
         let _ = writeln!(io::stdout(), "team-agent-node scope {token} {answer}");
         let _ = io::stdout().flush();
         binding

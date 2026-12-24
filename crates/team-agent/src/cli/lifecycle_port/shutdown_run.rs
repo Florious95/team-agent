@@ -645,10 +645,6 @@ pub(super) fn shutdown_with_transport_and_state(
             );
         }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = &run_workspace;
-    }
     // E7 unregister-after-success (host-leader-registry-design §14 step 6):
     // Only prune the derived registry entry when the canonical shutdown
     // succeeded and there was no dirty_state / verification degradation.

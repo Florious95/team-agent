@@ -22,7 +22,7 @@
   },
   "commands": [
     {
-      "command": "team-agent node add build builder --workspace ~/project",
+      "command": "team-agent node add build builder --workspace '~/project'",
       "bucket": "declared_gap",
       "covered": false,
       "owner": "runtime-owner:public-cli",
