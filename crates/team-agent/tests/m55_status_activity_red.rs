@@ -1,8 +1,10 @@
 //! M55: a terminal seat's activity comes only from the provider's own evidence for that seat, never
-//! from the pane's foreground command, and its health is unknown. This file covers what
-//! m55_status_accuracy_e2e.rs leaves open: records that must not be believed, custom config
-//! directories, nested Claudes, Pi turn changes, providers without evidence, and the explanation a
-//! running seat then carries.
+//! from the pane's foreground command. This file covers what m55_status_accuracy_e2e.rs leaves open:
+//! records that must not be believed, custom config directories, nested Claudes, Pi turn changes,
+//! providers without evidence, and the explanation a running seat then carries.
+//!
+//! M58: the Claude record that settles a seat's activity also makes its health normal, without an
+//! explanation. While the activity is unknown so is the health. Pi has no health evidence.
 //!
 //! Each case runs the real binary, private tmux and live processes under an isolated HOME. The test
 //! writes the registry records itself, so one live seat can be judged under many records.
@@ -179,7 +181,19 @@ impl Seat {
     fn activity(&self, extra: Value) -> String {
         self.node(extra)["activity"].as_str().unwrap().to_owned()
     }
+
+    /// Activity, health and the explanation together, so a failure shows all the caller sees.
+    fn reading(&self, extra: Value) -> String {
+        let node = self.node(extra);
+        let reason = node.get("observation_reason").map_or("no reason", |reason| reason.as_str().unwrap());
+        let next = if node.get("next_action").is_some() { "a next step" } else { "no next step" };
+        format!("{}/{}, {reason}, {next}", node["activity"].as_str().unwrap(), node["health"].as_str().unwrap())
+    }
 }
+
+const HEALTHY_WORKING: &str = "working/normal, no reason, no next step";
+const HEALTHY_IDLE: &str = "idle/normal, no reason, no next step";
+const UNOBSERVED: &str = "unknown/unknown, activity_or_health_not_observed, a next step";
 
 /// Runs every case before failing, so one wrong reading does not hide the others.
 fn assert_all(cases: Vec<(String, String, &str)>) {
@@ -385,12 +399,82 @@ fn control_a_contract_seat_still_reads_its_native_projection() {
 }
 
 #[test]
-fn a_running_seat_without_health_evidence_says_so_and_names_the_next_step() {
+fn a_claude_record_that_settles_the_activity_makes_the_health_normal() {
+    let mut cases = Vec::new();
+    for front in [Front::Shell, Front::Provider] {
+        let seat = Seat::claude(front);
+        let pid = seat.pid("outer");
+        for (status, expected) in [("busy", HEALTHY_WORKING), ("working", HEALTHY_WORKING), ("waiting", HEALTHY_WORKING),
+            ("shell", HEALTHY_WORKING), ("idle", HEALTHY_IDLE)] {
+            seat.register(&seat.config(), pid, &seat.record(pid, status).to_string());
+            cases.push((format!("{front:?} {status}"), seat.reading(json!({})), expected));
+        }
+        let mut record = seat.record(pid, "idle");
+        record.as_object_mut().unwrap().remove("tmux");
+        seat.register(&seat.config(), pid, &record.to_string());
+        cases.push((format!("{front:?} no tmux"), seat.reading(json!({})), HEALTHY_IDLE));
+    }
+    assert_all(cases);
+}
+
+#[test]
+fn claude_health_is_normal_for_every_provider_name_config_directory_and_nesting() {
+    let mut cases = Vec::new();
+    for provider in ["claude_code", "claude-code"] {
+        let seat = Seat::start(provider, "claude", Front::Shell, false);
+        let pid = seat.pid("outer");
+        seat.register(&seat.config(), pid, &seat.record(pid, "busy").to_string());
+        cases.push((provider.to_owned(), seat.reading(json!({})), HEALTHY_WORKING));
+    }
     let seat = Seat::claude(Front::Shell);
-    let pid = seat.pid("outer");
-    // Its activity is known, so health alone calls for the explanation.
-    seat.register(&seat.config(), pid, &seat.record(pid, "idle").to_string());
-    let node = seat.node(json!({}));
+    let (pid, custom) = (seat.pid("outer"), seat.root.join("custom"));
+    seat.register(&custom, pid, &seat.record(pid, "idle").to_string());
+    cases.push(("custom directory".into(), seat.reading(json!({"claude_projects_root": custom.join("projects")})), HEALTHY_IDLE));
+    let seat = Seat::start("claude", "claude", Front::Shell, true);
+    for (who, status) in [("inner", "busy"), ("outer", "idle")] {
+        let pid = seat.pid(who);
+        seat.register(&seat.config(), pid, &seat.record(pid, status).to_string());
+        cases.push((format!("nested, {who} registered"), seat.reading(json!({})),
+            if who == "inner" { HEALTHY_WORKING } else { HEALTHY_IDLE }));
+    }
+    assert_all(cases);
+}
+
+#[test]
+fn control_a_claude_record_that_settles_nothing_leaves_activity_and_health_unknown() {
+    let mut cases = Vec::new();
+    for front in [Front::Shell, Front::Provider] {
+        let seat = Seat::claude(front);
+        let pid = seat.pid("outer");
+        cases.push((format!("{front:?} no record"), seat.reading(json!({})), UNOBSERVED));
+        let altered = |field: &str, value: Option<Value>| {
+            let mut record = seat.record(pid, "idle");
+            match value {
+                Some(value) => record[field] = value,
+                None => drop(record.as_object_mut().unwrap().remove(field)),
+            }
+            record.to_string()
+        };
+        for (case, record) in [("unrecognized status", altered("status", Some(json!("compacting")))),
+            ("no status", altered("status", None)), ("another pane", altered("tmux", Some(json!("m55:@0.%99")))),
+            ("another pid", altered("pid", Some(json!(pid + 1)))), ("truncated", "{\"pid\":".to_owned())] {
+            seat.register(&seat.config(), pid, &record);
+            cases.push((format!("{front:?} {case}"), seat.reading(json!({})), UNOBSERVED));
+        }
+    }
+    assert_all(cases);
+}
+
+#[test]
+fn a_running_seat_without_health_evidence_says_so_and_names_the_next_step() {
+    let seat = Seat::start("pi", "pi", Front::Shell, false);
+    // A completed turn settles its activity, so health alone calls for the explanation.
+    let path = seat.root.join("home/.pi/agent/sessions/s.jsonl");
+    let header = json!({"type": "session", "version": 3, "id": SESSION, "cwd": seat.root.join("ws")});
+    let turn = json!({"type": "message", "timestamp": "2026-01-01T00:01:00Z",
+        "message": {"role": "assistant", "stopReason": "stop", "content": []}});
+    write(&path, &format!("{header}\n{turn}\n"));
+    let node = seat.node(json!({"rollout_path": path}));
     let mut keys: Vec<_> = node.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
     assert_eq!((&node["activity"], &node["health"], &node["observation_reason"]),
