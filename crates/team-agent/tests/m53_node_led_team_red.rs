@@ -38,7 +38,9 @@ impl Rig {
         let host = HermeticTestEnv::for_subprocess_with_leader(tag);
         let ws = host.workspace("it's here");
         let here = host.root().join("here");
-        fs::create_dir_all(here.join("home/.team-agent")).unwrap();
+        for dir in ["home", ".team"] {
+            fs::create_dir_all(here.join(dir)).unwrap();
+        }
         for (name, body) in [("ssh", SSH), ("login", LOGIN)] {
             fs::write(here.join(name), body).unwrap();
             fs::set_permissions(here.join(name), fs::Permissions::from_mode(0o755)).unwrap();
@@ -58,7 +60,7 @@ impl Rig {
         }
         fs::write(here.join("remote-env.json"), json!(login).to_string()).unwrap();
         let nodes = json!({"schema_version": 1, "nodes": {"mini": {"ssh_target": "builder@mini", "workspace": ws}}});
-        fs::write(here.join("home/.team-agent/nodes.json"), nodes.to_string()).unwrap();
+        fs::write(here.join(".team/nodes.json"), nodes.to_string()).unwrap();
         Self { host, ws, here, remote }
     }
 

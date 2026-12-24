@@ -94,7 +94,6 @@ impl Lab {
     }
 
     fn register(&self, workspace: Value) {
-        fs::create_dir_all(self.at("here/home/.team-agent")).unwrap();
         let nodes = json!({"schema_version": 1, "nodes": {"mini": {"ssh_target": "builder@mini", "workspace": workspace}}});
         fs::write(self.registry(), nodes.to_string()).unwrap();
     }
@@ -103,7 +102,7 @@ impl Lab {
         self.root.join(path)
     }
     fn registry(&self) -> PathBuf {
-        self.at("here/home/.team-agent/nodes.json")
+        self.at("here/ws/.team/nodes.json")
     }
     fn mode(&self, mode: &str) {
         fs::write(self.at("mode"), mode).unwrap();
@@ -141,9 +140,11 @@ impl Lab {
         out["messages"].as_array().unwrap().iter()
             .map(|m| (m["content"].as_str().unwrap().into(), m["message_id"].as_str().unwrap().into())).collect()
     }
-    /// This computer's own team state and mailboxes.
+    /// This computer's own team state and mailboxes. The registration beside them isn't team state.
     fn local(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-        tree(&self.at("here/ws"))
+        let mut files = tree(&self.at("here/ws"));
+        files.retain(|path, _| !path.starts_with(self.at("here/ws/.team/nodes.json")) && !path.starts_with(self.at("here/ws/.team/nodes.lock")));
+        files
     }
 }
 
