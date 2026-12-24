@@ -276,14 +276,13 @@ fn resolve_launch_inner(
             .input_profile
             .as_deref()
             .ok_or(ContractError::ProfileUnavailable)?;
-        if request.channel == Channel::Acp
-            && crate::providers::owned_relay_worker(descriptor.identity.id)
-        {
+        if crate::providers::owned_relay_worker(descriptor.identity.id) {
             let [profile] = *descriptor.input.profiles.require("structured profile")? else {
                 return Err(ContractError::ProfileUnavailable);
             };
             if profile.id != profile_id
-                || profile.channel != Channel::Acp
+                || profile.channel == Channel::Tmux
+                || profile.channel != request.channel
                 || !profile.matches_native(&request.native)
             {
                 return Err(ContractError::ProfileUnavailable);

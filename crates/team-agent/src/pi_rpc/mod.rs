@@ -63,6 +63,65 @@ pub(crate) fn read_state(
     Ok(probe)
 }
 
+use crate::structured::host::NativeQueue;
+use team_agent_contract::structured::{Dialect, Event};
+
+#[derive(Default)]
+pub(crate) struct Prompt(Option<String>);
+
+impl Dialect for Prompt {
+    fn open(&mut self) -> Vec<Value> {
+        vec![]
+    }
+    fn submit(&mut self, token: &str, text: &str) -> Result<Vec<Value>> {
+        self.0 = Some(token.into());
+        Ok(vec![follow_up(text)])
+    }
+    fn idle(&self) -> bool {
+        self.0.is_none()
+    }
+    fn kind(&self, frame: &Value) -> &'static str {
+        crate::structured::native_kind(frame)
+    }
+    fn receive(&mut self, frame: &Value) -> Result<Vec<Event>> {
+        let Some(token) = self.0.take() else {
+            return Ok(vec![]);
+        };
+        if frame["success"] == false {
+            Ok(vec![Event::Rejected {
+                token,
+                reason: "rejected".into(),
+            }])
+        } else {
+            self.disposition(frame)?;
+            Ok(vec![Event::Accepted { token }])
+        }
+    }
+}
+
+impl NativeQueue for Prompt {
+    fn ticket(&self) -> Box<dyn NativeQueue> {
+        Box::<Self>::default()
+    }
+    fn probe(
+        &self,
+        pipe: &Pipe,
+        pid: u32,
+        agent: &str,
+        verify: &dyn Fn() -> Result<crate::direct_delivery::Directory>,
+    ) -> Result<Probe> {
+        read_state(pipe, pid, agent, verify)
+    }
+    fn disposition(&self, reply: &Value) -> Result<String> {
+        disposition(reply)
+            .map(str::to_owned)
+            .ok_or_else(|| "uncertain".into())
+    }
+    fn discard(&self, pipe: &Pipe) {
+        discard(pipe);
+    }
+}
+
 pub(crate) fn follow_up(text: &str) -> Value {
     json!({"type":"prompt","message":text,"streamingBehavior":"followUp"})
 }
@@ -92,8 +151,10 @@ pub fn selected(row: &Value) -> bool {
         || row.get("cli_args").is_some()
             && crate::pi_args::from_row(row)
                 .and_then(|args| crate::pi_args::validate(&args))
-                .map(|rpc| rpc && (row["pi_rpc_transport"] != "tmux"
-                    || !row["pi_editor_generation"].is_string()))
+                .map(|rpc| {
+                    rpc && (row["pi_rpc_transport"] != "tmux"
+                        || !row["pi_editor_generation"].is_string())
+                })
                 .unwrap_or(true)
 }
 

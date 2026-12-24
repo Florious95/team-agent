@@ -626,21 +626,18 @@ pub(super) fn request(
     // Metadata-only discovery cannot authorize a native-subscription worker.
     descriptor.auth.subscription.require("native subscription launch")?;
     let profiles = descriptor.input.profiles.require("native input profiles")?;
-    let channel = if owned_relay_worker(role.provider.as_str()) {
-        Channel::Acp
-    } else {
-        Channel::Tmux
-    };
+    let relay = owned_relay_worker(role.provider.as_str());
     let mut matches = profiles.iter().filter(|profile| {
         profile.matches_native(&discovered.native)
-            && profile.channel == channel
+            && (profile.channel != Channel::Tmux) == relay
             && profile.operations.contains(&Operation::FirstBusiness)
     });
     let profile = matches.next().ok_or(ContractError::ProfileUnavailable)?;
     if matches.next().is_some() {
         return Err(ContractError::AmbiguousProfile.into());
     }
-    if channel == Channel::Tmux {
+    let channel = profile.channel;
+    if !relay {
         profile.policy.require("native submit policy")?;
     }
     // The worker execs exactly the public command its runtime route was probed on.
@@ -681,6 +678,9 @@ pub(super) fn request(
 pub fn preflight(team: &super::config::TeamConfig) -> Result<(), BackendError> {
     if team.roles.is_empty() {
         return Ok(());
+    }
+    for role in &team.roles {
+        super::structured_leaf::admit(&role.provider)?;
     }
     let mut discoveries = BTreeMap::new();
     let candidate = std::env::current_exe()?.canonicalize()?;
@@ -922,6 +922,7 @@ pub(crate) fn preflight_start_role(workspace: &Path, team: &str, role: &RoleConf
 }
 
 pub(crate) fn preflight_role(workspace: &Path, team: &str, role: &RoleConfig, before_stop: bool) -> Result<bool, BackendError> {
+    super::structured_leaf::admit(&role.provider)?;
     let backend = Backend::open_readonly(workspace, team)?;
     match existing_start(&backend, &role.id)? {
         Some(ExistingStart::Committed(record))
@@ -1114,6 +1115,10 @@ pub fn start(
 pub(crate) fn start_with_peer_transfer(
     workspace: &Path, team: &str, role: &RoleConfig, members: &[MemberRoute], transfer_peer: bool,
 ) -> Result<(Binding, OperationRecord), BackendError> {
+    super::structured_leaf::admit(&role.provider)?;
+    if team_agent_contract::providers::structured_leaf(role.provider.as_str()).is_some() {
+        discovery::discover_for_start(&role.provider, workspace)?;
+    }
     let _ownership = native_seat_lock(workspace, team, &role.id, false)?;
     let cwd = resolve_cwd(workspace)?;
     let scope = scope_for(&cwd, team)?;
@@ -1612,7 +1617,7 @@ pub(super) fn policy_evidence(
     for profile in profiles.iter().filter(|profile| profile.matches_native(native)) {
         // Unknown submit recipes never produce Native evidence, even when the
         // provider has a readable catalog or a recognizable TUI surface.
-        if profile.channel == Channel::Acp {
+        if profile.channel == Channel::Acp || owned_relay_worker(provider.as_str()) {
             continue;
         }
         profile.policy.require("native submit policy")?;

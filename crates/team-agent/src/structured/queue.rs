@@ -1,6 +1,6 @@
 //! One writer owns native stdin. stdout never waits for that writer, a frontend,
 //! the filesystem, tmux, or a control request to finish.
-use super::{protocol, Result, FAILED, TIMEOUT};
+use super::{host::Protocol, protocol, Result, FAILED, TIMEOUT};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
@@ -14,6 +14,7 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant};
+use team_agent_contract::structured::{Dialect, Event};
 
 const BUDGET: usize = 32 * 1024 * 1024;
 const MAX_PENDING: usize = 1024;
@@ -49,6 +50,7 @@ struct Front {
     output: SyncSender<Packet>,
     bytes: Arc<AtomicUsize>,
     ui: HashSet<String>,
+    with_kind: bool,
 }
 impl Drop for Front {
     fn drop(&mut self) {
@@ -71,8 +73,17 @@ struct Frame {
     before: Option<Before>,
     expires: Instant,
 }
+struct Prompt {
+    token: String,
+    text: String,
+    before: Before,
+    expires: Instant,
+    events: SyncSender<Event>,
+}
+
 enum WriteOp {
     Frame(Frame),
+    Prompt(Prompt),
     Close,
 }
 #[derive(Default)]
@@ -84,7 +95,9 @@ struct State {
     session: Option<String>,
     failed: bool,
     capture: bool,
-    codex: bool,
+    protocol: Protocol,
+    dialect: Option<Box<dyn Dialect>>,
+    events: Option<SyncSender<Event>>,
 }
 impl State {
     fn detach(&mut self) {
@@ -111,11 +124,12 @@ impl State {
     }
     fn fail(&mut self) {
         self.failed = true;
+        self.events = None;
         self.detach();
         self.pending.clear();
     }
     fn dispatch(&mut self, mut v: Value) {
-        let response = if self.codex {
+        let response = if self.protocol == Protocol::Methods {
             if v.get("method").is_some() {
                 if let Some(id) = v["params"]["threadId"].as_str() {
                     if self
@@ -159,7 +173,7 @@ impl State {
         let Some(pending) = self.pending.get(&id) else {
             return;
         };
-        if (response && !self.codex && v["command"] != pending.command)
+        if (response && self.protocol == Protocol::Typed && v["command"] != pending.command)
             || (bash && pending.command != "bash")
         {
             return;
@@ -205,6 +219,59 @@ impl State {
             self.pending.remove(&id);
         }
     }
+    fn receive(&mut self, v: Value, pipe: &Pipe) -> Result<()> {
+        let Some(dialect) = &mut self.dialect else {
+            self.dispatch(v);
+            return Ok(());
+        };
+        let events = dialect.receive(&v)?;
+        let wrapped = self
+            .front
+            .as_ref()
+            .filter(|f| f.with_kind)
+            .map(|_| json!({"kind":dialect.kind(&v),"payload":v}));
+        for event in events {
+            match event {
+                Event::Write(value) => pipe.notify(value)?,
+                Event::Failed { reason } => return Err(reason),
+                event => self
+                    .events
+                    .as_ref()
+                    .ok_or(FAILED)?
+                    .try_send(event)
+                    .map_err(|_| FAILED)?,
+            }
+        }
+        self.emit(wrapped.as_ref().unwrap_or(&v));
+        Ok(())
+    }
+
+    fn prompt(
+        &mut self,
+        text: String,
+        token: String,
+        expires: Instant,
+        events: SyncSender<Event>,
+    ) -> Result<Vec<u8>> {
+        if self.failed || self.frozen || Instant::now() >= expires {
+            return Err(FAILED.into());
+        }
+        let dialect = self.dialect.as_mut().ok_or(FAILED)?;
+        if !dialect.idle() {
+            return Err("busy".into());
+        }
+        let frames = dialect.submit(&token, &text)?;
+        let mut bytes = Vec::new();
+        for frame in frames {
+            bytes.extend(protocol::frame(&frame)?);
+            if bytes.len() > BUDGET {
+                return Err(FAILED.into());
+            }
+        }
+        self.events = Some(events);
+        Ok(bytes)
+    }
+
     fn refused(&mut self, id: &str, reason: String) {
         if let Some(p) = self.pending.remove(id) {
             match p.origin {
@@ -230,11 +297,18 @@ impl Pipe {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub fn start(mut input: ChildStdin, output: ChildStdout, prefix: String, codex: bool) -> Self {
+    pub fn start(
+        mut input: ChildStdin,
+        output: ChildStdout,
+        prefix: String,
+        protocol: Protocol,
+        dialect: Option<Box<dyn Dialect>>,
+    ) -> Self {
         let (writes, rx) = mpsc::sync_channel(256);
         let this = Self {
             state: Arc::new(Mutex::new(State {
-                codex,
+                protocol,
+                dialect,
                 ..State::default()
             })),
             writes,
@@ -243,7 +317,37 @@ impl Pipe {
         };
         let state = this.state.clone();
         thread::spawn(move || {
-            while let Ok(WriteOp::Frame(frame)) = rx.recv() {
+            while let Ok(op) = rx.recv() {
+                let frame = match op {
+                    WriteOp::Close => break,
+                    WriteOp::Frame(frame) => frame,
+                    WriteOp::Prompt(prompt) => {
+                        if Instant::now() >= prompt.expires || (prompt.before)().is_err() {
+                            continue;
+                        }
+                        let bytes =
+                            state
+                                .lock()
+                                .map_err(|_| FAILED.to_owned())
+                                .and_then(|mut s| {
+                                    s.prompt(
+                                        prompt.text,
+                                        prompt.token,
+                                        prompt.expires,
+                                        prompt.events,
+                                    )
+                                });
+                        if !bytes
+                            .is_ok_and(|v| input.write_all(&v).and_then(|()| input.flush()).is_ok())
+                        {
+                            if let Ok(mut s) = state.lock() {
+                                s.fail()
+                            }
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 if let Some(id) = &frame.id {
                     if !state.lock().is_ok_and(|s| s.pending.contains_key(id)) {
                         continue;
@@ -289,12 +393,14 @@ impl Pipe {
         thread::spawn(move || {
             let mut reader = BufReader::new(output);
             while let Ok(v) = protocol::read(&mut reader, protocol::MAX) {
-                if codex && v.get("method").is_some() && v.get("id").is_some() &&
+                if reject.lock().protocol == Protocol::Methods && v.get("method").is_some() && v.get("id").is_some() &&
                     reject.notify(json!({"id":v["id"],"error":{"code":-32601,"message":"unattended request refused"}})).is_err(){
                         break
                     }
                 if let Ok(mut s) = state.lock() {
-                    s.dispatch(v)
+                    if s.receive(v, &reject).is_err() {
+                        break;
+                    }
                 }
             }
             if let Ok(mut s) = state.lock() {
@@ -307,10 +413,14 @@ impl Pipe {
 
     fn enqueue(&self, mut value: Value, origin: Origin, before: Option<Before>) -> Result<String> {
         let mut s = self.lock();
-        let command = value[if s.codex { "method" } else { "type" }]
-            .as_str()
-            .ok_or(FAILED)?
-            .to_owned();
+        let command = value[if s.protocol == Protocol::Methods {
+            "method"
+        } else {
+            "type"
+        }]
+        .as_str()
+        .ok_or(FAILED)?
+        .to_owned();
         if s.failed
             || s.pending.len() >= MAX_PENDING
             || command.len() > 128
@@ -376,7 +486,42 @@ impl Pipe {
         result
     }
 
-    pub fn attach(&self, stream: &UnixStream) -> Result<(u64, SyncSender<()>)> {
+    pub fn open(&self) -> Result<(String, Option<String>)> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        {
+            let mut s = self.lock();
+            s.events = Some(tx);
+            for v in s.dialect.as_mut().ok_or(FAILED)?.open() {
+                self.notify(v)?;
+            }
+        }
+        match rx.recv_timeout(TIMEOUT) {
+            Ok(Event::Ready { session, model }) if !session.is_empty() => Ok((session, model)),
+            _ => Err(FAILED.into()),
+        }
+    }
+
+    pub fn submit(
+        &self,
+        token: String,
+        text: String,
+        before: Before,
+        expires: Instant,
+    ) -> Result<mpsc::Receiver<Event>> {
+        let (events, rx) = mpsc::sync_channel(2);
+        self.writes
+            .try_send(WriteOp::Prompt(Prompt {
+                token,
+                text,
+                before,
+                expires,
+                events,
+            }))
+            .map_err(|_| FAILED)?;
+        Ok(rx)
+    }
+
+    pub fn attach(&self, stream: &UnixStream, with_kind: bool) -> Result<(u64, SyncSender<()>)> {
         let mut s = self.lock();
         if s.failed || s.frozen {
             return Err(FAILED.into());
@@ -397,6 +542,7 @@ impl Pipe {
             output,
             bytes: Arc::default(),
             ui: HashSet::new(),
+            with_kind,
         });
         let (go, gate) = mpsc::sync_channel(1);
         thread::spawn(move || {
@@ -428,14 +574,15 @@ impl Pipe {
         }
     }
     pub fn frontend(&self, connection: u64, value: Value, before: Before) -> Result<()> {
-        let codex = self.lock().codex;
-        let command = value[if codex { "method" } else { "type" }]
-            .as_str()
-            .ok_or(FAILED)?;
-        if codex {
-            let s = self.lock();
-            crate::codex_app_server::check_front(&value, s.session.as_deref().ok_or(FAILED)?)?;
-        }
+        let protocol = self.lock().protocol.clone();
+        let command = value[if protocol == Protocol::Methods {
+            "method"
+        } else {
+            "type"
+        }]
+        .as_str()
+        .ok_or(FAILED)?;
+        protocol.check_front(&value, self.lock().session.as_deref())?;
         let original = value.get("id").cloned();
         if original
             .as_ref()

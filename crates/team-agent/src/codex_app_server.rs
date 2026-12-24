@@ -556,7 +556,9 @@ fn read_ws_text(stream: &mut UnixStream) -> Result<String, AppServerError> {
 use crate::structured::{queue::Pipe, Probe};
 
 #[cfg(unix)]
+#[derive(Clone)]
 pub(crate) struct Conversation {
+    pending: Option<String>,
     thread: String,
     session: String,
     cwd: PathBuf,
@@ -613,6 +615,7 @@ impl Conversation {
         }
         pipe.pin(&id)?;
         Ok(Self {
+            pending: None,
             thread: id,
             session: field(thread, "sessionId")?,
             cwd,
@@ -648,6 +651,71 @@ impl Conversation {
     }
     pub(crate) fn follow_up(&self, text: &str, rid: &str) -> Value {
         json!({"method":"thread/queue/add","params":{"threadId":self.thread,"clientUserMessageId":rid,"input":[{"type":"text","text":text,"text_elements":[]}]}})
+    }
+}
+
+#[cfg(unix)]
+use team_agent_contract::structured::{Dialect, Event};
+
+#[cfg(unix)]
+impl Dialect for Conversation {
+    fn open(&mut self) -> Vec<Value> {
+        vec![]
+    }
+    fn submit(&mut self, token: &str, text: &str) -> Result<Vec<Value>, String> {
+        self.pending = Some(token.into());
+        Ok(vec![self.follow_up(text, token)])
+    }
+    fn idle(&self) -> bool {
+        self.pending.is_none()
+    }
+    fn kind(&self, frame: &Value) -> &'static str {
+        crate::structured::native_kind(frame)
+    }
+    fn receive(&mut self, frame: &Value) -> Result<Vec<Event>, String> {
+        let Some(token) = self.pending.take() else {
+            return Ok(vec![]);
+        };
+        if frame.get("error").is_some() {
+            Ok(vec![Event::Rejected {
+                token,
+                reason: "rejected".into(),
+            }])
+        } else if queued(frame, &token) {
+            Ok(vec![Event::Accepted { token }])
+        } else {
+            Err("uncertain".into())
+        }
+    }
+}
+
+#[cfg(unix)]
+impl crate::structured::host::NativeQueue for Conversation {
+    fn ticket(&self) -> Box<dyn crate::structured::host::NativeQueue> {
+        Box::new(self.clone())
+    }
+    fn refresh_before_submit(&self) -> bool {
+        true
+    }
+    fn worker_front(&self, value: &Value) -> bool {
+        value["method"] == "thread/read"
+    }
+    fn initial(&self, pipe: &Pipe, pid: u32) -> Result<Probe, String> {
+        self.probe(pipe, pid)
+    }
+    fn probe(
+        &self,
+        pipe: &Pipe,
+        pid: u32,
+        _agent: &str,
+        verify: &dyn Fn() -> Result<crate::direct_delivery::Directory, String>,
+    ) -> Result<Probe, String> {
+        let probe = self.probe(pipe, pid)?;
+        verify()?;
+        Ok(probe)
+    }
+    fn disposition(&self, _reply: &Value) -> Result<String, String> {
+        Ok("queued".into())
     }
 }
 

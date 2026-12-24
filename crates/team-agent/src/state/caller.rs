@@ -320,9 +320,7 @@ impl Caller {
             }
             if self.member.is_some()
                 || row["agent_id"].as_str().is_some_and(|agent| agent != id)
-                || row["owner_team_id"]
-                    .as_str()
-                    .is_some_and(|team| team != key)
+                || row["owner_team_id"].as_str().is_some_and(|team| team != key)
                 || team["workspace"]
                     .as_str()
                     .zip(row["spawn_cwd"].as_str())
@@ -334,12 +332,13 @@ impl Caller {
             {
                 return Err(CONFLICT);
             }
-            if row["runtime_family"] != "contract"
-                || !matches!(
-                    row["provider"].as_str(),
-                    Some("kiro" | "cursor" | "codex_app_server")
-                )
-            {
+            let provider = row["provider"].as_str();
+            #[cfg(unix)]
+            let relay = provider.is_some_and(team_agent_contract::providers::owned_relay_worker);
+            #[cfg(not(unix))]
+            let relay = provider == Some("codex_app_server");
+            let exempt = relay || matches!(provider, Some("kiro" | "cursor"));
+            if row["runtime_family"] != "contract" || !exempt {
                 self.record_provider(row)?;
             }
             self.member = Some(Binding {

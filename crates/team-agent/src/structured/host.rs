@@ -18,11 +18,114 @@ use team_agent_contract::providers::owned_relay_worker;
 pub(crate) struct Target {
     pub scope: Scope,
     binding: Value,
-    pub codex: bool,
+    // Preserve v1 control frames for the two existing hosts.
+    #[serde(rename = "codex", with = "wire")]
+    pub protocol: Protocol,
     pane: String,
     tmux: String,
     pid: u32,
     birth: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Protocol {
+    #[default]
+    Typed,
+    Methods,
+    Single(String),
+}
+
+/// Native queues allow concurrent, independently correlated submissions. Each
+/// submission gets a fresh dialect over the same pinned conversation.
+pub(crate) trait NativeQueue: team_agent_contract::structured::Dialect + Sync {
+    fn ticket(&self) -> Box<dyn NativeQueue>;
+    fn refresh_before_submit(&self) -> bool {
+        false
+    }
+    fn worker_front(&self, _value: &Value) -> bool {
+        true
+    }
+    fn initial(&self, _pipe: &super::queue::Pipe, _pid: u32) -> Result<super::Probe> {
+        Err(INVALID.into())
+    }
+    fn probe(
+        &self,
+        pipe: &super::queue::Pipe,
+        pid: u32,
+        agent: &str,
+        verify: &dyn Fn() -> Result<Directory>,
+    ) -> Result<super::Probe>;
+    fn disposition(&self, reply: &Value) -> Result<String>;
+    fn discard(&self, _pipe: &super::queue::Pipe) {}
+}
+
+impl Protocol {
+    pub fn provider(&self) -> &str {
+        match self {
+            Self::Typed => "pi",
+            Self::Methods => "codex",
+            Self::Single(id) => id,
+        }
+    }
+
+    pub fn single(&self) -> bool {
+        matches!(self, Self::Single(_))
+    }
+
+    pub fn options(&self, args: &[String]) -> Result<Value> {
+        match self {
+            Self::Methods => crate::codex_app_server::thread_options(args),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    pub fn start(
+        &self,
+        pipe: &super::queue::Pipe,
+        params: Value,
+    ) -> Result<Option<Box<dyn NativeQueue>>> {
+        match self {
+            Self::Typed => Ok(Some(Box::new(crate::pi_rpc::Prompt::default()))),
+            Self::Methods => Ok(Some(Box::new(crate::codex_app_server::Conversation::open(
+                pipe, params,
+            )?))),
+            Self::Single(_) => Ok(None),
+        }
+    }
+
+    pub fn check_front(&self, value: &Value, session: Option<&str>) -> Result<()> {
+        match self {
+            Self::Methods => crate::codex_app_server::check_front(value, session.ok_or(INVALID)?),
+            Self::Typed => Ok(()),
+            Self::Single(_) => Err(INVALID.into()),
+        }
+    }
+}
+
+mod wire {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(
+        protocol: &Protocol,
+        s: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match protocol {
+            Protocol::Typed => s.serialize_bool(false),
+            Protocol::Methods => s.serialize_bool(true),
+            Protocol::Single(id) => s.serialize_str(id),
+        }
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<Protocol, D::Error> {
+        match Value::deserialize(d)? {
+            Value::Bool(false) => Ok(Protocol::Typed),
+            Value::Bool(true) => Ok(Protocol::Methods),
+            Value::String(id) if team_agent_contract::providers::structured_leaf(&id).is_some() => {
+                Ok(Protocol::Single(id))
+            }
+            _ => Err(serde::de::Error::custom("unknown relay protocol")),
+        }
+    }
 }
 
 fn field<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
@@ -40,7 +143,13 @@ impl Target {
             .ok_or(INVALID)?;
         Ok(Self {
             scope,
-            codex: true,
+            protocol: match field(observation, "provider")? {
+                id if team_agent_contract::providers::structured_leaf(id).is_some() => {
+                    Protocol::Single(id.into())
+                }
+                team_agent_contract::providers::codex::APP_SERVER => Protocol::Methods,
+                _ => return Err(INVALID.into()),
+            },
             pane: field(observation, "pane")?.into(),
             tmux: field(observation, "endpoint")?.into(),
             pid,
@@ -178,7 +287,11 @@ impl Target {
         Ok(Self {
             scope,
             binding,
-            codex,
+            protocol: if codex {
+                Protocol::Methods
+            } else {
+                Protocol::Typed
+            },
             pane,
             tmux,
             pid: if process {
@@ -212,7 +325,7 @@ impl Target {
         if Self::for_attach(&d, &s.agent)? != *self {
             return Err(INVALID.into());
         }
-        if self.pane.is_empty() || self.codex && s.agent != "leader" {
+        if self.pane.is_empty() || self.protocol != Protocol::Typed && s.agent != "leader" {
             return self.carrier(proof.relay);
         }
         if Self::retained(&d, &s.agent) {
@@ -235,7 +348,9 @@ impl Target {
     }
     pub fn verify(&self, relay: u32, deadline: Instant) -> Result<Directory> {
         let d = self.current()?;
-        if !(self.pane.is_empty() || self.codex && self.scope.agent != "leader") {
+        if !(self.pane.is_empty()
+            || self.protocol != Protocol::Typed && self.scope.agent != "leader")
+        {
             d.verify_pi_rpc(&self.scope.agent, self.pid, deadline)
                 .map_err(|_| INVALID)?;
         }
@@ -257,7 +372,7 @@ impl Target {
         d: &crate::direct_delivery::Directory,
     ) -> Result<()> {
         let s = &self.scope;
-        if self.codex && s.agent != "leader" {
+        if self.protocol != Protocol::Typed && s.agent != "leader" {
             if crate::contract_runtime::app_server::target(d, &s.agent, true)? != *self {
                 return Err(INVALID.into());
             }

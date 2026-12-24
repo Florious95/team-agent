@@ -925,6 +925,13 @@ fn rpc_delivery(
         }
         structured::inject(directory, recipient, rid, id, &stored.reference.token())
     });
+    // A busy admission can drain before this process reopens the sidecar.
+    // Its immediate receipt describes the admission, not the subsequent write.
+    if reply.as_ref().is_err_and(|e|e == "busy") {
+        result.submission = Some(SubmissionPhase::NotAttempted);
+        result.note(Diagnostic::DeliveryError(format!("{}: busy", result.rpc_route)));
+        return;
+    }
     // The relay is the sole writer. A disconnected caller can still distinguish
     // its own durable ack from an earlier sender's receipt for the same record.
     let evidence = inbox_store::root(&directory.workspace, recipient, directory.team.as_deref())

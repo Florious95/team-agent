@@ -49,7 +49,7 @@ pub(super) fn attach_stream(
         let proof = Proof::read(&target.scope.marker)?;
         let client = Client { target, proof };
         if pi_only {
-            if client.target.codex {
+            if client.target.protocol != super::host::Protocol::Typed {
                 return Err("pi-rpc attach requires Pi".into());
             }
             client.attach()
@@ -101,7 +101,7 @@ impl Client {
         action: Option<Action>,
     ) -> Result<(Value, BufReader<UnixStream>)> {
         let verify = || {
-            if op == "attach" {
+            if matches!(op, "attach" | "attach-kind") {
                 self.target
                     .verify_attach(&self.proof, Instant::now() + TIMEOUT)
             } else {
@@ -145,6 +145,7 @@ impl Client {
         if reply["ok"] != true {
             return Err(match reply["error"].as_str() {
                 Some("occupied") => "occupied",
+                Some("busy") if op == "inject" && self.target.protocol.single() => "busy",
                 Some("busy") => "pi_rpc: session has pending activity",
                 Some("rejected") => "pi_rpc: prompt rejected",
                 Some("uncertain") => "uncertain: pi_rpc confirmation unavailable; do not replay",
@@ -218,7 +219,9 @@ impl Client {
         } else {
             None
         };
-        let (_, mut reader) = self.request("attach", &nonce()?, None, None)?;
+        let native_kind = envelope && self.target.protocol.single();
+        let op = if native_kind { "attach-kind" } else { "attach" };
+        let (_, mut reader) = self.request(op, &nonce()?, None, None)?;
         reader
             .get_ref()
             .set_read_timeout(None)
@@ -236,7 +239,7 @@ impl Client {
             protocol::send(
                 &mut stdout,
                 &super::envelope(
-                    if self.target.codex { "codex" } else { "pi" },
+                    self.target.protocol.provider(),
                     &self.marker().generation,
                     seq,
                     &json!({"sessionId":state.session_id,"cwd":state.cwd,"model":state.model,"busy":!state.idle()}),
@@ -246,10 +249,14 @@ impl Client {
         let result = (|| {
             while !reader.fill_buf().map_err(|_| FAILED)?.is_empty() {
                 let value = protocol::read(&mut reader, protocol::MAX)?;
-                let output = if envelope {
+                let output = if native_kind {
+                    seq += 1;
+                    json!({"v":1,"provider":self.target.protocol.provider(),"generation":self.marker().generation,
+                        "seq":seq,"kind":value["kind"],"payload":value["payload"]})
+                } else if envelope {
                     seq += 1;
                     super::envelope(
-                        if self.target.codex { "codex" } else { "pi" },
+                        self.target.protocol.provider(),
                         &self.marker().generation,
                         seq,
                         &value,

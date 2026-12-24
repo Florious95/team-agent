@@ -655,8 +655,12 @@ impl LifecycleHost for PhysicalRuntime<'_> {
                     }
                     host.validate_target(&target, self.clock, deadline)
                         .map_err(host_error)?;
-                    let scope =
-                        target.scope(0, self.clock.now(), self.settings.freshness, "codex-thread");
+                    let source = if crate::providers::structured_leaf(seat.provider.as_str()).is_some() {
+                        "relay-session"
+                    } else {
+                        "codex-thread"
+                    };
+                    let scope = target.scope(0, self.clock.now(), self.settings.freshness, source);
                     return Ok(scoped(
                         scope,
                         receipt["thread"]
