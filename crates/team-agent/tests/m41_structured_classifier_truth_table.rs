@@ -161,6 +161,39 @@ fn leader_rows_cover_tmux_process_external_and_nested_structured_leaders() {
     ]);
 }
 
+/// M52 rows: each new worker id owns a relay by its exact spelling. The route is the id itself and
+/// the marker lives in the field of that name; a foreign marker never changes the route.
+#[test]
+fn the_three_m52_worker_ids_route_to_their_own_relay_by_exact_id() {
+    use team_agent_contract::providers::owned_relay_worker;
+    let m = marker();
+    let mut rows: Vec<(String, Value, Option<&str>)> = Vec::new();
+    for id in ["grok_acp", "cursor_acp", "claude_stream"] {
+        assert!(owned_relay_worker(id), "{id} owns a relay");
+        let seat = json!({"provider": id, "contract_provider": id, "contract_instance": "m41"});
+        rows.push((format!("{id} seat, marker missing"), worker(seat.clone()), Some(id)));
+        rows.push((format!("{id} seat, own marker"), worker(merge(seat.clone(), json!({id: m}))), Some(id)));
+        rows.push((format!("{id} seat, null marker"), worker(merge(seat.clone(), json!({id: null}))), Some(id)));
+        rows.push((format!("{id} seat, foreign marker"), worker(merge(seat, json!({"codex_app_server": m}))), Some(id)));
+        rows.push((format!("provider {id} alone"), worker(json!({"provider": id})), Some(id)));
+        let near = [id.to_uppercase(), id.replace('_', "-"), format!(" {id}"), format!("{id}/"), format!("{id}_tui")];
+        for near in near {
+            assert!(!owned_relay_worker(&near), "owned_relay_worker({near:?})");
+            rows.push((format!("near spelling {near:?}"), worker(json!({"provider": near})), None));
+            rows.push((format!("near contract spelling {near:?}"),
+                       worker(json!({"provider": "claude", "contract_provider": near})), None));
+        }
+        rows.push((format!("non-string {id}"), worker(json!({"provider": "claude", "contract_provider": [id]})), None));
+    }
+    // Speaking a structured protocol somewhere does not make another leaf a relay worker.
+    for other in ["grok", "grok_build", "cursor", "cursor-agent", "claude", "claude_tui", "acp"] {
+        assert!(!owned_relay_worker(other), "owned_relay_worker({other:?})");
+        rows.push((format!("other leaf {other}"),
+                   worker(json!({"provider": other, "contract_provider": other, "contract_instance": "m41"})), None));
+    }
+    check(rows.iter().map(|(name, team, expected)| (name.as_str(), team.clone(), "echo", *expected)).collect());
+}
+
 /// Only the exact `codex_app_server` id (as provider or contract provider) selects a relay worker:
 /// never another registry id, alias, near spelling or non-string value. The shared predicate
 /// must equal the literal comparison it replaced, and the gate must agree with it.
