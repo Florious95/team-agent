@@ -69,14 +69,15 @@ def reap(root):
 
 
 class Sshd:
-    """One throwaway loopback sshd for `ssh_node`: own keys, config, port and login home.
+    """One throwaway loopback sshd for the SSH lanes: own keys, config, port and login home.
 
     It runs outside the sandbox because its pre-authentication child enters a sandbox of its own,
     and those cannot nest. Its only key is tied to a forced command that enters `profile` first.
     """
 
-    def __init__(self, root):
+    def __init__(self, root, client=None):
         self.root, self.folder, self.child = root, root / "ssh", None
+        self.client = client  # a public key made on another computer; its private half never comes here
         self.folder.mkdir(mode=0o700)
         self.dead = socket.socket()  # bound but never listening: a connection is refused
         self.dead.bind(("127.0.0.1", 0))
@@ -90,10 +91,11 @@ class Sshd:
 
     def start(self, params, profile):
         d, q = self.folder, shlex.quote
-        for key in ("host", "client"):
+        for key in ("host",) if self.client else ("host", "client"):
             subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f", str(d / key)],
                            env={}, stdin=subprocess.DEVNULL, check=True, timeout=10)
-        host, client = ((d / f"{key}.pub").read_text() for key in ("host", "client"))
+        host = (d / "host.pub").read_text()
+        client = self.client or (d / "client.pub").read_text()
         wall = " ".join(q(part) for key, value in params.items() for part in ("-D", f"{key}={value}"))
         # The lane supplies `login`; sshd's own environment and the account's real home are dropped here.
         (d / "enter").write_text(f"""#!/bin/sh
@@ -170,7 +172,8 @@ def launch(root, name, scenario, args):
     for path in [*SUITE.glob("*.sb"), *SUITE.glob("*.py"), *peers.glob("*.py")]:
         shutil.copyfile(path, root / "code" / path.name)
     # Seatbelt refuses setuid /bin/ps. Same system binary, strictly fewer privileges.
-    for src, dest in [("/bin/ps", "ps"), (args.bin, "team-agent")]:
+    old = [(args.old, "../old/team-agent")] if getattr(args, "old", None) and (root / "old").is_dir() else []
+    for src, dest in [("/bin/ps", "ps"), (args.bin, "team-agent"), *old]:
         if src:
             copy = root / "bin" / dest
             shutil.copyfile(src, copy)
@@ -208,7 +211,9 @@ def launch(root, name, scenario, args):
             # Only `--listen` cases get the local-UDS delta; stdio cases keep strict pin.sb.
             params["DAEMON"] = DAEMON
             profile = "code/pin-uds.sb"
-        sshd = Sshd(root) if name == "ssh_node" else None
+        # cross_computer.py supplies `peer`: the way to a real second computer, or the key it logs in with.
+        peer = getattr(args, "peer", None) or Sshd
+        sshd = peer(root) if name in ("ssh_node", "node_return") else None
         if sshd:
             params.update(sshd.params)
             profile = "code/pin-ssh.sb"
@@ -342,6 +347,7 @@ def main():
     mode.add_argument("--provider", choices=(*lanes(), "all"))
     mode.add_argument("--self-test", action="store_true")
     parser.add_argument("--bin", type=Path, help="exact candidate executable, never resolved via PATH")
+    parser.add_argument("--old", type=Path, help="an earlier build, for lanes that mix versions")
     parser.add_argument("--tools", type=Path, help="private npm node_modules/.bin")
     parser.add_argument("--prefix", type=Path, action="append", default=[],
                         help="private install directory of a client outside --tools, read-only (repeatable)")
