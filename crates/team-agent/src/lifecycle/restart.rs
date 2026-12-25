@@ -98,10 +98,9 @@ pub(crate) use common::{
 // 0.3.24 add-agent socket drift fix: state-aware tmux resolver shared with
 // `lifecycle::launch::add_agent` / `fork_agent` so all three (restart / add / fork)
 // route to the SAME tmux socket the live team uses.
-pub(crate) use common::{
-    lifecycle_worker_tmux_backend_for_selected_state,
-    lifecycle_worker_tmux_backend_selection_for_state,
-};
+pub(crate) use common::lifecycle_worker_tmux_backend_selection_for_state;
+#[cfg(test)]
+pub(crate) use common::lifecycle_worker_tmux_backend_for_selected_state;
 #[cfg(test)]
 pub(crate) use rebuild::restart_with_transport_with_session_convergence_deadline;
 pub(crate) use rebuild::{compile_runtime_spec_from_roles, restore_missing_runtime_spec};

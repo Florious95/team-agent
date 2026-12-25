@@ -4,7 +4,7 @@
 //!   provides:
 //!     - name: spawn_agent_window
 //!       what: 为一个席位拼命令并在目标 session 里开窗或分格起进程
-//!     - name: lifecycle_worker_tmux_backend_for_selected_state
+//!     - name: lifecycle_worker_tmux_backend_selection_for_state
 //!       what: 按团队已持久化的 endpoint 解析 tmux 后端，非 tmux 状态直接拒绝
 //!     - name: save_restart_projected_state
 //!       what: 同步团队投影后经 repository 带写意图落盘
@@ -1149,6 +1149,7 @@ fn window_present_in_live(
 /// - Otherwise (default/legacy tmux endpoint), behavior is preserved
 ///   byte-for-byte through
 ///   `tmux_backend_for_runtime_state_or_workspace`.
+#[cfg(test)]
 pub(crate) fn lifecycle_worker_tmux_backend_for_selected_state(
     run_workspace: &Path,
     team: Option<&str>,
@@ -1223,6 +1224,7 @@ pub(crate) fn lifecycle_worker_tmux_backend_selection_for_state(
 /// purpose: 由已取到的 state 直接给出 tmux 后端
 /// returns: 绑定到该 state endpoint 的后端，缺失时按 workspace 派生
 /// ---
+#[cfg(test)]
 pub(super) fn lifecycle_worker_tmux_backend_for_state(
     run_workspace: &Path,
     state: &serde_json::Value,
