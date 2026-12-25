@@ -114,7 +114,7 @@ fn batch1_migration_sites_present_in_source() {
     let sites = [
         (
             "lifecycle/launch.rs",
-            "lifecycle_worker_tmux_backend_for_selected_state",
+            "lifecycle_worker_tmux_backend_selection_for_state",
         ),
     ];
     for (rel, needle) in sites {
