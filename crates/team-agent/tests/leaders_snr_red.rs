@@ -1128,11 +1128,16 @@ fn leaders_snr_r11_empty_views_name_claim_leader() {
 /// A live pane whose foreground program is now a bare shell, registered in `ws` as the
 /// leader of `team`; its receiver recorded `recorded` as the pane command when it bound.
 fn shell_leader_in(fx: &Fx, ws: &Path, socket: &Path, team: &str, recorded: Option<&str>) -> Leader {
+    shell_pane_leader_in(fx, ws, socket, team, recorded, "/bin/sh")
+}
+
+/// As `shell_leader_in`, with `program` as the pane's command line; tmux still names a shell.
+fn shell_pane_leader_in(fx: &Fx, ws: &Path, socket: &Path, team: &str, recorded: Option<&str>, program: &str) -> Leader {
     let session = format!("team-agent-leader-codex-{team}-{}", next());
     let root = fx.env.root().display().to_string();
     let out = fx.tmux(
         socket,
-        &["new-session", "-d", "-s", &session, "-c", &root, "-P", "-F", "#{pane_id} #{pane_pid}", "/bin/sh"],
+        &["new-session", "-d", "-s", &session, "-c", &root, "-P", "-F", "#{pane_id} #{pane_pid}", program],
     );
     assert!(out.status.success(), "fixture: shell pane: {out:?}");
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1144,7 +1149,10 @@ fn shell_leader_in(fx: &Fx, ws: &Path, socket: &Path, team: &str, recorded: Opti
     loop {
         let cmd = fx.tmux(socket, &["display-message", "-p", "-t", pane, "#{pane_current_command}"]);
         let cmd = String::from_utf8_lossy(&cmd.stdout).trim().to_string();
-        if matches!(cmd.as_str(), "sh" | "bash" | "zsh" | "fish") {
+        // tmux starts the command through its own `shell -c`, which must have made way for it.
+        let args = Command::new("ps").args(["-o", "args=", "-p", &pid.to_string()]).output().expect("ps");
+        let started = !String::from_utf8_lossy(&args.stdout).contains(" -c ");
+        if started && matches!(cmd.as_str(), "sh" | "bash" | "zsh" | "fish") {
             break;
         }
         assert!(std::time::Instant::now() < deadline, "fixture: pane {pane} shows {cmd:?}, not a shell");
@@ -1185,15 +1193,28 @@ fn m32_d1_a_leader_whose_program_exited_to_a_bare_shell_is_stale_and_kept() {
 
 #[test]
 #[serial(env)]
-fn m32_d2_d3_a_shell_wrapped_or_unrecorded_leader_stays_live() {
+fn m32_d2_d3_a_shell_wrapping_a_live_program_is_live_and_an_idle_shell_is_provider_exited() {
     let fx = Fx::new("m32d2");
     let ws = fx.workspace("m32d2");
     let socket = fx.server("m32d2");
-    shell_leader_in(&fx, &ws, &socket, "wrapped", Some("bash"));
-    shell_leader_in(&fx, &ws, &socket, "unrecorded", None);
+    let wrapper = fx.env.root().join("bin/wrapper");
+    std::fs::write(&wrapper, format!("#!/bin/bash\n'{}'\nexit 0\n", fx.stub.display())).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let wrapper = format!("exec /bin/bash '{}'", wrapper.display());
+    for (recorded, name) in [(Some("bash"), "recorded"), (None, "unrecorded")] {
+        shell_pane_leader_in(&fx, &ws, &socket, &format!("wrapped-{name}"), recorded, &wrapper);
+        shell_leader_in(&fx, &ws, &socket, &format!("idle-{name}"), recorded);
+    }
     let v = fx.json(&ws, &["leaders", "--all", "--json", "--workspace", &ws.display().to_string()]);
-    for team in ["wrapped", "unrecorded"] {
-        assert_eq!(status_of(&v, &ws, team).as_deref(), Some("LIVE"), "{team}: {v:#}");
+    let verdict = |team: &str| {
+        let row = row_for(&rows(&v), &ws, team).cloned().unwrap_or_else(|| panic!("{team}: {v:#}"));
+        (row["status"].clone(), row["stale_reason"].clone())
+    };
+    for name in ["recorded", "unrecorded"] {
+        assert_eq!(verdict(&format!("wrapped-{name}")), (json!("LIVE"), Value::Null), "a wrapped live program: {v:#}");
+    }
+    for name in ["recorded", "unrecorded"] {
+        assert_eq!(verdict(&format!("idle-{name}")), (json!("STALE"), json!("leader_provider_exited")), "an idle shell: {v:#}");
     }
 }
 
