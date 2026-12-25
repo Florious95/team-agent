@@ -66,8 +66,9 @@ impl Lab {
         for dir in [path.clone(), path.join("r"), path.join("fake"), path.join("ws")] {
             std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
         }
-        let path = path.canonicalize().unwrap();
-        let (workspace, fake) = (path.join("ws"), path.join("fake"));
+        // Only the workspace is canonical: resolving the root would add /private to the default TMPDIR and push
+        // the socket names under it past the 104-byte limit.
+        let (workspace, fake) = (path.join("ws").canonicalize().unwrap(), path.join("fake"));
         std::fs::create_dir_all(workspace.join(".team/runtime")).unwrap();
         let state = json!({"active_team_key": TEAM, "teams": {TEAM: {"team_key": TEAM, "team_id": TEAM,
             "agents": {"c1": {"owner_team_id": TEAM, "status": "running"}}}}});
