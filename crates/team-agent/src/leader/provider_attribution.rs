@@ -59,9 +59,6 @@ fn provider_from_pid_argv(pid: u32) -> Option<Provider> {
         .and_then(provider_from_command_text)
 }
 
-pub(super) fn wrapper_has_agy(root: u32) -> bool {
-    provider_from_process_tree_argv(root, &|_| None) == Some(Provider::Agy)
-}
 
 fn provider_from_process_tree_argv(
     root_pid: u32,
