@@ -445,7 +445,7 @@ fn check_runtime(runtime: Option<&Yaml>, errors: &mut Vec<String>) {
         return;
     }
     let get = |k: &str| runtime.and_then(|r| r.get(k));
-    if !matches!(get("backend").and_then(Yaml::as_str), Some("tmux" | "pty")) {
+    if get("backend").and_then(Yaml::as_str) != Some("tmux") {
         errors.push("/runtime/backend: invalid backend".to_string());
     }
     if get("auto_trust_own_workspace").is_some_and(|v| !matches!(v, Yaml::Bool(_))) {

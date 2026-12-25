@@ -180,7 +180,16 @@ fn release_agent_reservation(
             LifecycleError::StatePersist("runtime state agents is not an object".into())
         })?
         .remove(agent_id.as_str());
-    save_launched_team_state_for_key(workspace, &state, Some(team_key), Some(agent_id.as_str()))
+    // A normal save would merge the reserved row back from disk.
+    crate::state::repository::StateRepository::new(workspace)
+        .save(
+            crate::state::repository::StateWriteIntent::AgentRollback {
+                team_key: Some(team_key),
+                agent_id: agent_id.as_str(),
+            },
+            &state,
+        )
+        .map_err(|error| LifecycleError::StatePersist(error.to_string()))
 }
 
 /// ---
@@ -203,7 +212,7 @@ pub fn add_agent(
     open_display: bool,
     team: Option<&str>,
 ) -> Result<AddAgentReport, LifecycleError> {
-    let selected = match crate::state::selector::resolve_active_team(
+    let selected = match crate::state::selector::resolve_active_team_readonly(
         workspace,
         team,
         crate::state::selector::SelectorMode::RequireSpec,
@@ -215,24 +224,30 @@ pub fn add_agent(
             // Use the idempotent run-workspace so persisted `tmux_endpoint` wins.
             let run_workspace = crate::model::paths::canonical_run_workspace(workspace)
                 .map_err(|e| LifecycleError::StatePersist(e.to_string()))?;
+            let scope =
+                crate::state::projection::resolve_runtime_team_scope_readonly(&run_workspace, team)
+                    .map_err(|error| LifecycleError::TeamSelect(error.to_string()))?;
             let transport =
-                crate::lifecycle::restart::lifecycle_worker_tmux_backend_for_selected_state(
-                    &run_workspace, team,
-                )
-                .unwrap_or_else(|_| {
-                    crate::tmux_backend::TmuxBackend::for_workspace(&run_workspace)
-                });
+                crate::lifecycle::restart::lifecycle_worker_tmux_backend_selection_for_state(
+                    &run_workspace,
+                    &scope.state,
+                )?;
             return add_agent_with_transport(
                 workspace,
                 agent_id,
                 role_file_path,
                 open_display,
                 team,
-                &transport,
+                &transport.backend,
             );
         }
         Err(error) => return Err(LifecycleError::TeamSelect(error.to_string())),
     };
+    // Resolve the live team's endpoint before taking the lock or writing a reservation.
+    let transport = crate::lifecycle::restart::lifecycle_worker_tmux_backend_selection_for_state(
+        &selected.run_workspace,
+        &selected.state,
+    )?;
     let lifecycle_lock = acquire_seat_lifecycle_lock(LifecycleLockRequest {
         workspace: &selected.run_workspace,
         operation: "add-agent",
@@ -247,17 +262,6 @@ pub fn add_agent(
     drop(lifecycle_lock);
     // E5 §3:compile_team 要角色定义目录(team_dir),不是 spec 落点(spec_workspace=runtime)。
     let team_dir = selected.team_dir;
-    // **0.3.24 add-agent socket drift fix**: route to the live team's persisted
-    // tmux endpoint (NOT the workspace-hash for_workspace socket). Without this,
-    // `add-agent` spawns into an orphan socket (e.g. `ta-<hash>/termclaud`) while
-    // the live team runs on its persisted default socket — the leader can't see
-    // the new window, state never registers, and the orphaned `claude` process
-    // floats forever (macmini repro: `demo-director` startup blocker).
-    let transport = crate::lifecycle::restart::lifecycle_worker_tmux_backend_for_selected_state(
-        &selected.run_workspace,
-        Some(selected.team_key.as_str()),
-    )
-    .unwrap_or_else(|_| crate::tmux_backend::TmuxBackend::for_workspace(&selected.run_workspace));
     add_agent_with_transport_at_paths_reserved(
         &selected.run_workspace,
         &team_dir,
@@ -265,7 +269,7 @@ pub fn add_agent(
         role_file_path,
         open_display,
         Some(selected.team_key.as_str()),
-        &transport,
+        &transport.backend,
         Some(reservation),
         false,
         None,
@@ -629,11 +633,8 @@ pub(crate) fn prepare_reserved_spec(
         }
     }
     inject_agent_into_spec(spec, compiled, agent_id.as_str())?;
-    if resolved.is_some() {
-        crate::model::spec::validate_spec(spec, workspace)
-            .map_err(|error| LifecycleError::StatePersist(error.to_string()))?;
-    }
-    Ok(())
+    crate::model::spec::validate_spec(spec, workspace)
+        .map_err(|error| LifecycleError::StatePersist(error.to_string()))
 }
 
 #[cfg(unix)]
