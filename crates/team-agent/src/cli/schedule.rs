@@ -110,10 +110,15 @@ pub(super) fn run(args: &[String], cwd: &Path) -> Result<CmdResult, CliError> {
     let mut result = CmdResult::from_json(value.clone(), as_json);
     if !as_json {
         let human = if value["ok"] == false {
-            format!(
+            let mut message = format!(
                 "Reminder {} stored but not activated: {}",
                 value["id"], value["error"]
-            )
+            );
+            if let Some(hint) = value["hint"].as_str() {
+                message.push('\n');
+                message.push_str(hint);
+            }
+            message
         } else if let Some(id) = value["cancelled"].as_str() {
             format!("Cancelled scheduled reminder {id}.")
         } else if let Some(schedules) = value["schedules"].as_array() {

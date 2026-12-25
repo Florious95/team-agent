@@ -3,6 +3,19 @@ use super::{supervisor, Store};
 use serde_json::{json, Value};
 use std::path::Path;
 
+#[derive(Debug)]
+pub(super) enum WakeError {
+    Unanswered,
+    Failed(String),
+    Refused(String),
+}
+
+impl From<String> for WakeError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -68,7 +81,7 @@ mod unix {
         }
     }
 
-    pub(super) fn wake(store: &Store, job: Option<&str>) -> Result<(), String> {
+    pub(super) fn wake(store: &Store, job: Option<&str>) -> Result<(), WakeError> {
         let target = socket_path(store)?;
         let nonce = seat_store::random_instance()?;
         let client_path = socket_dir()?.join(format!("{nonce}.reply"));
@@ -90,8 +103,8 @@ mod unix {
                         e.kind(),
                         ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::Interrupted
                             | ErrorKind::WouldBlock | ErrorKind::TimedOut
-                    ) => {}
-                Err(e) => return Err(e.to_string()),
+                    ) || e.raw_os_error() == Some(libc::ENOBUFS) => {}
+                Err(e) => return Err(WakeError::Failed(e.to_string())),
             }
             // Bounded startup/exit-race retry, not a resident polling timer.
             match client.recv(&mut bytes) {
@@ -99,13 +112,12 @@ mod unix {
                     let value: Value =
                         serde_json::from_slice(&bytes[..n]).map_err(|e| e.to_string())?;
                     if value["nonce"] == nonce && value["job_id"] == json!(job) {
-                        if value["ok"] == true {
-                            return Ok(());
-                        }
-                        return Err(value["error"]
-                            .as_str()
-                            .unwrap_or("agenda rejected job")
-                            .into());
+                        let reason = value["error"].as_str().unwrap_or("agenda rejected job");
+                        return match value["ok"].as_bool() {
+                            Some(true) => Ok(()),
+                            Some(false) => Err(WakeError::Refused(reason.into())),
+                            None => Err(WakeError::Failed(reason.into())),
+                        };
                     }
                 }
                 Err(e)
@@ -115,10 +127,10 @@ mod unix {
                             | std::io::ErrorKind::TimedOut
                             | std::io::ErrorKind::Interrupted
                     ) => {}
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(WakeError::Failed(e.to_string())),
             }
             if Instant::now() >= deadline {
-                return Err("agenda activation was not acknowledged".into());
+                return Err(WakeError::Unanswered);
             }
         }
     }
@@ -369,7 +381,7 @@ pub(super) fn notify(store: &Store) -> Result<(), String> {
         Err("agenda wake unsupported on this platform".into())
     }
 }
-pub(super) fn wake(store: &Store, job: Option<&str>) -> Result<(), String> {
+pub(super) fn wake(store: &Store, job: Option<&str>) -> Result<(), WakeError> {
     #[cfg(unix)]
     {
         unix::wake(store, job)
@@ -377,6 +389,8 @@ pub(super) fn wake(store: &Store, job: Option<&str>) -> Result<(), String> {
     #[cfg(not(unix))]
     {
         let _ = (store, job);
-        Err("agenda wake unsupported on this platform".into())
+        Err(WakeError::Failed(
+            "agenda wake unsupported on this platform".into(),
+        ))
     }
 }
