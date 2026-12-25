@@ -33,6 +33,7 @@ use crate::state::StateError;
 // ── submodules(by responsibility) ──────────────────────────────────────────
 mod helpers;
 pub mod lease;
+mod occupancy;
 pub mod owner_bind;
 pub mod provider_attribution;
 pub mod prompt;

@@ -5,7 +5,7 @@
 //! The command is a discovery surface, not a route authority; send callers
 //! continue to re-validate through the named-address resolver.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -16,6 +16,7 @@ use super::{
 };
 use crate::leader::registry::{LeaderRegistryEntry, RegistryPruneItem, RegistryPruneReport};
 
+const LIVE_LIMIT: usize = 8;
 const LEADERS_HEADER: &str = "status\tterminal\taddress\n";
 
 #[derive(Debug, Clone)]
@@ -40,8 +41,12 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
     }
 
     let mut unreadable = Vec::new();
-    let classified =
-        crate::leader::registry::list_with_unreadable(args.workspace.as_deref(), &mut unreadable);
+    let mut closed = HashSet::new();
+    let classified = crate::leader::registry::list_for_view(
+        args.workspace.as_deref(),
+        &mut unreadable,
+        (args.view == LeadersView::Live).then_some(&mut closed),
+    );
     if let Some(query) = args.query.as_ref() {
         let query = query.to_lowercase();
         unreadable.retain(|file| file.to_string_lossy().to_lowercase().contains(&query));
@@ -72,6 +77,7 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
     let hidden = rows.iter().filter(|r| r.status == "STALE").count() + unreadable.len();
     let mut rows = filter_rows(rows, args.view, None);
     let mut hidden_temporary = 0;
+    let mut hidden_closed_teams = 0;
     if args.view == LeadersView::Live {
         unreadable.clear();
         if args.workspace.is_none() {
@@ -80,6 +86,11 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
             let before = rows.len();
             rows.retain(|row| !canonical(&row.entry.workspace).starts_with(&temp));
             hidden_temporary = before - rows.len();
+        }
+        if !closed.is_empty() {
+            let before = rows.len();
+            rows.retain(|r| !closed.contains(&(r.entry.workspace.clone(), r.entry.team_key.clone())));
+            hidden_closed_teams = before - rows.len();
         }
     }
     rows.sort_by_cached_key(|row| {
@@ -90,6 +101,13 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
         )
     });
 
+    let total = rows.len();
+    if args.view == LeadersView::Live {
+        rows.truncate(LIVE_LIMIT);
+    }
+    let hint = (rows.len() < total).then(|| format!(
+        "showing {LIVE_LIMIT} of {total} live leaders; use --search TEXT to narrow or --all to list every registration"
+    ));
     let ambiguous_names: std::collections::BTreeSet<_> = rows.iter()
         .filter(|r| r.status == "LIVE" && names[&r.entry.delivery_name] > 1)
         .map(|r| &r.entry.delivery_name).collect();
@@ -108,14 +126,8 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
             }
             text.insert_str(LEADERS_HEADER.len(), &missing);
         }
-        for row in rows
-            .iter()
-            .filter(|r| r.status == "LIVE" && ambiguous_names.contains(&r.entry.delivery_name))
-        {
-            text.push_str(&format!(
-                "Ambiguous short name '{}'; use {}.\n",
-                row.entry.delivery_name, row.send_hint
-            ));
+        for name in &ambiguous_names {
+            text.push_str(&format!("Ambiguous short name '{name}'; use the full address.\n"));
         }
         if args.view == LeadersView::Live && hidden > 0 {
             text.push_str(&format!("hidden {hidden} stale entries; use --stale to view or --prune to clean\n"));
@@ -125,9 +137,18 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
                 "hidden {hidden_temporary} temporary-workspace entries; use --all to view\n"
             ));
         }
+        if hidden_closed_teams > 0 {
+            text.push_str(&format!(
+                "hidden {hidden_closed_teams} teams whose members are all closed; use --all to view\n"
+            ));
+        }
+        if let Some(hint) = hint {
+            text.push_str(&hint);
+            text.push('\n');
+        }
         return Ok(CmdResult::human(text));
     }
-    Ok(CmdResult::from_json(json!({
+    let mut result = json!({
         "schema": "team-agent.leaders.v2", "ok": true, "registry_dir": dir,
         "leaders": unreadable.iter().map(|file| json!({
             "file": file.to_string_lossy(), "workspace": Value::Null, "team_key": Value::Null,
@@ -136,7 +157,15 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
             "tmux_endpoint": Value::Null, "status": "STALE", "send_hint": "-", "stale_reason": "registry_entry_unreadable"
         })).chain(rows.iter().map(row_json)).collect::<Vec<_>>(),
         "ambiguous_names": ambiguous_names,
-    }), true))
+    });
+    if hidden_closed_teams > 0 {
+        result["hidden_closed_teams"] = json!(hidden_closed_teams);
+    }
+    if let Some(hint) = hint {
+        result["total"] = json!(total);
+        result["hint"] = json!(hint);
+    }
+    Ok(CmdResult::from_json(result, true))
 }
 
 fn terminal(receiver: &Value) -> String {

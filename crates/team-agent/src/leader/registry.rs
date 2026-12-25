@@ -28,7 +28,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use std::collections::HashMap;
+use super::occupancy::Probes;
+use std::collections::HashSet;
 
 /// Current file schema_version for `~/.team-agent/leaders/*.json`.
 pub const REGISTRY_SCHEMA_VERSION: u32 = 1;
@@ -653,7 +654,6 @@ pub(crate) fn snapshots() -> Vec<LeaderRegistryEntry> {
 }
 
 type Classification = (&'static str, Option<String>);
-type Probes = HashMap<String, Option<HashMap<String, crate::tmux_backend::LeaderPane>>>;
 
 fn stale(reason: &str) -> Classification { ("STALE", Some(reason.into())) }
 
@@ -664,9 +664,7 @@ fn inspect(entry: &LeaderRegistryEntry, probes: &mut Probes) -> (Classification,
     let Ok(state) = crate::state::persist::load_runtime_state_without_migrations(&entry.workspace) else {
         return (stale("workspace_no_state"), Value::Null);
     };
-    let classification = classify_loaded(entry, &state, probes);
-    let receiver = state["teams"][&entry.team_key]["leader_receiver"].clone();
-    (classification, receiver)
+    (classify_loaded(entry, &state, probes), state)
 }
 
 fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Probes) -> Classification {
@@ -758,17 +756,10 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Prob
     }
     let session = text("session_name");
     let pid = receiver.get("pane_pid").filter(|v| !v.is_null());
-    let socket_path = if Path::new(socket).is_absolute() { Some(PathBuf::from(socket)) }
-        else { crate::tmux_backend::socket_path_for_name(socket) };
-    if socket_path.as_deref().is_some_and(|path| matches!(path.try_exists(), Ok(false))) {
-        return stale("leader_pane_dead");
-    }
-    let panes = probes.entry(socket.into()).or_insert_with(|| {
-        crate::transport_factory::tmux_endpoint_transport(socket).leader_panes()
-    });
-    let Some(panes) = panes else { return stale("leader_probe_unavailable"); };
-    let Some(pane) = panes.get(id) else { return stale("leader_pane_dead"); };
-    if pane.exited { return stale("leader_pane_dead"); }
+    let pane = match probes.leader_pane(socket, id) {
+        Ok(pane) => pane,
+        Err(reason) => return stale(reason),
+    };
     if session.is_none() && pid.is_none() {
         return stale("leader_identity_missing");
     }
@@ -778,10 +769,8 @@ fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Prob
         })) {
         return stale("leader_identity_mismatch");
     }
-    if text("pane_current_command").is_some_and(|recorded| !shell_carrier(recorded))
-        && pane.current_command.as_deref().is_some_and(shell_carrier)
-        && !(text("provider") == Some("agy") && pane.pid.is_some_and(super::wrapper_has_agy))
-    {
+    let shell = pane.pid.filter(|_| pane.current_command.as_deref().is_some_and(shell_carrier));
+    if shell.is_some_and(|pid| probes.provider_exited(pid, text("pane_current_command"), text("provider"))) {
         return stale("leader_provider_exited");
     }
     ("LIVE", None)
@@ -859,6 +848,13 @@ pub(crate) fn prune_registry(dry_run: bool, workspace: Option<&Path>) -> Registr
 pub(crate) fn list_with_unreadable(workspace: Option<&Path>, unreadable: &mut Vec<PathBuf>)
     -> Vec<(LeaderRegistryEntry, &'static str, Option<String>)>
 {
+    list_for_view(workspace, unreadable, None)
+}
+
+pub(crate) fn list_for_view(workspace: Option<&Path>, unreadable: &mut Vec<PathBuf>,
+    mut closed: Option<&mut HashSet<(PathBuf, String)>>)
+    -> Vec<(LeaderRegistryEntry, &'static str, Option<String>)>
+{
     let mut probes = Probes::new();
     read_all_entries_with_bytes()
         .into_iter()
@@ -869,8 +865,12 @@ pub(crate) fn list_with_unreadable(workspace: Option<&Path>, unreadable: &mut Ve
             entry.filter(|entry| workspace.is_none_or(|w| w == entry.workspace))
         })
         .map(|mut entry| {
-            let ((status, reason), receiver) = inspect(&entry, &mut probes);
-            entry.channel = receiver;
+            let ((status, reason), state) = inspect(&entry, &mut probes);
+            let team = &state["teams"][&entry.team_key];
+            if let Some(closed) = closed.as_mut().filter(|_| status == "LIVE" && probes.all_closed(team)) {
+                closed.insert((entry.workspace.clone(), entry.team_key.clone()));
+            }
+            entry.channel = team["leader_receiver"].clone();
             (entry, status, reason)
         })
         .collect()
