@@ -292,6 +292,8 @@ impl Store {
             .collect())
     }
     pub fn add(&self, text: &str, raw_duration: &str, recurring: bool) -> Result<Value, String> {
+        use runtime::WakeError;
+
         if text.trim().is_empty() || text.len() > 64 * 1024 {
             return Err("invalid reminder text".into());
         }
@@ -323,13 +325,16 @@ impl Store {
         }
         self.write(&job)?;
         supervisor::mark_pending(self)?;
-        let activation = supervisor::activate(self).and_then(|()| {
-            runtime::wake(self, Some(&job.id)).inspect_err(|error| {
-                if error == "agenda activation was not acknowledged" {
-                    let _ = supervisor::retire(self);
-                }
-            })
-        });
+        let activation = supervisor::activate(self)
+            .map_err(WakeError::Failed)
+            .and_then(|()| {
+                runtime::wake(self, Some(&job.id)).inspect_err(|error| {
+                    // A runner that answered may still be delivering another reminder.
+                    if !matches!(error, WakeError::Refused(_)) {
+                        let _ = supervisor::retire(self);
+                    }
+                })
+            });
         let mut receipt = job.view();
         receipt["stored"] = json!(true);
         match activation {
@@ -340,7 +345,26 @@ impl Store {
             Err(error) => {
                 receipt["ok"] = json!(false);
                 receipt["activation"] = json!("inactive");
-                receipt["error"] = json!(error);
+                match error {
+                    WakeError::Failed(reason) | WakeError::Refused(reason) => {
+                        receipt["error"] = json!(reason);
+                    }
+                    WakeError::Unanswered => {
+                        receipt["error"] = json!("agenda activation was not acknowledged");
+                        let privacy = if cfg!(target_os = "macos") {
+                            "macOS may be waiting for you to allow access to this workspace folder. \
+                             Allow it when asked, or in System Settings > Privacy & Security > Files and Folders. "
+                        } else {
+                            ""
+                        };
+                        receipt["hint"] = json!(format!(
+                            "{privacy}To retry, run team-agent schedule cancel {} and add the reminder again. \
+                             The next successful add also starts every stored reminder and sends overdue \
+                             ones at once, so check team-agent schedule list first.",
+                            job.id
+                        ));
+                    }
+                }
             }
         }
         Ok(receipt)
