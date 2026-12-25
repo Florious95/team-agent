@@ -1,5 +1,6 @@
 use self::shutdown_run::shutdown_with_transport_and_state;
 use self::shutdown_anchor::observed_leader_anchor_pane_ids;
+use crate::state::identity::{migrate_state_identity, SystemEnv};
 
 ///
 /// `runtime.shutdown`(`cmd_shutdown`)。
@@ -44,11 +45,14 @@ pub fn shutdown(
         // Reload after each child commit: a stale snapshot would resurrect its receiver.
         let state = crate::state::persist::with_runtime_state_lock_without_migrations(
             &run_ws, |snapshot| -> Result<Value, CliError> {
-                let raw = snapshot.unwrap_or(selected.clone());
+                let mut raw = snapshot.unwrap_or(selected.clone());
                 if member != root && !crate::state::owner_gate::team_ancestors(&raw, &member)
                     .map_err(CliError::Runtime)?.contains(&root) {
                     return Err(CliError::Runtime("child team changed parent before shutdown".into()));
                 }
+                // Match the receiver CAS's identity migration in memory before projecting the team.
+                migrate_state_identity(&mut raw, &SystemEnv, &run_ws)
+                    .map_err(crate::state::StateError::from)?;
                 let current = if raw["teams"][&member].is_object() {
                     crate::state::projection::project_top_level_view(&raw, &member)
                 } else { raw };
