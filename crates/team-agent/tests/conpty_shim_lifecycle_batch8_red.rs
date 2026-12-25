@@ -5,12 +5,18 @@
 //! > shim 是 per-(workspace,team) 长寿进程,coordinator 可死可重连,
 //! > shim 死=transport session 死(诚实上报,restart 恢复)
 //!
-//! These are STRUCTURAL / API-shape contracts that lock the coordinator-
-//! owned shim spawn path and the reconnect-on-restart semantics.
+//! These are STRUCTURAL / API-shape contracts that lock the shim spawn
+//! path and the reconnect-on-restart semantics.
+//!
+//! M59-4: launch starts the shim itself, on Windows, through
+//! `coordinator::conpty_shim::ensure_shim_running`, and then detaches it.
+//! That function is the only way to a new shim: it reuses a recorded live
+//! one or calls the private `spawn_shim_and_handshake`. No coordinator
+//! process or tick is involved; `coordinator` here only names the module.
 //!
 //! Real-machine verification lives in the batch report; these tests
 //! guard the code shape so a future refactor cannot silently regress
-//! back to "quick-start owns the shim" (Batch 6/7 shape).
+//! to launch spawning a shim without looking for a live one first.
 //!
 //! Compile-time contracts (both platforms):
 //! - `coordinator::conpty_shim::ensure_shim_running` exists and takes
@@ -19,10 +25,8 @@
 //!   takes `(workspace, team_key, workspace_hash)`.
 //! - `coordinator::conpty_shim::mark_transport_unavailable` exists
 //!   and emits the C-3 stale-family typed event.
-//! - `lifecycle::launch.rs` no longer references
-//!   `spawn_shim_and_handshake` directly (it goes through
-//!   `ensure_coordinator_running` which internally calls into the
-//!   coordinator ensure-shim path).
+//! - `lifecycle::launch` calls `ensure_shim_running` and never
+//!   references `spawn_shim_and_handshake` directly.
 
 #[path = "support/composite_source.rs"]
 mod composite_source;
@@ -47,33 +51,35 @@ fn strip_comments(src: &str) -> String {
 
 #[test]
 fn coordinator_owns_shim_spawn_not_quick_start() {
-    // Batch 8 F7 lock: `lifecycle/launch.rs` must NOT call
-    // `spawn_shim_and_handshake` directly. quick-start ensures the
-    // COORDINATOR is running; the coordinator ensures the SHIM is
-    // running. This preserves the "coord can die, shim survives"
-    // property in the leader's design.
+    // Batch 8 F7 lock: launch code must go through
+    // `conpty_shim::ensure_shim_running`, which reuses a live shim, and
+    // must NOT call `spawn_shim_and_handshake` directly. The test name
+    // is frozen in the census; "coordinator" in it means the module.
     let launch = read_src("lifecycle/launch.rs");
     let code = strip_comments(&launch);
     assert!(
         !code.contains("spawn_shim_and_handshake"),
-        "Batch 8 lock: lifecycle/launch.rs must not call \
-         `spawn_shim_and_handshake` directly. Coordinator owns the shim; \
-         quick-start ensures coordinator, coordinator ensures shim."
+        "Batch 8 lock: launch code must not call `spawn_shim_and_handshake` \
+         directly; `conpty_shim::ensure_shim_running` reuses a live shim first."
+    );
+    assert!(
+        code.contains("conpty_shim::ensure_shim_running("),
+        "launch code must start the shim through \
+         `coordinator::conpty_shim::ensure_shim_running`."
     );
 }
 
 #[test]
 fn coordinator_ensure_shim_api_shape_present() {
-    // Batch 8 F7 lock: coordinator MUST expose an `ensure_shim_running`
+    // Batch 8 F7 lock: the module MUST expose an `ensure_shim_running`
     // fn that is idempotent (spawns if not running, reconnects if
-    // running-but-not-yet-wired). This is the ONE entry point
-    // quick-start/restart/tick call.
+    // running-but-not-yet-wired). Launch is its only production caller.
     let shim_mod = read_src("coordinator/conpty_shim.rs");
     let code = strip_comments(&shim_mod);
     assert!(
         code.contains("pub fn ensure_shim_running"),
         "coordinator::conpty_shim::ensure_shim_running must be a \
-         public fn — this is quick-start's Batch 8 entry point."
+         public fn — this is launch's only way to a shim."
     );
 }
 
