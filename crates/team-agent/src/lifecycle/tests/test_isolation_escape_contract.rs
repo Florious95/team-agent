@@ -168,13 +168,15 @@ fn r5_restart_auto_attach_registers_isolated_live_leader_entry() {
     );
     case.assert_no_tmp_registry_files();
 
-    let leaders = case.run_cli(["leaders", "--json"]);
-    let leaders_json = json_output(&leaders, "R5 leaders --json");
+    // Fake tmux exposes only the leader, not the worker spawned by the offline
+    // transport. Check registry liveness independently of the closed-team filter.
+    let leaders = case.run_cli(["leaders", "--all", "--json"]);
+    let leaders_json = json_output(&leaders, "R5 leaders --all --json");
     assert!(
         leader_statuses(&leaders_json).iter().any(|(name, status)| {
             (name == TEAM_KEY || name.ends_with(&format!("/{TEAM_KEY}"))) && status == "LIVE"
         }),
-        "R5: leaders --json under isolated HOME must list the restart auto-attached leader as LIVE; output={leaders_json} entry={entry}"
+        "R5: leaders --all --json under isolated HOME must list the restart auto-attached leader as LIVE; output={leaders_json} entry={entry}"
     );
 }
 
@@ -599,8 +601,6 @@ impl RestartAutoAttachCase {
     }
 
     fn run_cli<const N: usize>(&self, args: [&str; N]) -> Output {
-        // The workspace lives under the system temp dir, which the default `leaders`
-        // view hides; list from a private TMPDIR so it counts as an ordinary workspace.
         let listing = self.home.join("listing-tmp");
         std::fs::create_dir_all(&listing).expect("listing TMPDIR");
         Command::new(crate::lifecycle::tests::test_binary_path())

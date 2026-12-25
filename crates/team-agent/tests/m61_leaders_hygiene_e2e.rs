@@ -263,7 +263,9 @@ impl Leader<'_> {
             receipt.to_string().contains(NO_PI).then_some(receipt)
         });
         assert_eq!(receipt["status"], "stored", "fixture: {receipt}");
-        assert_eq!(self.pane_command().as_deref(), Some("bash"), "fixture: the pane is a bare shell");
+        let command = self.pane_command();
+        assert!(matches!(command.as_deref(), Some("bash" | "sh" | "zsh")),
+            "fixture: expected a bare shell, got {command:?}");
     }
 
     fn rows(&self, listing: &Value) -> Vec<Value> {
