@@ -282,10 +282,17 @@ fn pi_leader_and_teammate_body(hermetic: &HermeticTestEnv) {
     )
     .expect("seed nested selected-team owner");
     let selected_transport =
-        crate::lifecycle::restart::lifecycle_worker_tmux_backend_for_selected_state(
+        crate::lifecycle::restart::lifecycle_worker_tmux_backend_selection_for_state(
             &success_team,
-            Some("dynamic-success"),
+            &crate::state::projection::resolve_team_scoped_state(
+                &success_team,
+                Some("dynamic-success"),
+            )
+            .expect("load team state")
+            .0
+            .expect("select dynamic-success state"),
         )
+        .map(|selection| selection.backend)
         .expect("resolve selected worker transport");
     assert_eq!(
         selected_transport.tmux_endpoint().as_deref(),

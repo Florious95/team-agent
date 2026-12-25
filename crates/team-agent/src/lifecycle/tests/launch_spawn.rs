@@ -3118,9 +3118,15 @@ fn add_agent_resolves_to_persisted_endpoint_socket_not_workspace_hash() {
     )
     .unwrap();
 
-    let resolved =
-        crate::lifecycle::restart::lifecycle_worker_tmux_backend_for_selected_state(&team, None)
-            .expect("resolver must succeed when state is present");
+    let selected = crate::state::projection::resolve_team_scoped_state(&team, None)
+        .expect("load team state")
+        .0
+        .expect("select team state");
+    let resolved = crate::lifecycle::restart::lifecycle_worker_tmux_backend_selection_for_state(
+        &team, &selected,
+    )
+    .expect("resolver must succeed when state is present")
+    .backend;
 
     let endpoint =
         <crate::tmux_backend::TmuxBackend as crate::transport::Transport>::tmux_endpoint(&resolved);
@@ -3161,10 +3167,15 @@ fn lifecycle_worker_resolver_prefers_persisted_worker_over_leader_receiver() {
     )
     .unwrap();
 
-    let resolved = crate::lifecycle::restart::lifecycle_worker_tmux_backend_for_selected_state(
-        &team, None,
+    let selected = crate::state::projection::resolve_team_scoped_state(&team, None)
+        .expect("load team state")
+        .0
+        .expect("select team state");
+    let resolved = crate::lifecycle::restart::lifecycle_worker_tmux_backend_selection_for_state(
+        &team, &selected,
     )
-    .expect("resolver must succeed when state has worker and receiver endpoints");
+    .expect("resolver must succeed when state has worker and receiver endpoints")
+    .backend;
     let endpoint = <crate::tmux_backend::TmuxBackend as crate::transport::Transport>::tmux_endpoint(
         &resolved,
     );
@@ -3206,9 +3217,15 @@ fn add_agent_resolver_falls_back_to_workspace_socket_when_no_persisted_endpoint(
     std::fs::create_dir_all(&team).unwrap();
     // NOTE: no save_runtime_state — cold workspace, no persisted endpoint.
 
-    let resolved =
-        crate::lifecycle::restart::lifecycle_worker_tmux_backend_for_selected_state(&team, None)
-            .expect("resolver must succeed (fall back to for_workspace) on cold workspace");
+    let selected = crate::state::projection::resolve_team_scoped_state(&team, None)
+        .expect("load team state")
+        .0
+        .expect("select team state");
+    let resolved = crate::lifecycle::restart::lifecycle_worker_tmux_backend_selection_for_state(
+        &team, &selected,
+    )
+    .expect("resolver must succeed (fall back to for_workspace) on cold workspace")
+    .backend;
 
     let endpoint =
         <crate::tmux_backend::TmuxBackend as crate::transport::Transport>::tmux_endpoint(&resolved);

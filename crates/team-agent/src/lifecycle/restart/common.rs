@@ -1112,89 +1112,6 @@ fn window_present_in_live(
 }
 
 /// ---
-/// purpose: 按团队持久化的 tmux endpoint 解析出后端，让 restart、add 与 fork 落在同一 socket
-/// params:
-///   team: 目标团队，None 时按唯一性选
-/// returns: 绑定到该 endpoint 的 tmux 后端；冷 workspace 无持久 endpoint 时退到按 workspace 派生
-/// errors: 团队目标歧义或未解析返回 TeamSelect；state 声明后端是 conpty 时也返回 TeamSelect 拒绝，不降级
-/// ---
-/// State-aware tmux backend resolver. Reads the team's persisted
-/// `tmux_endpoint` (set at `team-agent launch` time and shared across
-/// restart/add-agent/fork-agent) and constructs a TmuxBackend on THAT socket,
-/// so add-agent / fork-agent / restart all spawn into the SAME tmux socket
-/// the live team already runs on.
-///
-/// First-agent / cold workspace (no persisted endpoint) safely falls back to
-/// `TmuxBackend::for_workspace(run_workspace)` — the canonical workspace-hash
-/// socket. No panic, no None.
-///
-/// **Exposed `pub(crate)` for `lifecycle::launch::add_agent` / `fork_agent`
-/// (`0.3.24 add-agent socket drift fix`). Previously `pub(super)` and shared
-/// only within `lifecycle::restart`. Sharing the resolver across the lifecycle
-/// module is the correct ownership: restart/add/fork all need the SAME socket
-/// the live team uses, and duplicating the lookup invited drift.**
-/// 0.5.x Phase 1d Batch 1: this legacy resolver stays tmux-only. It
-/// still returns a concrete `TmuxBackend` because the 6 caller sites
-/// (rebuild/agent/remove/launch) currently call `TmuxBackend`-specific
-/// methods (`.tmux_endpoint()`, `.for_workspace()`, etc.). But it now
-/// routes through the factory so its **selection semantics** match
-/// the new `lifecycle_worker_transport_for_selected_state` API:
-///
-/// - If `state.transport.kind` is `"conpty"`, this legacy tmux-typed
-///   resolver **fails-closed** with `TransportBackendKindMismatch`
-///   rather than silently returning a tmux backend that would
-///   spawn/inject into the wrong pane universe. That satisfies CR C-1
-///   fail-closed while the migration of caller sites to the generic
-///   `_transport_for_selected_state` API completes.
-/// - Otherwise (default/legacy tmux endpoint), behavior is preserved
-///   byte-for-byte through
-///   `tmux_backend_for_runtime_state_or_workspace`.
-#[cfg(test)]
-pub(crate) fn lifecycle_worker_tmux_backend_for_selected_state(
-    run_workspace: &Path,
-    team: Option<&str>,
-) -> Result<crate::tmux_backend::TmuxBackend, LifecycleError> {
-    let (state, refusal) = crate::state::projection::resolve_team_scoped_state(run_workspace, team)
-        .map_err(|e| LifecycleError::StatePersist(e.to_string()))?;
-    if let Some(refusal) = refusal {
-        let reason = refusal
-            .get("reason")
-            .and_then(|v| v.as_str())
-            .unwrap_or("team_target_unresolved");
-        let detail = refusal
-            .get("error")
-            .or_else(|| refusal.get("message"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        return Err(LifecycleError::TeamSelect(format!("{reason}: {detail}")));
-    }
-    // CR C-1 fail-closed: state with `transport.kind=conpty` must NOT
-    // silently downgrade to a tmux backend just because the caller
-    // asked for the tmux-typed variant. Callers that see this refusal
-    // are expected to migrate to `lifecycle_worker_transport_for_selected_state`
-    // during Batch 2/3.
-    if let Some(state_ref) = state.as_ref() {
-        if let Some(kind) = state_ref
-            .pointer("/transport/kind")
-            .and_then(|v| v.as_str())
-        {
-            if kind.eq_ignore_ascii_case("conpty") {
-                return Err(LifecycleError::TeamSelect(format!(
-                    "backend_kind_mismatch: state.transport.kind={kind:?} but the legacy \
-                     tmux-typed lifecycle resolver was invoked; caller must migrate to \
-                     `lifecycle_worker_transport_for_selected_state` (Phase 1d Batch 2/3)"
-                )));
-            }
-        }
-    }
-    Ok(state
-        .as_ref()
-        .map(|state| lifecycle_worker_tmux_backend_for_state(run_workspace, state))
-        .unwrap_or_else(|| crate::tmux_backend::TmuxBackend::for_workspace(run_workspace)))
-}
-
-
-/// ---
 /// purpose: 由已取到的 state 解析 tmux 后端与它的来源
 /// returns: 后端与 endpoint 来源
 /// errors: state 声明后端是 conpty 时返回 TeamSelect
@@ -1218,19 +1135,6 @@ pub(crate) fn lifecycle_worker_tmux_backend_selection_for_state(
             Some(state),
         ),
     )
-}
-
-/// ---
-/// purpose: 由已取到的 state 直接给出 tmux 后端
-/// returns: 绑定到该 state endpoint 的后端，缺失时按 workspace 派生
-/// ---
-#[cfg(test)]
-pub(super) fn lifecycle_worker_tmux_backend_for_state(
-    run_workspace: &Path,
-    state: &serde_json::Value,
-) -> crate::tmux_backend::TmuxBackend {
-    crate::tmux_backend::tmux_backend_for_runtime_state_or_workspace(run_workspace, Some(state))
-        .backend
 }
 
 /// ---
