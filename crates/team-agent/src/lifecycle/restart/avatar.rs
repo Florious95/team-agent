@@ -408,6 +408,8 @@ pub(crate) fn fork_pi_new_seat_locked(
             compiled.agent.clone(),
             target_agent_id.as_str(),
         )?;
+        crate::model::spec::validate_spec(&latest_spec, run_workspace)
+            .map_err(|error| LifecycleError::Compile(error.to_string()))?;
         let written_bytes = yaml::dumps(&latest_spec).into_bytes();
         if read_optional_bytes(&spec_path)? != current_spec_bytes {
             return Err(LifecycleError::RequirementUnmet(

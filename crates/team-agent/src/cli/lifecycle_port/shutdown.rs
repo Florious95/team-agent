@@ -14,9 +14,8 @@ use self::shutdown_anchor::observed_leader_anchor_pane_ids;
 ///
 /// `shutdown_with_transport_and_state` is generic over `&dyn
 /// Transport`, so we hand the boxed factory backend down as
-/// `&*box`. Factory refusal falls back to the workspace tmux
-/// backend byte-equivalent to today so daemon liveness paths
-/// don't crash.
+/// `&*box`. A factory refusal stops shutdown before any session
+/// is killed; the workspace tmux socket is not a substitute.
 pub fn shutdown(
     workspace: &Path,
     keep_logs: bool,
@@ -24,8 +23,10 @@ pub fn shutdown(
 ) -> Result<Value, CliError> {
     let run_ws = crate::model::paths::canonical_run_workspace(workspace)
         .map_err(|e| CliError::Runtime(e.to_string()))?;
-    let selected = shutdown_state_for_team(&run_ws, team)?;
-    let root = crate::state::projection::team_state_key(&selected);
+    // Do not commit legacy state migrations before transport selection can refuse.
+    let scope = crate::state::projection::resolve_runtime_team_scope_readonly(&run_ws, team)?;
+    let root = scope.canonical_team_key;
+    let selected = scope.state;
     let mut members = crate::state::persist::with_runtime_state_lock_without_migrations(
         &run_ws, |snapshot| -> Result<Vec<String>, CliError> {
             let raw = snapshot.unwrap_or(selected.clone());
@@ -106,16 +107,19 @@ fn shutdown_selected(
             Some(state),
         );
     }
-    let boxed: Box<dyn crate::transport::Transport> =
-        match crate::transport_factory::resolve_read_only_transport(
-            &run_ws,
-            Some(&state),
-            crate::transport_factory::TransportPurpose::Shutdown,
-        ) {
-            Ok(r) => r.backend,
-            Err(_) => Box::new(shutdown_workspace_transport(&run_ws)),
-        };
-    shutdown_with_transport_and_state(workspace, keep_logs, team, boxed.as_ref(), Some(state))
+    let transport = crate::transport_factory::resolve_read_only_transport(
+        &run_ws,
+        Some(&state),
+        crate::transport_factory::TransportPurpose::Shutdown,
+    )
+    .map_err(|error| CliError::Runtime(error.to_string()))?;
+    shutdown_with_transport_and_state(
+        workspace,
+        keep_logs,
+        team,
+        transport.backend.as_ref(),
+        Some(state),
+    )
 }
 
 /// E12 ①:从 state 锚 pane_id(leader_receiver/team_owner,top+teams)映射到其所在 session

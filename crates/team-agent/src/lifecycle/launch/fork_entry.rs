@@ -36,7 +36,7 @@ pub fn fork_agent(
     open_display: bool,
     team: Option<&str>,
 ) -> Result<ForkAgentReport, LifecycleError> {
-    let selected = crate::state::selector::resolve_active_team(
+    let selected = crate::state::selector::resolve_active_team_readonly(
         workspace,
         team,
         crate::state::selector::SelectorMode::RequireSpec,
@@ -44,6 +44,10 @@ pub fn fork_agent(
     .map_err(|e| LifecycleError::TeamSelect(e.to_string()))?;
     // Fork-agent routes to the selected live team's persisted endpoint, not
     // the workspace-hash fallback socket.
+    let selection = crate::lifecycle::restart::lifecycle_worker_tmux_backend_selection_for_state(
+        &selected.run_workspace,
+        &selected.state,
+    )?;
     let is_pi = selected
         .state
         .get("agents")
@@ -58,24 +62,10 @@ pub fn fork_agent(
         }
         #[cfg(not(test))]
         {
-            Box::new(
-                crate::lifecycle::restart::lifecycle_worker_tmux_backend_selection_for_state(
-                    &selected.run_workspace,
-                    &selected.state,
-                )?
-                .backend,
-            )
+            Box::new(selection.backend)
         }
     } else {
-        Box::new(
-            crate::lifecycle::restart::lifecycle_worker_tmux_backend_for_selected_state(
-                &selected.run_workspace,
-                Some(selected.team_key.as_str()),
-            )
-            .unwrap_or_else(|_| {
-                crate::tmux_backend::TmuxBackend::for_workspace(&selected.run_workspace)
-            }),
-        )
+        Box::new(selection.backend)
     };
     fork_agent_with_transport(
         workspace,

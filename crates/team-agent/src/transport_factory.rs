@@ -543,9 +543,9 @@ fn build_conpty(
 /// override (read paths don't have one) — that avoids accidentally
 /// widening the CLI surface at every reader.
 ///
-/// On `Err`, callers should fall back to a tmux workspace transport
-/// (byte-equivalent to today's shape) and record the refusal so
-/// telemetry stays honest.
+/// On `Err`, operations that need the backend must return the refusal.
+/// Read-only probes may report an unknown result, but must not query
+/// the workspace tmux socket instead.
 pub fn resolve_read_only_transport(
     workspace: &Path,
     state: Option<&serde_json::Value>,
