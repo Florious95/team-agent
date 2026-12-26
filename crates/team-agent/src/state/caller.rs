@@ -255,6 +255,15 @@ fn endpoint(team: &Value, row: &Value) -> Option<String> {
         .or_else(|| tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(team)).map(|v| v.0))
 }
 
+fn pane_ancestor(row: &Value, chain: &[u32]) -> Result<Option<u32>, &'static str> {
+    let pid = carrier::pane_pid(row).filter(|pid| chain.contains(pid));
+    if let (Some(pid), Some(recorded)) = (pid, row.get("pane_birth_identity")) {
+        let expected = recorded.as_str().ok_or(CONFLICT)?;
+        return Ok((carrier::birth_identity(pid).ok_or(CONFLICT)? == expected).then_some(pid));
+    }
+    Ok(pid)
+}
+
 impl Caller {
     fn matches(&mut self, team: &Value, row: &Value, chain: &[u32]) -> Result<bool, &'static str> {
         #[cfg(unix)]
@@ -265,17 +274,9 @@ impl Caller {
             }
             return Ok(process::native(row, chain));
         }
-        // A pane address can outlive both its process and its tmux server.
-        // Discard unrelated lifetimes before consulting any binding metadata.
-        let Some(pid) = carrier::pane_pid(row).filter(|pid| chain.contains(pid)) else {
+        let Some(pid) = pane_ancestor(row, chain)? else {
             return Ok(false);
         };
-        if let Some(recorded) = row.get("pane_birth_identity") {
-            let expected = recorded.as_str().ok_or(CONFLICT)?;
-            if carrier::birth_identity(pid).ok_or(CONFLICT)? != expected {
-                return Ok(false);
-            }
-        }
         #[cfg(unix)]
         if !pi::matches(row, chain)? {
             return Ok(false);
