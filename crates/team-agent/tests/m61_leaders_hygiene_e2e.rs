@@ -2,8 +2,8 @@
 // HOME, TMUX_TMPDIR and TMPDIR under this test's own root; TMUX and TMUX_PANE only ever name that root's
 // own tmux servers, and TEAM_AGENT_WORKSPACE is never inherited.
 //! M61: what `team-agent leaders` shows. The default view is a short list of teams that can still be worked
-//! with, and it says how to narrow the list. A team that was closed, whose leader pane is back at a plain
-//! shell, or whose members are all closed is not in it.
+//! with, and it says how to narrow the list. A team that was closed, or whose leader pane is back at a plain
+//! shell, is not in it. A live leader is, whether or not any of its members still runs (M66).
 //!
 //! Every leader is a real one: a `pi` started from an interactive bash or by `team-agent pi`, bound by the
 //! real CLI, with members started and stopped by the real CLI. `pi` is a shell wrapper around a node process
@@ -186,7 +186,7 @@ impl Rig {
         self.open(name, "pi")
     }
 
-    /// The default listing in both faces, with every row's address.
+    /// The default listing in both faces.
     fn listing(&self) -> (Value, String) {
         let body = self.plain(&["leaders", "--json"]);
         (serde_json::from_str(&body).unwrap_or_else(|error| panic!("{error}: {body}")), self.plain(&["leaders"]))
@@ -276,14 +276,14 @@ impl Leader<'_> {
     fn assert_listed(&self, why: &str) {
         let (json, human) = self.rig.listing();
         let rows = self.rows(&json);
-        assert!(rows.len() == 1 && rows[0]["status"] == "LIVE" && human.contains(&self.address()),
+        assert!(rows.len() == 1 && rows[0]["status"] == "LIVE" && human.contains(self.ws.to_str().unwrap()),
             "{why}: must be listed LIVE\n{json:#}\n{human}");
     }
 
     #[track_caller]
     fn assert_hidden(&self, why: &str) {
         let (json, human) = self.rig.listing();
-        assert!(self.rows(&json).is_empty() && !human.contains(&self.address()),
+        assert!(self.rows(&json).is_empty() && !human.contains(self.ws.to_str().unwrap()),
             "{why}: must not be in the default listing\nrows: {:#}\nhuman:\n{human}", json!(self.rows(&json)));
     }
 }
@@ -391,7 +391,7 @@ fn control_stopped_team_is_hidden() {
 }
 
 #[test]
-fn team_whose_members_were_all_stopped_is_hidden() {
+fn leader_whose_members_were_all_stopped_is_listed() {
     let rig = Rig::new("");
     let leader = rig.pi("ws");
     leader.start("one");
@@ -399,12 +399,12 @@ fn team_whose_members_were_all_stopped_is_hidden() {
     leader.stop("one");
     leader.assert_listed("one of two members still runs");
     leader.stop("two");
-    leader.assert_hidden("every member was stopped");
+    leader.assert_listed("every member was stopped");
 }
 
 /// Closed without `stop`: the state file still says `running`.
 #[test]
-fn team_whose_member_panes_are_all_gone_is_hidden() {
+fn leader_whose_member_panes_are_all_gone_is_listed() {
     let rig = Rig::new("");
     let leader = rig.pi("ws");
     leader.start("worker");
@@ -412,7 +412,7 @@ fn team_whose_member_panes_are_all_gone_is_hidden() {
     let pane = leader.member("worker")["pane_id"].as_str().unwrap().to_owned();
     assert!(rig.tmux(leader.member_socket(), &["kill-pane", "-t", &pane]).status.success());
     wait("the member pane to close", || (!leader.member_pane("worker")).then_some(()));
-    leader.assert_hidden("the only member's pane is gone");
+    leader.assert_listed("the only member's pane is gone");
 }
 
 /// The shape a fix must not break: Pi is alive although tmux names the pane's program `bash`.
@@ -425,7 +425,7 @@ fn control_active_leader_with_a_live_member_is_listed() {
     leader.assert_listed("Pi runs and a member runs");
 }
 
-/// Today's behaviour, recorded for the contract decision: a leader that never had a member is LIVE.
+/// A leader that never had a member is LIVE.
 #[test]
 fn control_new_leader_without_members_is_listed() {
     let rig = Rig::new("");
