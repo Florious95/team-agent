@@ -657,6 +657,39 @@ impl Rig {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn pi_route_consumes_fork_id_and_optional_model_search() {
+    let home = std::env::temp_dir().join(format!(
+        "pi-route-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_micros()
+    ));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(home.join(".team-agent")).unwrap();
+    // Put managed options first: any leaked value shows up as a stray positional in the receipt.
+    let route = serde_json::json!({
+        "schema_version": 1, "enabled": true,
+        "providers": {"pi": ["--fork", "ID", "--list-models", "search", "--list-models", "--continue"]}
+    });
+    std::fs::write(home.join(".team-agent/argv-routing.json"), route.to_string()).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_team-agent"))
+        .env_clear()
+        .env("HOME", &home)
+        .current_dir(&home)
+        .args(["start", "worker", "--dry-run", "--json", "--role", "Review"])
+        .args(["--provider", "pi_tui", "--model", "demo/model"])
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        receipt["steps"][0]["route_ignored"],
+        serde_json::json!(["--fork", "--list-models", "--list-models", "--continue"])
+    );
+}
+
 #[test]
 fn a_machine_route_reaches_a_contract_seat_without_its_managed_flags() {
     let rig = Rig::new("m68-route", CODEX);

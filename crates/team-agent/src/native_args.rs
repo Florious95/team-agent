@@ -142,6 +142,7 @@ fn managed(provider: &str, name: &str) -> Option<Arity> {
             | "--append-system-prompt"
             | "--system-prompt"
             | "--session"
+            | "--fork"
             | "--session-id"
             | "--session-dir"
             | "--agent-dir"
@@ -154,8 +155,9 @@ fn managed(provider: &str, name: &str) -> Option<Arity> {
             | "-t"
             | "--exclude-tools"
             | "-xt" => Required,
-            "--no-session" | "--continue" | "-c" | "--resume" | "-r" | "--fork" | "--print" | "-p"
-            | "--list-models" | "--no-extensions" | "--no-mcp" | "--no-tools" | "--no-builtin-tools" | "-ne"
+            "--list-models" => Optional,
+            "--no-session" | "--continue" | "-c" | "--resume" | "-r" | "--print" | "-p"
+            | "--no-extensions" | "--no-mcp" | "--no-tools" | "--no-builtin-tools" | "-ne"
             | "-nt" | "-nbt" => Switch,
             "--no-approve" if provider == "pi_tui" => Switch,
             "--mode" => Required,
