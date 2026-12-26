@@ -1,5 +1,5 @@
 //! A CLI member's home team is a default, not a limit on addressing.
-use super::{directory_for_recipient, AddressError, Directory};
+use super::{cli_directory, AddressError, Directory};
 use serde_json::json;
 use std::path::Path;
 
@@ -10,16 +10,16 @@ pub(crate) fn member_directory(
     workspace: &Path,
     team: Option<&str>,
     recipient: &str,
-) -> Result<(Directory, bool), AddressError> {
+) -> Result<(Directory, bool, bool), AddressError> {
     let workspace = crate::model::paths::canonical_run_workspace(workspace)
         .map_err(|e| AddressError::new("internal_runtime_error", e.to_string()))?;
     let local = workspace == home || workspace.canonicalize().ok().zip(home.canonicalize().ok())
         .is_some_and(|(a, b)| a == b);
-    let directory = directory_for_recipient(&workspace, team.or(local.then_some(member_team)), recipient)?;
+    let (directory, offline) = cli_directory(&workspace, team.or(local.then_some(member_team)), recipient)?;
     let leads = directory.team.as_deref().is_some_and(|key| {
         (!local || key != member_team) && leads_selected_team(&directory, key)
     });
-    Ok((directory, leads))
+    Ok((directory, leads, offline))
 }
 
 fn leads_selected_team(directory: &Directory, key: &str) -> bool {

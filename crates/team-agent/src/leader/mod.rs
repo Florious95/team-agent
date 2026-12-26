@@ -31,6 +31,7 @@ use crate::state::StateError;
 // event_log::EventLog (write/tail)
 
 // ── submodules(by responsibility) ──────────────────────────────────────────
+pub(crate) mod addressing;
 mod helpers;
 pub mod lease;
 mod occupancy;

@@ -14,6 +14,7 @@ use super::{
     types::{LeadersArgs, LeadersView},
     CliError, CmdResult, ExitCode,
 };
+use crate::leader::addressing::{self, quote as quote_cli_arg};
 use crate::leader::registry::{LeaderRegistryEntry, RegistryPruneItem, RegistryPruneReport};
 
 const LIVE_LIMIT: usize = 8;
@@ -40,18 +41,14 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
         return cmd_prune(args, &dir);
     }
 
-    let mut unreadable = Vec::new();
-    let mut closed = HashSet::new();
-    let classified = crate::leader::registry::list_for_view(
-        args.workspace.as_deref(),
-        &mut unreadable,
-        (args.view == LeadersView::Live).then_some(&mut closed),
-    );
+    let grouped = args.view == LeadersView::Live && !args.json;
+    let listing = crate::leader::registry::list(args.workspace.as_deref(), grouped);
+    let mut unreadable = listing.unreadable;
     if let Some(query) = args.query.as_ref() {
         let query = query.to_lowercase();
         unreadable.retain(|file| file.to_string_lossy().to_lowercase().contains(&query));
     }
-    let rows = classified
+    let rows = listing.entries
         .into_iter()
         .map(|(entry, status, reason)| {
             // Short-name conflicts are address diagnostics, not receiver liveness.
@@ -69,15 +66,10 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
             }
         })
         .collect::<Vec<_>>();
-    let mut names = BTreeMap::new();
-    for row in &rows {
-        *names.entry(row.entry.delivery_name.clone()).or_insert(0usize) += 1;
-    }
     let rows = filter_rows(rows, LeadersView::All, args.query.as_deref());
     let hidden = rows.iter().filter(|r| r.status == "STALE").count() + unreadable.len();
     let mut rows = filter_rows(rows, args.view, None);
     let mut hidden_temporary = 0;
-    let mut hidden_closed_teams = 0;
     if args.view == LeadersView::Live {
         unreadable.clear();
         if args.workspace.is_none() {
@@ -86,11 +78,6 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
             let before = rows.len();
             rows.retain(|row| !canonical(&row.entry.workspace).starts_with(&temp));
             hidden_temporary = before - rows.len();
-        }
-        if !closed.is_empty() {
-            let before = rows.len();
-            rows.retain(|r| !closed.contains(&(r.entry.workspace.clone(), r.entry.team_key.clone())));
-            hidden_closed_teams = before - rows.len();
         }
     }
     rows.sort_by_cached_key(|row| {
@@ -101,18 +88,47 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
         )
     });
 
-    let total = rows.len();
-    if args.view == LeadersView::Live {
+    let mut total = rows.len();
+    let mut live_text = String::new();
+    if grouped {
+        total = 0;
+        let mut visible = BTreeMap::<_, HashSet<_>>::new();
+        for row in &rows {
+            visible.entry(&row.entry.workspace).or_default().insert(row.entry.team_key.as_str());
+        }
+        for (workspace, keys) in visible {
+            let leaders = &listing.leaders[workspace];
+            let lines = addressing::lines(workspace, leaders, Some(&keys));
+            let remaining = LIVE_LIMIT.saturating_sub(total);
+            total += lines.len();
+            if remaining == 0 || lines.is_empty() {
+                continue;
+            }
+            if leaders.len() == 1 {
+                live_text.push_str(&format!("{}\n", workspace.display()));
+            } else {
+                live_text.push_str(&format!("{} ({} live leaders)\n", workspace.display(), leaders.len()));
+                for line in lines.iter().take(remaining) {
+                    live_text.push_str(line);
+                    live_text.push('\n');
+                }
+            }
+        }
+    } else if args.view == LeadersView::Live {
         rows.truncate(LIVE_LIMIT);
     }
-    let hint = (rows.len() < total).then(|| format!(
+    let hint = (args.view == LeadersView::Live && total > LIVE_LIMIT).then(|| format!(
         "showing {LIVE_LIMIT} of {total} live leaders; use --search TEXT to narrow or --all to list every registration"
     ));
     let ambiguous_names: std::collections::BTreeSet<_> = rows.iter()
-        .filter(|r| r.status == "LIVE" && names[&r.entry.delivery_name] > 1)
+        .filter(|r| !grouped && r.status == "LIVE" && listing.names[&r.entry.delivery_name] > 1)
         .map(|r| &r.entry.delivery_name).collect();
     if !args.json {
-        let mut text = format_leaders_human(&rows, args.view);
+        let mut text = if grouped && !rows.is_empty() {
+            live_text
+        } else {
+            format_leaders_human(&rows, args.view)
+        };
         if !unreadable.is_empty() {
             if rows.is_empty() {
                 text = LEADERS_HEADER.to_string();
@@ -137,14 +153,12 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
                 "hidden {hidden_temporary} temporary-workspace entries; use --all to view\n"
             ));
         }
-        if hidden_closed_teams > 0 {
-            text.push_str(&format!(
-                "hidden {hidden_closed_teams} teams whose members are all closed; use --all to view\n"
-            ));
-        }
         if let Some(hint) = hint {
             text.push_str(&hint);
             text.push('\n');
+        }
+        if grouped && text.ends_with('\n') {
+            text.pop(); // The command emitter terminates the last line.
         }
         return Ok(CmdResult::human(text));
     }
@@ -155,12 +169,16 @@ pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
             "pane_id": Value::Null, "provider": Value::Null, "leader_session_uuid": Value::Null,
             "provider_attribution": Value::Null, "pane_current_command": Value::Null,
             "tmux_endpoint": Value::Null, "status": "STALE", "send_hint": "-", "stale_reason": "registry_entry_unreadable"
-        })).chain(rows.iter().map(row_json)).collect::<Vec<_>>(),
+        })).chain(rows.iter().map(|row| {
+            let mut value = row_json(row);
+            if let Some(parent) = listing.parents.get(&row.entry.workspace)
+                .and_then(|parents| parents.get(&row.entry.team_key)) {
+                value["parent_team_key"] = json!(parent);
+            }
+            value
+        })).collect::<Vec<_>>(),
         "ambiguous_names": ambiguous_names,
     });
-    if hidden_closed_teams > 0 {
-        result["hidden_closed_teams"] = json!(hidden_closed_teams);
-    }
     if let Some(hint) = hint {
         result["total"] = json!(total);
         result["hint"] = json!(hint);
@@ -247,12 +265,6 @@ fn filter_rows(rows: Vec<LeaderRow>, view: LeadersView, query: Option<&str>) -> 
             .any(|field| field.to_lowercase().contains(query))
         })
         .collect()
-}
-
-fn quote_cli_arg(raw: &str) -> String {
-    // POSIX single-quoted strings are literal except for the quote itself;
-    // split and escape quotes rather than falling back to unsafe double quotes.
-    format!("'{}'", raw.replace('\'', "'\\''"))
 }
 
 fn format_leaders_human(rows: &[LeaderRow], view: LeadersView) -> String {

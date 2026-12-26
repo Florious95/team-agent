@@ -59,9 +59,14 @@ impl RefusedTarget for AddressRefusal<'_> {
 }
 impl Serialize for AddressRefusal<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let detail = json!({"target":self.target,"requested_name":self.target,"reason":self.reason(),"error_code":self.reason(),
+        let mut detail = json!({"target":self.target,"requested_name":self.target,"reason":self.reason(),"error_code":self.reason(),
             "message":self.message(),"candidates":self.error.candidates,"requested_team":self.requested_team,
             "available_team_keys":self.available_team_keys});
+        if let Some(action) = &self.error.leader_action {
+            detail["error"] = json!(self.error.message);
+            detail["action"] = json!(action);
+            detail["log"] = json!("");
+        }
         let Some(legacy) = &self.legacy else { return detail.serialize(serializer) };
         let mut fields = legacy.to_json();
         for (key, value) in detail.as_object().unwrap() {
@@ -167,6 +172,7 @@ pub fn execute(req: Request<'_>, authority: Authority<'_>) -> Result<Value, Stri
 
 #[derive(Default)]
 pub(crate) struct Options<'a> {
+    pub(crate) cli: bool,
     /// Only a CLI member can select a different role. MCP stays on its captured binding.
     pub(crate) cli_home: Option<&'a Path>,
     pub(crate) report_status: Option<&'a [String]>,
@@ -243,12 +249,19 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                 crate::messaging::LogicalAddressTarget::SessionWindow { .. } =>
                     return Err(AddressError::new("name_invalid", "terminal-window addressing is unsupported")),
             };
-            let (directory, leads) = if let Some((home, member_team)) = cli_member {
-                let (directory, leads) = crate::direct_delivery::member_directory(home, member_team, workspace, team, &recipient)?;
+            let (directory, leads, offline) = if let Some((home, member_team)) = cli_member {
+                let (directory, leads, offline) = crate::direct_delivery::member_directory(home, member_team, workspace, team, &recipient)?;
                 diagnostic_team.clone_from(&directory.team);
-                (directory, leads)
+                (directory, leads, offline)
+            } else if options.cli {
+                let origin = (team.is_none() && parsed.workspace.is_some() && recipient == "leader")
+                    .then(|| message_source(authority, req.workspace).1).flatten()
+                    .filter(|(home, _)| same_workspace(home, workspace));
+                let team = team.or_else(|| origin.as_ref().map(|(_, key)| key.as_str()));
+                let (directory, offline) = crate::direct_delivery::cli_directory(workspace, team, &recipient)?;
+                (directory, false, offline)
             } else {
-                (crate::direct_delivery::directory_for_recipient(workspace, team, &recipient)?, false)
+                (crate::direct_delivery::directory_for_recipient(workspace, team, &recipient)?, false, false)
             };
             if authorized.as_ref().is_some_and(|bound| directory.team != bound.team) {
                 return Err(AddressError::new("peer_not_in_scope", "seat cannot widen team scope"));
@@ -300,15 +313,15 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                     return Err(AddressError::new("self_target", "explicit self target"));
                 }
             }
-            Ok((directory, recipients, broadcast, authority))
+            Ok((directory, recipients, broadcast, authority, offline))
         })();
         match outcome {
-            Ok((directory, mut recipients, broadcast, signature)) => {
+            Ok((directory, mut recipients, broadcast, signature, offline)) => {
                 batch |= broadcast;
                 let workspace_key = directory.workspace.canonicalize().unwrap_or_else(|_| directory.workspace.clone());
                 recipients.retain(|recipient| seen.insert((workspace_key.clone(), directory.team.clone(), recipient.clone())));
                 not_attempted.extend(recipients.iter().map(|recipient| if broadcast { recipient.clone() } else { address.to_string() }));
-                admitted.push((workspace_key, directory, recipients, signature));
+                admitted.push((workspace_key, directory, recipients, signature, offline));
             }
             Err(mut error) => {
                 if let Some(bound) = &authorized {
@@ -322,7 +335,10 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                     if let Ok(parsed) = crate::messaging::parse_logical_address(address) {
                         let entity = match parsed.target {
                             crate::messaging::LogicalAddressTarget::TeamEntity { team, entity } => { requested_team = Some(team); entity },
-                            crate::messaging::LogicalAddressTarget::Worker(entity) => { requested_team = selected.map(str::to_string); entity },
+                            crate::messaging::LogicalAddressTarget::Worker(entity) => {
+                                if error.leader_action.is_none() { requested_team = selected.map(str::to_string); }
+                                entity
+                            },
                             _ => String::new(),
                         };
                         if error.code == "team_key_not_found" {
@@ -346,7 +362,8 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
                     }
                 }
                 let mut legacy_diagnostic = None;
-                if matches!(error.code, "name_not_resolvable" | "name_invalid" | "name_ambiguous" | "team_key_not_found") {
+                if error.leader_action.is_none()
+                    && matches!(error.code, "name_not_resolvable" | "name_invalid" | "name_ambiguous" | "team_key_not_found") {
                     // Preserve the pre-batch refusal contract, never the resolver's route.
                     if let Err(mut legacy) = resolve_name_for_cli_scoped(
                         req.workspace, address, selected.or(diagnostic_team.as_deref()), diagnostic_team.as_deref(),
@@ -366,15 +383,15 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
         }
     }
     if let Some(refusal) = Refusal::from_invalid(&invalid, &not_attempted) { return Ok(json!(refusal)); }
-    if framing == Framing::Bare && admitted.iter().any(|(_, _, _, signer)| matches!(signer, Authority::Seat { .. })) {
+    if framing == Framing::Bare && admitted.iter().any(|(_, _, _, signer, _)| matches!(signer, Authority::Seat { .. })) {
         return Err("--bare requires a trusted leader/operator".into());
     }
-    if framing == Framing::Bare && admitted.iter().map(|(_, _, recipients, _)| recipients.len()).sum::<usize>() != 1 {
+    if framing == Framing::Bare && admitted.iter().map(|(_, _, recipients, _, _)| recipients.len()).sum::<usize>() != 1 {
         return Err("--bare requires exactly one live worker".into());
     }
     // Retire each admitted workspace once before any durable append.
     let mut bare_checks = std::collections::HashMap::<_, Result<(), String>>::new();
-    for (key, directory, recipients, _) in &admitted {
+    for (key, directory, recipients, _, _) in &admitted {
         let Some(first) = recipients.first() else { continue };
         bare_checks.entry(key).or_insert_with(|| {
             if framing == Framing::Bare {
@@ -401,11 +418,11 @@ pub(crate) fn execute_with_framing(req: Request<'_>, authority: Authority<'_>, f
     // Execution faults belong to their recipient. Already-admitted siblings run
     // independently, with the existing durability and native submission receipts.
     let mut results = Vec::new();
-    for (key, directory, recipients, signature) in &admitted {
+    for (key, directory, recipients, signature, offline) in &admitted {
         for recipient in recipients {
             let outcome = bare_checks[key]
                 .clone()
-                .and_then(|()| send_one(&req, *signature, directory, recipient, framing, &mut options));
+                .and_then(|()| send_one(&req, *signature, directory, recipient, framing, *offline, &mut options));
             match outcome {
                 Ok(receipt) => results.push(json!(ReceiptWire(&receipt, &req))),
                 Err(error) if batch => results.push(json!({"recipient":recipient,"ok":false,"error":error})),
@@ -445,6 +462,7 @@ fn send_one(
     directory: &crate::direct_delivery::Directory,
     recipient: &str,
     framing: Framing,
+    offline_leader: bool,
     options: &mut Options<'_>,
 ) -> Result<SendReceipt, String> {
     // Address membership and bare dialect have already passed admission.
@@ -625,6 +643,11 @@ fn send_one(
         || (req.envelope.is_none() && req.mailbox) || sink != PresentationSink::Leader {
         return Ok(result);
     }
+    if offline_leader {
+        result.submission = Some(SubmissionPhase::NotAttempted);
+        result.note(Diagnostic::DeliveryError("recipient_not_running: leader".into()));
+        return Ok(result);
+    }
     if bound && stored.duplicate {
         // Even a not-attempted or interrupted notification is not replayed.
         let root = crate::inbox_store::root(&directory.workspace, recipient, directory.team.as_deref())?;
@@ -803,7 +826,7 @@ pub(super) fn notify_followup(workspace: &Path, team: &str, id: &str, message: &
     let req = Request { workspace, team: Some(team), to: "leader", content: message,
         message_id: Some(id), task_id: None, presentation: &PresentationRequest::default(),
         envelope: None, mailbox: false };
-    send_one(&req, Authority::Operator { sender: "scheduler" }, &directory, "leader", Framing::Framed,
+    send_one(&req, Authority::Operator { sender: "scheduler" }, &directory, "leader", Framing::Framed, false,
         &mut Options { followup_notice: true, ..Default::default() })?;
     Ok(())
 }

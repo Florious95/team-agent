@@ -28,8 +28,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::occupancy::Probes;
-use std::collections::HashSet;
+use super::addressing::Conversation;
+use super::occupancy::{socket_key, Probes};
+use std::collections::{BTreeMap, HashMap};
 
 /// Current file schema_version for `~/.team-agent/leaders/*.json`.
 pub const REGISTRY_SCHEMA_VERSION: u32 = 1;
@@ -461,7 +462,7 @@ fn prune_entry_if_current(
                 }
                 // Never act on a listing's cached probe; refresh the evidence inside the lock.
                 let retired = match state.as_ref() {
-                    Some(state) => prune_reason(classify_loaded(&current, state, &mut Probes::new()).1.as_deref()).is_some(),
+                    Some(state) => prune_reason(classify_loaded(&current, state, &mut Probes::new()).err().as_deref()).is_some(),
                     None => workspace_removed(&current.workspace),
                 };
                 if !retired {
@@ -653,127 +654,138 @@ pub(crate) fn snapshots() -> Vec<LeaderRegistryEntry> {
     entries.collect()
 }
 
-type Classification = (&'static str, Option<String>);
+type Classification = Result<Conversation, String>;
 
-fn stale(reason: &str) -> Classification { ("STALE", Some(reason.into())) }
-
-fn inspect(entry: &LeaderRegistryEntry, probes: &mut Probes) -> (Classification, Value) {
-    if workspace_removed(&entry.workspace) {
-        return (stale("workspace_removed"), Value::Null);
+fn load(workspace: &Path) -> Result<Value, &'static str> {
+    if workspace_removed(workspace) {
+        return Err("workspace_removed");
     }
-    let Ok(state) = crate::state::persist::load_runtime_state_without_migrations(&entry.workspace) else {
-        return (stale("workspace_no_state"), Value::Null);
-    };
-    (classify_loaded(entry, &state, probes), state)
+    crate::state::persist::load_runtime_state_without_migrations(workspace)
+        .map_err(|_| "workspace_no_state")
 }
 
 fn classify_loaded(entry: &LeaderRegistryEntry, state: &Value, probes: &mut Probes) -> Classification {
-    use crate::lifecycle::seat_observation::shell_carrier;
-
     // A missing or malformed `teams` root is an unavailable/legacy state,
     // not proof that this registry entry's team was retired. Keep it out of
     // the prune candidate set unless a valid map was independently found.
     let Some(teams) = state.get("teams").and_then(Value::as_object) else {
-        return ("STALE", Some("teams_invalid".to_string()));
+        return Err("teams_invalid".into());
     };
     let team = match teams.get(&entry.team_key) {
         Some(t) => t,
-        None => return ("STALE", Some("team_key_not_found".to_string())),
+        None => return Err("team_key_not_found".into()),
     };
-    // Team status must indicate liveness. Empty / missing counts as
-    // alive for pre-status states; explicit down/stopped/archived is
-    // terminal STALE.
-    let team_status = team
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("alive");
-    if crate::state::projection::team_status_is_terminal(team_status) {
-        return ("STALE", Some("team_not_alive".to_string()));
+    classify_team(&entry.workspace, &entry.team_key, team, Some(entry), probes)
+}
+
+pub(super) fn classify_team(
+    workspace: &Path,
+    key: &str,
+    team: &Value,
+    entry: Option<&LeaderRegistryEntry>,
+    probes: &mut Probes,
+) -> Classification {
+    use crate::lifecycle::seat_observation::shell_carrier;
+    let status = team["status"].as_str().unwrap_or("alive");
+    if crate::state::projection::team_status_is_terminal(status) {
+        return Err("team_not_alive".into());
     }
-    let receiver = team.get("leader_receiver");
-    let receiver = match receiver {
-        Some(r) if !r.is_null() => r,
-        _ => return ("STALE", Some("leader_not_attached".to_string())),
-    };
-    let canonical_epoch = receiver
-        .get("owner_epoch")
-        .and_then(|v| v.as_u64())
-        .or_else(|| team.get("owner_epoch").and_then(|v| v.as_u64()))
-        .unwrap_or(0);
-    if canonical_epoch != entry.owner_epoch {
-        return (
-            "STALE",
-            Some(format!(
-                "owner_epoch_mismatch:registry={},canonical={}",
-                entry.owner_epoch, canonical_epoch
-            )),
-        );
+    let receiver = &team["leader_receiver"];
+    if receiver.is_null() {
+        return Err("leader_not_attached".into());
     }
-    if receiver.get("status").and_then(Value::as_str) == Some("exited") {
-        return stale("leader_pane_dead");
+    let epoch = receiver["owner_epoch"].as_u64().or_else(|| team["owner_epoch"].as_u64()).unwrap_or(0);
+    if let Some(entry) = entry.filter(|e| e.owner_epoch != epoch) {
+        return Err(format!("owner_epoch_mismatch:registry={},canonical={epoch}", entry.owner_epoch));
     }
+    if receiver["status"] == "exited" {
+        return Err("leader_pane_dead".into());
+    }
+    if entry.is_none() && crate::state::node_owner::attached(team) {
+        return Ok(Conversation::Mailbox(key.into()));
+    }
+    let unavailable = "leader_probe_unavailable";
     #[cfg(unix)]
-    if crate::structured::managed(receiver) || crate::structured::managed(&entry.channel) {
-        if !super::start::rpc::matches_entry(entry, receiver) {
-            return stale("leader_identity_mismatch");
+    if crate::structured::managed(receiver) || entry.is_some_and(|e| crate::structured::managed(&e.channel)) {
+        use super::start::rpc;
+        if !rpc::valid(team, key, receiver) || entry.is_some_and(|e| !rpc::matches_entry(e, receiver)) {
+            return Err("leader_identity_mismatch".into());
         }
         if receiver.get("host").is_some() {
-            return if super::start::rpc::process::live(&entry.workspace, receiver) {
-                ("LIVE", None)
+            let pid = rpc::process::pid(receiver).ok_or(unavailable)?;
+            if receiver["workspace"] != json!(workspace) || rpc::process::alive(receiver) != Some(true) {
+                return Err(unavailable.into());
+            }
+            let session = if receiver["host"] == "external" {
+                rpc::external::probe(receiver).map_err(|_| unavailable)?;
+                let external = &receiver["external"];
+                external["native_session"].as_str().or_else(|| external["session"].as_str())
+                    .ok_or(unavailable)?.to_owned()
             } else {
-                stale("leader_probe_unavailable")
+                let directory = crate::direct_delivery::Directory {
+                    workspace: workspace.into(), team: Some(key.into()), state: team.clone(),
+                };
+                let client = crate::pi_rpc::Client::resolve(&directory, "leader").map_err(|_| unavailable)?;
+                // ready() also checks publication; count unregistered hosts by
+                // the generation-bound native probe without requiring the index.
+                let proof = if entry.is_some() { client.ready() } else { client.probe() }
+                    .map_err(|_| unavailable)?;
+                if proof.cwd != workspace { return Err(unavailable.into()); }
+                proof.session_id
             };
+            return Ok(Conversation::Host(pid, session));
         }
-        let Some(socket) = receiver["tmux_socket"].as_str() else {
-            return stale("leader_locator_missing");
-        };
+        let socket = receiver["tmux_socket"].as_str().ok_or("leader_locator_missing")?;
+        let pane = receiver["pane_id"].as_str().ok_or("leader_locator_missing")?;
         let transport = crate::transport_factory::leader_endpoint_transport(socket);
-        return match crate::messaging::resolve_live_leader_channel(
-            &entry.workspace,
-            receiver,
-            transport.as_ref(),
-        ) {
-            crate::messaging::LeaderChannelResolution::Live(_) => ("LIVE", None),
-            _ => stale("leader_probe_unavailable"),
+        return match crate::messaging::resolve_live_leader_channel(workspace, receiver, transport.as_ref()) {
+            crate::messaging::LeaderChannelResolution::Live(_) => Ok(Conversation::Pane(socket_key(socket), pane.into())),
+            _ => Err(unavailable.into()),
         };
     }
-    match receiver.get("transport_kind").and_then(Value::as_str).unwrap_or(&entry.transport_kind) {
+    match receiver["transport_kind"].as_str()
+        .or_else(|| entry.map(|e| e.transport_kind.as_str())).unwrap_or("direct_tmux") {
         "codex_app_server" => {
-            return if entry.channel==*receiver && crate::codex_app_server::binding_from_receiver(receiver)
-                .and_then(|b|crate::codex_app_server::attach_probe(&b.socket,&b.thread_id).map(|p|b.session_id==p.session_id && b.cwd==p.cwd))==Ok(true){
-                    ("LIVE",None)
-                }else{stale("leader_probe_unavailable")}
+            // App-server attach publishes the binding, while generic publication
+            // saves the whole receiver. Neither may describe a different thread.
+            if entry.is_some_and(|e| e.channel != *receiver && e.channel != receiver["app_server"]) {
+                return Err(unavailable.into());
+            }
+            let binding = crate::codex_app_server::binding_from_receiver(receiver).map_err(|_| unavailable)?;
+            let probe = crate::codex_app_server::attach_probe(&binding.socket, &binding.thread_id)
+                .map_err(|_| unavailable)?;
+            if probe.session_id != binding.session_id || probe.cwd != binding.cwd {
+                return Err(unavailable.into());
+            }
+            return Ok(Conversation::AppServer(binding.socket, binding.thread_id));
         }
         "direct_tmux" => {}
-        _ => return stale("leader_transport_unknown"),
+        _ => return Err("leader_transport_unknown".into()),
     }
     let text = |key: &str| receiver.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
     let (Some(id), Some(socket)) = (text("pane_id"), text("tmux_socket").or_else(|| text("tmux_endpoint"))) else {
-        return stale("leader_locator_missing");
+        return Err("leader_locator_missing".into());
     };
     if !id.strip_prefix('%').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
-        return stale("leader_locator_invalid");
+        return Err("leader_locator_invalid".into());
     }
     let session = text("session_name");
     let pid = receiver.get("pane_pid").filter(|v| !v.is_null());
-    let pane = match probes.leader_pane(socket, id) {
-        Ok(pane) => pane,
-        Err(reason) => return stale(reason),
-    };
+    let pane = probes.leader_pane(socket, id)?;
     if session.is_none() && pid.is_none() {
-        return stale("leader_identity_missing");
+        return Err("leader_identity_missing".into());
     }
     if session.is_some_and(|name| name != pane.session)
         || pid.is_some_and(|v| pane.pid.is_none_or(|observed| {
             v.as_u64().or_else(|| v.as_str()?.parse().ok()) != Some(u64::from(observed))
         })) {
-        return stale("leader_identity_mismatch");
+        return Err("leader_identity_mismatch".into());
     }
     let shell = pane.pid.filter(|_| pane.current_command.as_deref().is_some_and(shell_carrier));
     if shell.is_some_and(|pid| probes.provider_exited(pid, text("pane_current_command"), text("provider"))) {
-        return stale("leader_provider_exited");
+        return Err("leader_provider_exited".into());
     }
-    ("LIVE", None)
+    Ok(Conversation::Pane(socket_key(socket), id.into()))
 }
 
 /// Explicit only: prune proven retirement; keep unavailable or ambiguous probes.
@@ -792,7 +804,10 @@ pub(crate) fn prune_registry(dry_run: bool, workspace: Option<&Path>) -> Registr
     for (path, entry, snapshot) in read_all_entries_with_bytes() {
         let candidate = if let Some(entry) = entry.as_ref() {
             if workspace.is_some_and(|w| w != entry.workspace) { continue; }
-            let ((_, classified_reason), _) = inspect(entry, &mut probes);
+            let classified_reason = match load(&entry.workspace) {
+                Ok(state) => classify_loaded(entry, &state, &mut probes).err(),
+                Err(reason) => Some(reason.into()),
+            };
             let Some(reason) = prune_reason(classified_reason.as_deref()).filter(|reason| {
                 *reason == "workspace_removed" || crate::state::persist::runtime_state_path(&entry.workspace).is_file()
             }) else {
@@ -840,40 +855,71 @@ pub(crate) fn prune_registry(dry_run: bool, workspace: Option<&Path>) -> Registr
     report
 }
 
-/// Read all entries and classify each without mutating the derived index.
-/// `send --to-leader` needs to see stale entries so it can refuse with
-/// `registry_stale` (and never silently fall through to
-/// `leader_name_not_found` just because a listing ran first).
-#[must_use]
+#[derive(Default)]
+pub(crate) struct Listing {
+    pub entries: Vec<(LeaderRegistryEntry, &'static str, Option<String>)>,
+    pub unreadable: Vec<PathBuf>,
+    pub names: BTreeMap<String, usize>,
+    pub parents: BTreeMap<PathBuf, BTreeMap<String, String>>,
+    pub leaders: BTreeMap<PathBuf, Vec<super::addressing::Leader>>,
+}
+
+/// Classify each registration and its workspace against the same read-only
+/// snapshot. Only the default human view needs unregistered conversations.
+pub(crate) fn list(workspace: Option<&Path>, group: bool) -> Listing {
+    let mut listing = Listing::default();
+    let mut by_workspace = BTreeMap::<_, Vec<_>>::new();
+    for (path, entry, _) in read_all_entries_with_bytes() {
+        match entry {
+            Some(entry) => {
+                *listing.names.entry(entry.delivery_name.clone()).or_default() += 1;
+                if workspace.is_some_and(|w| w != entry.workspace) { continue; }
+                by_workspace.entry(entry.workspace.clone()).or_default().push(entry);
+            }
+            None if workspace.is_none() => {
+                if let Some(name) = path.file_name() { listing.unreadable.push(name.into()); }
+            }
+            _ => {}
+        }
+    }
+    let mut probes = Probes::new();
+    for (workspace, entries) in by_workspace {
+        let state = load(&workspace);
+        let mut observed = HashMap::new();
+        for mut entry in entries {
+            let result = state.as_ref().map_err(|&reason| reason.to_owned())
+                .and_then(|state| classify_loaded(&entry, state, &mut probes));
+            let (status, reason) = match result {
+                Ok(id) => {
+                    if group { observed.insert(entry.team_key.clone(), id); }
+                    ("LIVE", None)
+                }
+                Err(reason) => ("STALE", Some(reason)),
+            };
+            let team = &state.as_ref().unwrap_or(&Value::Null)["teams"][&entry.team_key];
+            if let Some(parent) = team["parent_team_key"].as_str() {
+                listing.parents.entry(workspace.clone()).or_default()
+                    .insert(entry.team_key.clone(), parent.into());
+            }
+            entry.channel = team["leader_receiver"].clone();
+            listing.entries.push((entry, status, reason));
+        }
+        if !observed.is_empty() {
+            if let Ok(state) = state {
+                let leaders = super::addressing::collect(&workspace, &state, &mut probes, observed);
+                listing.leaders.insert(workspace, leaders);
+            }
+        }
+    }
+    listing
+}
+
 pub(crate) fn list_with_unreadable(workspace: Option<&Path>, unreadable: &mut Vec<PathBuf>)
     -> Vec<(LeaderRegistryEntry, &'static str, Option<String>)>
 {
-    list_for_view(workspace, unreadable, None)
-}
-
-pub(crate) fn list_for_view(workspace: Option<&Path>, unreadable: &mut Vec<PathBuf>,
-    mut closed: Option<&mut HashSet<(PathBuf, String)>>)
-    -> Vec<(LeaderRegistryEntry, &'static str, Option<String>)>
-{
-    let mut probes = Probes::new();
-    read_all_entries_with_bytes()
-        .into_iter()
-        .filter_map(|(path, entry, _)| {
-            if entry.is_none() && workspace.is_none() {
-                if let Some(name) = path.file_name() { unreadable.push(name.into()); }
-            }
-            entry.filter(|entry| workspace.is_none_or(|w| w == entry.workspace))
-        })
-        .map(|mut entry| {
-            let ((status, reason), state) = inspect(&entry, &mut probes);
-            let team = &state["teams"][&entry.team_key];
-            if let Some(closed) = closed.as_mut().filter(|_| status == "LIVE" && probes.all_closed(team)) {
-                closed.insert((entry.workspace.clone(), entry.team_key.clone()));
-            }
-            entry.channel = team["leader_receiver"].clone();
-            (entry, status, reason)
-        })
-        .collect()
+    let listing = list(workspace, false);
+    unreadable.extend(listing.unreadable);
+    listing.entries
 }
 
 #[cfg(test)]
