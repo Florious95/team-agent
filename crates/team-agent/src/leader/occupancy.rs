@@ -1,13 +1,11 @@
 //! Read-only evidence shared by the registrations in one listing.
 
 use crate::lifecycle::seat_observation::shell_carrier;
-use crate::tmux_backend::{self, CommandOutput, CommandRunner, LeaderPane, RealCommandRunner};
-use serde_json::Value;
+use crate::tmux_backend::{self, LeaderPane};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, OnceLock};
 
 #[derive(Default)]
 pub(super) struct Probes {
@@ -17,31 +15,13 @@ pub(super) struct Probes {
 
 enum Snapshot {
     Missing,
-    NoServer,
     Unavailable,
     Panes(HashMap<String, LeaderPane>),
 }
 
-// leader_panes deliberately collapses all client failures to None. Preserve
-// only the exact endpoint-bound no-server reply for member visibility, without
-// retrying a failed or timed-out probe or changing leader classification.
-struct PaneProbe {
-    socket: PathBuf,
-    no_server: Arc<OnceLock<()>>,
-}
-
-impl CommandRunner for PaneProbe {
-    fn run(&self, argv: &[String]) -> std::io::Result<CommandOutput> {
-        let output = RealCommandRunner.run(argv)?;
-        if output.code == Some(1)
-            && output.stdout.is_empty()
-            && self.socket.is_absolute()
-            && output.stderr == format!("no server running on {}\n", self.socket.display())
-        {
-            let _ = self.no_server.set(());
-        }
-        Ok(output)
-    }
+pub(super) fn socket_key(endpoint: &str) -> PathBuf {
+    let path = tmux_backend::socket_path_for_name(endpoint).unwrap_or_else(|| PathBuf::from(endpoint));
+    path.canonicalize().unwrap_or(path)
 }
 
 impl Probes {
@@ -50,23 +30,13 @@ impl Probes {
     }
 
     fn snapshot(&mut self, endpoint: &str) -> &Snapshot {
-        let socket =
-            tmux_backend::socket_path_for_name(endpoint).unwrap_or_else(|| PathBuf::from(endpoint));
-        let key = socket.canonicalize().unwrap_or_else(|_| socket.clone());
-        self.sockets.entry(key).or_insert_with(|| {
+        let socket = socket_key(endpoint);
+        self.sockets.entry(socket.clone()).or_insert_with(|| {
             if socket.is_absolute() && matches!(socket.try_exists(), Ok(false)) {
                 return Snapshot::Missing;
             }
-            let no_server = Arc::new(OnceLock::new());
-            let probe = PaneProbe {
-                socket,
-                no_server: no_server.clone(),
-            };
-            let backend =
-                tmux_backend::TmuxBackend::with_runner_for_tmux_endpoint(Box::new(probe), endpoint);
-            match backend.leader_panes() {
+            match tmux_backend::TmuxBackend::for_tmux_endpoint(endpoint).leader_panes() {
                 Some(panes) => Snapshot::Panes(panes),
-                None if no_server.get().is_some() => Snapshot::NoServer,
                 None => Snapshot::Unavailable,
             }
         })
@@ -79,50 +49,11 @@ impl Probes {
     ) -> Result<&LeaderPane, &'static str> {
         match self.snapshot(socket) {
             Snapshot::Missing => Err("leader_pane_dead"),
-            Snapshot::NoServer | Snapshot::Unavailable => Err("leader_probe_unavailable"),
+            Snapshot::Unavailable => Err("leader_probe_unavailable"),
             Snapshot::Panes(panes) => panes
                 .get(id)
                 .filter(|p| !p.exited)
                 .ok_or("leader_pane_dead"),
-        }
-    }
-
-    pub(super) fn all_closed(&mut self, team: &Value) -> bool {
-        let Some(members) = team["agents"].as_object() else {
-            return false;
-        };
-        !members.is_empty() && members.values().all(|member| self.closed(team, member))
-    }
-
-    fn closed(&mut self, team: &Value, member: &Value) -> bool {
-        let terminal = match member["status"].as_str() {
-            Some("starting") => return false,
-            Some("stopped" | "removed" | "dead" | "terminated") => true,
-            _ => false,
-        };
-        let field = |key: &str| member[key].as_str().filter(|s| !s.is_empty());
-        let Some(id) = field("pane_id").or_else(|| field("native_pane")) else {
-            return terminal;
-        };
-        if !id
-            .strip_prefix('%')
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return terminal;
-        }
-        let endpoint = field("native_endpoint").map(str::to_owned).or_else(|| {
-            [member, team].into_iter().find_map(|row| {
-                tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(row)).map(|v| v.0)
-            })
-        });
-        let Some(endpoint) = endpoint else {
-            return terminal;
-        };
-        match self.snapshot(&endpoint) {
-            Snapshot::Missing | Snapshot::NoServer => true,
-            Snapshot::Unavailable => terminal,
-            // Even a different PID occupying the pane defeats a claim of closure.
-            Snapshot::Panes(panes) => panes.get(id).is_none_or(|p| p.exited),
         }
     }
 

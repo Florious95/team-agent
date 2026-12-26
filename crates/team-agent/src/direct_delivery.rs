@@ -119,10 +119,11 @@ pub(crate) struct AddressError {
     pub code: &'static str,
     pub message: String,
     pub candidates: Vec<Value>,
+    pub leader_action: Option<String>,
 }
 impl AddressError {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into(), candidates: Vec::new() }
+        Self { code, message: message.into(), candidates: Vec::new(), leader_action: None }
     }
 }
 
@@ -131,11 +132,18 @@ pub fn directory(workspace: &Path, team: Option<&str>) -> Result<Directory, Stri
 }
 
 pub(crate) fn directory_with_reason(workspace: &Path, team: Option<&str>) -> Result<Directory, AddressError> {
-    select_directory(workspace, team, None)
+    select_directory(workspace, team, None, false).map(|(directory, _)| directory)
 }
 
 pub(crate) fn directory_for_recipient(workspace: &Path, team: Option<&str>, recipient: &str) -> Result<Directory, AddressError> {
-    select_directory(workspace, team, Some(recipient))
+    select_directory(workspace, team, Some(recipient), false).map(|(directory, _)| directory)
+}
+
+/// Only CLI sends select by live conversation. A unique old mailbox may still
+/// be selected when none is live, but must not receive terminal input.
+pub(crate) fn cli_directory(workspace: &Path, team: Option<&str>, recipient: &str)
+    -> Result<(Directory, bool), AddressError> {
+    select_directory(workspace, team, Some(recipient), true)
 }
 
 fn matches_selector(requested: &str, key: &str, value: &Value) -> bool {
@@ -144,7 +152,8 @@ fn matches_selector(requested: &str, key: &str, value: &Value) -> bool {
             .any(|name| field(value, name) == Some(requested))
 }
 
-fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str>) -> Result<Directory, AddressError> {
+fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str>, cli: bool)
+    -> Result<(Directory, bool), AddressError> {
     let workspace = crate::model::paths::canonical_run_workspace(workspace)
         .map_err(|e| AddressError::new("internal_runtime_error", e.to_string()))?;
     let snapshot = snapshot(&workspace).map_err(|error| {
@@ -178,8 +187,22 @@ fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str
             .or_else(|| field(&snapshot, "team_id"))
             .or_else(|| field(&snapshot, "team_name"))
             .or(team).map(str::to_string);
-        return Ok(Directory { workspace, team: canonical, state: snapshot });
+        return Ok((Directory { workspace, team: canonical, state: snapshot }, false));
     };
+    let count_leaders = cli && team.is_none() && recipient == Some("leader") && teams.len() > 1;
+    let leaders = if count_leaders {
+        crate::leader::addressing::live(&workspace, &snapshot)
+    } else {
+        Vec::new()
+    };
+    if leaders.len() > 1 {
+        let mut error = AddressError::new("name_ambiguous",
+            format!("{} live leaders in {}", leaders.len(), workspace.display()));
+        error.candidates = leaders.iter().map(|leader| leader.candidate(&workspace)).collect();
+        error.leader_action = Some(crate::leader::addressing::lines(&workspace, &leaders, None).join("\n"));
+        return Err(error);
+    }
+    let team = team.or_else(|| leaders.first().map(|leader| leader.team.as_str()));
     // active_team_key is a projection pointer, not caller authority. Inbox and
     // send share the same alive-team predicate as the read-only status gate.
     let alive: Vec<_> = teams.iter().filter(|(_, state)| {
@@ -241,11 +264,11 @@ fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str
             }
         }
     }
-    Ok(Directory {
+    Ok((Directory {
         workspace,
         team: Some(key.clone()),
         state,
-    })
+    }, count_leaders && leaders.is_empty()))
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

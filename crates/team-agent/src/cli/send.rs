@@ -56,7 +56,7 @@ fn cmd_send_framed(args: &SendArgs, framing: crate::direct_delivery::Framing,
         mailbox: args.presentation.sink != crate::messaging::presentation::PresentationSink::Leader,
         envelope: None,
     }, authority, framing, crate::station::send::Options {
-        cli_home: seat.map(|(workspace, _)| workspace), report_status, ..Default::default()
+        cli: true, cli_home: seat.map(|(workspace, _)| workspace), report_status, ..Default::default()
     });
     let mut value = match outcome {
         Ok(value) if value["status"] == "refused" => return refused_outcome(args, workspace, team, value),
@@ -210,6 +210,9 @@ fn refused_outcome(
     });
     let mut first_error = None;
     for (index, detail) in value["invalid_details"].as_array_mut().into_iter().flatten().enumerate() {
+        if detail["candidates"][0]["command"].is_string() {
+            continue;
+        }
         let raw = detail["target"].as_str().unwrap_or_default().to_string();
         if let Err(mut error) = super::named_address::resolve_name_for_cli(workspace, &raw, team) {
             if error.kind.as_str() != detail["reason"].as_str().unwrap_or_default() { continue; }
@@ -225,6 +228,15 @@ fn refused_outcome(
             }
             if index == 0 { first_error = Some((raw, error)); }
         }
+    }
+    if !args.json && value["candidates"][0]["command"].is_string() {
+        let mut result = CmdResult::human(format!(
+            "error: {}\n{}\nNothing was sent.",
+            value["error"].as_str().unwrap_or_default(),
+            value["action"].as_str().unwrap_or_default(),
+        ));
+        result.exit = ExitCode::Error;
+        return Ok(result);
     }
     if let Some((raw, error)) = first_error {
         if !args.json {
