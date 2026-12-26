@@ -261,7 +261,7 @@ fn pane_ancestor(row: &Value, chain: &[u32]) -> Result<Option<u32>, &'static str
         let expected = recorded.as_str().ok_or(CONFLICT)?;
         return Ok((carrier::birth_identity(pid).ok_or(CONFLICT)? == expected).then_some(pid));
     }
-    Ok(pid)
+    Ok(pid.filter(|&pid| !carrier::legacy_pid_reused(row, pid)))
 }
 
 impl Caller {

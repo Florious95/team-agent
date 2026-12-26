@@ -59,6 +59,17 @@ pub(crate) fn adopt(row: &mut Map<String, Value>, pid: Option<u32>) {
     }
 }
 
+/// For birthless caller records, a leader's attachment or claim can stand in for spawn.
+pub(crate) fn legacy_pid_reused(row: &Value, pid: u32) -> bool {
+    let time = ["spawned_at", "attached_at", "claimed_at"]
+        .into_iter()
+        .find_map(|key| row[key].as_str());
+    time.is_some_and(|time| {
+        let carrier = serde_json::json!({ "spawned_at": time });
+        observe(&carrier, pid).state == CarrierState::Reused
+    })
+}
+
 pub(crate) fn observe(row: &Value, pid: u32) -> CarrierObservation {
     let birth = (pid > 1).then(|| birth_identity(pid)).flatten();
     let boot = boot_time();
