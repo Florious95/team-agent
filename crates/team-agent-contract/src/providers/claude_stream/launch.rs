@@ -165,6 +165,7 @@ pub(super) fn invocation(s: &Session) -> Result<Invocation, ContractError> {
         Some(_) => return Err(ContractError::Invalid("claude resume UUID")),
         None => arguments.extend(["--session-id".into(), generation(s)]),
     }
+    arguments.extend_from_slice(&s.arguments);
     Ok(Invocation {
         arguments,
         environment: environment(),

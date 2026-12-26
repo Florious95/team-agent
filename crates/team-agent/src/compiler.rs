@@ -551,8 +551,20 @@ fn compile_role_parts(
     if matches!(provider.as_str(), "pi" | "pi_tui") && meta.get("args").is_some() {
         return Err(ModelError::Validation("args: not a supported Pi role field".into()));
     }
-    let cli_args = crate::pi_args::from_yaml(&meta).map_err(ModelError::Validation)?;
-    crate::pi_args::route(&cli_args).map_err(ModelError::Validation)?;
+    if contract_role && meta.get("args").is_some() {
+        return Err(ModelError::Validation(format!(
+            "{}: unregistered native arguments cannot override the managed launch plan", role_path.display()
+        )));
+    }
+    let cli_args = crate::pi_args::from_yaml(&meta)
+        .map_err(|error| ModelError::Validation(format!("{}: {error}", role_path.display())))?;
+    if meta.get("cli_args").is_some() {
+        crate::native_args::validate(&provider, &cli_args)
+            .map_err(|error| ModelError::Validation(format!("{}: {error}", role_path.display())))?;
+    }
+    if provider == "pi" {
+        crate::pi_args::route(&cli_args).map_err(ModelError::Validation)?;
+    }
     validate_pi_role_fields(&meta, role_path, &provider)?;
     let model = string_field(&meta, "model")
         .filter(|value| !value.trim().is_empty())

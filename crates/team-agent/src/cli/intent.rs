@@ -155,7 +155,7 @@ pub(super) fn help(command: &str) -> String {
         "start" => (
             "Start a team or configure an agent’s role. Start does not send a task.",
             "[AGENT [ROLE_DEFINITION...]|./TEAMDIR] [--from TEAMDIR] [--workspace PATH] [--team NAME] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--profile PROFILE] [--bypass true|false] [--cli-args JSON] [--role-file PATH] [--role ROLE_DEFINITION] [--session preserve|auto|fresh] [--allow-fresh] [--fresh-roster] [--dry-run] [--json]\n       --team NAME creates the team if it does not exist.",
-            "--team NAME selects a team and creates it if it does not exist (for example: team-agent start reviewer --team release-review --provider pi).\n--provider PROVIDER, --model MODEL, --effort EFFORT, --profile PROFILE, --bypass true|false and --role-file PATH configure a direct agent start.\n--cli-args JSON replaces a named Pi agent’s additional arguments with a JSON string array ([] clears).\nUse either --role ROLE_DEFINITION or trailing role text, not both. Either defines the agent’s standing role, not a task, and overrides the body of the selected role file.\n--fresh-roster permits a new team beside one with captured sessions on the same roster.\n--from selects TEAM.md and agents/; all relative paths use the calling directory.\nAgent IDs such as reviewer.v2 stay agent IDs even when a same-named directory exists.\nTeam start preserves explicitly stopped seats; use agent start ID to reactivate one seat.\nMissing agents are created automatically (leader provider, pi if unknown; native default model; bypass=false); an uninitialized workspace uses team current.\n--role-file and explicit provider/model/effort/bypass/role/profile fields resolve one declaration; receipts identify defaulted fields.\nStopped seats may change provider with --session fresh; their identity and history are retained. Running seats refuse configuration changes or fresh sessions until stopped.\nSession defaults to preserve for existing resumable context. Contextless seats and legacy providers without resume support start fresh and report op=fresh; launch/pending metadata alone is not context. Auto permits legal fresh fallback; fresh explicitly starts a new native session. --allow-fresh cannot be combined with preserve or fresh.\n--dry-run performs no lifecycle action; final locked admission remains deferred.\nAlready running does not claim role-file synchronization or business readiness.",
+            "--team NAME selects a team and creates it if it does not exist (for example: team-agent start reviewer --team release-review --provider pi).\n--provider PROVIDER, --model MODEL, --effort EFFORT, --profile PROFILE, --bypass true|false and --role-file PATH configure a direct agent start.\n--cli-args JSON replaces a named agent’s additional provider arguments with a JSON string array ([] clears). Arguments Team Agent manages are refused; do not put secrets here.\nUse either --role ROLE_DEFINITION or trailing role text, not both. Either defines the agent’s standing role, not a task, and overrides the body of the selected role file.\n--fresh-roster permits a new team beside one with captured sessions on the same roster.\n--from selects TEAM.md and agents/; all relative paths use the calling directory.\nAgent IDs such as reviewer.v2 stay agent IDs even when a same-named directory exists.\nTeam start preserves explicitly stopped seats; use agent start ID to reactivate one seat.\nMissing agents are created automatically (leader provider, pi if unknown; native default model; bypass=false); an uninitialized workspace uses team current.\n--role-file and explicit provider/model/effort/bypass/role/profile fields resolve one declaration; receipts identify defaulted fields.\nStopped seats may change provider with --session fresh; their identity and history are retained. Running seats refuse configuration changes or fresh sessions until stopped.\nSession defaults to preserve for existing resumable context. Contextless seats and legacy providers without resume support start fresh and report op=fresh; launch/pending metadata alone is not context. Auto permits legal fresh fallback; fresh explicitly starts a new native session. --allow-fresh cannot be combined with preserve or fresh.\n--dry-run performs no lifecycle action; final locked admission remains deferred.\nAlready running does not claim role-file synchronization or business readiness.",
             "  team-agent start --from . --dry-run --json\n  team-agent start reviewer --dry-run --json\n  team-agent start reviewer --provider cursor --model composer-2.5 --session fresh --role \"You are a code reviewer.\"\n  team-agent send reviewer \"Review this change.\"",
             "Assign the first task with team-agent send AGENT MESSAGE, then wait for pushed replies. Use team-agent status and team-agent inbox leader -n 3 only for a deliberate one-shot inspection; do not poll.",
         ),
@@ -176,7 +176,7 @@ pub(super) fn help(command: &str) -> String {
         "agent" => (
             "Select an agent lifecycle operation explicitly without guessing a team directory.",
             "<start|add|stop|restart|remove|reset|clone|fork> AGENT [OPTIONS]",
-            "--workspace PATH and --team KEY select the team.\nstart (alias: add) creates, adopts or resumes a seat. Matching live seats are unchanged.\nFor Pi start or add, --cli-args JSON replaces the additional arguments with a JSON string array ([] clears).\nFor start or add, --role-file PATH selects a declaration. Use either --role ROLE_DEFINITION or trailing role text, not both, to define the standing role and override the file body.\nStart does not send a task. Assign the first task separately with team-agent send AGENT MESSAGE.\nrestart defaults to --session auto; --session preserve keeps the original refusal policy.\nSingle-agent restart checks roles and capabilities before stop, then uses original stop/start.\n--dry-run on start/restart is read-only; role patches are not accepted by restart.\nremove/reset/clone/fork retain their capability and confirmation flags.\nreset requires --discard-session; fork requires --as NEW_ID; --in-place is not supported.",
+            "--workspace PATH and --team KEY select the team.\nstart (alias: add) creates, adopts or resumes a seat. Matching live seats are unchanged.\nFor start or add, --cli-args JSON replaces the additional provider arguments with a JSON string array ([] clears).\nFor start or add, --role-file PATH selects a declaration. Use either --role ROLE_DEFINITION or trailing role text, not both, to define the standing role and override the file body.\nStart does not send a task. Assign the first task separately with team-agent send AGENT MESSAGE.\nrestart defaults to --session auto; --session preserve keeps the original refusal policy.\nSingle-agent restart checks roles and capabilities before stop, then uses original stop/start.\n--dry-run on start/restart is read-only; role patches are not accepted by restart.\nremove/reset/clone/fork retain their capability and confirmation flags.\nreset requires --discard-session; fork requires --as NEW_ID; --in-place is not supported.",
             "  team-agent agent start reviewer --role \"You are a code reviewer.\"\n  team-agent send reviewer \"Review this change.\"\n  team-agent agent restart reviewer --session preserve --dry-run --json",
             "Inspect team-agent status before using agent start after a partial result; an unknown replacement must not be retried blindly.",
         ),
@@ -608,6 +608,7 @@ fn intent_human(value: &Value) -> String {
     if !steps.is_empty() {
         lines.push(format!("{completed}/{} actions completed.", steps.len()));
     }
+    lines.extend(super::emit::route_lines(value));
     if let Some(note) = value["task_note"].as_str() {
         lines.push(note.into());
     }
@@ -873,6 +874,10 @@ fn execute_plan(
                     }
                 }
             }
+            if plan.intent.dry_run {
+                runtime::preview_args(&plan, s, &mut value);
+                runtime::route_receipt(s, &mut value);
+            }
             value
         })
         .collect();
@@ -1047,6 +1052,12 @@ fn execute_plan(
                 }
             }
         }
+        if !success {
+            if let Some(declaration) = result.get_mut("declaration").and_then(Value::as_object_mut) {
+                declaration.remove("cli_args");
+            }
+        }
+        runtime::route_receipt(step, &mut result);
         results.push(result);
         if success {
             let refreshed = started_files.into_iter().map(|index|

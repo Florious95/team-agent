@@ -60,7 +60,7 @@ where
 pub fn route_key(provider: Provider) -> Option<&'static str> {
     match provider {
         Provider::Claude | Provider::ClaudeCode => Some("claude"),
-        Provider::Agy | Provider::Fake => None,
+        Provider::Fake => None,
         other => Some(wire::provider_wire(other)),
     }
 }
@@ -68,6 +68,24 @@ pub fn route_key(provider: Provider) -> Option<&'static str> {
 pub fn parse_route_provider(raw: &str) -> Option<Provider> {
     let provider = wire::parse_provider(raw)?;
     route_key(provider).map(|_| provider)
+}
+
+// Route names include native leaves that do not belong to the legacy wire enum.
+pub(crate) fn key(raw: &str) -> Option<&'static str> {
+    Some(match raw {
+        "agy_tui" => "agy",
+        "codex_tui" => "codex",
+        "grok_build" => "grok",
+        "pi_tui" => "pi",
+        "claude_tui" => "claude",
+        "cursor" => "cursor",
+        "kiro" => "kiro",
+        "codex_app_server" => "codex_app_server",
+        "claude_stream" => "claude_stream",
+        "grok_acp" => "grok_acp",
+        "cursor_acp" => "cursor_acp",
+        _ => route_key(parse_route_provider(raw)?)?,
+    })
 }
 
 pub fn valid_tokens(tokens: &[String]) -> bool {
@@ -79,7 +97,7 @@ impl Config {
         let config: Self = serde_json::from_slice(bytes).map_err(|_| RouteError::invalid(path))?;
         if config.schema_version != 1
             || config.providers.iter().any(|(key, tokens)| {
-                parse_route_provider(key).and_then(route_key) != Some(key.as_str())
+                self::key(key) != Some(key.as_str())
                     || !valid_tokens(tokens)
             })
         {
@@ -233,23 +251,30 @@ pub fn insert(config: &Config, provider: Provider, argv: &mut Vec<String>) {
 
 /// One read per actual native launch. OFF never reads or writes configuration.
 pub fn apply(provider: Provider, argv: &mut Vec<String>) -> Result<(), RouteError> {
+    if route_key(provider).is_some() {
+        insert(&crate::native_args::snapshot()?, provider, argv);
+    }
+    Ok(())
+}
+
+pub(crate) fn effective() -> Result<Config, RouteError> {
     let override_state = Override::current();
-    if route_key(provider).is_none() || matches!(override_state, Override::Off | Override::Invalid)
+    if matches!(override_state, Override::Off | Override::Invalid)
     {
-        return Ok(());
+        return Ok(Config::default());
     }
     let path = match config_path() {
         Ok(path) => path,
-        Err(_) if override_state == Override::Unset => return Ok(()),
+        Err(_) if override_state == Override::Unset => return Ok(Config::default()),
         Err(error) => return Err(error),
     };
     let bytes = match read_bytes(&path) {
         Ok(bytes) => bytes,
-        Err(_) if override_state == Override::Unset => return Ok(()),
+        Err(_) if override_state == Override::Unset => return Ok(Config::default()),
         Err(error) => return Err(error),
     };
     let Some(bytes) = bytes else {
-        return Ok(());
+        return Ok(Config::default());
     };
     if override_state == Override::Unset {
         // Tolerant OFF detection precedes strict mapping validation. Never
@@ -258,18 +283,17 @@ pub fn apply(provider: Provider, argv: &mut Vec<String>) -> Result<(), RouteErro
             .ok()
             .and_then(|value| value.get("enabled").and_then(serde_json::Value::as_bool));
         if enabled != Some(true) {
-            return Ok(());
+            return Ok(Config::default());
         }
     }
-    insert(&Config::parse(&bytes, &path)?, provider, argv);
-    Ok(())
+    Config::parse(&bytes, &path)
 }
 
-pub enum Mutation {
+pub enum Mutation<P = Provider> {
     Enable(bool),
-    Set(Provider, Vec<String>),
-    Add(Provider, Vec<String>),
-    Clear(Provider),
+    Set(P, Vec<String>),
+    Add(P, Vec<String>),
+    Clear(P),
 }
 
 fn private_options() -> OpenOptions {
@@ -343,13 +367,19 @@ fn write_config(path: &Path, config: &Config) -> Result<(), RouteError> {
 }
 
 pub fn mutate(path: &Path, mutation: Mutation) -> Result<(Config, bool), RouteError> {
+    mutate_for(path, mutation, route_key)
+}
+
+pub(crate) fn mutate_for<P: Copy>(
+    path: &Path, mutation: Mutation<P>, key_for: impl Fn(P) -> Option<&'static str>,
+) -> Result<(Config, bool), RouteError> {
     match &mutation {
         Mutation::Set(provider, tokens) | Mutation::Add(provider, tokens)
-            if route_key(*provider).is_none() || tokens.is_empty() || !valid_tokens(tokens) =>
+            if key_for(*provider).is_none() || tokens.is_empty() || !valid_tokens(tokens) =>
         {
             return Err(RouteError::invalid(path));
         }
-        Mutation::Clear(provider) if route_key(*provider).is_none() => {
+        Mutation::Clear(provider) if key_for(*provider).is_none() => {
             return Err(RouteError::invalid(path))
         }
         _ => {}
@@ -364,12 +394,12 @@ pub fn mutate(path: &Path, mutation: Mutation) -> Result<(Config, bool), RouteEr
     match mutation {
         Mutation::Enable(enabled) => config.enabled = enabled,
         Mutation::Set(provider, tokens) => {
-            if let Some(key) = route_key(provider) {
+            if let Some(key) = key_for(provider) {
                 config.providers.insert(key.to_string(), tokens);
             }
         }
         Mutation::Add(provider, tokens) => {
-            if let Some(key) = route_key(provider) {
+            if let Some(key) = key_for(provider) {
                 config
                     .providers
                     .entry(key.to_string())
@@ -378,7 +408,7 @@ pub fn mutate(path: &Path, mutation: Mutation) -> Result<(Config, bool), RouteEr
             }
         }
         Mutation::Clear(provider) => {
-            if let Some(key) = route_key(provider) {
+            if let Some(key) = key_for(provider) {
                 if config.providers.remove(key).is_none() {
                     return Ok((config, present));
                 }

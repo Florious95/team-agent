@@ -412,7 +412,6 @@ fn leader_start_plan_with_ambient_authority(
                 super::prompt::inject_operating_preamble(provider, &mut provider_argv)?;
             }
             if provider == Provider::Agy {
-                super::prompt::check_agy_args(&provider_argv)?;
                 let session = session_name.as_ref().ok_or_else(|| {
                     LeaderError::Start("Antigravity leader session missing".into())
                 })?;

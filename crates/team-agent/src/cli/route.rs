@@ -2,14 +2,13 @@
 
 use super::{CmdOutput, CmdResult, ExitCode};
 use crate::provider::argv_route::{self, Config, Mutation, Override, RouteError};
-use crate::provider::Provider;
 use serde_json::{json, Value};
 
-pub(crate) const HELP: &str = "Purpose:\nConfigure additional provider launch arguments. Disabled by default.\nUsage: team-agent route [status|enable|disable|show [TOOL]|set TOOL -- ARG...|add TOOL -- ARG...|clear TOOL] [--json]\n\nOptions:\nstatus reports the switch; enable/disable change it; show lists all or one provider's arguments.\nset replaces arguments; add appends; clear removes a provider's arguments. Use --json for structured output.\nTOOL is a supported provider name, such as pi/codex/claude/copilot/grok.\nEverything after the first -- is a literal provider argument, including --help and --json.\nConfiguration: ~/.team-agent/argv-routing.json. This is host-global, not isolated by workspace or team.\nTEAM_AGENT_CLI_ARGV_ROUTING overrides the persisted switch.\nExamples:\nteam-agent route status\nteam-agent route set pi -- --mode text\nteam-agent route enable\n\nNext Action:\nVerify arguments with route show pi. Changes apply to the next launch, not an existing session.\nWithout an enabled configuration, providers retain their original arguments. Leave routing disabled unless the arguments are understood.";
+pub(crate) const HELP: &str = "Purpose:\nConfigure additional provider launch arguments. Disabled by default.\nUsage: team-agent route [status|enable|disable|show [TOOL]|set TOOL -- ARG...|add TOOL -- ARG...|clear TOOL] [--json]\n\nOptions:\nstatus reports the switch; enable/disable change it; show lists all or one provider's arguments.\nset replaces arguments; add appends; clear removes a provider's arguments. Use --json for structured output.\nTOOL: claude, codex, copilot, gemini_cli, grok, pi, agy, cursor, kiro, codex_app_server, claude_stream, grok_acp, cursor_acp.\nRoutes apply to future leader and worker launches. Contract workers skip managed flags and list them in the launch receipt.\nArguments are stored in plain text; do not put secrets here.\nEverything after the first -- is a literal provider argument, including --help and --json.\nConfiguration: ~/.team-agent/argv-routing.json. This is host-global, not isolated by workspace or team.\nTEAM_AGENT_CLI_ARGV_ROUTING overrides the persisted switch.\nExamples:\nteam-agent route status\nteam-agent route set pi -- --mode text\nteam-agent route enable\n\nNext Action:\nVerify arguments with route show pi. Changes apply to the next launch, not an existing session.\nWithout an enabled configuration, providers retain their original arguments. Leave routing disabled unless the arguments are understood.";
 
 struct Request {
     operation: String,
-    provider: Option<Provider>,
+    provider: Option<&'static str>,
     tokens: Vec<String>,
     json: bool,
 }
@@ -51,7 +50,7 @@ fn parse(args: &[String], delimiter: usize) -> Result<Request, RouteError> {
     }
     let provider = positionals
         .get(1)
-        .map(|raw| argv_route::parse_route_provider(raw).ok_or_else(usage))
+        .map(|raw| argv_route::key(raw).ok_or_else(usage))
         .transpose()?;
     let tokens = if matches!(operation, "set" | "add") {
         if delimiter == args.len() || delimiter + 1 == args.len() {
@@ -103,7 +102,7 @@ fn execute(request: &Request) -> Result<Value, RouteError> {
                 "add" => Mutation::Add(provider, request.tokens.clone()),
                 _ => Mutation::Clear(provider),
             };
-            argv_route::mutate(&path, mutation)?
+            argv_route::mutate_for(&path, mutation, argv_route::key)?
         }
         _ => argv_route::read_config(&path)?,
     };
@@ -126,12 +125,10 @@ fn execute(request: &Request) -> Result<Value, RouteError> {
     Ok(value)
 }
 
-fn add_provider_fields(value: &mut Value, config: &Config, provider: Provider) {
-    if let Some(key) = argv_route::route_key(provider) {
-        value["provider"] = json!(key);
-        value["configured"] = json!(config.providers.contains_key(key));
-        value["argv"] = json!(config.providers.get(key).cloned().unwrap_or_default());
-    }
+fn add_provider_fields(value: &mut Value, config: &Config, key: &str) {
+    value["provider"] = json!(key);
+    value["configured"] = json!(config.providers.contains_key(key));
+    value["argv"] = json!(config.providers.get(key).cloned().unwrap_or_default());
 }
 
 /// Route-only error renderer: reuse redaction/formatting, never cwd log policy.

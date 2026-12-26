@@ -173,8 +173,16 @@ pub fn launch_with_transport_in_workspace(
     }
     if dry_run {
         for agent in spec_agent_values(&spec) {
-            let args = crate::pi_args::from_yaml(agent).map_err(LifecycleError::Provider)?;
-            crate::pi_args::route(&args).map_err(LifecycleError::Provider)?;
+            let args = crate::native_args::from_yaml(agent).map_err(LifecycleError::Provider)?;
+            let provider = agent.get("provider").and_then(Value::as_str).unwrap_or("pi");
+            if provider == "pi" {
+                crate::pi_args::route(&args).map_err(LifecycleError::Provider)?;
+            }
+            #[cfg(unix)]
+            if crate::contract_runtime::registry::declared(provider).is_some() {
+                let seat = agent.get("id").and_then(Value::as_str).unwrap_or_default();
+                crate::native_args::contract(provider, seat, workspace, &args).map_err(LifecycleError::Provider)?;
+            }
         }
     }
     let routes = spec_routes(&spec);

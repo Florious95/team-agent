@@ -126,8 +126,8 @@ pub(super) fn spawn_agents(
         let provider = parse_provider(raw_provider).ok_or_else(|| {
             LifecycleError::Provider(format!("unknown worker provider {raw_provider:?}"))
         })?;
-        let cli_args = crate::pi_args::from_yaml(agent).map_err(LifecycleError::Provider)?;
-        let relay = crate::pi_args::worker_relay(&cli_args, &serde_json::Value::Null)
+        let cli_args = crate::native_args::from_yaml(agent).map_err(LifecycleError::Provider)?;
+        let relay = provider == Provider::Pi && crate::pi_args::worker_relay(&cli_args, &serde_json::Value::Null)
             .map_err(LifecycleError::Provider)?;
         let auth_mode = agent
             .get("auth_mode")
@@ -272,13 +272,9 @@ pub(super) fn spawn_agents(
                 &log_dir,
             )?;
         }
-        let managed_end = plan.argv.len() - cli_args.len();
-        fill_spawn_placeholders_full(
-            &mut plan.argv[..managed_end],
-            workspace,
-            agent_id_raw,
-            Some(&mcp_team_id),
-        );
+        let managed = crate::native_args::legacy_managed(provider, &mut plan.argv, &cli_args)
+            .map_err(LifecycleError::Provider)?;
+        fill_spawn_placeholders_full(&mut plan.argv[managed], workspace, agent_id_raw, Some(&mcp_team_id));
         let mut env = crate::layout::worker_env::worker_spawn_env(
             std::env::vars(),
             workspace,
@@ -335,14 +331,14 @@ pub(super) fn spawn_agents(
                 );
             }
         }
-        if cli_args.is_empty() {
+        if provider != Provider::Pi || cli_args.is_empty() {
             crate::provider::argv_route::apply(provider, &mut plan.argv)
                 .map_err(|error| LifecycleError::Provider(error.to_string()))?;
         }
         #[cfg(unix)]
         let rpc = rpc_worker::stage(workspace, &team, agent_id_raw, relay, &mut plan.argv)?;
         #[cfg(not(unix))]
-        if crate::pi_args::validate(&cli_args).map_err(LifecycleError::Provider)? {
+        if provider == Provider::Pi && crate::pi_args::validate(&cli_args).map_err(LifecycleError::Provider)? {
             return Err(LifecycleError::Provider("Pi RPC requires Unix".into()));
         }
         let command_plan_ms = worker_start.elapsed().as_millis() as u64;

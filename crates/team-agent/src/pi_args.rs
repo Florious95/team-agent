@@ -1,5 +1,5 @@
-//! The role owns only the explicitly admitted Pi options. Never infer RPC from
-//! a flattened command (the prompt, a theme or the machine route is data).
+//! Decode literal role arguments separately from provider policy. Infer Pi RPC
+//! only from a validated Pi option, never from the flattened command.
 use crate::model::{enums::Provider, yaml::Value as Yaml};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -11,7 +11,7 @@ pub fn parse(raw: &str) -> Result<Vec<String>, String> {
 }
 
 fn strings(items: &Value, key: &str) -> Result<Vec<String>, String> {
-    let args = items
+    items
         .as_array()
         .ok_or_else(|| format!("{key}: expected a JSON string array"))?
         .iter()
@@ -21,16 +21,17 @@ fn strings(items: &Value, key: &str) -> Result<Vec<String>, String> {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("{key}[{i}]: expected string"))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    validate(&args).map_err(|e| format!("{key}: {e}"))?;
-    Ok(args)
+        .collect()
 }
 
 pub fn from_row(row: &Value) -> Result<Vec<String>, String> {
     match row.get("cli_args") {
         None => Ok(vec![]),
-        Some(value) if row["provider"] == "pi" => strings(value, "cli_args"),
-        Some(_) => Err("cli_args requires provider pi".into()),
+        Some(value) => {
+            let args = strings(value, "cli_args")?;
+            crate::native_args::validate(row["provider"].as_str().unwrap_or("pi"), &args)?;
+            Ok(args)
+        }
     }
 }
 
@@ -44,14 +45,8 @@ pub fn from_yaml(role: &Yaml) -> Result<Vec<String>, String> {
     {
         return Err("duplicate role field: cli_args".into());
     }
-    if role
-        .get("provider")
-        .is_some_and(|v| v.as_str() != Some("pi"))
-    {
-        return Err("cli_args requires provider pi".into());
-    }
     let items = items.as_list().ok_or("cli_args: expected a string list")?;
-    let args = items
+    items
         .iter()
         .enumerate()
         .map(|(i, v)| {
@@ -59,9 +54,7 @@ pub fn from_yaml(role: &Yaml) -> Result<Vec<String>, String> {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("cli_args[{i}]: expected string"))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    validate(&args)?;
-    Ok(args)
+        .collect()
 }
 
 // The repository YAML subset accepts quoted flow lists and block lists, but
@@ -197,40 +190,53 @@ fn check(route: &[String], args: &[String]) -> Result<bool, String> {
     let mut seen = BTreeSet::new();
     for (key, tokens) in [("Pi route", route), ("cli_args", args)] {
         let mut i = 0;
+        let mut unknown = false;
         while i < tokens.len() {
-            let flag = tokens[i].as_str();
+            let token = tokens[i].as_str();
             let error = |detail: &str| format!("{key}[{i}]: {detail}");
+            if token.trim().is_empty() || token.starts_with('@') || token == "--"
+                || token.chars().any(char::is_control)
+            {
+                return Err(error("invalid Pi argument"));
+            }
+            let flag = token.split_once('=').map_or(token, |(flag, _)| flag);
+            if !matches!(flag, "--offline" | "--no-skills" | "--no-prompt-templates" | "--no-themes"
+                | "--use-theme" | "--tui-mode" | "--mode")
+            {
+                if key == "Pi route" || crate::native_args::managed_pi(token) {
+                    return Err(error("disallowed Pi option or ambiguous route"));
+                }
+                if token.starts_with('-') {
+                    unknown = true;
+                } else if !unknown {
+                    return Err(error("unexpected positional argument"));
+                }
+                i += 1;
+                continue;
+            }
+            unknown = false;
+            if token != flag || (key == "Pi route" && flag == "--mode") {
+                return Err(error("option not allowed"));
+            }
             if !seen.insert(flag) {
                 return Err(error("duplicate switch"));
             }
-            match flag {
-                "--offline" | "--no-skills" | "--no-prompt-templates" | "--no-themes" => {}
-                "--use-theme" | "--tui-mode" | "--mode" | "--provider" | "--api-key" => {
-                    let machine = key == "Pi route";
-                    if (machine && flag == "--mode")
-                        || (!machine && matches!(flag, "--provider" | "--api-key"))
-                    {
-                        return Err(error("option not allowed"));
-                    }
-                    let Some(value) = tokens.get(i + 1) else {
-                        return Err(error("missing value"));
-                    };
-                    if value.trim().is_empty()
-                        || value.starts_with(['-', '@'])
-                        || value.chars().any(char::is_control)
-                        || (flag == "--mode" && value != "rpc")
-                        || (flag == "--tui-mode"
-                            && !matches!(value.as_str(), "regular" | "fullscreen"))
-                    {
-                        return Err(format!("{key}[{}]: invalid option value", i + 1));
-                    }
-                    i += 1;
+            if matches!(flag, "--use-theme" | "--tui-mode" | "--mode") {
+                let Some(value) = tokens.get(i + 1) else {
+                    return Err(error("missing value"));
+                };
+                if value.trim().is_empty()
+                    || value.starts_with(['-', '@'])
+                    || value.chars().any(char::is_control)
+                    || (flag == "--mode" && value != "rpc")
+                    || (flag == "--tui-mode" && !matches!(value.as_str(), "regular" | "fullscreen"))
+                {
+                    return Err(format!("{key}[{}]: invalid option value", i + 1));
                 }
-                _ => return Err(error("unknown or disallowed Pi argument")),
+                i += 1;
             }
             if (seen.contains("--use-theme") && seen.contains("--no-themes"))
-                || (seen.contains("--mode")
-                    && (seen.contains("--use-theme") || seen.contains("--tui-mode")))
+                || (seen.contains("--mode") && (seen.contains("--use-theme") || seen.contains("--tui-mode")))
             {
                 return Err(format!("{key}[{i}]: conflicting Pi options"));
             }
@@ -240,33 +246,14 @@ fn check(route: &[String], args: &[String]) -> Result<bool, String> {
     Ok(seen.contains("--mode"))
 }
 
-// Planning and materialization in one CLI invocation must see a single route.
-// Library callers without a CLI scope always take a fresh snapshot.
-type Route = std::cell::OnceCell<Result<Vec<String>, String>>;
-thread_local! {
-    static ROUTE: std::cell::RefCell<Option<Route>> = const {std::cell::RefCell::new(None)};
-}
-pub(crate) fn scoped<T>(run: impl FnOnce() -> T) -> T {
-    let previous = ROUTE.replace(Some(Default::default()));
-    let result = run();
-    ROUTE.set(previous);
-    result
-}
-
 pub(crate) fn route(args: &[String]) -> Result<Vec<String>, String> {
     if args.is_empty() {
         return Ok(vec![]);
     }
-    let load = || {
-        let mut command = vec!["pi".to_owned()];
-        crate::provider::argv_route::apply(Provider::Pi, &mut command)
-            .map_err(|_| "Pi route: invalid configuration".to_string())?;
-        Ok(command.split_off(1))
-    };
-    let route = ROUTE.with_borrow(|cell| match cell {
-        Some(cell) => cell.get_or_init(load).clone(),
-        None => load(),
-    })?;
+    let mut command = vec!["pi".to_owned()];
+    crate::provider::argv_route::apply(Provider::Pi, &mut command)
+        .map_err(|error| format!("Pi route: {error}"))?;
+    let route = command.split_off(1);
     check(&route, args)?;
     Ok(route)
 }

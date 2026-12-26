@@ -146,14 +146,15 @@ pub(crate) fn patched_role(
         }
     }
     if let Some(args) = &patch.cli_args {
-        if meta.get("provider").and_then(Value::as_str) != Some("pi") {
-            return Err(LifecycleError::Compile("--cli-args requires provider pi".into()));
-        }
-        crate::pi_args::validate(args).map_err(LifecycleError::Compile)?;
         set(&mut meta, "cli_args", Value::List(args.iter().cloned().map(Value::Str).collect()))?;
+    } else if before.get("provider").and_then(Value::as_str)
+        .zip(patch.provider.as_deref()).is_some_and(|(old, new)| !super::seat_start::same_provider(old, new))
+    {
+        if let Value::Map(fields) = &mut meta {
+            fields.retain(|(key, _)| key != "cli_args");
+        }
     }
-    if meta.get("provider").and_then(Value::as_str) == Some("pi")
-        && meta.get("cli_args").and_then(Value::as_list).is_some_and(<[_]>::is_empty) {
+    if crate::native_args::from_yaml(&meta).map_err(LifecycleError::Compile)?.is_empty() {
         if let Value::Map(fields) = &mut meta {
             fields.retain(|(key, _)| key != "cli_args");
         }

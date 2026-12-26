@@ -102,12 +102,9 @@ const AGY_FILE: &str = ".agents/agents/team-agent-leader.md";
 
 #[expect(clippy::result_large_err, reason = "preserve prompt diagnostics")]
 pub(super) fn check_agy_args(args: &[String]) -> Result<(), PromptError> {
-    if args.iter().any(|arg| {
-        matches!(
-            arg.split_once('=').map_or(arg.as_str(), |(key, _)| key),
-            "--agent" | "--settings"
-        )
-    }) {
+    if args.iter().take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--settings" || arg.starts_with("--settings="))
+    {
         return Err(conflict(Provider::Agy, &config_path().unwrap_or_default()));
     }
     Ok(())
@@ -279,6 +276,17 @@ pub(super) fn agy_prompt(
         return Err(conflict(Provider::Agy, &config));
     }
     let root = base.join(session);
+    let fail = || conflict(Provider::Agy, &config);
+    check_agy_args(argv)?;
+    let name = crate::native_args::take_agent(argv).map_err(|_| fail())?;
+    #[cfg(unix)]
+    let prefix = name.map(|name| {
+        let home = config.parent().and_then(Path::parent).ok_or_else(fail)?;
+        team_agent_contract::providers::agy::read_agent(&name, cwd, home)
+            .map_err(|_| fail())?.leader_prefix().map_err(|_| fail())
+    }).transpose()?;
+    #[cfg(not(unix))]
+    let prefix: Option<String> = if name.is_some() { return Err(fail()); } else { None };
     let create = || -> io::Result<AgyCarrier> {
         if let Some(prior) = previous.and_then(|p| p.agy.as_ref()) {
             let mut file = &prior
@@ -289,9 +297,10 @@ pub(super) fn agy_prompt(
             file.rewind()?;
             return AgyCarrier::create(&root, file);
         }
-        let mut text = format!(
-            "---\nname: team-agent-leader\ndescription: Team Agent leader\ntools: [read_file, edit_file, write_file, run_command, manage_task, search_web]\n---\n{OPERATING_PREAMBLE}"
-        );
+        let mut text = prefix.unwrap_or_else(|| {
+            "---\nname: team-agent-leader\ndescription: Team Agent leader\ntools: [read_file, edit_file, write_file, run_command, manage_task, search_web]\n---\n".to_owned()
+        });
+        text.push_str(OPERATING_PREAMBLE);
         if let Some(stored) = stored {
             text.push_str("\n\n");
             text.push_str(&stored.text);

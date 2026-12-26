@@ -26,6 +26,8 @@ pub enum ConfigError {
     Invalid { path: PathBuf, field: &'static str },
     #[error("contract runtime capability is not available: {0}")]
     Unsupported(&'static str),
+    #[error("{0}")]
+    Arguments(String),
     #[error("contract configuration I/O: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -42,6 +44,8 @@ pub struct RoleConfig {
     pub bypass: bool,
     pub body: String,
     pub prompt: Prompt,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cli_args: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,14 +352,13 @@ fn read_team_scoped(
         if body.contains('\0') {
             return Err(invalid(&source, "role body"));
         }
-        if ["args", "cli_args"]
-            .iter()
-            .any(|field| meta.get(field).is_some())
-        {
+        if meta.get("args").is_some() {
             return Err(ConfigError::Unsupported(
                 "unregistered native arguments cannot override the managed launch plan",
             ));
         }
+        let cli_args = crate::pi_args::from_yaml(&meta).map_err(ConfigError::Arguments)?;
+        crate::native_args::validate(provider.as_str(), &cli_args).map_err(ConfigError::Arguments)?;
         let role = text(&meta, "role", &source)?.unwrap_or_else(|| id.as_str().into());
         let document = Source {
             path: source_path(&source)?,
@@ -384,6 +387,7 @@ fn read_team_scoped(
             bypass,
             body,
             prompt,
+            cli_args,
         });
     }
     Ok(Some(TeamConfig {

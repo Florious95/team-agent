@@ -224,6 +224,7 @@ fn invocation(session: &Session) -> Result<Invocation, ContractError> {
     if session.bypass {
         arguments.push("--force".into());
     }
+    arguments.extend_from_slice(&session.arguments);
     arguments.push("acp".into());
     Ok(Invocation {
         arguments,

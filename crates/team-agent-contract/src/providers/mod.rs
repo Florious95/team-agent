@@ -70,6 +70,8 @@ pub struct Session {
     pub prompt: String,
     pub bypass: bool,
     pub resume: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<String>,
 }
 
 pub struct Invocation {

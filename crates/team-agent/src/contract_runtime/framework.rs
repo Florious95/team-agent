@@ -339,12 +339,12 @@ pub(crate) fn project_seat_with_row(
         "session_warning":session_warning,"native_recovery_required":needs_recovery,
         "session_id":seat.session.as_ref().map(|session| &session.native_session),
         "native_endpoint":seat.endpoint,"native_pane":seat.pane,
-        "pane_pid":pane_pid,
-        "pane_birth_identity":pane_birth,
+        "pane_pid":pane_pid,"pane_birth_identity":pane_birth,
         "spawned_at":carrier.and_then(|process| crate::lifecycle::carrier::recorded_start_time(&process.birth_identity)).map(|time| time.to_rfc3339()),
         "pane_id":seat.pane,"tmux_endpoint":seat.endpoint,"window":null,"session_name":null,
         "mcp_binding":binding_status,"mcp_binding_source":binding_source,"mcp_tools":tools,
         "bootstrap_used":seat.bootstrap_used});
+    if !role.cli_args.is_empty() { projected["cli_args"] = json!(role.cli_args); }
     if let Some((_,_,marker))=relay{projected[seat.provider.as_str()]=marker;}
     #[cfg(unix)]
     super::app_server::project_model(&seat, &role.model, &mut projected);

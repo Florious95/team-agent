@@ -7,7 +7,7 @@ use team_agent_contract::contract::{
     types::InstanceIdentity,
     hooks::{PlanHook, ProviderHooks},
     plan::{CatalogObservation, LaunchEntrypoint, LaunchPlan, ResolvedLaunch},
-    types::{ContractError, NativeIdentity},
+    types::{ContractError, HookBinding, NativeIdentity},
 };
 use team_agent_contract::providers::{self, Installation, Tools};
 use super::structured_leaf;
@@ -236,7 +236,7 @@ impl NativeProvider {
     ) -> Result<NativeAdapter, ContractError> {
         match self {
             Self::Structured(d) => Ok(NativeAdapter::Structured(structured_leaf::Adapter {
-                descriptor: d, catalog: None, tools: Tools { executable, arguments, environment },
+                descriptor: d, catalog: None, arguments: Vec::new(), tools: Tools { executable, arguments, environment },
             })),
             Self::Kiro => KiroAdapter::new(kiro::McpStdio {
                 executable, arguments, environment,
@@ -366,6 +366,40 @@ impl NativeAdapter {
             Self::Agy(adapter) => adapter.plan(request),
             Self::Structured(adapter) => adapter.plan(request),
         }
+    }
+}
+
+// The lifecycle re-plans via the hook. Both paths must see the same snapshot.
+pub(super) struct LaunchAdapter {
+    leaf: NativeAdapter,
+    arguments: Vec<String>,
+}
+
+impl LaunchAdapter {
+    pub fn new(leaf: NativeAdapter, extras: crate::native_args::Extras) -> Result<Self, ContractError> {
+        let mut arguments = extras.arguments;
+        let leaf = match (leaf, extras.agent) {
+            (NativeAdapter::Agy(adapter), Some(source)) => NativeAdapter::Agy(adapter.with_agent(source)?),
+            (_, Some(_)) => return Err(ContractError::Mismatch("agy agent provider")),
+            (NativeAdapter::Structured(mut adapter), None) => {
+                adapter.arguments = std::mem::take(&mut arguments);
+                NativeAdapter::Structured(adapter)
+            }
+            (leaf, None) => leaf,
+        };
+        Ok(Self { leaf, arguments })
+    }
+
+    pub fn hooks(&self) -> ProviderHooks<'_> {
+        ProviderHooks { plan: HookBinding::Bound(self), ..self.leaf.hooks() }
+    }
+}
+
+impl PlanHook for LaunchAdapter {
+    fn plan(&self, request: &ResolvedLaunch) -> Result<LaunchPlan, ContractError> {
+        let mut plan = self.leaf.plan(request)?;
+        plan.arguments.extend(self.arguments.iter().map(std::ffi::OsString::from));
+        Ok(plan)
     }
 }
 

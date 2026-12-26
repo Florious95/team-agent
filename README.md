@@ -142,6 +142,16 @@ The lead and each teammate independently choose which CLI to use:
 
 In other words: let Claude be the lead for planning and review, let Codex teammates handle bulk implementation. Mix and match whatever subscriptions you have.
 
+### Additional worker arguments
+
+Every worker provider except `fake` accepts a list of literal strings in role front matter, for example `cli_args: ["--add-dir", "shared notes"]` for Claude. A named start replaces the entire list with `--cli-args JSON`; omit it to keep the list, or use `[]` to clear it. Stop the worker before changing arguments. Unknown flags go to the provider; use Team Agent’s `--model`, `--effort` and `--bypass` options instead of overriding managed flags. Never put secrets in arguments: they appear in role files, state and launch logs.
+
+```sh
+team-agent start reviewer --provider claude --cli-args '["--add-dir","shared notes"]'
+```
+
+An `agy` leader or worker can select one `--agent NAME`. Team Agent reads `.agents/agents/NAME.md` in the project first, then `~/.gemini/config/agents/NAME.md`, and builds a private copy with the original tools and instructions. A worker’s role selection overrides the route. Leaders reject two selections. `--add-dir` can repeat; `--settings` is managed. Kiro does not support a custom worker `--agent`.
+
 ## Native CLI argv routing (opt-in)
 
 Configure literal startup arguments globally, separately for each provider, from any directory:
@@ -162,12 +172,12 @@ The default is OFF. `~/.team-agent/argv-routing.json` stores the switch and mapp
 `enable`/`disable` preserve mappings; `set` replaces, `add` appends, and `clear` removes one mapping.
 Commands report both persisted and effective states, including an active environment override.
 
-Provider keys: `claude`, `codex`, `copilot`, `gemini_cli`, `grok`, `pi`.
+Provider keys: `claude`, `codex`, `copilot`, `gemini_cli`, `grok`, `pi`, `agy`, `cursor`, `kiro`, `codex_app_server`, `claude_stream`, `grok_acp`, `cursor_acp`.
 Claude/Claude Code share one mapping; `claude_code`/`claude-code` are accepted aliases.
 Everything after the first `--` is literal argv data, including `--help`, `--json`, empty strings
-and `{workspace}`; no shell expansion is performed. Arguments are inserted immediately after
-the native executable, before its original arguments. Do not store secrets or override framework-managed
-session/MCP/permission arguments; routing does not bypass existing identity or authentication checks.
+and `{workspace}`; no shell expansion is performed. Do not route secrets.
+
+Routes apply to future launches of leaders and workers. Leaders and legacy workers receive literal arguments immediately after the executable. Contract workers skip managed flags, list the omissions in `route_ignored`, and receive the remaining route before the role’s `cli_args`, after managed options (before the final `stdio` or `acp` where applicable). Terminal aliases share their public key; structured workers have separate keys. Clear new keys before downgrading.
 
 Only the next actual native Leader/worker launch uses the current mapping, including restart,
 start/reset/add/clone, Pi new-seat fork and remove rollback. Running/attached processes, dry runs,

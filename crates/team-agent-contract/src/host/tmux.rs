@@ -1117,6 +1117,11 @@ impl<R: CommandRunner> TmuxHost<R> {
                 });
                 if let Some(session) = &session {
                     grant["session"] = serde_json::json!(session);
+                } else {
+                    let arguments = plan.arguments.iter().map(|arg| arg.to_str())
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| HostError::new("app-server argv", HostErrorKind::Invalid))?;
+                    grant["arguments"] = serde_json::json!(arguments);
                 }
                 let grant = serde_json::to_vec(&grant)
                 .map_err(|_| HostError::new("app-server grant", HostErrorKind::Invalid))?;

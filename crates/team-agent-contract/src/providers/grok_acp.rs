@@ -233,6 +233,7 @@ fn invocation(session: &Session) -> Result<Invocation, ContractError> {
     if session.bypass {
         arguments.push(BYPASS.into());
     }
+    arguments.extend_from_slice(&session.arguments);
     arguments.push("stdio".into());
     Ok(Invocation {
         arguments,

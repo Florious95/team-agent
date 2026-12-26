@@ -313,7 +313,7 @@ pub(super) fn spawn_agent_window(
     }
     let provider = agent_provider(agent);
     let cli_args = crate::pi_args::from_row(agent).map_err(LifecycleError::Provider)?;
-    let relay = crate::pi_args::worker_relay(&cli_args, agent).map_err(LifecycleError::Provider)?;
+    let relay = provider == crate::provider::Provider::Pi && crate::pi_args::worker_relay(&cli_args, agent).map_err(LifecycleError::Provider)?;
     let auth_mode = agent_auth_mode(agent);
     let model = agent.get("model").and_then(|v| v.as_str());
     let adapter = crate::provider::get_adapter(provider);
@@ -487,9 +487,10 @@ pub(super) fn spawn_agent_window(
             &mcp_config_path,
         );
     }
-    let managed_end = plan.argv.len() - cli_args.len();
+    let managed = crate::native_args::legacy_managed(provider, &mut plan.argv, &cli_args)
+        .map_err(LifecycleError::Provider)?;
     crate::lifecycle::launch::fill_spawn_placeholders_full(
-        &mut plan.argv[..managed_end],
+        &mut plan.argv[managed],
         workspace,
         agent_id.as_str(),
         team_id.as_deref(),
@@ -544,7 +545,7 @@ pub(super) fn spawn_agent_window(
         env.insert(THRESHOLD.into(), "1000000000".into());
     }
 
-    if cli_args.is_empty() {
+    if provider != crate::provider::Provider::Pi || cli_args.is_empty() {
         crate::provider::argv_route::apply(provider, &mut plan.argv)
             .map_err(|error| LifecycleError::Provider(error.to_string()))?;
     }
@@ -557,7 +558,7 @@ pub(super) fn spawn_agent_window(
         &mut plan.argv,
     )?;
     #[cfg(not(unix))]
-    if crate::pi_args::validate(&cli_args).map_err(LifecycleError::Provider)? {
+    if provider == crate::provider::Provider::Pi && crate::pi_args::validate(&cli_args).map_err(LifecycleError::Provider)? {
         return Err(LifecycleError::Provider("Pi RPC requires Unix".into()));
     }
 

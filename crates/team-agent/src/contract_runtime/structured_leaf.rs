@@ -54,6 +54,7 @@ pub(super) fn discover(
 pub(super) struct Adapter {
     pub descriptor: &'static ProviderDescriptor,
     pub tools: Tools,
+    pub arguments: Vec<String>,
     pub catalog: Option<CatalogObservation>,
 }
 
@@ -100,6 +101,7 @@ impl PlanHook for Adapter {
         let session = Session {
             cwd: r.paths.cwd.path.clone(),
             tools: self.tools.clone(),
+            arguments: self.arguments.clone(),
             model: resolved.model().ok_or(ContractError::UnknownModel)?.into(),
             effort: match resolved.effort() {
                 EffortResolution::Pass(e) => Some(e.as_str().into()),

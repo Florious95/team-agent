@@ -271,7 +271,7 @@ fn check_agent(agent: &Yaml, path: &str, errors: &mut Vec<String>) {
     if !agent.is_map() {
         return;
     }
-    if let Err(error) = crate::pi_args::from_yaml(agent) {
+    if let Err(error) = crate::native_args::from_yaml(agent) {
         errors.push(format!("{path}/{error}"));
     }
     if let Some(value) = agent.get("communication_mode") {

@@ -29,6 +29,7 @@ pub struct AgyAdapter {
     mcp: McpStdio,
     runtime: Option<native::RuntimeInstallation>,
     project: Option<PathBuf>,
+    agent: Option<Agent>,
 }
 
 pub fn agent_name(owner: &InstanceIdentity) -> String {
@@ -61,12 +62,247 @@ fn plugin_name(owner: &InstanceIdentity) -> String {
 fn directory(owner: &InstanceIdentity) -> PathBuf {
     PathBuf::from("agy").join(agent_name(owner))
 }
-fn front_matter(owner: &InstanceIdentity) -> String {
+#[derive(Clone)]
+pub struct AgentSource {
+    pub name: String,
+    pub path: PathBuf,
+    pub contents: String,
+}
+
+const AGENT_LIMIT: usize = 1024 * 1024;
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['.', '-'])
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+pub fn read_agent(name: &str, project: &Path, home: &Path) -> Result<AgentSource, String> {
+    use std::io::Read;
+    if !valid_name(name) {
+        return Err("invalid agy agent name".into());
+    }
+    let local = project.join(".agents/agents");
+    for directory in [local.clone(), home.join(".gemini/config/agents")] {
+        if !directory.is_absolute() {
+            continue;
+        }
+        let path = directory.join(format!("{name}.md"));
+        let error = |reason: &str| format!("agy agent {}: {reason}", path.display());
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() => return Err(error("expected a regular file")),
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(error("cannot inspect file")),
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .map_err(|_| error("cannot open file"))?
+            .take(AGENT_LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| error("cannot read file"))?;
+        if bytes.len() > AGENT_LIMIT {
+            return Err(error("file exceeds 1 MiB"));
+        }
+        let contents = String::from_utf8(bytes).map_err(|_| error("invalid UTF-8"))?;
+        let source = AgentSource {
+            name: name.into(),
+            path: path.clone(),
+            contents,
+        };
+        source.parse().map_err(error)?;
+        return Ok(source);
+    }
+    Err(format!(
+        "agy agent \"{name}\" not found in {} or ~/.gemini/config/agents",
+        local.display()
+    ))
+}
+
+// Copy arbitrary YAML fields as whole blocks. Only path fields need decoding:
+// an owned agent lives in a different directory from the selected source.
+struct Agent {
+    fields: String,
+    plugins: Vec<String>,
+    body: String,
+}
+
+fn scalar(value: &str) -> Result<String, &'static str> {
+    let value = value.trim();
+    if value.starts_with('"') {
+        return serde_json::from_str(value).map_err(|_| "invalid quoted scalar");
+    }
+    if let Some(rest) = value.strip_prefix('\'') {
+        return rest
+            .strip_suffix('\'')
+            .map(|s| s.replace("''", "'"))
+            .ok_or("unclosed quote");
+    }
+    Ok(value
+        .split(" #")
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned())
+}
+
+fn agent_paths(base: &Path, raw: &str) -> Result<Vec<String>, &'static str> {
+    let raw = raw.trim();
+    let mut paths = vec![];
+    let mut add = |value: &str| -> Result<(), &'static str> {
+        let name = scalar(value)?;
+        if name.is_empty() {
+            return Err("empty hook or plugin path");
+        }
+        let path = base
+            .join(name)
+            .canonicalize()
+            .map_err(|_| "hook or plugin path does not exist")?;
+        paths.push(
+            path.to_str()
+                .ok_or("invalid hook or plugin path")?
+                .to_owned(),
+        );
+        Ok(())
+    };
+    if let Some(rest) = raw.strip_prefix('[') {
+        let list = rest.strip_suffix(']').ok_or("unclosed path list")?;
+        let mut start = 0;
+        let mut quote = None;
+        let mut escape = false;
+        for (index, c) in list.char_indices() {
+            if escape {
+                escape = false;
+            } else if quote == Some('"') && c == '\\' {
+                escape = true;
+            } else if quote == Some(c) {
+                quote = None;
+            } else if quote.is_none() && matches!(c, '"' | '\'') {
+                quote = Some(c);
+            } else if quote.is_none() && c == ',' {
+                add(&list[start..index])?;
+                start = index + 1;
+            }
+        }
+        if quote.is_some() {
+            return Err("unclosed path quote");
+        }
+        if !list[start..].trim().is_empty() {
+            add(&list[start..])?;
+        }
+    } else {
+        for line in raw
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('#'))
+        {
+            add(line.strip_prefix("- ").unwrap_or(line))?;
+        }
+    }
+    Ok(paths)
+}
+
+impl AgentSource {
+    fn parse(&self) -> Result<Agent, &'static str> {
+        if !valid_name(&self.name) || self.contents.len() > AGENT_LIMIT || !self.path.is_absolute()
+        {
+            return Err("invalid agy agent source");
+        }
+        let base = self.path.parent().ok_or("invalid agent directory")?;
+        let mut lines = self.contents.split_inclusive('\n');
+        let opening = lines
+            .next()
+            .filter(|line| line.trim_end() == "---")
+            .ok_or("missing YAML front matter")?;
+        let mut offset = opening.len();
+        let mut fields = Vec::<(String, String)>::new();
+        let mut seen = BTreeSet::new();
+        loop {
+            let line = lines.next().ok_or("unclosed YAML front matter")?;
+            offset += line.len();
+            if line.trim_end() == "---" {
+                break;
+            }
+            if !line.starts_with(char::is_whitespace)
+                && !line.starts_with('#')
+                && !line.starts_with("- ")
+            {
+                // Native descriptions may contain unquoted colons; only split off the key.
+                let (key, _) = line.split_once(':').ok_or("invalid YAML field")?;
+                let key = scalar(key)?;
+                if key.is_empty() || !seen.insert(key.clone()) {
+                    return Err("duplicate top-level key");
+                }
+                fields.push((key, String::new()));
+            }
+            if let Some((_, block)) = fields.last_mut() {
+                block.push_str(line);
+            }
+        }
+        let mut agent = Agent {
+            fields: String::new(),
+            plugins: Vec::new(),
+            body: self.contents[offset..].into(),
+        };
+        for (key, field) in fields {
+            match key.as_str() {
+                "name" | "description" => (),
+                "plugins" | "hooks" => {
+                    let raw = field.split_once(':').ok_or("invalid path list")?.1;
+                    let paths = agent_paths(base, raw)?;
+                    if key == "plugins" {
+                        agent.plugins = paths;
+                    } else {
+                        let value = if raw.trim_start().starts_with(['[', '-']) || paths.len() != 1
+                        {
+                            json!(paths)
+                        } else {
+                            json!(paths[0])
+                        };
+                        agent.fields.push_str(&format!("hooks: {value}\n"));
+                    }
+                }
+                _ => agent.fields.push_str(&field),
+            }
+        }
+        Ok(agent)
+    }
+
+    pub fn leader_prefix(&self) -> Result<String, ContractError> {
+        let agent = self.parse().map_err(ContractError::Invalid)?;
+        Ok(agent.prefix("team-agent-leader", "Team Agent leader", None))
+    }
+}
+
+impl Agent {
+    fn prefix(&self, name: &str, description: &str, owner: Option<&InstanceIdentity>) -> String {
+        let mut text = format!(
+            "---\nname: {name}\ndescription: {description}\n{}",
+            self.fields
+        );
+        let mut plugins = self.plugins.clone();
+        if let Some(owner) = owner {
+            plugins.push(format!("../../{}", plugin_name(owner)));
+        }
+        if !plugins.is_empty() {
+            text.push_str(&format!("plugins: {}\n", json!(plugins)));
+        }
+        text.push_str("---\n");
+        if let Some(owner) = owner {
+            text.push_str(&delivery(owner));
+        }
+        text.push_str(&self.body);
+        text.push_str("\n\n");
+        text
+    }
+}
+
+fn delivery(owner: &InstanceIdentity) -> String {
     format!(
-        "---\nname: {}\ndescription: Team Agent owned teammate\nplugins: [../../{}]\ntools: [read_file, edit_file, write_file, run_command, manage_task, search_web]\n---\n\
-         Use the advertised MCP tool for send_message. Only if this turn's tool list has no send_message, use run_command in the workspace to run team-agent send <recipient> --stdin with the message on standard input. Never use the CLI after attempting send_message for that message, even on failure or uncertainty.\n\n",
-        agent_name(owner),
-        plugin_name(owner)
+        "Team messages use only the MCP server {}_{}: call its send_message tool (arguments to and content). A built-in send_message that takes a conversation ID as its recipient is not the team tool; never use it for team messages. Only if this turn's tools give you no way to call that MCP server, use run_command in the workspace to run team-agent send <recipient> --stdin with the message on standard input. Never use the CLI after attempting the MCP call for that message, even on failure or uncertainty.\n\n",
+        plugin_name(owner), server_name(owner)
     )
 }
 
@@ -98,7 +334,23 @@ impl AgyAdapter {
             mcp,
             runtime: None,
             project: None,
+            agent: None,
         })
+    }
+
+    pub fn with_agent(mut self, source: AgentSource) -> Result<Self, ContractError> {
+        self.agent = Some(source.parse().map_err(ContractError::Invalid)?);
+        Ok(self)
+    }
+
+    fn front_matter(&self, owner: &InstanceIdentity) -> String {
+        if let Some(agent) = &self.agent {
+            return agent.prefix(&agent_name(owner), "Team Agent owned teammate", Some(owner));
+        }
+        format!(
+            "---\nname: {}\ndescription: Team Agent owned teammate\nplugins: [../../{}]\ntools: [read_file, edit_file, write_file, run_command, manage_task, search_web]\n---\n{}",
+            agent_name(owner), plugin_name(owner), delivery(owner)
+        )
     }
     pub fn with_runtime(mut self, runtime: native::RuntimeInstallation) -> Self {
         self.runtime = Some(runtime);
@@ -147,7 +399,7 @@ impl AgyAdapter {
                 ResourceKind::AgentConfig,
                 dir.join(".agents/agents")
                     .join(format!("{}.md", agent_name(owner))),
-                (front_matter(owner) + prompt).into_bytes(),
+                (self.front_matter(owner) + prompt).into_bytes(),
             )?,
             file(
                 ResourceKind::McpConfig,
@@ -290,7 +542,7 @@ impl MaterializeHook for AgyAdapter {
         };
         let prompt = std::str::from_utf8(&agent.contents)
             .ok()
-            .and_then(|text| text.strip_prefix(&front_matter(&agent.owner)))
+            .and_then(|text| text.strip_prefix(&self.front_matter(&agent.owner)))
             .filter(|text| nonblank(text))
             .ok_or_else(invalid)?;
         let expected = self

@@ -57,6 +57,8 @@ team-agent send reviewer "Review this change"
 
 Wait for a pushed reply only after sending. The start receipt’s `task_note` confirms that no task message was sent. The separate `leader-role` setting only supplements future Leader launches; it never assigns work.
 
+Every worker provider except `fake` accepts a list of literal strings in role front matter, for example `cli_args: ["--add-dir", "shared notes"]` for Claude. A named start replaces the entire list with `--cli-args JSON`; omit it to keep the list, or use `[]` to clear it. Stop the worker before changing arguments. Unknown flags go to the provider; use Team Agent’s `--model`, `--effort` and `--bypass` options instead of overriding managed flags. Never put secrets in arguments: they appear in role files, state and launch logs.
+
 For a native RPC worker, run `team-agent start reviewer --provider pi --cli-args '["--mode","rpc"]'`. This starts `pi --mode rpc` directly in tmux. Use ordinary `team-agent send reviewer "Review this change"`, not `--bare` or a JSON prompt. The inbox reference stays in the RPC `id`, not the prompt. Truncated prompts point to the full message in the inbox.
 
 Only if you need a bidirectional JSONL client via `team-agent pi-rpc attach reviewer --team TEAM`, prefix the **first** start of that RPC seat with `TEAM_AGENT_PI_RPC_RELAY=1`. That seat keeps the relay across restarts, as do pre-existing relay seats. The relay owns Pi's standard streams; its pane is not a native RPC console. This choice does not change leader pairing.
@@ -172,7 +174,11 @@ team-agent route disable
 
 `set` replaces one mapping, `add` appends without deduplication, `clear` removes it; none changes the switch. `enable`/`disable` preserve mappings in `~/.team-agent/argv-routing.json`. `TEAM_AGENT_CLI_ARGV_ROUTING` overrides the switch: `1/true/on`, `0/false/off` (case-insensitive, trimmed); invalid values disable routing. Check `persisted_enabled`, `effective_enabled` and `override_status`.
 
-Keys: `claude`, `codex`, `copilot`, `gemini_cli`, `grok`, `pi`. Claude/Claude Code share `claude`; aliases `claude_code/claude-code` are accepted. Everything after the first `--`, including `--help`, `--json`, empty strings and `{workspace}`, is literal argv. No shell expansion. Do not route secrets or override framework-managed session/MCP/permission flags.
+Keys: `claude`, `codex`, `copilot`, `gemini_cli`, `grok`, `pi`, `agy`, `cursor`, `kiro`, `codex_app_server`, `claude_stream`, `grok_acp`, `cursor_acp`. Claude/Claude Code share `claude`; aliases `claude_code/claude-code` are accepted. Everything after the first `--`, including `--help`, `--json`, empty strings and `{workspace}`, is literal argv. No shell expansion. Do not route secrets or override framework-managed session/MCP/permission flags.
+
+Routes apply to future launches of leaders and workers. Leaders and legacy workers receive literal arguments immediately after the executable. Contract workers skip managed flags, list the omissions in `route_ignored`, and receive the remaining route before the role’s `cli_args`, after managed options (before the final `stdio` or `acp` where applicable). Terminal aliases share their public key; structured workers have separate keys. Clear new keys before downgrading.
+
+An `agy` leader or worker can select one `--agent NAME`. Team Agent reads `.agents/agents/NAME.md` in the project first, then `~/.gemini/config/agents/NAME.md`, and builds a private copy with the original tools and instructions. A worker’s role selection overrides the route. Leaders reject two selections. `--add-dir` can repeat; `--settings` is managed. Kiro does not support a custom worker `--agent`.
 
 Mappings affect the next actual native spawn, not running/attached processes, dry-run or helper probes. Invalid enabled configuration refuses spawn; an emergency environment OFF avoids reading it, while `route disable` will not overwrite a broken file. Routing `--mode rpc` does not select a relay. Use `--cli-args` for a Pi RPC worker; a route containing `--mode` conflicts with nonempty Pi `--cli-args`.
 

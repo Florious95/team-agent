@@ -345,9 +345,6 @@ fn fresh_command(request: &StartRequest) -> String {
             args.extend([flag.into(), value.clone()]);
         }
     }
-    if let Some(cli_args) = &request.patch.cli_args {
-        args.extend(["--cli-args".into(), json!(cli_args).to_string()]);
-    }
     if let Some(bypass) = request.patch.bypass {
         args.extend(["--bypass".into(), bypass.to_string()]);
     }
@@ -680,6 +677,9 @@ pub(crate) fn preflight(
         if meta.get("model").and_then(Yaml::as_str).is_none() {
             return Err(refused("this native provider requires an explicit --model"));
         }
+        let args = crate::native_args::from_yaml(&declaration.compiled.agent).map_err(rejected)?;
+        crate::native_args::contract(provider(&declaration.compiled.agent), request.agent.as_str(),
+            &request.workspace, &args).map_err(rejected)?;
         // Bootstrap has no full-team preflight before its first lock.
         let id = team_agent_contract::contract::types::ProviderId::new(provider(&declaration.compiled.agent))
             .map_err(rejected)?;

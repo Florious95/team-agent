@@ -606,10 +606,17 @@ pub(super) fn launch_adapter(
     identity: &InstanceIdentity,
     provider: &ProviderId,
     discovered: &Discovery,
-) -> Result<NativeAdapter, BackendError> {
-    Ok(adapter(binding, identity, provider)?.with_launch_context(
+    extras: crate::native_args::Extras,
+) -> Result<registry::LaunchAdapter, BackendError> {
+    let leaf = adapter(binding, identity, provider)?.with_launch_context(
         binding.workspace.path.clone(), discovered.runtime.clone(),
-    )?)
+    )?;
+    Ok(registry::LaunchAdapter::new(leaf, extras)?)
+}
+
+pub(super) fn launch_arguments(role: &RoleConfig, project: &Path) -> Result<crate::native_args::Extras, BackendError> {
+    crate::native_args::contract(role.provider.as_str(), role.id.as_str(), project, &role.cli_args)
+        .map_err(|error| super::config::ConfigError::Arguments(error).into())
 }
 pub(super) fn request(
     binding: &Binding,
@@ -722,7 +729,8 @@ pub fn preflight(team: &super::config::TeamConfig) -> Result<(), BackendError> {
             instance: InstanceId::new("preflight")?,
             generation: Generation(1),
         };
-        let adapter = launch_adapter(&binding, &identity, &role.provider, discovered)?;
+        let extras = launch_arguments(role, &team.workspace.path)?;
+        let adapter = launch_adapter(&binding, &identity, &role.provider, discovered, extras)?;
         let hooks = adapter.hooks();
         let request = request(&binding, role, identity, discovered)?;
         let resolved = resolve_launch_preflight(
@@ -1210,7 +1218,8 @@ pub(crate) fn start_with_peer_transfer(
         instance: InstanceId::new("preflight")?,
         generation: Generation(1),
     };
-    let probe_adapter = launch_adapter(&provisional, &provisional_identity, &role.provider, &discovered)?;
+    let extras = launch_arguments(role, &provisional.workspace.path)?;
+    let probe_adapter = launch_adapter(&provisional, &provisional_identity, &role.provider, &discovered, extras.clone())?;
     let probe_hooks = probe_adapter.hooks();
     let preflight = request(&provisional, role, provisional_identity, &discovered)?;
     let preflight = resolve_launch_preflight(
@@ -1235,8 +1244,8 @@ pub(crate) fn start_with_peer_transfer(
     publish_framework_routes_kept(&mut backend, &members, peer.as_ref())?;
     let identity = backend.store.propose_identity(&role.id)?;
     let server_key = selected.server_key_for(&identity)?;
+    let adapter = launch_adapter(&backend.binding, &identity, &role.provider, &discovered, extras)?;
     write_role(&backend.binding, &identity, role)?;
-    let adapter = launch_adapter(&backend.binding, &identity, &role.provider, &discovered)?;
     let hooks = adapter.hooks();
     let mut request = request(&backend.binding, role, identity, &discovered)?;
     request.paths.cwd = super::workspace::bind_cwd(&backend.binding, selected, &role.id, None)?;
@@ -1299,6 +1308,7 @@ pub struct PreparedResume {
     binding: Binding,
     role: RoleConfig,
     discovered: Discovery,
+    adapter: registry::LaunchAdapter,
     request: LaunchRequest,
     parent: InstanceIdentity,
     original_session: Option<ResumeBinding>,
@@ -1468,7 +1478,8 @@ pub fn prepare_resume(
     super::workspace::current_cwd(&backend.binding, &parent.cwd)?;
     let discovered = discovery::discover_runtime(&role.provider, workspace)?;
     let identity = backend.store.propose_identity(seat)?;
-    let adapter = launch_adapter(&backend.binding, &identity, &role.provider, &discovered)?;
+    let extras = launch_arguments(&role, &backend.binding.workspace.path)?;
+    let adapter = launch_adapter(&backend.binding, &identity, &role.provider, &discovered, extras)?;
     let hooks = adapter.hooks();
     let source = resumable_session_in_scope(&backend.binding, &parent, discovered.runtime.as_ref().and_then(|runtime| match runtime {
         registry::NativeRuntime::Claude(runtime) => Some(runtime.home()), _ => None,
@@ -1487,7 +1498,7 @@ pub fn prepare_resume(
     }
     let resolved = resolve_launch(selected.descriptor(), &hooks, &request, Some(&discovered.catalog))?;
     validate_launch_plan(selected.descriptor(), &resolved, &adapter.plan(&resolved)?)?;
-    Ok(PreparedResume { binding: backend.binding, role, discovered, request,
+    Ok(PreparedResume { binding: backend.binding, role, discovered, adapter, request,
         parent: parent.identity, original_session: parent.session })
 }
 
@@ -1511,7 +1522,7 @@ pub fn resume(prepared: PreparedResume) -> Result<OperationRecord, BackendError>
     }
     let selected = registry::provider(prepared.role.provider.as_str())?;
     let descriptor = selected.descriptor();
-    let adapter = launch_adapter(&backend.binding, &prepared.request.identity, &prepared.role.provider, &prepared.discovered)?;
+    let adapter = &prepared.adapter;
     let hooks = adapter.hooks();
     // Revalidate the exact plan before publishing the generation snapshot.
     let resolved = resolve_launch(descriptor, &hooks, &prepared.request, Some(&prepared.discovered.catalog))?;
@@ -2323,6 +2334,7 @@ mod tests {
                 endpoint: "controlled".into(), candidate: "/controlled/candidate".into(), candidate_sha256: digest(b"candidate"),
                 tmux: "/controlled/tmux".into(), transport_root: "/controlled/transport".into() };
             let role = RoleConfig { id: seat, provider: ProviderId::new("cursor").unwrap(), source: root.join("role.md"),
+                cli_args: Vec::new(),
                 role: "worker".into(), model: "first-model".into(), effort: None, bypass: false,
                 body: "bounded fixture".into(), prompt: super::super::prompt::Prompt {
                     text: "bounded fixture".into(), sha256: digest(b"bounded fixture"), sources: vec![],
@@ -2977,6 +2989,7 @@ mod tests {
             tmux: "/controlled/tmux".into(), transport_root: "/controlled/runtime".into(),
         };
         let role = RoleConfig {
+            cli_args: Vec::new(),
             id: seat.clone(), provider: provider.clone(), source: "/controlled/role.md".into(),
             role: "worker".into(), model: "gpt-5.6-luna-xhigh".into(), effort: None,
             bypass: true, body: "role".into(),

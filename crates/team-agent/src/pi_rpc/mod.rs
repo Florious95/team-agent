@@ -146,9 +146,12 @@ pub(crate) fn discard(pipe: &Pipe) {
 /// Only a published direct launch may use the terminal for a declared RPC
 /// worker. A missing relay marker is never permission to downgrade.
 pub fn selected(row: &Value) -> bool {
+    if row.get("provider").is_some_and(|provider| provider != "pi") {
+        return false;
+    }
     row.get("pi_rpc").is_some()
         || row["pi_rpc_mode"] == true
-        || row.get("cli_args").is_some()
+        || row["provider"] == "pi" && row.get("cli_args").is_some()
             && crate::pi_args::from_row(row)
                 .and_then(|args| crate::pi_args::validate(&args))
                 .map(|rpc| {

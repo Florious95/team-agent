@@ -271,7 +271,7 @@ impl Target {
             }
             json!({"leader_session_uuid":uuid,"owner_epoch":epoch,"nonce":r["nonce"]})
         } else {
-            if !crate::pi_args::validate(&crate::pi_args::from_row(r)?)?
+            if r["provider"] != "pi" || !crate::pi_args::validate(&crate::pi_args::from_row(r)?)?
                 || !r["pi_editor_generation"].is_null()
             {
                 return Err(INVALID.into());

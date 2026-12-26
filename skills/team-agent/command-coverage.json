@@ -127,6 +127,27 @@
       "plan": "Exercise ad-hoc worker creation without source files and verify the safe defaulted declaration."
     },
     {
+      "command": "team-agent start reviewer --provider claude --cli-args '[\"--add-dir\",\"shared notes\"]'",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:provider-lifecycle",
+      "plan": "Verify literal argument order for a named worker and refuse managed flags without disclosing values."
+    },
+    {
+      "command": "team-agent agent start reviewer --cli-args '[]'",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:provider-lifecycle",
+      "plan": "Clear the stopped worker’s argument list and verify that restart does not restore it."
+    },
+    {
+      "command": "team-agent route set agy -- --add-dir shared",
+      "bucket": "declared_gap",
+      "covered": false,
+      "owner": "runtime-owner:provider-lifecycle",
+      "plan": "Verify the shared agy leader and worker route, including managed-flag omissions in worker receipts."
+    },
+    {
       "command": "team-agent start reviewer --provider pi",
       "bucket": "declared_gap",
       "covered": false,

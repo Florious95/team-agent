@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use team_agent_contract::contract::{
     fork::{resolve_fork, select_new_seat_mode, ForkMode, ForkRequest},
+    hooks::PlanHook,
     plan::{resolve_launch, validate_launch_plan},
     types::{ContractError, Operation, OperationId, SeatId},
 };
@@ -105,6 +106,7 @@ fn fork_locked(
     if source_role.provider != parent.provider {
         return Err(error("contract source role now declares another provider; a fork keeps the parent's"));
     }
+    let extras = backend::launch_arguments(source_role, workspace).map_err(error)?;
     let role_text = fork_role_text(&std::fs::read_to_string(&source_role.source).map_err(error)?, target, label);
     let spec_path = crate::model::paths::runtime_spec_path(workspace, team);
     let pre_spec = match std::fs::read_to_string(&spec_path) {
@@ -123,11 +125,11 @@ fn fork_locked(
             .ok_or_else(|| error("contract team configuration is unavailable"))?;
         let role = config.roles.iter().find(|role| role.id == target_id)
             .ok_or_else(|| error("forked contract role was not configured"))?;
-        if role.provider != parent.provider {
+        if role.provider != parent.provider || role.cli_args != source_role.cli_args {
             return Err(error("forked contract role changed provider; nothing was started"));
         }
         undo.written_spec = Some(register_spec(selected, &role_path, target, &spec_path, undo.pre_spec.as_deref())?);
-        let record = native_fork(workspace, team, source_id, role, &config.members).map_err(error)?;
+        let record = native_fork(workspace, team, source_id, role, &config.members, extras).map_err(error)?;
         if record.outcome != Outcome::Committed {
             return Err(error(BackendError::Shutdown {
                 operation: record.id, phase: record.phase, outcome: record.outcome, failure: record.failure,
@@ -158,6 +160,7 @@ fn native_fork(
     source: &SeatId,
     role: &RoleConfig,
     members: &[MemberRoute],
+    extras: crate::native_args::Extras,
 ) -> Result<OperationRecord, BackendError> {
     let _source_ownership = backend::native_seat_lock(workspace, team, source, false)?;
     let _target_ownership = backend::native_seat_lock(workspace, team, &role.id, true)?;
@@ -177,7 +180,7 @@ fn native_fork(
     let identity = backend.store.propose_identity(&role.id)?;
     let server_key = selected.server_key_for(&identity)?;
     backend::write_role(&backend.binding, &identity, role)?;
-    let adapter = backend::launch_adapter(&backend.binding, &identity, &role.provider, &discovered)?;
+    let adapter = backend::launch_adapter(&backend.binding, &identity, &role.provider, &discovered, extras)?;
     let hooks = adapter.hooks();
     let mut launch = backend::request(&backend.binding, role, identity, &discovered)?;
     launch.operation = Operation::NativeNewSeat;

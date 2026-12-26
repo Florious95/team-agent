@@ -82,6 +82,7 @@ pub mod communication_mode;
 // step 8 (provider) — ProviderAdapter trait + typed provider/turn-state/liveness 等(ROUND-0 骨架;
 // fn body unimplemented!(),P2 porter 落实现)。MUST-NOT-13:provider 调用全走 trait。
 pub mod provider;
+mod native_args;
 pub mod pi_args;
 #[cfg(unix)]
 pub mod pi_rpc;

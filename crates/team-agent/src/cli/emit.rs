@@ -17,6 +17,24 @@ pub fn emit(output: &CmdOutput, as_json: bool) -> Option<String> {
     emit_with_json_order(output, as_json, false)
 }
 
+pub(super) fn route_lines(value: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut report = |agent: &str, flags: &Value| {
+        if let Some(flags) = flags.as_array() {
+            let flags = flags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+            lines.push(format!("Route ignored for {agent}: {flags}"));
+        }
+    };
+    for step in value["steps"].as_array().into_iter().flatten() {
+        if let Some(agent) = step["agent"].as_str() {
+            report(agent, &step["route_ignored"]);
+        } else if let Some(seats) = step["route_ignored"].as_object() {
+            for (agent, flags) in seats { report(agent, flags); }
+        }
+    }
+    lines
+}
+
 fn emit_with_json_order(
     output: &CmdOutput,
     as_json: bool,
@@ -42,10 +60,11 @@ fn emit_with_json_order(
                 };
             }
             if let Value::Object(obj) = value {
-                let lines: Vec<String> = obj
+                let mut lines: Vec<String> = obj
                     .iter()
                     .map(|(key, value)| format!("{key}: {}", human_value(value)))
                     .collect();
+                lines.extend(route_lines(&Value::Object(obj)));
                 Some(lines.join("\n"))
             } else {
                 Some(human_value(&value))
@@ -109,7 +128,7 @@ pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>, cwd: Option<&Path>
 /// `consume_leader_inbox_summary` → `emit` → `result.ok is False ? Error : Ok`。
 /// **行为入口**:契约可端到端跑 argv→(stdout, exit code)。
 pub fn run(argv: &[String], cwd: &Path) -> ExitCode {
-    crate::pi_args::scoped(|| run_scoped(argv, cwd))
+    crate::native_args::scoped(|| run_scoped(argv, cwd))
 }
 
 fn run_scoped(argv: &[String], cwd: &Path) -> ExitCode {

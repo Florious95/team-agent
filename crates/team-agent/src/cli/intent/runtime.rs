@@ -223,6 +223,7 @@ fn native_settings_changed(
         || old.model != current.model
         || old.effort != current.effort
         || old.bypass != current.bypass
+        || old.cli_args != current.cli_args
 }
 
 fn check_native_noop_settings(
@@ -348,6 +349,7 @@ fn preflight_transition(
             .iter()
             .find(|r| r.id.as_str() == id)
             .ok_or_else(|| refusal("missing native role"))?;
+        checked(crate::native_args::contract(role.provider.as_str(), id, &selected.run_workspace, &role.cli_args))?;
         if checked(crate::contract_runtime::backend::preflight_role(
             &selected.run_workspace,
             &selected.team_key,
@@ -666,7 +668,11 @@ fn plan_with_observer(
             backend: None,
         };
         #[cfg(unix)]
-        checked(crate::contract_runtime::config::read_team(&create))?;
+        if let Some(config) = checked(crate::contract_runtime::config::read_team(&create))? {
+            for role in config.roles {
+                checked(crate::native_args::contract(role.provider.as_str(), role.id.as_str(), &config.workspace.path, &role.cli_args))?;
+            }
+        }
         remember(&mut plan, &source.join("TEAM.md"))?;
         for entry in std::fs::read_dir(source.join("agents"))? {
             let path = entry?.path();
@@ -985,6 +991,40 @@ fn plan_with_observer(
     }
     Ok(plan)
 }
+// A roster step represents multiple seats. Read the same bytes frozen by the
+// planner, not a fresh copy of a role that may already have changed.
+pub(super) fn preview_args(plan: &Plan, step: &Step, result: &mut Value) {
+    if !matches!(step, Step::CreateTeam(_) | Step::RestartTeam(_) | Step::StartAgent(_)) { return; }
+    for (path, bytes) in &plan.files {
+        if path.extension().is_none_or(|ext| ext != "md") || path.ends_with("TEAM.md") { continue; }
+        let Ok(text) = std::str::from_utf8(bytes) else { continue };
+        let (meta, _) = crate::compiler::split_front_matter(text);
+        let Some(args) = meta.get("cli_args").filter(|v| v.as_list().is_some_and(|a| !a.is_empty())) else { continue };
+        let Some(id) = meta.get("agent_id").or_else(|| meta.get("name")).and_then(Yaml::as_str)
+            .or_else(|| path.file_stem().and_then(|stem| stem.to_str())) else { continue };
+        match step.agent() {
+            Some(agent) if agent == id => result["declaration"]["cli_args"] = json_yaml(args),
+            None => result["cli_args"][id] = json_yaml(args),
+            _ => (),
+        }
+    }
+}
+
+pub(super) fn route_receipt(step: &Step, result: &mut Value) {
+    let ignored = crate::native_args::ignored();
+    match step {
+        Step::UnifiedStart { .. } | Step::StartAgent(_) => {
+            if let Some(flags) = step.agent().and_then(|seat| ignored.get(seat)) {
+                result["route_ignored"] = json!(flags);
+            }
+        }
+        Step::CreateTeam(_) | Step::RestartTeam(_) if !ignored.is_empty() => {
+            result["route_ignored"] = json!(ignored);
+        }
+        _ => (),
+    }
+}
+
 fn restart_args(plan: &Plan) -> RestartArgs {
     RestartArgs {
         workspace: plan.scope.workspace.clone(),

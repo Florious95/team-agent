@@ -86,6 +86,18 @@ Only for an explicit extension-based RPC bridge, export the optional extension a
 
     team-agent structured pi-extension > ./pi-inbound.ts
 
+### Native worker arguments
+Every worker provider except `fake` accepts a list of literal strings in role front matter, for example `cli_args: ["--add-dir", "shared notes"]` for Claude. A named start replaces the entire list with `--cli-args JSON`; omit it to keep the list, or use `[]` to clear it. Stop the worker before changing arguments. Unknown flags go to the provider; use Team Agent’s `--model`, `--effort` and `--bypass` options instead of overriding managed flags. Never put secrets in arguments: they appear in role files, state and launch logs.
+
+    team-agent start reviewer --provider claude --cli-args '["--add-dir","shared notes"]'
+    team-agent agent start reviewer --cli-args '[]'
+
+Route keys: `claude`, `codex`, `copilot`, `gemini_cli`, `grok`, `pi`, `agy`, `cursor`, `kiro`, `codex_app_server`, `claude_stream`, `grok_acp`, `cursor_acp`.
+
+Routes apply to future launches of leaders and workers. Leaders and legacy workers receive literal arguments immediately after the executable. Contract workers skip managed flags, list the omissions in `route_ignored`, and receive the remaining route before the role’s `cli_args`, after managed options (before the final `stdio` or `acp` where applicable). Terminal aliases share their public key; structured workers have separate keys. Clear new keys before downgrading. Routes are stored in plain text; never route secrets.
+
+    team-agent route set agy -- --add-dir shared
+
 ### Pi RPC workers
 For a new worker, request native RPC directly in tmux:
 
@@ -151,7 +163,7 @@ The exact test binary's root Help complements this marked inventory; it does not
 
 Only the authorized Leader operates team lifecycle. Check the chosen binary's `start --help` and `team --help`; an old installed CLI or a reused candidate version string is not proof of the intuitive surface. Do not silently install, switch binaries or copy credentials to make an example work.
 
-Open an Antigravity Leader with `team-agent agy`. Team Agent launches the public `agy` command on PATH and supplies a private agent file for that session. The Leader uses the `team-agent` CLI, not a team MCP server. Pass native options after `--`; extra `--add-dir` values are allowed, but `--agent` and `--settings` are reserved. There is no `agy` route key.
+Open an Antigravity Leader with `team-agent agy`. Team Agent launches the public `agy` command on PATH and supplies a private agent file for that session. The Leader uses the `team-agent` CLI, not a team MCP server. Pass native options after `--`. An `agy` leader or worker can select one `--agent NAME`. Team Agent reads `.agents/agents/NAME.md` in the project first, then `~/.gemini/config/agents/NAME.md`, and builds a private copy with the original tools and instructions. A worker’s role selection overrides the route. Leaders reject two selections. `--add-dir` can repeat; `--settings` is managed. Kiro does not support a custom worker `--agent`.
 
 For an Antigravity worker, use `provider: agy` and choose a model ID from `team-agent models --provider agy`. The model ID controls reasoning effort; a separate effort setting is ignored.
 

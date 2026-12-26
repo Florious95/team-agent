@@ -174,7 +174,9 @@ pub(crate) fn run(args: &[String]) -> Result<i32, String> {
         let tools = session.tools.arguments.clone();
         (Some(session), tools)
     } else {
-        if command != "codex" || tail.first().is_none_or(|m| m != "app-server") {
+        if command != "codex" || tail.first().is_none_or(|m| m != "app-server")
+            || grant["arguments"] != json!(tail)
+        {
             return Err(INVALID.into());
         }
         let key = tail

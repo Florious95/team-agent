@@ -580,6 +580,7 @@ mod tests {
             generation: Generation(1),
         };
         let role = RoleConfig {
+            cli_args: Vec::new(),
             id: identity.seat.clone(),
             provider: ProviderId::new("pi_tui").unwrap(),
             source: source.clone(),

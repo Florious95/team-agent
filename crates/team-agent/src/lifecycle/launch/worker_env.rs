@@ -307,7 +307,7 @@ pub(crate) fn apply_profile_launch_env(
 // mode: a later TUI replacement uses the same extension and readiness gate.
 fn persist_pi_transport(state: &mut serde_json::Map<String, serde_json::Value>) {
     state.remove("pi_rpc_transport");
-    if state.get("cli_args").and_then(serde_json::Value::as_array)
+    if state.get("provider").is_some_and(|v| v == "pi") && state.get("cli_args").and_then(serde_json::Value::as_array)
         .is_some_and(|args| args.iter().any(|arg| arg == "--mode"))
     {
         let transport = if state.contains_key("pi_editor_generation") { "tmux" } else { "relay" };
