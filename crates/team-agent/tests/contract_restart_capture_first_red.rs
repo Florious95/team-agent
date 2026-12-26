@@ -102,6 +102,7 @@ fn r_fresh_codex_start_leaves_the_composer_available_and_binds_only_its_own_sess
         model: "first-model".into(),
         effort: None,
         bypass: false,
+        cli_args: vec![],
         body: body.into(),
         prompt: Prompt {
             text: body.into(),

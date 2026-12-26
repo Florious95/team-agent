@@ -111,7 +111,6 @@ fn existing_names_keep_their_route_beside_the_new_ids() {
 fn the_new_ids_follow_the_contract_admission_rules() {
     for id in IDS {
         for (front, needle) in [
-            ("model: m1\ncli_args: [\"--x\"]\n", "unregistered native arguments"),
             ("model: m1\nargs: [\"--x\"]\n", "unregistered native arguments"),
             ("model: m1\nauth_mode: compatible_api\n", "existing subscription"),
             ("", "model"),
@@ -119,6 +118,9 @@ fn the_new_ids_follow_the_contract_admission_rules() {
             let text = refusal(&format!("provider: {id}\n{front}"), None).to_string();
             assert!(text.contains(needle), "{id} {front:?}: {text}");
         }
+        let r = roster(&[("w", &format!("provider: {id}\nmodel: m1\ncli_args: [\"--x\"]\n"))]);
+        let config = read(&r).unwrap_or_else(|e| panic!("{id} takes unmanaged cli_args: {e}")).expect("contract roster");
+        assert_eq!(serde_json::to_value(&config.roles[0]).unwrap()["cli_args"], json!(["--x"]), "{id}");
         let text = refusal(&format!("provider: {id}\nmodel: m1\n"), Some("conpty")).to_string();
         assert!(text.contains("tmux"), "{id}: {text}");
     }

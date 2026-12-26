@@ -2,8 +2,8 @@
 //! backend:providers/a-role-documents-provider-name-routes-its-teammate-to-a-contract-leaf-or-the-legacy-runtime.
 //!
 //! The structured Codex member is selected only by the exact name `codex_app_server`, stays in
-//! tmux, accepts no native arguments, and never widens `cli_args` (still bare-Pi only). The TUI
-//! leaf (`codex`, `codex_tui`) is the control and must keep routing unchanged.
+//! tmux, takes `cli_args` after its own arguments, and refuses the flags Team Agent manages and
+//! the unregistered `args` field. The TUI leaf (`codex`, `codex_tui`) is the control and must keep routing unchanged.
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 #[path = "../../team-agent-contract/tests/support/mod.rs"]
@@ -130,6 +130,25 @@ fn the_structured_member_takes_no_native_arguments() {
         );
         untouched(&args.workspace);
     }
+}
+
+#[test]
+fn the_structured_member_keeps_unmanaged_cli_args_in_order() {
+    let (_sandbox, args) = fixture("---\nname: demo\n---\nA bounded task.\n");
+    role(
+        &args,
+        "w",
+        "provider: codex_app_server\ncli_args: [\"--m68-flag\", \"two words\", \"--m68-flag\"]\n",
+    );
+    let config = read_team(&args)
+        .unwrap_or_else(|error| panic!("unmanaged cli_args are accepted: {error}"))
+        .expect("contract roster");
+    let saved = serde_json::to_value(&config.roles[0]).unwrap();
+    assert_eq!(
+        saved["cli_args"],
+        serde_json::json!(["--m68-flag", "two words", "--m68-flag"])
+    );
+    untouched(&args.workspace);
 }
 
 #[test]

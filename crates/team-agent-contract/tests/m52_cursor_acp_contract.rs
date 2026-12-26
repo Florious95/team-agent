@@ -35,6 +35,7 @@ fn session(bypass: bool, resume: Option<&str>) -> Session {
         prompt: ROLE.into(),
         bypass,
         resume: resume.map(Into::into),
+        arguments: vec![],
     }
 }
 

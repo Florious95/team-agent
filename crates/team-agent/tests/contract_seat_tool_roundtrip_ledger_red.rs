@@ -108,6 +108,7 @@ impl Fixture {
             model: "first-model".into(),
             effort: None,
             bypass: false,
+            cli_args: vec![],
             body: body.into(),
             prompt: Prompt { sha256: digest(text.as_bytes()), text, sources: vec![] },
         };

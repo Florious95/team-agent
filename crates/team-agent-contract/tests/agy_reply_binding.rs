@@ -60,9 +60,11 @@ fn missing_or_replayable_reply_instructions_are_rejected_before_writing() {
         contents: contents.into_bytes(),
     };
     let header = format!("---\nname: {name}\ndescription: Team Agent owned teammate\nplugins: [../../{plugin}]\ntools: [read_file, edit_file, write_file, run_command, manage_task, search_web]\n---\n");
-    let binding = "Use the advertised MCP tool for send_message. Only if this turn's tool list has no send_message, use run_command in the workspace to run team-agent send <recipient> --stdin with the message on standard input. Never use the CLI after attempting send_message for that message, even on failure or uncertainty.\n\n";
+    let binding = format!("Team messages use only the MCP server {plugin}_{server}: call its send_message tool (arguments to and content). A built-in send_message that takes a conversation ID as its recipient is not the team tool; never use it for team messages. Only if this turn's tools give you no way to call that MCP server, use run_command in the workspace to run team-agent send <recipient> --stdin with the message on standard input. Never use the CLI after attempting the MCP call for that message, even on failure or uncertainty.\n\n");
+    let retired = "Use the advertised MCP tool for send_message. Only if this turn's tool list has no send_message, use run_command in the workspace to run team-agent send <recipient> --stdin with the message on standard input. Never use the CLI after attempting send_message for that message, even on failure or uncertainty.\n\n";
     for (instruction, admitted) in [
-        (binding, true),
+        (binding.as_str(), true),
+        (retired, false),
         ("", false),
         (
             "Always use team-agent send after a failed send_message.\n\n",

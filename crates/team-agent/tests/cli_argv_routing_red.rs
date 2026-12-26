@@ -21,6 +21,13 @@ const KEYS: &[&str] = &[
     "gemini_cli",
     "grok",
     "pi",
+    "agy",
+    "cursor",
+    "kiro",
+    "codex_app_server",
+    "claude_stream",
+    "grok_acp",
+    "cursor_acp",
 ];
 static SEQ: AtomicU64 = AtomicU64::new(0);
 struct Fixture {
@@ -325,6 +332,12 @@ fn a06_aliases_canonicalize_without_changing_provider_wire_contract() {
     for (alias, canonical) in [
         ("claude_code", "claude"),
         ("claude-code", "claude"),
+        ("agy_tui", "agy"),
+        ("codex_tui", "codex"),
+        ("grok_build", "grok"),
+        ("pi_tui", "pi"),
+        ("claude_tui", "claude"),
+        ("cursor", "cursor"),
     ] {
         let v = f.ok(&["route", "set", alias, "--json", "--", alias], None);
         assert_eq!(v["provider"], canonical);
@@ -341,7 +354,7 @@ fn a06_retired_cursor_names_refuse_without_route_config_mutation() {
     let f = Fixture::new();
     f.seed(r#"{"schema_version":1,"enabled":false,"providers":{"pi":["keep"]}}"#);
     let before = fs::read(f.config()).unwrap();
-    for provider in ["cursor_agent", "agent", "cursor"] {
+    for provider in ["cursor_agent", "cursor-agent", "agent"] {
         for args in [
             vec!["route", "show", provider, "--json"],
             vec!["route", "set", provider, "--json", "--", "--force"],

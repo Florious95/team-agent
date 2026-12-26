@@ -378,7 +378,7 @@ fn control_a_contract_seat_still_reads_its_native_projection() {
         id: team_agent_contract::contract::types::SeatId::new(SEAT).unwrap(),
         provider: team_agent_contract::contract::types::ProviderId::new("codex_tui").unwrap(),
         source: lab.root.join("worker.md"), role: "Worker".into(), model: "first-model".into(), effort: None,
-        bypass: false, body: prompt.clone(),
+        bypass: false, cli_args: vec![], body: prompt.clone(),
         prompt: team_agent::contract_runtime::prompt::Prompt {
             sha256: team_agent_contract::host::digest(prompt.as_bytes()), text: prompt, sources: vec![] },
     };

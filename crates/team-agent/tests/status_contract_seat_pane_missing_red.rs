@@ -44,6 +44,7 @@ fn lab(label: &str) -> Lab {
         model: "first-model".into(),
         effort: None,
         bypass: false,
+        cli_args: vec![],
         body: text.clone(),
         prompt: Prompt { sha256: team_agent_contract::host::digest(text.as_bytes()), text, sources: vec![] },
     };

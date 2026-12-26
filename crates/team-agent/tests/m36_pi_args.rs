@@ -156,18 +156,23 @@ fn role_patch_is_not_a_general_pi_or_cross_provider_passthrough() {
         );
         assert!(v.to_string().replace('-', "_").contains("cli_args"), "{v}");
     }
+    // Every provider takes native arguments; only Pi reads them against Pi's own closed table.
     for provider in ["pi_tui", "claude", "codex"] {
-        plan(
-            &ws,
-            &[
-                "start",
-                "echo",
-                "--provider",
-                provider,
-                "--cli-args",
-                r#"["--offline"]"#,
-            ],
-            false,
+        let args = [
+            "start",
+            "echo",
+            "--provider",
+            provider,
+            "--model",
+            "m1",
+            "--cli-args",
+            r#"["--offline"]"#,
+        ];
+        let p = plan(&ws, &args, true);
+        assert_eq!(
+            p["steps"][0]["declaration"]["cli_args"],
+            json!(["--offline"]),
+            "{provider}"
         );
     }
     for verb in ["start", "restart", "agent restart echo", "restart echo"] {

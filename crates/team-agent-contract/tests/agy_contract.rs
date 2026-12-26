@@ -343,9 +343,10 @@ fn three_owned_files_under_one_generation_folder_carry_the_role_the_plugin_and_t
         "tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]".into()] {
         assert!(front.lines().any(|l| l == line), "{line} not in {front}");
     }
-    assert!(body.contains(r.prompt.as_deref().unwrap()), "{body}");
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&manifest.contents).unwrap(), serde_json::json!({ "name": plugin }));
     let srv = server_name(&r.identity);
+    let note = format!("Team messages use only the MCP server {plugin}_{srv}: call its send_message tool (arguments to and content). A built-in send_message that takes a conversation ID as its recipient is not the team tool; never use it for team messages. Only if this turn's tools give you no way to call that MCP server, use run_command in the workspace to run team-agent send <recipient> --stdin with the message on standard input. Never use the CLI after attempting the MCP call for that message, even on failure or uncertainty.");
+    assert_eq!(body, format!("{note}\n\n{}", r.prompt.as_deref().unwrap()));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&manifest.contents).unwrap(), serde_json::json!({ "name": plugin }));
     let servers: serde_json::Value = serde_json::from_slice(&server.contents).unwrap();
     assert_eq!(servers.as_object().unwrap().len(), 1);
     assert_eq!(servers["mcpServers"].as_object().unwrap().len(), 1);

@@ -31,6 +31,7 @@ fn session(bypass: bool, effort: Option<&str>, resume: Option<&str>) -> Session 
         prompt: "STANDING DUTY".into(),
         bypass,
         resume: resume.map(Into::into),
+        arguments: vec![],
     }
 }
 

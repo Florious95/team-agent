@@ -32,6 +32,7 @@ fn session(generation: u64) -> Session {
         prompt: "You check\n\"arithmetic\".".into(),
         bypass: false,
         resume: None,
+        arguments: vec![],
     }
 }
 
