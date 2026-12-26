@@ -381,9 +381,12 @@ fn assert_not_live(fx: &Fx, cwd: &Path, ws: &Path, team: &str, label: &str) {
     );
     let human = fx.cli(cwd, &["leaders"]);
     let human_text = String::from_utf8_lossy(&human.stdout).to_string();
+    let ws_line = ws.display().to_string();
     assert!(
-        !human_text.contains(&format!("{}::{team}/leader", ws.display())),
-        "{label}: the human default view must not show a non-live leader address:\n{}",
+        !human_text.contains(&format!("{ws_line}::{team}/leader"))
+            && !human_text.lines().any(|l| l.contains(&format!("--workspace '{ws_line}' --team '{team}'")))
+            && (ws == cwd || !human_text.lines().any(|l| l == ws_line)),
+        "{label}: the human default view must not show a non-live leader:\n{}",
         text(&human)
     );
 }
@@ -612,19 +615,11 @@ fn leaders_snr_r5_human_default_is_one_compact_row_per_live_leader_with_hidden_f
     if lines.len() > 4 {
         bad.push(format!("R5.lines: 2 live leaders + {hidden} hidden stale entries render at most 4 non-empty lines (optional header, 2 rows, 1 footer); got {}", lines.len()));
     }
+    // Each workspace has one live leader, so its row is exactly the workspace directory (M66).
     for l in [&a, &b] {
-        let addr = l.address();
-        let hits: Vec<&&str> = lines.iter().filter(|line| line.contains(&addr)).collect();
-        if hits.len() != 1 {
-            bad.push(format!("R5.address: exactly one row carries the compact address `{addr}`; got {}", hits.len()));
-            continue;
-        }
-        let row = hits[0];
-        if row.matches(&l.ws_str()).count() != 1 {
-            bad.push(format!("R5.path-once: the workspace path appears once per row (inside the address); no separate workspace column: {row}"));
-        }
-        if row.chars().count() > addr.chars().count() + 48 {
-            bad.push(format!("R5.width: a row is the address plus short columns, at most address+48 chars; got {}: {row}", row.chars().count()));
+        let hits: Vec<&&str> = lines.iter().filter(|line| line.contains(&l.ws_str())).collect();
+        if hits != [&l.ws_str().as_str()] {
+            bad.push(format!("R5.directory: exactly one row, holding only the directory `{}`; got {hits:?}", l.ws_str()));
         }
     }
     if lines.iter().any(|line| line.split(|c: char| c.is_whitespace()).find(|s| !s.is_empty()) == Some("leader")) {
@@ -981,8 +976,10 @@ fn leaders_snr_r9_workspace_filter_scopes_rows_and_ambiguity() {
 
     let human = fx.cli(&elsewhere, &["leaders", "--workspace", &b_ws_s]);
     let h = String::from_utf8_lossy(&human.stdout).to_string();
+    // Two live leaders in one workspace: each line ends with the command that reaches that leader (M66).
+    let command = |l: &Leader| format!("team-agent send leader 'message' --workspace '{}' --team '{}'", l.ws_str(), l.team);
     assert!(
-        h.contains(&b1.address()) && h.contains(&b2.address()) && !h.contains(&a.address()),
+        [&b1, &b2].iter().all(|l| h.lines().filter(|line| line.ends_with(&command(l))).count() == 1) && !h.contains(&a.ws_str()),
         "R9: the human view honours --workspace:\n{}",
         text(&human)
     );
@@ -1274,8 +1271,9 @@ fn m32_d6_temporary_directory_workspaces_are_hidden_by_default_only() {
     let human = fx.cli_env(&kept_ws, &["leaders"], &env);
     let stdout = String::from_utf8_lossy(&human.stdout).to_string();
     assert!(human.status.success(), "{}", text(&human));
-    assert!(stdout.contains(&kept.address()), "{stdout}");
-    assert!(!stdout.contains(&hidden.address()), "{stdout}");
+    // The only live leader of its workspace is shown as that directory (M66).
+    assert!(stdout.lines().any(|l| l == kept.ws_str()), "{stdout}");
+    assert!(!stdout.contains(&hidden.ws_str()), "{stdout}");
     assert!(stdout.lines().any(|l| l == "hidden 1 temporary-workspace entries; use --all to view"), "{stdout}");
     let json_default = parse_json(&fx.cli_env(&kept_ws, &["leaders", "--json"], &env), "--json");
     assert!(row_for(&rows(&json_default), &scratch, "scratch").is_none(), "{json_default:#}");

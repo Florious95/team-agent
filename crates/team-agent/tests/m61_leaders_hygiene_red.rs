@@ -1,15 +1,14 @@
 // r6-hermetic-static-guard: real-machine isolation. Every case runs the real CLI inside HermeticTestEnv, with
 // a private HOME, TMUX_TMPDIR and registry. TMUX and TMUX_PANE only ever name the fixture's own tmux servers,
 // and TEAM_AGENT_WORKSPACE is never inherited. No model is called.
-//! M61: the default `team-agent leaders` view is short and lists only teams that can still be worked with.
+//! M61: the default `team-agent leaders` view is short and lists only leaders that are still there.
 //!
-//! - It lists at most eight rows, after every filter and the sort, and then says how many there are and how to
+//! - It lists at most eight leaders, after every filter and the sort, and then says how many there are and how to
 //!   narrow the list. `--all` and `--stale` are never cut. With nothing cut or hidden, nothing is added.
 //! - A leader pane left with only an idle shell is `STALE leader_provider_exited`. A program wrapped by a shell, a
 //!   running script, a suspended job or an unreadable process sample keeps it LIVE.
-//! - A LIVE team with at least one member, all of them closed, is not in the default view. That is a rule of the
-//!   view, not a classification: `--all`, prune, send and sibling ownership still see a live leader. A member that
-//!   cannot be proven closed is open.
+//! - M66 reversed the third M61 rule: a LIVE leader is listed whatever its members are, closed ones included, and
+//!   no member is probed for the listing. The text view is by workspace, see `m66_leader_addressing_red`.
 //!
 //! `r_*` cases are RED before the fix; `g_*` cases are guards that are green before and after it.
 #![cfg(unix)]
@@ -47,8 +46,17 @@ fn cut_hint(total: usize) -> String {
     format!("showing 8 of {total} live leaders; use --search TEXT to narrow or --all to list every registration")
 }
 
-fn closed_hint(n: usize) -> String {
-    format!("hidden {n} teams whose members are all closed; use --all to view")
+/// The text of a workspace with `n` live leaders that shows `teams`, none of which has a leader above it.
+/// Runs of spaces are collapsed: the contract fixes the parts of a line, not the column they start in.
+fn workspace_lines(ws: &Path, n: usize, teams: &[&str]) -> Vec<String> {
+    let ws = ws.display();
+    let mut lines = vec![format!("{ws} ({n} live leaders)")];
+    lines.extend(teams.iter().map(|team| format!("{team} team-agent send leader 'message' --workspace '{ws}' --team '{team}'")));
+    lines
+}
+
+fn collapsed(text: &str) -> Vec<String> {
+    text.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
 }
 
 #[track_caller]
@@ -301,8 +309,8 @@ fn twelve(fx: &Fx) -> (PathBuf, PathBuf) {
 #[serial(env)]
 fn r_default_view_lists_the_first_eight_rows_and_how_many_there_are() {
     let fx = Fx::new("cap");
-    let (first, _) = twelve(&fx);
-    let first = first.display().to_string();
+    let (first_ws, _) = twelve(&fx);
+    let first = first_ws.display().to_string();
     let mut wrong = Vec::new();
     for (filter, total) in [
         (vec!["leaders"], 12),
@@ -320,14 +328,11 @@ fn r_default_view_lists_the_first_eight_rows_and_how_many_there_are() {
         if (&cut["total"], &cut["hint"]) != (&json!(total), &json!(cut_hint(total))) {
             wrong.push(format!("{filter:?}: total={} hint={}", cut["total"], cut["hint"]));
         }
-        let mut expected = vec!["status\tterminal\taddress".to_string()];
-        expected.extend(all[..8].iter().map(|r| {
-            let socket = Path::new(r["tmux_endpoint"].as_str().unwrap()).file_name().unwrap().to_str().unwrap();
-            format!("LIVE\t{socket}:{}\t{}", r["pane_id"].as_str().unwrap(), address(r))
-        }));
+        // Every pane leads one team here, so leaders and rows are equally many. The text goes by workspace.
+        let mut expected = workspace_lines(&first_ws, 9, &["squad-a", "squad-b", "squad-c", "squad-d", "squad-e", "squad-f", "squad-g", "squad-h"]);
         expected.push(cut_hint(total));
         let human = fx.text(&filter);
-        if human.lines().collect::<Vec<_>>() != expected {
+        if collapsed(&human) != expected {
             wrong.push(format!("{filter:?}: text is\n{human}"));
         }
     }
@@ -394,12 +399,12 @@ fn g_nothing_is_added_when_nothing_is_cut_or_hidden() {
     assert_eq!(keys(&v), BTreeSet::from(["schema", "ok", "registry_dir", "ambiguous_names", "leaders"]), "{v:#}");
     assert_eq!(rows(&v).len(), 8, "eight rows are not cut: {v:#}");
     let text = fx.text(&["leaders"]);
-    assert_eq!(text.lines().count(), 9, "a header and eight rows, nothing else:\n{text}");
+    assert_eq!(text.lines().count(), 9, "a first line and eight leaders, nothing else:\n{text}");
 }
 
 #[test]
 #[serial(env)]
-fn r_an_ambiguous_short_name_is_said_once_and_counts_cut_registrations() {
+fn r_an_ambiguous_short_name_is_in_json_and_all_but_not_in_the_default_text() {
     let fx = Fx::new("twin");
     twelve(&fx);
     let all = rows(&fx.json(&["leaders", "--all", "--json"]));
@@ -408,16 +413,17 @@ fn r_an_ambiguous_short_name_is_said_once_and_counts_cut_registrations() {
         fx.rename(&all[index], name);
     }
     let v = fx.json(&["leaders", "--json"]);
-    let text = fx.text(&["leaders"]);
-    let said: Vec<&str> = text.lines().filter(|line| line.starts_with("Ambiguous")).collect();
+    assert_eq!(v["ambiguous_names"], json!(["solo", "twin"]), "listed names, counting cut registrations: {v:#}");
+    let said = |text: &str| text.lines().filter(|line| line.contains("mbiguous")).map(str::to_string).collect::<Vec<_>>();
+    let all = fx.text(&["leaders", "--all"]);
     assert_eq!(
-        (&v["ambiguous_names"], said),
-        (
-            &json!(["solo", "twin"]),
-            vec!["Ambiguous short name 'solo'; use the full address.", "Ambiguous short name 'twin'; use the full address."]
-        ),
-        "one line per listed ambiguous name, counting cut registrations:\n{text}"
+        said(&all),
+        ["solo", "twin", "unseen"].map(|name| format!("Ambiguous short name '{name}'; use the full address.")),
+        "--all says each ambiguous name once:\n{all}"
     );
+    // The default text prints no short name, so it has none to warn about.
+    let text = fx.text(&["leaders"]);
+    assert!(said(&text).is_empty(), "{text}");
 }
 
 #[test]
@@ -442,22 +448,21 @@ fn r_extra_lines_come_in_a_fixed_order() {
     fx.rename(&all[1], "twin");
 
     let text = fx.text(&["leaders"]);
-    let extra: Vec<&str> = text.lines().filter(|line| *line != "status\tterminal\taddress" && !line.starts_with("LIVE\t")).collect();
-    assert_eq!(
-        extra,
+    // The leader of the team whose member is closed is one of the ten.
+    let mut expected = workspace_lines(&ws, 10, &["closed", "team-0", "team-1", "team-2", "team-3", "team-4", "team-5", "team-6"]);
+    expected.extend(
         [
-            "Ambiguous short name 'twin'; use the full address.",
             "hidden 1 stale entries; use --stale to view or --prune to clean",
             "hidden 1 temporary-workspace entries; use --all to view",
-            closed_hint(1).as_str(),
-            cut_hint(9).as_str(),
-        ],
-        "{text}"
+            cut_hint(10).as_str(),
+        ]
+        .map(str::to_string),
     );
+    assert_eq!(collapsed(&text), expected, "{text}");
     let v = fx.json(&["leaders", "--json"]);
     assert_eq!(
-        (&v["total"], &v["hint"], &v["hidden_closed_teams"]),
-        (&json!(9), &json!(cut_hint(9)), &json!(1)),
+        (&v["total"], &v["hint"], v.get("hidden_closed_teams")),
+        (&json!(10), &json!(cut_hint(10)), None),
         "total counts the rows left after hiding: {v:#}"
     );
 }
@@ -768,7 +773,7 @@ fn lead(fx: &Fx, ws: &Path, socket: &Path, teams: Vec<(&'static str, Value)>) ->
 
 #[test]
 #[serial(env)]
-fn r_a_team_whose_members_are_all_closed_is_hidden_and_counted() {
+fn r_a_team_whose_members_are_all_closed_is_listed_like_any_other() {
     let fx = Fx::new("closed");
     let ws = fx.env.workspace("closed");
     let socket = fx.server("closed");
@@ -779,23 +784,32 @@ fn r_a_team_whose_members_are_all_closed_is_hidden_and_counted() {
     let mut wrong = Vec::new();
     for &team in &teams {
         let found = fx.json(&["leaders", "--search", team, "--json"]);
-        if row(&found, team).is_some() {
-            wrong.push(format!("{team} is listed"));
+        if row(&found, team).is_none_or(|row| row["status"] != "LIVE") {
+            wrong.push(format!("{team} is not listed"));
+        }
+        if found.get("hidden_closed_teams").is_some() {
+            wrong.push(format!("{team}: hidden_closed_teams={}", found["hidden_closed_teams"]));
+        }
+        // A search also finds the teams whose key contains this one.
+        let mut hits: Vec<&str> = teams.iter().copied().filter(|key| key.contains(team)).collect();
+        hits.sort_unstable();
+        let text = fx.text(&["leaders", "--search", team]);
+        if collapsed(&text) != workspace_lines(&ws, n, &hits) {
+            wrong.push(format!("{team}: text is\n{text}"));
         }
     }
     let ws_s = ws.display().to_string();
     for args in [vec!["leaders"], vec!["leaders", "--workspace", &ws_s]] {
         let v = fx.json(&[&args[..], &["--json"]].concat());
-        if !rows(&v).is_empty() || v["hidden_closed_teams"] != json!(n) || v.get("total").is_some() || v.get("hint").is_some() {
-            wrong.push(format!("{args:?}: {} rows, hidden_closed_teams={}, total={}, hint={}", rows(&v).len(), v["hidden_closed_teams"], v["total"], v["hint"]));
+        if rows(&v).len() != 8 || v["total"] != json!(n) || v.get("hidden_closed_teams").is_some() {
+            wrong.push(format!("{args:?}: {} rows, total={}, hidden_closed_teams={}", rows(&v).len(), v["total"], v["hidden_closed_teams"]));
         }
-        // Hiding emptied the view: the usual empty text, then what was hidden.
         let text = fx.text(&args);
-        if text.lines().collect::<Vec<_>>() != [EMPTY_VIEW, &closed_hint(n)] {
+        if text.contains("closed") && text.contains("hidden") {
             wrong.push(format!("{args:?}: text is\n{text}"));
         }
     }
-    assert!(wrong.is_empty(), "teams whose members are all closed are not in the default view:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "a live leader is listed whatever its members are:\n{}", wrong.join("\n"));
 }
 
 #[test]
@@ -814,33 +828,26 @@ fn g_a_team_that_may_still_have_an_open_member_is_listed() {
 
 #[test]
 #[serial(env)]
-fn g_an_unanswered_member_probe_keeps_the_team_listed() {
-    let fx = Fx::new("probe");
-    let ws = fx.env.workspace("probe");
-    let socket = fx.server("probe");
-    let target = fx.env.root().join("members.sock");
-    std::fs::write(&target, "").unwrap();
-    let pane = Pane { socket: target.clone(), session: "members".into(), id: "%1".into(), pid: 1 };
-    fx.team(&ws, "crew", Fx::receiver(&fx.codex(&socket)), json!({"agents": {"one": member(json!("running"), Some(&pane))}}));
-    for answer in [
-        "echo 'error connecting to it (Permission denied)' >&2; exit 1",
-        "echo 'no server running on /another.sock' >&2; exit 1",
-        "echo unreadable; exit 0",
-        "exit 0",
-    ] {
-        // Only calls that name the members' socket get this answer; the leader's probe is real.
-        let (dir, log) = fx.shim("tmux", &format!(
-            "case \" $* \" in *'{}'*) {answer};; esac\nexec '{}' \"$@\"", target.display(), fx.tmux.display()));
-        let v = fx.json_with(&["leaders", "--json"], Some(&dir));
-        let calls = std::fs::read_to_string(log).unwrap();
-        assert!(calls.contains("list-panes"), "fixture: the listing used the shim: {calls:?}");
-        assert_eq!(verdict(&v, "crew"), live(), "answer {answer:?}: {v:#}");
+fn r_a_listing_never_asks_the_server_of_a_member() {
+    let fx = Fx::new("unasked");
+    let ws = fx.env.workspace("unasked");
+    let (leaders, members) = (fx.server("leaders"), fx.server("members"));
+    let seat = fx.codex(&members);
+    let gone = Pane { id: "%9999".into(), ..seat.clone() };
+    for (team, pane) in [("open", &seat), ("closed", &gone)] {
+        fx.team(&ws, team, Fx::receiver(&fx.codex(&leaders)), json!({"agents": {"one": member(json!("running"), Some(pane))}}));
     }
+    let (dir, log) = fx.shim("tmux", &format!("exec '{}' \"$@\"", fx.tmux.display()));
+    let v = fx.json_with(&["leaders", "--json"], Some(&dir));
+    assert_eq!((verdict(&v, "open"), rows(&v).len()), (live(), 2), "{v:#}");
+    let calls = std::fs::read_to_string(log).unwrap();
+    assert!(calls.contains(leaders.to_str().unwrap()), "fixture: the listing used the shim: {calls:?}");
+    assert!(!calls.contains(members.to_str().unwrap()), "a member's server was asked: {calls}");
 }
 
 #[test]
 #[serial(env)]
-fn g_hiding_a_closed_team_changes_no_other_command_and_no_file() {
+fn g_listing_a_closed_team_changes_no_other_command_and_no_file() {
     let fx = Fx::new("kept");
     let ws = fx.env.workspace("kept");
     let socket = fx.server("kept");
@@ -925,7 +932,7 @@ fn sibling_owner(tag: &str, argv: impl Fn(&Fx) -> Vec<String>) -> (Value, (Strin
 
 #[test]
 #[serial(env)]
-fn g_a_team_hidden_for_its_closed_members_still_belongs_to_its_live_leader() {
+fn g_a_team_with_only_closed_members_still_belongs_to_its_live_leader() {
     let got = sibling_owner("sibling-live", |fx| vec![fx.bin("codex"), "-u".into()]);
     assert_eq!(got, (json!("another_live_leader"), live()));
 }
