@@ -22,9 +22,14 @@ use team_agent_contract::{
     providers::{owned_relay_worker, structured_leaf, ModelVerification},
 };
 
-fn wait(path: &Path) -> Result<Vec<u8>, String> {
+fn wait(path: &Path, mut child: Option<&mut std::process::Child>) -> Result<Vec<u8>, String> {
     let until = Instant::now() + Duration::from_secs(30);
     while Instant::now() < until {
+        if let Some(child) = &mut child {
+            if let Some(status) = child.try_wait().map_err(|_| INVALID)? {
+                return Err(format!("native process exited during startup: {status}"));
+            }
+        }
         match fs::read(path) {
             Ok(bytes) if !bytes.is_empty() => return Ok(bytes),
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => break,
@@ -66,13 +71,14 @@ impl Worker {
         &self,
         proof: &Proof,
         marker: &Marker,
+        child: &mut std::process::Child,
         mut params: Value,
     ) -> Result<Value, String> {
         identity::create(
             &self.dir.join("relay-native"),
             &json!({"pid":proof.pi,"marker":marker}),
         )?;
-        let binding = wait(&self.dir.join("relay-open"))?;
+        let binding = wait(&self.dir.join("relay-open"), Some(child))?;
         if Some(binding.as_slice())
             != self.grant["observation"]["binding"]
                 .as_str()
@@ -119,14 +125,13 @@ impl Worker {
 
     pub(crate) fn session_failure(&self, pid: u32, reason: &str) -> String {
         let reason = structured::failure_reason(reason);
-        if self.session.is_some() {
-            let _ = identity::create(
-                &self.dir.join("relay-session"),
-                &json!({"pid":pid,"binding":self.grant["observation"]["binding"],
-                    "cwd":self.grant["observation"]["cwd"]["path"],
-                    "error":reason}),
-            );
-        }
+        // Exclusive creation cannot replace a successful session receipt.
+        let _ = identity::create(
+            &self.dir.join("relay-session"),
+            &json!({"pid":pid,"binding":self.grant["observation"]["binding"],
+                "cwd":self.grant["observation"]["cwd"]["path"],
+                "error":reason}),
+        );
         reason
     }
 }
@@ -137,7 +142,7 @@ pub(crate) fn run(args: &[String]) -> Result<i32, String> {
     };
     let dir = PathBuf::from(dir);
     let grant: Value =
-        serde_json::from_slice(&wait(&dir.join("relay-grant"))?).map_err(|_| INVALID)?;
+        serde_json::from_slice(&wait(&dir.join("relay-grant"), None)?).map_err(|_| INVALID)?;
     let observation = &grant["observation"];
     let owner = &observation["directory"]["owner"];
     let pid = std::process::id();

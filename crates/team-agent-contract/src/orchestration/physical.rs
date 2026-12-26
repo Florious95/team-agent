@@ -13,7 +13,7 @@ use crate::host::{
     clock::Clock,
     command::RealCommandRunner,
     digest, digest_hex,
-    files::ScopedDirectory,
+    files::{DirectoryReceipt, ScopedDirectory},
     materialize::remove_quiescent,
     process::ProcessState,
     tmux::{CloseReceipt, HostLimits, SharedTmux, TmuxHost},
@@ -66,6 +66,23 @@ fn host_error(error: HostError) -> Error {
     } else {
         Error::Host(error.operation)
     }
+}
+fn relay_receipt(
+    dir: &ScopedDirectory, seat: &SeatRecord, binding: &str, pid: u32,
+) -> Result<Option<serde_json::Value>, Error> {
+    let Ok(bytes) = dir.read_file("relay-session", 64 * 1024) else { return Ok(None) };
+    if bytes.is_empty() { return Ok(None); }
+    let receipt: serde_json::Value = serde_json::from_slice(&bytes)?;
+    if receipt["pid"] != pid || receipt["binding"] != binding || receipt["cwd"] != serde_json::json!(seat.cwd.path) {
+        return Err(Error::Fence);
+    }
+    if let Some(reason) = receipt["error"].as_str() {
+        if reason.len() > 2048 || reason.chars().any(char::is_control) {
+            return Err(Error::Fence);
+        }
+        return Err(Error::StartupTimeout(format!("structured session failed: {reason}")));
+    }
+    Ok(Some(receipt))
 }
 fn confirm_close(receipt: CloseReceipt, shared: bool) -> Result<(), Error> {
     if receipt.shared_endpoint == shared
@@ -291,6 +308,28 @@ impl<'a> PhysicalRuntime<'a> {
         )
         .map_err(host_error)
     }
+    // A native option refusal can precede both image capture and relay-open.
+    // Accept only an error from this generation, never readiness or authority.
+    fn relay_refusal(
+        &self, seat: &SeatRecord, directory: &DirectoryReceipt, binding: &str, deadline: Duration,
+    ) -> Option<Error> {
+        if !crate::providers::owned_relay_worker(seat.provider.as_str()) || directory.owner != seat.identity {
+            return None;
+        }
+        let dir = ScopedDirectory::reopen(directory.clone()).ok()?;
+        let native: serde_json::Value = serde_json::from_slice(&dir.read_file("relay-native", 4096).ok()?).ok()?;
+        let pid = u32::try_from(native["pid"].as_u64()?).ok()?;
+        if pid == 0 || seat.process.as_ref().is_some_and(|p| p.pid != pid) { return None; }
+        let end = deadline.min(self.clock.now().saturating_add(Duration::from_millis(500)));
+        loop {
+            match relay_receipt(&dir, seat, binding, pid) {
+                Err(error @ Error::StartupTimeout(_)) => return Some(error),
+                Ok(None) if self.clock.now() < end => self.clock.sleep(
+                    self.settings.limits.poll_interval.min(end.saturating_sub(self.clock.now()))),
+                _ => return None,
+            }
+        }
+    }
     fn policy(
         &self,
         target: &TargetReceipt,
@@ -375,6 +414,8 @@ impl LifecycleHost for PhysicalRuntime<'_> {
                 self.settings.limits, RealCommandRunner::default()),
         }.map_err(host_error)?;
         let mut observation_error = None;
+        let mut binding = None;
+        let deadline = self.deadline()?;
         let spawned = host.spawn_owned_observed(
             descriptor,
             resolved,
@@ -383,11 +424,14 @@ impl LifecycleHost for PhysicalRuntime<'_> {
                 resources: seat.resources.clone(),
             },
             self.clock,
-            self.deadline()?,
-            &mut |receipt| observe(receipt).map_err(|error| {
-                observation_error = Some(error);
-                HostError::new("spawn observation persistence", crate::host::HostErrorKind::Unknown)
-            }),
+            deadline,
+            &mut |receipt| {
+                binding = Some(receipt.binding.clone());
+                observe(receipt).map_err(|error| {
+                    observation_error = Some(error);
+                    HostError::new("spawn observation persistence", crate::host::HostErrorKind::Unknown)
+                })
+            },
         );
         if let Some(error) = observation_error { return Err(error); }
         // Only the host's positive no-spawn receipt permits compensation.
@@ -395,7 +439,10 @@ impl LifecycleHost for PhysicalRuntime<'_> {
         if let Some(error) = spawned.problem {
             return Err(if !spawned.may_have_spawned && spawned.target.is_none() && spawned.pane.is_none() {
                 Error::SpawnNotStarted(error)
-            } else { host_error(error) });
+            } else {
+                binding.and_then(|key| self.relay_refusal(seat, host.directory().receipt(), &key, deadline))
+                    .unwrap_or_else(|| host_error(error))
+            });
         }
         let target = spawned
             .target
@@ -625,7 +672,8 @@ impl LifecycleHost for PhysicalRuntime<'_> {
         }
         let target = self.target(seat)?.clone();
         let deadline = self.deadline()?;
-        let mut host = self.reopen(&target, deadline)?;
+        let startup_error = |error| self.relay_refusal(seat, &target.directory, &target.binding, deadline).unwrap_or(error);
+        let mut host = self.reopen(&target, deadline).map_err(startup_error)?;
         let lane = host.acquire_lane(&target).map_err(host_error)?;
         let scoped = |scope, record: Vec<u8>, origin| ScopedSessionEvidence {
             scope, provider: seat.provider.clone(), native: seat.native.clone(), cwd: seat.cwd.clone(),
@@ -634,7 +682,7 @@ impl LifecycleHost for PhysicalRuntime<'_> {
         if crate::providers::owned_relay_worker(seat.provider.as_str()) {
             // The verified child has been published; only now start its native thread.
             host.validate_target(&target, self.clock, deadline)
-                .map_err(host_error)?;
+                .map_err(host_error).map_err(startup_error)?;
             if seat.session.is_none() {
                 host.directory()
                     .create_file("relay-open", target.binding.as_bytes())
@@ -649,23 +697,8 @@ impl LifecycleHost for PhysicalRuntime<'_> {
                 // The supervisor publishes a terminal error on the same bound
                 // receipt as readiness. Fail immediately; the child may already
                 // have exited, so don't require liveness to report a refusal.
-                let receipt = std::fs::read(target.directory.path.join("relay-session"))
-                    .ok().filter(|bytes| !bytes.is_empty());
-                if let Some(bytes) = receipt {
-                    let receipt: serde_json::Value = serde_json::from_slice(&bytes)?;
-                    if receipt["pid"] != target.process.identity.pid
-                        || receipt["binding"] != target.binding
-                        || receipt["cwd"] != serde_json::json!(seat.cwd.path)
-                    {
-                        return Err(Error::Fence);
-                    }
+                if let Some(receipt) = relay_receipt(host.directory(), seat, &target.binding, target.process.identity.pid)? {
                     if structured {
-                        if let Some(reason) = receipt["error"].as_str() {
-                            if reason.len() > 2048 || reason.chars().any(char::is_control) {
-                                return Err(Error::Fence);
-                            }
-                            return Err(Error::StartupTimeout(format!("structured session failed: {reason}")));
-                        }
                         match receipt["model_verification"].as_str() {
                             Some("verified") if receipt["model"].is_string() => {}
                             Some("unverified") if receipt["model"].is_null() || receipt["model"].is_string() => {}

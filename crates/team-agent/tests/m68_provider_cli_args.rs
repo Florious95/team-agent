@@ -48,6 +48,29 @@ impl Desk {
         for dir in ["work", "home"] { fs::create_dir(root.join(dir)).unwrap(); }
         Self { root }
     }
+    // A structured preview probes the native PATH command even without extra arguments.
+    fn with_probes(self) -> Self {
+        let source = self.put("bin/probe.c", r#"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc != 2 || strcmp(argv[1], "--version")) return 1;
+    const char *command = strrchr(argv[0], '/');
+    command = command ? command + 1 : argv[0];
+    if (!strcmp(command, "claude")) puts("2.1.353 (Claude Code)");
+    else if (!strcmp(command, "grok")) puts(GROK);
+    else { puts(CURSOR); usleep(100000); } /* Cursor discovery observes the running image. */
+}
+"#);
+        let bin = self.root.join("bin");
+        let image = bin.join("probe");
+        let out = Command::new("cc").arg(format!("-DGROK={GROK:?}")).arg(format!("-DCURSOR={CURSOR:?}"))
+            .arg("-o").arg(&image).arg(source).output().unwrap();
+        assert!(out.status.success(), "fixture: {}", String::from_utf8_lossy(&out.stderr));
+        for name in ["claude", "grok", "cursor-agent"] { fs::copy(&image, bin.join(name)).unwrap(); }
+        self
+    }
     fn work(&self) -> PathBuf { self.root.join("work") }
     fn put(&self, path: &str, text: &str) -> PathBuf {
         let path = self.root.join(path);
@@ -59,7 +82,7 @@ impl Desk {
     #[track_caller]
     fn ask(&self, args: &[&str]) -> (bool, Value, String) {
         let before = tree(&self.root);
-        let out = Command::new(ta_binary()).env_clear().env("HOME", self.root.join("home")).env("PATH", "/usr/bin:/bin")
+        let out = Command::new(ta_binary()).env_clear().env("HOME", self.root.join("home")).env("PATH", format!("{}/bin:/usr/bin:/bin", self.root.display()))
             .env("TMPDIR", self.root.path()).env("TEAM_AGENT_TEST_TMP", self.root.path())
             .current_dir(self.work()).args(args).args(["--dry-run", "--json"]).output().unwrap();
         assert_eq!(tree(&self.root), before, "a preview wrote something: {args:?}");
@@ -70,7 +93,8 @@ impl Desk {
     #[track_caller]
     fn start(&self, provider: &str, args: &[&str]) -> (bool, Value, String) {
         let list = json!(args).to_string();
-        self.ask(&["start", "echo", "--provider", provider, "--model", "m1", "--cli-args", &list])
+        let model = if matches!(provider, "pi" | "pi_tui") { "test/m1" } else { "m1" };
+        self.ask(&["start", "echo", "--provider", provider, "--model", model, "--cli-args", &list])
     }
     #[track_caller]
     fn takes(&self, provider: &str, args: &[&str]) {
@@ -89,7 +113,7 @@ impl Desk {
 
 #[test]
 fn every_provider_takes_its_own_flags_word_for_word() {
-    let desk = Desk::new("takes");
+    let desk = Desk::new("takes").with_probes();
     for provider in NON_PI {
         // Control: the same start without arguments is planned, and says nothing about them.
         let (ok, plan, text) = desk.ask(&["start", "echo", "--provider", provider, "--model", "m1"]);
@@ -229,7 +253,7 @@ fn codex_settings_are_managed_by_key() {
 
 #[test]
 fn flags_that_only_look_managed_are_passed() {
-    let desk = Desk::new("near");
+    let desk = Desk::new("near").with_probes();
     for provider in ["claude", "claude_code", "claude_tui", "claude_stream"] {
         desk.takes(provider, &["--agent", "mine", "--agents", "{}", "--add-dir", "a", "--add-dir", "b", "--settings", "x.json"]);
     }
@@ -569,6 +593,8 @@ fn a_flag_the_program_does_not_know_is_a_failed_start_with_its_own_words() {
     let out = rig.try_start(Some(&["--m68-flag", "x"]));
     let text = format!("{}{}", out.stdout, out.stderr);
     assert!(!out.is_success() && text.contains("unknown option '--m68-flag'"), "{text}");
+    assert!(!text.contains("NeedsRecovery") && !text.contains("refused_launch_still_active"), "{text}");
+    assert_eq!(rig.launches().len(), 1, "one refused worker launch");
     assert_eq!(rig.launches().iter().filter(|line| !line.iter().any(|a| a == "--m68-flag")).count(), 0, "never retried without it");
 }
 

@@ -235,7 +235,6 @@ fn advice(provider: &str, name: &str) -> &'static str {
         | "-f"
         | "--yolo"
         | "-y"
-        | "--approval-mode"
         | "--no-approve"
         | "approval_policy" => "use --bypass true",
         "--agent" if provider == "kiro" => {

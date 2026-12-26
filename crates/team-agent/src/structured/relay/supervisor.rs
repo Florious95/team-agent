@@ -1,8 +1,22 @@
 //! Child lifetime, stdio ownership and bounded shutdown.
 use super::*;
 use std::{
-    io, os::unix::process::ExitStatusExt, process::Child, sync::mpsc, thread, time::Duration,
+    io::{self, Read}, os::unix::process::ExitStatusExt, process::Child, sync::mpsc, thread, time::Duration,
 };
+
+// Drain from spawn, even while the relay waits for the host's release. Only a
+// bounded prefix is retained for startup refusal; never join on inherited pipes.
+pub(super) fn drain_stderr(child: &mut Child) -> Result<mpsc::Receiver<Vec<u8>>> {
+    let mut stderr = BufReader::new(child.stderr.take().ok_or(FAILED)?);
+    let (send, receive) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut prefix = Vec::new();
+        let _ = stderr.by_ref().take(4096).read_to_end(&mut prefix);
+        let _ = send.send(prefix);
+        let _ = io::copy(&mut stderr, &mut io::sink());
+    });
+    Ok(receive)
+}
 
 pub(super) fn supervise(
     listener: UnixListener,
@@ -12,19 +26,12 @@ pub(super) fn supervise(
     params: Value,
     worker: Option<&crate::contract_runtime::app_server::Worker>,
 ) -> Result<i32> {
-    let stderr = child.stderr.take().ok_or(FAILED)?;
-    thread::spawn(move || {
-        let _ = io::copy(&mut BufReader::new(stderr), &mut io::sink());
-    });
     let pipe = Pipe::start(
         child.stdin.take().ok_or(FAILED)?,
         child.stdout.take().ok_or(FAILED)?,
         identity::nonce()?,
         target.protocol.clone(),
-        worker
-            .map(|w| w.dialect().map_err(|e| w.session_failure(proof.pi, &e)))
-            .transpose()?
-            .flatten(),
+        worker.map(|w| w.dialect()).transpose()?.flatten(),
     );
     let queue = target.protocol.start(&pipe, params)?;
     let single = if let Some(worker) = worker {
@@ -32,9 +39,7 @@ pub(super) fn supervise(
             worker.session(&native.initial(&pipe, proof.pi)?)?;
             None
         } else {
-            let (session_id, model) = pipe
-                .open()
-                .map_err(|e| worker.session_failure(proof.pi, &e))?;
+            let (session_id, model) = pipe.open()?;
             let ready = Probe {
                 session_id,
                 session_file: None,
@@ -46,9 +51,7 @@ pub(super) fn supervise(
                 pi_pid: proof.pi,
                 relay_pid: proof.relay,
             };
-            worker
-                .session(&ready)
-                .map_err(|e| worker.session_failure(proof.pi, &e))?;
+            worker.session(&ready)?;
             Some(Single::new(ready, worker.leaf_launch()?.eof_grace))
         }
     } else {

@@ -93,7 +93,12 @@ fn direct_launch(
         let value = || args.get(i + 1).map(String::as_str);
         match flag {
             "-e" if !extension && Path::new(value()?).ends_with("team-mcp.ts") => extension = true,
-            "--name" if !named && agent.is_none_or(|a| value() == Some(a)) => named = true,
+            "--name" if !named && agent.is_none_or(|a| value() == Some(a)) => {
+                // The launch builder ends the managed prefix here. Check the literal
+                // role tail once, and bind every word except the mode pair below.
+                crate::native_args::validate("pi", args.get(i + 2..)?).ok()?;
+                named = true;
+            }
             "--mode" if !rpc && value()? == "rpc" => {
                 rpc = true;
                 i += 2;
@@ -112,7 +117,8 @@ fn direct_launch(
             | "--tui-mode"
             | "--provider"
             | "--api-key" => {}
-            "--offline" | "--no-skills" | "--no-prompt-templates" | "--no-themes" => {
+            _ if named && flag != "--mode"
+                || matches!(flag, "--offline" | "--no-skills" | "--no-prompt-templates" | "--no-themes") => {
                 stable.push(args[i].clone());
                 i += 1;
                 continue;

@@ -320,6 +320,7 @@ pub(crate) fn serve_native(
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|_| FAILED)?;
+        let stderr = supervisor::drain_stderr(&mut child)?;
         let result = (|| {
             let proof = Proof::new(&marker, child.id())?;
             let path = marker.dir()?.join("proof");
@@ -327,7 +328,7 @@ pub(crate) fn serve_native(
             let params = target.protocol.options(tail)?;
             let result = (|| {
                 let params = if let Some(w) = worker {
-                    w.release(&proof, &marker, params)?
+                    w.release(&proof, &marker, &mut child, params)?
                 } else {
                     params
                 };
@@ -338,11 +339,19 @@ pub(crate) fn serve_native(
             }
             result
         })();
-        if result.is_err() {
+        result.map_err(|error| {
             let _ = child.kill();
             let _ = child.wait();
-        }
-        result
+            let Some(worker) = worker else { return error };
+            let prefix = stderr.recv_timeout(std::time::Duration::from_millis(250)).unwrap_or_default();
+            let detail = String::from_utf8_lossy(&prefix);
+            let reason = if detail.trim().is_empty() {
+                error
+            } else {
+                format!("{error}; stderr: {}", super::failure_reason(detail.trim()))
+            };
+            worker.session_failure(child.id(), &reason)
+        })
     })();
     if marker.stamp() == Ok(socket) {
         identity::remove(&marker.socket, socket);
