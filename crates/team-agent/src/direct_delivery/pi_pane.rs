@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 pub(crate) const EMPTY: &str = "pi_pane: no Pi on the pane tty";
 const UNKNOWN: &str = "pi_pane: cannot verify a single foreground Pi on the pane tty";
 const CHANGED: &str = "pi_pane: occupant changed or is still starting";
-const CLAIM: &str = "pi_pane: identity or session mismatch; explicit claim required";
+pub(crate) const CLAIM: &str = "pi_pane: identity or session mismatch; explicit claim required";
 
 pub(super) fn identity_changed(error: &str) -> bool {
     error == CLAIM || error == CHANGED

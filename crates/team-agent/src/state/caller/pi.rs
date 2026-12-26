@@ -1,5 +1,5 @@
 //! Refresh only a verified Pi caller. A shell may outlive several Pi processes.
-use super::{endpoint, read_state, same_endpoint, PaneInfo, Path, Value, CONFLICT};
+use super::{endpoint, pane_ancestor, read_state, same_endpoint, PaneInfo, Path, Value, CONFLICT};
 use crate::direct_delivery::pi_pane;
 use crate::lifecycle::carrier;
 
@@ -81,9 +81,16 @@ pub(super) fn refresh_pi(
                 return Err(CONFLICT);
             }
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            match pi_pane::observe(&e, deadline) {
-                Ok(pi) => changed |= pi.bind(&d, &e, Some(chain)).map_err(|_| CONFLICT)?,
+            let pi = match pi_pane::observe(&e, deadline) {
+                Ok(pi) => pi,
                 Err(err) if err == pi_pane::EMPTY => continue,
+                Err(_) => return Err(CONFLICT),
+            };
+            // Pi can rebind across a root change. Ignore a stale pane address
+            // only after a refusal, never after a failed commit.
+            match pi.bind(&d, &e, Some(chain)) {
+                Ok(rebound) => changed |= rebound,
+                Err(err) if err == pi_pane::CLAIM && pane_ancestor(row, chain)?.is_none() => {}
                 Err(_) => return Err(CONFLICT),
             }
         }
