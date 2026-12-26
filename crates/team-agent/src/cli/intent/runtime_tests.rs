@@ -1035,6 +1035,7 @@ fn native_noop_compares_all_four_authoritative_launch_settings() {
         model: "original".into(),
         effort: None,
         bypass: true,
+        cli_args: vec![],
         body: "body".into(),
         prompt: Prompt {
             text: String::new(),

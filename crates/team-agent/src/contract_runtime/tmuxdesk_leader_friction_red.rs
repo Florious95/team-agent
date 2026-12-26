@@ -115,6 +115,7 @@ impl RecoveredWorkspace {
             model: model.into(),
             effort: None,
             bypass: false,
+            cli_args: vec![],
             body: body.clone(),
             prompt: Prompt {
                 text: body.clone(),

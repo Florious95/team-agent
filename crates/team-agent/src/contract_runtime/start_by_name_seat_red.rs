@@ -340,6 +340,7 @@ impl Fixture {
             model: "first-model".into(),
             effort: None,
             bypass: false,
+            cli_args: vec![],
             body: body.clone(),
             prompt: Prompt { text: body.clone(), sha256: digest(body.as_bytes()), sources: vec![] },
         }).unwrap();
