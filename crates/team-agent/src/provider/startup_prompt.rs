@@ -22,11 +22,6 @@ const TRUST_MARKERS: &[&str] = &[
     "Do you trust this folder?",
 ];
 const UPDATE_MARKERS: &[&str] = &["Update available!", "Update now"];
-const CLAUDE_TRUST_MARKERS: &[&str] = &[
-    "Is this a project you created or one you trust?",
-    "Yes, I trust this folder",
-    "No, exit",
-];
 pub const COPILOT_TRUST_PROMPT_MARKER: &str = include_str!("testdata/copilot-trust-prompt.txt");
 pub const COPILOT_READY_MARKER: &str = include_str!("testdata/copilot-ready-marker.txt");
 const COPILOT_TRUST_MARKERS: &[&str] = &[COPILOT_TRUST_PROMPT_MARKER];
@@ -105,22 +100,20 @@ pub fn classify_codex_startup_screen(output: &str) -> StartupScreenDecision {
 }
 
 pub fn classify_claude_startup_screen(output: &str) -> StartupScreenDecision {
-    classify_claude_screen(output, || None)
+    classify_claude_screen(output, || None).0
 }
 
+// The optional move is needed only when the live dialog has No selected.
 fn classify_claude_screen(
     output: &str,
     pane_width: impl FnOnce() -> Option<usize>,
-) -> StartupScreenDecision {
-    if has_active_claude_trust_shape(output)
-        && is_more_recent(max_rfind(output, CLAUDE_TRUST_MARKERS), rightmost_claude_input_prompt_glyph(output))
-    {
-        return StartupScreenDecision::AnswerWorkspaceTrust;
-    }
-    if claude_composer(output, pane_width).is_some() {
-        StartupScreenDecision::Ready
-    } else {
-        StartupScreenDecision::KeepPolling
+) -> (StartupScreenDecision, Option<Key>) {
+    use StartupScreenDecision::{AnswerWorkspaceTrust, KeepPolling, Ready};
+    match active_claude_trust(output) {
+        Some(ClaudeTrust::Yes) => (AnswerWorkspaceTrust, None),
+        Some(ClaudeTrust::No(direction)) => (AnswerWorkspaceTrust, Some(direction)),
+        None if claude_composer(output, pane_width).is_some() => (Ready, None),
+        None => (KeepPolling, None),
     }
 }
 
@@ -172,22 +165,48 @@ fn contains_numbered_menu_glyph(output: &str) -> bool {
     false
 }
 
-fn has_active_claude_trust_shape(output: &str) -> bool {
-    if !CLAUDE_TRUST_MARKERS
-        .iter()
-        .all(|marker| output.contains(marker))
-    {
-        return false;
-    }
-    output.lines().map(str::trim).any(|line| {
-        matches!(line, "❯ 1. Yes, I trust this folder" | "> 1. Yes, I trust this folder" | "❯ 2. No, exit" | "> 2. No, exit"
-            | "❯ Yes, I trust this folder" | "> Yes, I trust this folder" | "❯ No, exit" | "> No, exit")
-    })
+enum ClaudeTrust {
+    Yes,
+    No(Key),
 }
 
-fn claude_trust_reject_selected(output: &str) -> bool {
-    output.rsplit(CLAUDE_TRUST_MARKERS[0]).next().unwrap_or(output).lines().map(str::trim)
-        .any(|line| matches!(line, "❯ 2. No, exit" | "> 2. No, exit" | "❯ No, exit" | "> No, exit"))
+fn active_claude_trust(output: &str) -> Option<ClaudeTrust> {
+    let mut yes = false;
+    let mut no = false;
+    let mut selection = None;
+    // Stop at the newest question. Another selector or an input prompt
+    // below it means the choices no longer identify a single live dialog.
+    for line in output.lines().rev().map(str::trim) {
+        if line == "Trust this folder?"
+            || line.contains("Is this a project you created or one you trust?")
+        {
+            return selection.filter(|_| yes && no);
+        }
+        let selected = line.strip_prefix(['❯', '>']);
+        let label = selected.unwrap_or(line).trim_start();
+        let label = label
+            .strip_prefix("1. ")
+            .or_else(|| label.strip_prefix("2. "))
+            .unwrap_or(label)
+            .trim_start();
+        let choice = match label {
+            "Yes, I trust this folder" => {
+                yes = true;
+                ClaudeTrust::Yes
+            }
+            "No, exit" => {
+                no = true;
+                // Scanning upwards: a Yes already seen is below No.
+                ClaudeTrust::No(if yes { Key::Down } else { Key::Up })
+            }
+            _ if selected.is_some() => return None,
+            _ => continue,
+        };
+        if selected.is_some() && selection.replace(choice).is_some() {
+            return None;
+        }
+    }
+    None
 }
 
 // A custom status line may start with a chevron. Below a ruled composer
@@ -288,30 +307,6 @@ fn rightmost_copilot_input_prompt_glyph(output: &str) -> Option<usize> {
             }
         }
         offset += line.len();
-    }
-    best
-}
-
-fn rightmost_claude_input_prompt_glyph(output: &str) -> Option<usize> {
-    let mut best = rightmost_input_prompt_for_glyph(output, '❯');
-    best = max_two(best, rightmost_input_prompt_for_glyph(output, '>'));
-    best
-}
-
-fn rightmost_input_prompt_for_glyph(output: &str, glyph: char) -> Option<usize> {
-    let glyph_len = glyph.len_utf8();
-    let mut best = None;
-    let mut start = 0;
-    while let Some(rel) = output[start..].find(glyph) {
-        let abs = start + rel;
-        let tail_start = abs + glyph_len;
-        if tail_start <= output.len() && !is_numbered_menu_tail(&output[tail_start..]) {
-            best = Some(abs);
-        }
-        start = tail_start;
-        if start > output.len() {
-            break;
-        }
     }
     best
 }
@@ -470,21 +465,22 @@ pub(crate) fn poll_claude_startup(
                 String::new()
             }
         };
-        match classify_claude_screen(&screen, || transport.pane_width(target)) {
+        let (decision, direction) = classify_claude_screen(&screen, || transport.pane_width(target));
+        match decision {
             StartupScreenDecision::AnswerWorkspaceTrust => {
                 // This startup handler owns the newly launched worker's pane;
                 // its leader has already authorized this workspace. Folder trust
                 // is separate from the worker's unchanged permission mode.
-                let select_yes = claude_trust_reject_selected(&screen);
+                let select_yes = direction.is_some();
                 if select_yes && !select_negative_default {
                     sleep_between_polls(sleep_s);
                     continue;
                 }
-                // Current Claude lists the unnumbered No option first; older
-                // versions list numbered Yes first. Follow the observed order.
-                let direction = if screen.rfind("No, exit") < screen.rfind("Yes, I trust this folder") { Key::Down } else { Key::Up };
-                let keys = if select_yes { vec![direction, Key::Enter] } else { vec![Key::Enter] };
-                if let Err(error) = transport.send_keys(target, &keys) {
+                let keys: &[Key] = match direction {
+                    Some(key) => &[key, Key::Enter],
+                    None => &[Key::Enter],
+                };
+                if let Err(error) = transport.send_keys(target, keys) {
                     capture_error = Some(error.to_string());
                     break;
                 }
