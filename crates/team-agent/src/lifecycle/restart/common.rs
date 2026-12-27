@@ -107,7 +107,7 @@ pub(super) fn same_role_cohort_pre_spawn_error(
     operation: &str,
     targets: &[SameRoleCohortTarget],
 ) -> Option<String> {
-    same_role_cohort_error(transport, session_name, operation, targets, 0, true)
+    same_role_cohort_error(transport, session_name, operation, targets, 0, &[])
 }
 
 /// ---
@@ -120,8 +120,50 @@ pub(super) fn same_role_cohort_exactly_one_error(
     operation: &str,
     targets: &[SameRoleCohortTarget],
 ) -> Option<String> {
-    same_role_cohort_error(transport, session_name, operation, targets, 1, false)
+    same_role_cohort_error(transport, session_name, operation, targets, 1, &[])
 }
+
+/// Before binding is proved, a newly observed pane need not be one we spawned.
+pub(super) fn cleanup_unverified_replacements(
+    transport: &dyn crate::transport::Transport,
+    targets: &[SameRoleCohortTarget],
+    pre_spawn_pane_ids: &std::collections::BTreeSet<String>,
+) {
+    for target in targets {
+        if let Some(pane) = target
+            .expected_pane_id
+            .as_deref()
+            .filter(|p| !pre_spawn_pane_ids.contains(*p))
+        {
+            let _ = transport.kill_pane(&PaneId::new(pane));
+        }
+    }
+}
+
+/// The only allowed companion of a replacement is its own live original.
+/// Prove the entire batch safe before any individual retirement can start.
+pub(super) fn check_replacement_cohorts(
+    transport: &dyn crate::transport::Transport,
+    session_name: &SessionName,
+    carrier_state: &serde_json::Value,
+    targets: &[SameRoleCohortTarget],
+    originals: &[SameRoleCohortTarget],
+) -> Result<(), LifecycleError> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    if let Some(error) =
+        same_role_cohort_error(transport, session_name, "restart", targets, 1, originals)
+    {
+        return Err(LifecycleError::RequirementUnmet(error));
+    }
+    require_safe_carrier_targets(carrier_state, transport, |pane| {
+        originals
+            .iter()
+            .any(|old| old.expected_pane_id.as_deref() == Some(pane.pane_id.as_str()))
+    })
+}
+
 /// Refuse teardown or adoption of a protected carrier's containing pane.
 pub(in crate::lifecycle) fn require_safe_carrier_targets(
     state: &serde_json::Value,
@@ -161,7 +203,7 @@ pub(super) fn retire_expected_same_role_cohorts(
             continue;
         };
         let pane = crate::transport::PaneId::new(pane_id);
-        if transport.has_pane(&pane).ok().flatten() == Some(false) {
+        if original_pane_gone(transport, &pane) {
             continue;
         }
         require_safe_carrier_targets(carrier_state, transport, |target| target.pane_id == pane)
@@ -177,13 +219,20 @@ pub(super) fn retire_expected_same_role_cohorts(
     Ok(())
 }
 
+fn original_pane_gone(transport: &dyn crate::transport::Transport, pane: &PaneId) -> bool {
+    match transport.has_pane(pane) {
+        Ok(Some(present)) => !present,
+        _ => matches!(transport.liveness(pane), Ok(crate::transport::PaneLiveness::Dead)),
+    }
+}
+
 fn same_role_cohort_error(
     transport: &dyn crate::transport::Transport,
     session_name: &SessionName,
     operation: &str,
     targets: &[SameRoleCohortTarget],
     expected_live: usize,
-    expected_old_only: bool,
+    originals: &[SameRoleCohortTarget],
 ) -> Option<String> {
     let panes = match transport.list_targets() {
         Ok(panes) => panes,
@@ -229,22 +278,38 @@ fn same_role_cohort_error(
                 )),
             }
         }
-        if live_panes.len() != expected_live {
+        let old = originals
+            .iter()
+            .find(|old| old.agent_id == target.agent_id)
+            .and_then(|old| old.expected_pane_id.as_deref());
+        let mut expected = expected_live;
+        if let Some(id) = old {
+            if live_panes.iter().any(|pane| pane == id) {
+                expected += 1;
+            } else if !original_pane_gone(transport, &PaneId::new(id)) {
+                observation_proofs.push(format!(
+                    "{}:window={}:missing_original={id}:live_panes=[{}]",
+                    target.agent_id, target.window, live_panes.join(",")
+                ));
+            }
+        }
+        if live_panes.len() != expected {
             cardinality_proofs.push(format!(
                 "{}:window={}:live_panes=[{}]",
                 target.agent_id,
                 target.window,
                 live_panes.join(",")
             ));
-        } else if !expected_old_only {
-            let observed = live_panes.first().map(String::as_str);
+        } else if expected_live == 1 {
+            let observed = live_panes.iter().map(String::as_str).find(|&id| Some(id) != old);
             if target.expected_pane_id.as_deref() != observed {
                 binding_proofs.push(format!(
-                    "{}:window={}:expected_pane={}:observed_pane={}",
+                    "{}:window={}:expected_pane={}:observed_pane={}:live_panes=[{}]",
                     target.agent_id,
                     target.window,
                     target.expected_pane_id.as_deref().unwrap_or("<missing>"),
-                    observed.unwrap_or("<missing>")
+                    observed.unwrap_or("<missing>"),
+                    live_panes.join(",")
                 ));
             }
         }

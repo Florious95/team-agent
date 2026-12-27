@@ -938,27 +938,30 @@ fn restart_with_selected_team_and_transport(
     ) {
         Ok(panes) => panes,
         Err(error) => {
-            for target in &successful_targets {
-                if let Some(pane) = target
-                    .expected_pane_id
-                    .as_deref()
-                    .filter(|p| !pre_spawn_pane_ids.contains(*p))
-                {
-                    let _ = transport.kill_pane(&PaneId::new(pane));
-                }
-            }
+            cleanup_unverified_replacements(transport, &successful_targets, &pre_spawn_pane_ids);
             return Err(reject(error));
         }
     };
+    if let Some(mut error) =
+        actual_restart_spawn_binding_error(&successful_targets, &actual_spawn_panes)
+    {
+        // A pane added by a bystander during spawn is evidence, not ours to kill.
+        if let Err(proof) = check_replacement_cohorts(
+            transport,
+            &session_name,
+            &carrier_state,
+            &successful_targets,
+            &same_role_cohort_targets,
+        ) {
+            error.push_str(&format!("; {proof}"));
+        }
+        cleanup_unverified_replacements(transport, &successful_targets, &pre_spawn_pane_ids);
+        return Err(reject(LifecycleError::RequirementUnmet(error)));
+    }
     let reject_spawns = |error| {
         cleanup_actual_restart_spawns(transport, &actual_spawn_panes);
         reject(error)
     };
-    if let Some(error) =
-        actual_restart_spawn_binding_error(&successful_targets, &actual_spawn_panes)
-    {
-        return Err(reject_spawns(LifecycleError::RequirementUnmet(error)));
-    }
     // A remain-on-exit pane or wrapper shell can still be addressable after the
     // provider has died. Check the bound replacements before retiring originals.
     for target in &successful_targets {
@@ -1000,6 +1003,7 @@ fn restart_with_selected_team_and_transport(
         }
     }
     successful_targets.retain(|target| successful_agents.iter().any(|a| a.agent_id.as_str() == target.agent_id));
+    let mut old_successful_targets = same_role_cohort_targets;
     if fatal_resume_failure {
         cleanup_actual_restart_spawns(transport, &actual_spawn_panes);
         successful_agents.clear();
@@ -1021,42 +1025,21 @@ fn restart_with_selected_team_and_transport(
                     .map_err(|e| reject_spawns(LifecycleError::RequirementUnmet(e)))?;
             }
         }
-        // Pinned RPC clients retire only after the last fallible state commit;
-        // until then a rejected batch must be able to restore its old channel.
-        let old_successful_targets = same_role_cohort_targets
-            .iter()
-            .filter(|target| {
-                successful_agent_ids.contains(target.agent_id.as_str())
-                    && !frozen.contains_key(&target.agent_id)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        successful_targets.retain(|target| !frozen.contains_key(&target.agent_id));
-        let error = retire_expected_same_role_cohorts(
-            &selected.run_workspace,
+        old_successful_targets.retain(|target| successful_agent_ids.contains(target.agent_id.as_str()));
+        check_replacement_cohorts(
             transport,
+            &session_name,
             &carrier_state,
-            "restart",
+            &successful_targets,
             &old_successful_targets,
         )
-        .err()
-        .or_else(|| {
-            same_role_cohort_exactly_one_error(
-                transport,
-                &session_name,
-                "restart",
-                &successful_targets,
-            )
-        });
-        if let Some(error) = error {
-            return Err(reject_spawns(LifecycleError::RequirementUnmet(error)));
-        }
+        .map_err(reject_spawns)?;
+        // Pinned RPC clients have their own retirement authority below.
+        successful_targets.retain(|target| !frozen.contains_key(&target.agent_id));
     }
-    let rolled_back = batch.rollback(
-        &selected.run_workspace,
-        &selected.team_key,
-        &successful_agents,
-    )?;
+    let rolled_back = batch
+        .rollback(&selected.run_workspace, &selected.team_key, &successful_agents)
+        .map_err(reject_spawns)?;
     let mut topology_authority_agent_ids = successful_agents
         .iter()
         .map(|agent| agent.agent_id.as_str().to_string())
@@ -1109,35 +1092,47 @@ fn restart_with_selected_team_and_transport(
             topology_authority_agent_ids.push(id.to_string());
         }
     }
-    if !fatal_resume_failure && !successful_agents.is_empty() {
-        let generation = if live_worker_session_deferred_teardown {
-            inherited_generation
+    // A recreated session takes the first surviving worker's birth: a provider
+    // may have exited after release but before readiness.
+    let generation = successful_agents.first().and_then(|agent| {
+        if batch.deferred {
+            inherited_generation.as_deref()
         } else {
-            // A recreated session gets the first successful NEW worker's birth,
-            // not an arbitrary old stopped worker still present in the roster.
-            successful_agents.first().and_then(|agent| {
-                state
-                    .get("agents")?
-                    .get(agent.agent_id.as_str())?
-                    .get("spawned_at")?
-                    .as_str()
-                    .map(str::to_string)
-            })
-        };
-        if let Some(generation) = generation {
-            // A provider may have exited after release but before readiness.
-            if state["generation"] != generation {
-                transport
-                    .set_session_owner_with_generation(
-                        &session_name,
-                        &selected.run_workspace,
-                        &selected.team_key,
-                        &generation,
-                    )
-                    .map_err(|error| reject_spawns(LifecycleError::Transport(error.to_string())))?;
-                state["generation"] = serde_json::json!(generation);
+            state["agents"][agent.agent_id.as_str()]["spawned_at"].as_str()
+        }
+    });
+    let change = generation.filter(|generation| state["generation"] != *generation);
+    let previous_owner = if batch.deferred && change.is_some() {
+        transport
+            .session_owner(&session_name)
+            .map_err(|error| reject_spawns(LifecycleError::Transport(error.to_string())))?
+    } else {
+        None
+    };
+    let reject_commit = |error| {
+        let rejected = reject_spawns(error);
+        if let Some(owner) = &previous_owner {
+            if let Err(error) = transport.set_session_owner_with_generation(
+                &session_name,
+                Path::new(&owner.workspace),
+                &owner.team,
+                &owner.generation,
+            ) {
+                return LifecycleError::Transport(format!("{rejected}; restore owner: {error}"));
             }
         }
+        rejected
+    };
+    if let Some(generation) = change {
+        transport
+            .set_session_owner_with_generation(
+                &session_name,
+                &selected.run_workspace,
+                &selected.team_key,
+                generation,
+            )
+            .map_err(|error| reject_commit(LifecycleError::Transport(error.to_string())))?;
+        state["generation"] = serde_json::json!(generation);
     }
     if !topology_authority_agent_ids.is_empty() {
         save_restart_state_with_lifecycle_topology_authority_and_capture_backfill_skip(
@@ -1147,7 +1142,49 @@ fn restart_with_selected_team_and_transport(
             &capture_backfill_skip_agent_ids,
             &topology_authority_agent_ids,
         )
-        .map_err(reject_spawns)?;
+        .map_err(reject_commit)?;
+    }
+
+    // Commit point: keep every published replacement even if another seat's
+    // retirement fails. Never roll a row back to an already retired pane.
+    let mut lost_replacements = Vec::new();
+    if live_worker_session_deferred_teardown {
+        successful_agents.retain(|decision| {
+            let id = decision.agent_id.as_str();
+            let Some(target) = successful_targets.iter().find(|t| t.agent_id == id) else {
+                return true;
+            };
+            let retirement = old_successful_targets.iter().find(|t| t.agent_id == id).and_then(|old| {
+                retire_expected_same_role_cohorts(
+                    &selected.run_workspace,
+                    transport,
+                    &carrier_state,
+                    "restart",
+                    std::slice::from_ref(old),
+                )
+                .err()
+            });
+            let proof = same_role_cohort_exactly_one_error(
+                transport, &session_name, "restart", std::slice::from_ref(target),
+            );
+            let pane = target.expected_pane_id.as_deref().unwrap_or_default();
+            let error = match (retirement, proof) {
+                (None, None) => return true,
+                (Some(error), Some(proof)) => format!("{error}; {proof}"),
+                (Some(error), None) => format!("{error}; live_panes=[{pane}]"),
+                (None, Some(proof)) => proof,
+            };
+            if matches!(
+                transport.liveness(&PaneId::new(pane)),
+                Ok(crate::transport::PaneLiveness::Dead)
+            ) {
+                mark_agent_restart_failed(&mut state, decision, &error);
+                lost_replacements.push(id.to_string());
+            }
+            let _ = write_restart_agent_failed_event(&selected.run_workspace, decision, "retire", &error);
+            failed_agents.push(restart_failed_agent(decision, "retire", error));
+            false
+        });
     }
     #[cfg(unix)]
     for (id, mut guard) in frozen {
@@ -1157,6 +1194,20 @@ fn restart_with_selected_team_and_transport(
         let old = &batch.original["agents"][&id];
         if let Err(error) = guard.retire(&selected.run_workspace, old, transport) {
             failed_agents.push(restart_failed_agent(decision, "retire", error));
+        }
+    }
+    if !lost_replacements.is_empty() {
+        if let Err(error) = save_restart_state_with_lifecycle_topology_authority(
+            &selected.run_workspace,
+            &mut state,
+            &selected.team_key,
+            &lost_replacements,
+        ) {
+            for failure in &mut failed_agents {
+                if lost_replacements.iter().any(|id| id == failure.agent_id.as_str()) {
+                    failure.error.push_str(&format!("; recording lost replacement: {error}"));
+                }
+            }
         }
     }
     phase_timer.emit(
