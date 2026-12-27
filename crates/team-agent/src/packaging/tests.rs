@@ -362,6 +362,9 @@ fn install_skill_real_copy_removes_stale_files() {
     std::fs::create_dir_all(dest.join("references")).unwrap();
     let stale = dest.join("references").join("retired-guide.md");
     std::fs::write(&stale, b"left by an older release").unwrap();
+    // The marker that proves the explicit dest is an older copy of this skill.
+    let old_skill = dest.join("SKILL.md");
+    std::fs::write(&old_skill, b"---\nname: team-agent\n---\nolder release\n").unwrap();
 
     let opts = SkillInstallOptions {
         target: SkillTarget::Codex,
@@ -369,10 +372,15 @@ fn install_skill_real_copy_removes_stale_files() {
         dry_run: false,
         source,
     };
-    let outcomes = install_skill(&opts).expect("real install-skill");
+    let mut outcomes = install_skill(&opts).expect("real install-skill");
     assert!(!outcomes[0].dry_run);
     assert!(!stale.exists(), "a real install must not leave files of an older release behind");
-    assert_eq!(outcomes[0].removed_stale, vec![stale], "removed_stale records the stale file");
+    outcomes[0].removed_stale.sort();
+    assert_eq!(
+        outcomes[0].removed_stale,
+        vec![old_skill, stale],
+        "removed_stale records every file of the replaced directory"
+    );
     assert_eq!(std::fs::read(dest.join("SKILL.md")).unwrap(), body, "the source is copied");
     let _ = std::fs::remove_dir_all(&base);
 }

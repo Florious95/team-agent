@@ -112,7 +112,7 @@ fn install_skill_uninstall_acts_on_dest_and_leaves_the_default_home_destination_
     std::fs::write(default_dest.join("marker"), "default home skill\n").unwrap();
     let dest = root.join("scratch-dest/team-agent");
     std::fs::create_dir_all(&dest).unwrap();
-    std::fs::write(dest.join("SKILL.md"), "scratch\n").unwrap();
+    std::fs::write(dest.join("SKILL.md"), "---\nname: team-agent\n---\nscratch\n").unwrap();
     let dest_s = dest.display().to_string();
 
     let preview = install_skill(&root, &["--uninstall", "--target", "claude", "--dest", dest_s.as_str(), "--dry-run"]);
