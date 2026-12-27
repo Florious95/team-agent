@@ -446,6 +446,11 @@ pub enum StateWriteIntent<'a> {
     },
 }
 
+fn team_has_running_agent(team: &Value) -> bool {
+    team["agents"].as_object()
+        .is_some_and(|agents| agents.values().any(|agent| agent["status"] == "running"))
+}
+
 // S1a dispatch: every intent forwards to the same pre-S1a helper family; only naming shifted.
 // When S1b migrates a writer cluster, only the arms below change;
 // the callsites and tests keep talking to `StateRepository`.
@@ -480,36 +485,43 @@ fn route_direct(
         }
         // AnnotateTeamDepth also lives on the root save path.
         StateWriteIntent::AnnotateTeamDepth { .. } => Err(StateError::SaveFailed("team depth requires a bounded delta".into())),
-        // ShutdownTeam: scoped clean shutdown uses `save_team_scoped_state`;
-        // bare (non-scoped) shutdown uses `save_runtime_state`. The
-        // `team_key` presence encodes the same clean-vs-bare split as the
-        // pre-S1a `shutdown_with_transport_and_state` branch at cli/mod.rs:886/895.
         StateWriteIntent::ShutdownTeam { team_key, clean } => {
-            match team_key {
-                Some(key) => {
-                    // The explicit shutdown scope is canonical even if the legacy
-                    // projection identifies itself only by a session-name alias.
-                    let mut selected = state.clone();
-                    selected["team_key"] = Value::String(key.to_owned());
-                    helper_write_team_scoped(workspace, &selected)
-                }
-                None => helper_write_root(workspace, state),
-            }?;
+            if team_key.is_none() {
+                helper_write_root(workspace, state)?;
+            }
             if clean {
                 let key = team_key.map(str::to_owned)
                     .unwrap_or_else(|| super::projection::team_state_key(state));
                 let before = bounded_team_view(state, Some(&key))?;
                 if before.get("leader_receiver").is_some_and(Value::is_object) {
+                    if let Some(team) = team_key {
+                        // Worker stops survive a takeover. Publish them against the locked
+                        // roster, but defer the shutdown stamp until receiver release.
+                        super::persist::update_runtime_state_with_authority(
+                            workspace, &[], None, None,
+                            Some((team, &[], super::persist::SeatMerge::KeepForkTargets)),
+                            |latest| {
+                                let mut current = bounded_team_view(latest, Some(team))?;
+                                current["team_key"] = Value::from(team);
+                                if let Some(agents) = state["agents"].as_object() {
+                                    if let Some(roster) = current["agents"].as_object_mut() {
+                                        roster.extend(agents.clone());
+                                    } else {
+                                        current["agents"] = Value::Object(agents.clone());
+                                    }
+                                }
+                                Ok(super::projection::merge_committed_team(latest, &current, team))
+                            },
+                        )?;
+                    }
                     super::persist::update_runtime_state_with_receiver(workspace, &key, |latest| {
                         let mut current = bounded_team_view(latest, Some(&key))?;
-                        if current.get("status") != before.get("status")
+                        if (team_key.is_none() && current.get("status") != before.get("status"))
                             || current.get("team_owner") != before.get("team_owner")
                             || current.get("leader_receiver") != before.get("leader_receiver")
-                            || current.get("agents").and_then(Value::as_object).is_some_and(|agents|
-                                agents.values().any(|agent| agent["status"].as_str() == Some("running"))) {
+                            || team_has_running_agent(&current) {
                             return Err(StateError::SaveConflict("shutdown receiver changed before release".into()));
                         }
-                        // Clean legacy/root shutdowns may not yet carry the shutdown stamp.
                         current["status"] = Value::String("shutdown".into());
                         // Retain the owner's physical anchor, not a live delivery
                         // channel. A rolling upgrade may have an owner without a socket.
@@ -531,14 +543,33 @@ fn route_direct(
                         current["leader_receiver"] = Value::Null;
                         Ok(super::projection::merge_committed_team(latest, &current, &key))
                     })?;
+                    return Ok(());
                 }
+            }
+            if let Some(key) = team_key {
+                // The explicit scope is canonical even for a session-name alias.
+                let mut selected = state.clone();
+                selected["team_key"] = Value::String(key.to_owned());
+                helper_write_team_scoped(workspace, &selected)?;
             }
             Ok(())
         },
-        // PromoteLiveSiblingAfterShutdown writes the promoted projection at
-        // cli/mod.rs:3526 via the root helper.
         StateWriteIntent::PromoteLiveSiblingAfterShutdown => {
-            helper_write_root(workspace, state)
+            const SUPERSEDED: &str = "shutdown promotion superseded";
+            let Some(team) = state["active_team_key"].as_str() else { return Ok(()); };
+            match super::persist::update_runtime_state(workspace, |latest| {
+                let can_promote = latest["active_team_key"].as_str().is_some_and(|active| {
+                    active != team && latest["teams"][active]["status"] == "shutdown"
+                }) && team_has_running_agent(&latest["teams"][team]);
+                if !can_promote {
+                    // Abort before the merge can normalize even an unchanged legacy file.
+                    return Err(StateError::SaveConflict(SUPERSEDED.into()));
+                }
+                Ok(super::projection::project_top_level_view(latest, team))
+            }) {
+                Err(StateError::SaveConflict(reason)) if reason == SUPERSEDED => Ok(()),
+                result => result.map(|_| ()),
+            }
         }
         // RestartTeam: existing rebuild/common path uses
         // `save_team_scoped_state_with_lifecycle_topology_authority_and_capture_backfill_skip`
