@@ -15,6 +15,7 @@ use crate::lifecycle::launch::role_source::{
     materialize_latest_role, resolve_role_source, MaterializedRole,
 };
 use crate::lifecycle::launch::ForkCaptureSeed;
+use crate::lifecycle::lock::{acquire_seat_lifecycle_lock, LifecycleLockRequest};
 use crate::lifecycle::{
     AgentActionEnvelope, ForkAgentReport, ForkBackingState, LifecycleError, PiForkDetails,
     StartMode,
@@ -23,6 +24,7 @@ use crate::model::ids::AgentId;
 use crate::model::yaml::{self, Value as YamlValue};
 use crate::provider::{CaptureVia, CapturedSession, Confidence, Provider, RolloutPath, SessionId};
 use crate::state::selector::SelectedTeam;
+use crate::station::seat_store::{SeatManifest, SeatStore};
 use crate::transport::{BackendKind, SessionName, Transport, WindowName};
 
 use super::common::state_session_name;
@@ -62,6 +64,11 @@ struct StagedPiSession {
     sha256: String,
 }
 
+struct ForkPublication {
+    instance: String,
+    previous: Option<SeatManifest>,
+}
+
 struct SpecRegistration {
     path: PathBuf,
     previous_bytes: Option<Vec<u8>>,
@@ -85,6 +92,8 @@ pub(crate) fn fork_pi_new_seat_locked(
     let mut role: Option<MaterializedRole> = None;
     let mut spec_registration: Option<SpecRegistration> = None;
     let mut state_registered = false;
+    let mut _target_lock = None;
+    let mut publication = None;
     let mut spawn_attempted = false;
     let mut spawned = None;
     let mut panes_before = BTreeSet::new();
@@ -383,6 +392,14 @@ pub(crate) fn fork_pi_new_seat_locked(
         };
 
         phase = "p2_register";
+        // The caller holds the source lock. Serialize the new seat's registration
+        // through release and any compensation, including the one-row state write.
+        _target_lock = Some(acquire_seat_lifecycle_lock(LifecycleLockRequest {
+            workspace: run_workspace,
+            operation: "fork-agent",
+            team: Some(team_key),
+            agent_id: Some(target_agent_id),
+        })?);
         revalidate_source_binding(selected, source_agent_id, &binding)?;
         ensure_no_symlink_components(&spec_path, true)?;
         let current_spec_bytes = read_optional_bytes(&spec_path)?;
@@ -527,25 +544,62 @@ pub(crate) fn fork_pi_new_seat_locked(
             &safety,
             StartMode::Resumed,
         )?;
-        let updated_target = updated_state
-            .get("agents")
-            .and_then(|agents| agents.get(target_agent_id.as_str()))
-            .cloned()
-            .ok_or_else(|| {
-                LifecycleError::StatePersist("started Pi fork target row disappeared".to_string())
-            })?;
+        let id = target_agent_id.as_str();
+        let previous = crate::station::projection::target(run_workspace, team_key, id)
+            .map_err(LifecycleError::StatePersist)?;
+        let published =
+            crate::station::projection::publish(run_workspace, &mut updated_state, team_key, &[id]);
+        let updated_target = &updated_state["agents"][id];
+        let ours = |row: &JsonValue| {
+            row["pane_id"] == spawned_ref.spawn.pane_id.as_str()
+                && row["spawned_at"] == spawned_ref.spawned_at
+        };
+        let instance = if published.is_ok() {
+            // A rejected publication can project the winner's row back into state.
+            updated_target["station_instance_id"]
+                .as_str()
+                .filter(|_| ours(updated_target))
+                .map(str::to_owned)
+        } else {
+            // A directory sync can fail after the manifest was renamed into place.
+            crate::station::projection::target(run_workspace, team_key, id)
+                .ok()
+                .flatten()
+                .filter(|seat| ours(&seat.launch))
+                .map(|seat| seat.instance_id)
+        };
+        publication = instance.map(|instance| ForkPublication { instance, previous });
+        published.map_err(LifecycleError::StatePersist)?;
+        if publication.is_none() {
+            return Err(LifecycleError::StatePersist(format!(
+                "seat publication conflict for {team_key}/{id}"
+            )));
+        }
         crate::state::repository::StateRepository::new(run_workspace)
             .commit_fork_agent(
                 crate::state::repository::StateWriteIntent::ForkAgent {
                     team_key,
-                    agent_id: target_agent_id.as_str(),
+                    agent_id: id,
                 },
-                &updated_target,
+                updated_target,
             )
             .map_err(|error| LifecycleError::StatePersist(error.to_string()))?;
+        phase = "p4_release";
+        spawned_ref.release(run_workspace, team_key, target_agent_id, transport)?;
+
         phase = "p5_receipt";
         let staged_file = staged.as_ref().ok_or_else(|| {
             LifecycleError::StatePersist("Pi fork snapshot staging was lost".to_string())
+        })?;
+        write_fork_audit(
+            run_workspace,
+            &mut audit,
+            "succeeded",
+            "complete",
+            "not_required",
+        )
+        .map_err(|error| {
+            LifecycleError::StatePersist(format!("fork audit receipt failed: {error}"))
         })?;
         Ok(ForkAgentReport {
             source_agent_id: source_agent_id.clone(),
@@ -572,33 +626,12 @@ pub(crate) fn fork_pi_new_seat_locked(
         spec_registration: spec_registration.as_ref(),
         state_registered,
         staged: staged.as_ref(),
-        role: role.as_mut(),
+        publication: publication.as_ref(),
+        role: role.as_ref(),
     };
     match operation {
         Ok(report) => {
-            if let Err(error) = write_fork_audit(
-                run_workspace,
-                &mut audit,
-                "succeeded",
-                "complete",
-                "not_required",
-            ) {
-                let compensation = compensate_fork(
-                    run_workspace,
-                    team_key,
-                    target_agent_id,
-                    source_agent_id,
-                    transport,
-                    &session_name_for_audit(&selected.state),
-                    progress,
-                );
-                return Err(LifecycleError::StatePersist(if compensation.is_empty() {
-                    format!("fork succeeded but audit receipt failed: {error}")
-                } else {
-                    format!("fork succeeded but audit receipt failed: {error}; compensation incomplete: {compensation}")
-                }));
-            }
-            if let Some(role) = progress.role {
+            if let Some(role) = role.as_mut() {
                 role.keep();
             }
             Ok(report)
@@ -613,28 +646,28 @@ pub(crate) fn fork_pi_new_seat_locked(
                 &session_name_for_audit(&selected.state),
                 progress,
             );
-            let result = if compensation.is_empty() {
+            let result = if compensation.is_ok() {
                 "complete"
             } else {
+                if let Some(role) = role.as_mut() {
+                    role.keep();
+                }
                 "incomplete"
             };
             audit["failure"] = serde_json::json!(phase);
             let audit_error =
                 write_fork_audit(run_workspace, &mut audit, "failed", phase, result).err();
-            let audit_detail = audit_error
-                .map(|audit_error| format!("; failure receipt failed: {audit_error}"))
-                .unwrap_or_default();
-            if compensation.is_empty() && audit_detail.is_empty() {
-                Err(error)
-            } else if compensation.is_empty() {
-                Err(LifecycleError::StatePersist(format!(
-                    "{error}{audit_detail}"
-                )))
-            } else {
-                Err(LifecycleError::StatePersist(format!(
-                    "{error}; compensation incomplete: {compensation}{audit_detail}"
-                )))
+            if compensation.is_ok() && audit_error.is_none() {
+                return Err(error);
             }
+            let mut message = error.to_string();
+            if let Err(detail) = compensation {
+                message.push_str(&format!("; compensation incomplete: {detail}"));
+            }
+            if let Some(detail) = audit_error {
+                message.push_str(&format!("; failure receipt failed: {detail}"));
+            }
+            Err(LifecycleError::StatePersist(message))
         }
     }
 }
@@ -1341,7 +1374,8 @@ struct ForkProgress<'a> {
     spec_registration: Option<&'a SpecRegistration>,
     state_registered: bool,
     staged: Option<&'a StagedPiSession>,
-    role: Option<&'a mut MaterializedRole>,
+    role: Option<&'a MaterializedRole>,
+    publication: Option<&'a ForkPublication>,
 }
 
 fn compensate_fork(
@@ -1352,98 +1386,60 @@ fn compensate_fork(
     transport: &dyn Transport,
     session: &SessionName,
     progress: ForkProgress<'_>,
-) -> String {
-    let ForkProgress {
-        panes_before, spawn_attempted, spawned, spec_registration, state_registered, staged, role,
-    } = progress;
-    if let Some(staged) = staged {
-        if let Err(error) = verify_no_target_writer(
-            transport,
-            session,
-            target,
-            panes_before,
-            spawn_attempted,
-            spawned,
-        ) {
-            if let Some(role) = role {
-                role.keep();
+) -> Result<(), String> {
+    verify_no_target_writer(
+        transport,
+        session,
+        target,
+        progress.panes_before,
+        progress.spawn_attempted,
+        progress.spawned,
+    )?;
+    if let Some(publication) = progress.publication {
+        let conflict = || format!("seat changed during fork rollback: {team_key}/{target}");
+        if let Some(current) =
+            crate::station::projection::target(workspace, team_key, target.as_str())?
+        {
+            let store = SeatStore::new(workspace, current.scope)?;
+            let lock = store.lock()?;
+            if lock.read()?.ok_or_else(conflict)?.instance_id != publication.instance {
+                return Err(conflict());
             }
-            return error;
-        }
-        match read_optional_bytes(&staged.backing_path) {
-            Ok(Some(bytes)) if bytes == staged.bytes => {}
-            Ok(Some(_)) => {
-                if let Some(role) = role {
-                    role.keep();
-                }
-                return format!(
-                    "target Pi session has post-snapshot records; preserved {}",
-                    staged.backing_path.display()
-                );
+            if let Some(previous) = &publication.previous {
+                lock.publish(previous)?;
+            } else {
+                fs::remove_file(store.path()).map_err(|error| error.to_string())?;
             }
-            Ok(None) => {}
-            Err(error) => {
-                if let Some(role) = role {
-                    role.keep();
-                }
-                return format!("cannot verify target Pi backing before cleanup: {error}");
-            }
-        }
-    } else if spawn_attempted {
-        if let Err(error) = verify_no_target_writer(
-            transport,
-            session,
-            target,
-            panes_before,
-            spawn_attempted,
-            spawned,
-        ) {
-            if let Some(role) = role {
-                role.keep();
-            }
-            return error;
+        } else if publication.previous.is_some() {
+            return Err(conflict());
         }
     }
-
-    if state_registered {
-        let Some((staged, role_ref)) = staged.zip(role.as_deref()) else {
-            if let Some(role) = role {
-                role.keep();
-            }
-            return "fork state identity is unavailable; resources preserved".to_string();
-        };
-        if let Err(error) = rollback_fork_state(
+    if progress.state_registered {
+        let (staged, role) = progress
+            .staged
+            .zip(progress.role)
+            .ok_or("fork state identity is unavailable; resources preserved")?;
+        rollback_fork_state(
             workspace,
             team_key,
             target,
             source,
-            &staged.session_id,
-            &staged.backing_path,
-            role_ref.path(),
-        ) {
-            if let Some(role) = role {
-                role.keep();
-            }
-            return format!("state rollback failed: {error}");
-        }
+            staged,
+            role.path(),
+            progress.publication,
+        )
+        .map_err(|error| format!("state rollback failed: {error}"))?;
     }
-    if let Some(registration) = spec_registration {
-        if let Err(error) = rollback_fork_spec(registration, target.as_str()) {
-            if let Some(role) = role {
-                role.keep();
-            }
-            return format!("spec rollback failed: {error}");
-        }
+    if let Some(registration) = progress.spec_registration {
+        rollback_fork_spec(registration, target.as_str())
+            .map_err(|error| format!("spec rollback failed: {error}"))?;
     }
-    if let Some(staged) = staged {
-        if let Err(error) = remove_staged_session(staged, spawn_attempted) {
-            if let Some(role) = role {
-                role.keep();
-            }
-            return error;
-        }
+    // Pi may have appended records after release. Check file ownership and
+    // contents only after withdrawing the dead pane's registrations.
+    if let Some(staged) = progress.staged {
+        remove_staged_session(staged, progress.spawn_attempted)?;
     }
-    String::new()
+    Ok(())
 }
 
 fn verify_no_target_writer(
@@ -1487,7 +1483,9 @@ fn verify_no_target_writer(
             && pane.window_name.as_ref().map(WindowName::as_str) == Some(target.as_str())
     });
     if !exact {
-        let still_present = targets.iter().any(|pane| pane.pane_id == pane_id);
+        if !targets.iter().any(|pane| pane.pane_id == pane_id) {
+            return Ok(());
+        }
         if !panes_before.contains(pane_id.as_str()) {
             transport
                 .kill_pane(&pane_id)
@@ -1502,12 +1500,9 @@ fn verify_no_target_writer(
             }
             return Ok(());
         }
-        if still_present {
-            return Err(
-                "spawned pane is not owned by the target window; resources preserved".to_string(),
-            );
-        }
-        return Ok(());
+        return Err(
+            "spawned pane is not owned by the target window; resources preserved".to_string(),
+        );
     }
     transport
         .kill_pane(&pane_id)
@@ -1556,22 +1551,29 @@ fn rollback_fork_state(
     team_key: &str,
     target: &AgentId,
     source: &AgentId,
-    session_id: &SessionId,
-    backing_path: &Path,
+    staged: &StagedPiSession,
     role_path: &Path,
+    publication: Option<&ForkPublication>,
 ) -> Result<(), String> {
     let mut state = crate::state::projection::select_runtime_state(workspace, Some(team_key))
         .map_err(|error| error.to_string())?;
-    let agent = state
+    let Some(agent) = state
         .get("agents")
         .and_then(|agents| agents.get(target.as_str()))
-        .ok_or_else(|| "fork target row disappeared before rollback".to_string())?;
-    let backing_text = backing_path.to_string_lossy().to_string();
+    else {
+        return Ok(());
+    };
+    let backing_text = staged.backing_path.to_string_lossy();
     let role_text = role_path.to_string_lossy().to_string();
     if agent.get("owner_team_id").and_then(JsonValue::as_str) != Some(team_key)
         || agent.get("forked_from").and_then(JsonValue::as_str) != Some(source.as_str())
-        || agent.get("session_id").and_then(JsonValue::as_str) != Some(session_id.as_str())
-        || agent.get("rollout_path").and_then(JsonValue::as_str) != Some(backing_text.as_str())
+        || agent.get("session_id").and_then(JsonValue::as_str) != Some(staged.session_id.as_str())
+        || agent.get("rollout_path").and_then(JsonValue::as_str) != Some(backing_text.as_ref())
+        || agent["station_instance_id"]
+            .as_str()
+            .is_some_and(|instance| {
+                publication.is_none_or(|published| published.instance != instance)
+            })
         || agent.get("dynamic_role_file").and_then(JsonValue::as_str) != Some(role_text.as_str())
     {
         return Err("fork target row identity changed; left untouched".to_string());
@@ -1696,14 +1698,19 @@ fn remove_staged_session(staged: &StagedPiSession, remove_wrapper: bool) -> Resu
     ensure_no_symlink_components(&staged.backing_path, true).map_err(|error| error.to_string())?;
     match fs::symlink_metadata(&staged.backing_path) {
         Ok(_) => {
-            if file_identity(&staged.backing_path).ok() != Some(staged.identity)
-                || read_optional_bytes(&staged.backing_path)
-                    .map_err(|error| error.to_string())?
-                    .as_deref()
-                    != Some(staged.bytes.as_slice())
-            {
+            if file_identity(&staged.backing_path).ok() != Some(staged.identity) {
                 return Err(format!(
                     "target Pi backing is no longer the staged file; preserved {}",
+                    staged.backing_path.display()
+                ));
+            }
+            if read_optional_bytes(&staged.backing_path)
+                .map_err(|error| error.to_string())?
+                .as_deref()
+                != Some(staged.bytes.as_slice())
+            {
+                return Err(format!(
+                    "target Pi session has post-snapshot records; preserved {}",
                     staged.backing_path.display()
                 ));
             }
