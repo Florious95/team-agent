@@ -8,9 +8,6 @@ use std::path::{Path, PathBuf};
 // claude→ClaudeCode;all→None)。Python _skill_dest_dir 据 target 选 dir。
 // ───────────────────────────────────────────────────────────────────────
 
-
-
-
 // ───────────────────────────────────────────────────────────────────────
 // _skill_dest_dir (commands.py:467-472):claude→~/.claude/skills/team-agent,
 // 其余(含 codex)→~/.codex/skills/team-agent;All→None(非单 dir,fan-out)。
@@ -41,7 +38,6 @@ fn dest_dir_claude_resolves_to_dot_claude() {
         )))
     );
 }
-
 
 #[test]
 fn dest_dir_copilot_resolves_to_dot_copilot() {
@@ -184,12 +180,6 @@ fn version_serde_transparent_roundtrip() {
 // (WezTerm/ConPTY,见 transport-backend-design)。不假装兼容。
 // ───────────────────────────────────────────────────────────────────────
 
-
-
-
-
-
-
 // ───────────────────────────────────────────────────────────────────────
 // doctor — typed DoctorStatus (commands.py:218-260)。
 // error 路径 + 精确消息:
@@ -197,8 +187,6 @@ fn version_serde_transparent_roundtrip() {
 //   - unknown doctor gate → "unknown doctor gate: <g>"           (commands.py:235)
 //   - schema layout drift → HasBlockers{SchemaLayoutDrift}       (commands.py:242-250)
 // ───────────────────────────────────────────────────────────────────────
-
-
 
 /// TEST-SUPPORT seed helper (real impl — pure test scaffolding, uses rusqlite directly):
 /// build a workspace whose `.team/runtime/team.db` has the LEGACY drifted layout
@@ -224,12 +212,6 @@ fn seed_workspace_with_drifted_db(tag: &str) -> PathBuf {
     ws
 }
 
-
-
-
-
-
-
 // ───────────────────────────────────────────────────────────────────────
 // repair_schema — 转调 step 3 fix_schema_layout(workspace, SCHEMA_VERSION=3)。
 // (commands.py:239-240 doctor --fix-schema)。
@@ -239,17 +221,11 @@ fn seed_workspace_with_drifted_db(tag: &str) -> PathBuf {
 // 破坏性 rebuild 真路径 #[ignore](需真 db fixture / 真机)。
 // ───────────────────────────────────────────────────────────────────────
 
-
-
-
 // ───────────────────────────────────────────────────────────────────────
 // diagnose_path — bincheck.mjs printMissingBinDiagnostic 等价 (typed PathDiagnostic)。
 // bin 在 PATH → OnPath;不在 → NotOnPath{diagnostic}。Rust 无 npm → npmrc_prefix=None。
 // 纯逻辑可单测 (真探 PATH 部分 #[ignore])。
 // ───────────────────────────────────────────────────────────────────────
-
-
-
 
 // ───────────────────────────────────────────────────────────────────────
 // install_skill — cmd_install_skill (commands.py:451-481)。
@@ -374,14 +350,21 @@ fn install_skill_real_copy_removes_stale_files() {
     };
     let mut outcomes = install_skill(&opts).expect("real install-skill");
     assert!(!outcomes[0].dry_run);
-    assert!(!stale.exists(), "a real install must not leave files of an older release behind");
+    assert!(
+        !stale.exists(),
+        "a real install must not leave files of an older release behind"
+    );
     outcomes[0].removed_stale.sort();
     assert_eq!(
         outcomes[0].removed_stale,
         vec![old_skill, stale],
         "removed_stale records every file of the replaced directory"
     );
-    assert_eq!(std::fs::read(dest.join("SKILL.md")).unwrap(), body, "the source is copied");
+    assert_eq!(
+        std::fs::read(dest.join("SKILL.md")).unwrap(),
+        body,
+        "the source is copied"
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -391,9 +374,6 @@ fn install_skill_real_copy_removes_stale_files() {
 //   - installer 默认 skill_target = All (install.mjs:74 `--target all`).
 // 全副作用 #[ignore] (写 bin / 拷 skill / 探 PATH / 跑 doctor) — clean-install E2E.
 // ───────────────────────────────────────────────────────────────────────
-
-
-
 
 // ───────────────────────────────────────────────────────────────────────
 // §84 — packaging 绝不触发 provider client / prompt / token.
@@ -437,7 +417,6 @@ fn install_skill_dry_run_is_pure_no_provider_state() {
 // 后无 sh wrapper;但 PATH 诊断的 path_entries 分隔在 Windows 用 ';'。
 // 此处钉 diagnose_path 在空 PATH 时 path_entries==0 (bincheck.mjs:43 三元)。
 // ───────────────────────────────────────────────────────────────────────
-
 
 // ═══════════════ P2 FIX-LOOP RED (复绿即对抗 cross-model findings) ═══════════════
 
