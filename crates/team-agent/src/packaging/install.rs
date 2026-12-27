@@ -8,6 +8,24 @@ use super::types::{
     PackagingError, SkillDestDir, SkillInstallOptions, SkillInstallOutcome, SkillTarget, Version,
 };
 
+pub(crate) fn checked_skill_dest(dest: &Path) -> Result<SkillDestDir, PackagingError> {
+    let skill = dest.join("SKILL.md");
+    // A dangling link is not a missing destination. Check through directory links
+    // but keep the original path so replacement or removal only affects the link.
+    if dest.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        || std::fs::read_dir(dest).is_ok_and(|mut entries| entries.next().is_none())
+        || (skill.is_file()
+            && crate::compiler::read_front_matter(&skill).is_ok_and(|(meta, _)| {
+                meta.get("name").and_then(|v| v.as_str()) == Some("team-agent")
+            }))
+    {
+        return Ok(SkillDestDir(dest.to_path_buf()));
+    }
+    Err(PackagingError::InvalidOptions(format!(
+        "{} is not a team-agent skill directory",
+        dest.display()
+    )))
+}
 
 ///
 /// `team-agent install-skill`(`commands.py:451`)。repo `skills/team-agent/` → `~/.codex|.claude`。
@@ -30,7 +48,7 @@ pub fn install_skill(
     let mut out = Vec::new();
     for target in targets {
         let dest = match &opts.dest {
-            Some(dest) => SkillDestDir(dest.clone()),
+            Some(dest) => checked_skill_dest(dest)?,
             None => target.dest_dir(&home).ok_or_else(|| {
                 PackagingError::InvalidOptions("target all has no single dest".to_string())
             })?,
