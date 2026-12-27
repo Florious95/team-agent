@@ -816,7 +816,20 @@ fn plan_with_observer(
         }
         for id in &spec_ids {
             if !rows.contains_key(id) {
-                return Err(refusal(format!("SpecOnly {id}: state/spec mismatch")));
+                // With no row, only a compiled role can put this ID in the roster.
+                if !ids.contains(id) {
+                    plan.skipped.push(json!({"agent":id,"reason":"spec_only"}));
+                    continue;
+                }
+                let scope = format!(
+                    "--workspace {} --team {}",
+                    shell_quote(&selected.run_workspace.to_string_lossy()),
+                    shell_quote(&selected.team_key),
+                );
+                return Err(refusal(format!(
+                    "SpecOnly {id}: state/spec mismatch; rejoin with `team-agent start {id} {scope}` \
+                     or remove with `team-agent agent remove {id} --from-spec --confirm {scope}`"
+                )));
             }
         }
         ids.into_iter().collect()
