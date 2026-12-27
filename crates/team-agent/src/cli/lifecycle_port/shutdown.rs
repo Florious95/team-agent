@@ -60,19 +60,32 @@ pub fn shutdown(
                     .map_err(|error| CliError::Runtime(error.to_string()))?;
                 Ok(current)
             },
-        )??;
+        ).map_err(CliError::from).flatten();
         let scope = if member == root { team } else { Some(member.as_str()) };
-        let mut result = shutdown_selected(&run_ws, keep_logs, scope, state)?;
-        if member == root {
-            if !stopped.is_empty() { result["stopped_descendants"] = json!(stopped); }
-            return Ok(result);
-        }
-        if result["ok"] != true || result["verification_degraded"] == true {
-            return Ok(json!({"ok":false, "status":"dirty_state",
-                "reason":"descendant_shutdown_failed", "team":root,
-                "descendant":member, "descendant_receipt":result}));
-        }
-        stopped.push(member);
+        let outcome = state.and_then(|state| shutdown_selected(&run_ws, keep_logs, scope, state));
+        let mut receipt = match outcome {
+            Ok(result) if member == root => result,
+            Ok(result) if result["ok"] == true && result["verification_degraded"] != true => {
+                stopped.push(member);
+                continue;
+            }
+            Err(error) if stopped.is_empty() => return Err(error),
+            failure => {
+                let mut failed = if member == root {
+                    json!({"ok":false, "status":"failed", "team":root})
+                } else {
+                    json!({"ok":false, "status":"dirty_state", "reason":"descendant_shutdown_failed",
+                        "team":root, "descendant":member})
+                };
+                match failure {
+                    Ok(result) => failed["descendant_receipt"] = result,
+                    Err(error) => failed["error"] = json!(crate::redaction::redact_external_text(&error.to_string())),
+                }
+                failed
+            }
+        };
+        if !stopped.is_empty() { receipt["stopped_descendants"] = json!(stopped); }
+        return Ok(receipt);
     }
     unreachable!("family includes its root")
 }

@@ -412,6 +412,17 @@ fn run_canonical(command: &str, args: &[String], cwd: &Path) -> Result<CmdResult
     if intent.team.is_none() {
         intent.team.clone_from(&caller_team);
     }
+    if intent.verb == Verb::Stop && matches!(intent.subject, Subject::Team { .. }) && intent.team.is_none() {
+        use crate::state::paths::CommandScope;
+        let workspace = crate::model::paths::canonical_run_workspace(&intent.workspace)
+            .map_err(|error| refusal(error.to_string()))?;
+        if let CommandScope::Ambiguous(keys) = CommandScope::resolve_readonly(&workspace, None) {
+            return Err(usage(format!(
+                "stop: workspace has multiple alive teams ({}); pass `--team <key>` to choose one",
+                keys.join(", ")
+            )));
+        }
+    }
     if !super::arguments::has_flag(schema, args, "--fresh-roster") {
         if let Some(value) = runtime::roster_refusal(&intent, args)? {
             let mut result = CmdResult::from_json(value.clone(), intent.json);
