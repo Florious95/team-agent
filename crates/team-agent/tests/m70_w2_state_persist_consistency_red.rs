@@ -10,6 +10,8 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+// real-machine isolation: Rig::command clears the inherited environment, including TEAM_AGENT_WORKSPACE.
+// Rig::team_cmd runs the CLI with a private HOME, workspace, state file and TMUX socket.
 #[path = "fixtures/wp_t4/rig.rs"]
 mod rig;
 
