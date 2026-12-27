@@ -96,6 +96,7 @@ pub(crate) fn fork_pi_new_seat_locked(
     let mut publication = None;
     let mut spawn_attempted = false;
     let mut spawned = None;
+    let mut pane_verified = false;
     let mut panes_before = BTreeSet::new();
     let mut audit = serde_json::json!({
         "team": team_key,
@@ -531,6 +532,7 @@ pub(crate) fn fork_pi_new_seat_locked(
             &WindowName::new(target_agent_id.as_str()),
         )?;
 
+        pane_verified = true;
         phase = "p4_persist";
         let mut updated_state =
             crate::state::projection::select_runtime_state(run_workspace, Some(team_key))
@@ -623,6 +625,7 @@ pub(crate) fn fork_pi_new_seat_locked(
         panes_before: &panes_before,
         spawn_attempted,
         spawned: spawned.as_ref(),
+        pane_verified,
         spec_registration: spec_registration.as_ref(),
         state_registered,
         staged: staged.as_ref(),
@@ -1371,6 +1374,7 @@ struct ForkProgress<'a> {
     panes_before: &'a BTreeSet<String>,
     spawn_attempted: bool,
     spawned: Option<&'a super::common::SpawnedAgentWindow>,
+    pane_verified: bool,
     spec_registration: Option<&'a SpecRegistration>,
     state_registered: bool,
     staged: Option<&'a StagedPiSession>,
@@ -1394,6 +1398,7 @@ fn compensate_fork(
         progress.panes_before,
         progress.spawn_attempted,
         progress.spawned,
+        progress.pane_verified,
     )?;
     if let Some(publication) = progress.publication {
         let conflict = || format!("seat changed during fork rollback: {team_key}/{target}");
@@ -1437,7 +1442,10 @@ fn compensate_fork(
     // Pi may have appended records after release. Check file ownership and
     // contents only after withdrawing the dead pane's registrations.
     if let Some(staged) = progress.staged {
-        remove_staged_session(staged, progress.spawn_attempted)?;
+        let generation = progress
+            .spawned
+            .and_then(|spawn| spawn.plan.pi_editor_generation.as_deref());
+        remove_staged_session(staged, progress.spawn_attempted, generation)?;
     }
     Ok(())
 }
@@ -1449,6 +1457,7 @@ fn verify_no_target_writer(
     panes_before: &BTreeSet<String>,
     spawn_attempted: bool,
     spawned: Option<&super::common::SpawnedAgentWindow>,
+    pane_verified: bool,
 ) -> Result<(), String> {
     let pane_id = if let Some(spawned) = spawned {
         spawned.spawn.pane_id.clone()
@@ -1474,35 +1483,19 @@ fn verify_no_target_writer(
     } else {
         return Ok(());
     };
-    let targets = transport
-        .list_targets()
-        .map_err(|error| error.to_string())?;
-    let exact = targets.iter().any(|pane| {
-        pane.pane_id == pane_id
-            && pane.session.as_str() == session.as_str()
-            && pane.window_name.as_ref().map(WindowName::as_str) == Some(target.as_str())
-    });
-    if !exact {
-        if !targets.iter().any(|pane| pane.pane_id == pane_id) {
-            return Ok(());
-        }
-        if !panes_before.contains(pane_id.as_str()) {
-            transport
-                .kill_pane(&pane_id)
-                .map_err(|error| format!("could not stop newly spawned pane: {error}"))?;
-            let remaining = transport
-                .list_targets()
-                .map_err(|error| error.to_string())?;
-            if remaining.iter().any(|pane| pane.pane_id == pane_id) {
-                return Err(
-                    "newly spawned pane remains after kill; resources preserved".to_string()
-                );
-            }
-            return Ok(());
-        }
-        return Err(
-            "spawned pane is not owned by the target window; resources preserved".to_string(),
-        );
+    if panes_before.contains(pane_id.as_str()) {
+        return Err("spawned pane predates this fork; resources preserved".to_string());
+    }
+    // An unverified pane may never have been listable. Stop it by its spawn
+    // receipt; only a previously verified pane can be known to have exited.
+    if pane_verified
+        && !transport
+            .list_targets()
+            .map_err(|error| error.to_string())?
+            .iter()
+            .any(|pane| pane.pane_id == pane_id)
+    {
+        return Ok(());
     }
     transport
         .kill_pane(&pane_id)
@@ -1694,7 +1687,11 @@ fn capture_target_wrapper_identity(staged: Option<&mut StagedPiSession>) {
     }
 }
 
-fn remove_staged_session(staged: &StagedPiSession, remove_wrapper: bool) -> Result<(), String> {
+fn remove_staged_session(
+    staged: &StagedPiSession,
+    remove_wrapper: bool,
+    editor_generation: Option<&str>,
+) -> Result<(), String> {
     ensure_no_symlink_components(&staged.backing_path, true).map_err(|error| error.to_string())?;
     match fs::symlink_metadata(&staged.backing_path) {
         Ok(_) => {
@@ -1727,6 +1724,18 @@ fn remove_staged_session(staged: &StagedPiSession, remove_wrapper: bool) -> Resu
                 if metadata.file_type().is_file()
                     && staged.wrapper_identity == Some(identity_from_metadata(&metadata)) =>
             {
+                let root = &staged.seat_paths.runtime_root;
+                if let Some(generation) =
+                    editor_generation.filter(|_| staged.created_dirs.contains(root))
+                {
+                    let ready = root.join("editor-submit-ready");
+                    if fs::symlink_metadata(&ready)
+                        .is_ok_and(|meta| meta.is_file() && meta.len() == generation.len() as u64)
+                        && fs::read(&ready).is_ok_and(|bytes| bytes == generation.as_bytes())
+                    {
+                        fs::remove_file(ready).map_err(|error| error.to_string())?;
+                    }
+                }
                 fs::remove_file(&staged.seat_paths.wrapper).map_err(|error| error.to_string())?;
             }
             Ok(_) => return Err("target Pi wrapper is not a regular file; preserved".to_string()),
