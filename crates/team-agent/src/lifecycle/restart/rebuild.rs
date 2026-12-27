@@ -955,6 +955,18 @@ fn restart_with_selected_team_and_transport(
         ) {
             error.push_str(&format!("; {proof}"));
         }
+        // In a recreated session the only new pane in a seat's window is
+        // its replacement even when the spawn receipt returned a stale ID.
+        if !batch.deferred {
+            for target in &mut successful_targets {
+                let mut candidates = actual_spawn_panes.iter().filter(|pane| {
+                    pane.window_name.as_ref().is_some_and(|w| w.as_str() == target.window)
+                });
+                if let (Some(pane), None) = (candidates.next(), candidates.next()) {
+                    target.expected_pane_id = Some(pane.pane_id.as_str().to_owned());
+                }
+            }
+        }
         cleanup_unverified_replacements(transport, &successful_targets, &pre_spawn_pane_ids);
         return Err(reject(LifecycleError::RequirementUnmet(error)));
     }
@@ -1025,7 +1037,11 @@ fn restart_with_selected_team_and_transport(
                     .map_err(|e| reject_spawns(LifecycleError::RequirementUnmet(e)))?;
             }
         }
-        old_successful_targets.retain(|target| successful_agent_ids.contains(target.agent_id.as_str()));
+        // A stale row is not proof of an original pane to check or retire.
+        old_successful_targets.retain(|target| {
+            successful_agent_ids.contains(target.agent_id.as_str())
+                && target.expected_pane_id.as_ref().is_some_and(|id| pre_spawn_pane_ids.contains(id))
+        });
         check_replacement_cohorts(
             transport,
             &session_name,
@@ -1101,7 +1117,7 @@ fn restart_with_selected_team_and_transport(
             state["agents"][agent.agent_id.as_str()]["spawned_at"].as_str()
         }
     });
-    let change = generation.filter(|generation| state["generation"] != *generation);
+    let change = generation.filter(|generation| batch.deferred || state["generation"] != *generation);
     let previous_owner = if batch.deferred && change.is_some() {
         transport
             .session_owner(&session_name)
@@ -3155,14 +3171,18 @@ fn apply_marked_respawn(
             };
             if let Some(generation) = generation {
                 state["generation"] = serde_json::json!(generation);
-                transport
-                    .set_session_owner_with_generation(
-                        &spawn.spawn.session,
-                        run_workspace,
-                        team_key,
-                        generation,
-                    )
-                    .map_err(|error| LifecycleError::Transport(error.to_string()))?;
+                // Leave a live session's actual marker untouched until the
+                // batch has passed its checks and can roll the write back.
+                if !batch.deferred {
+                    transport
+                        .set_session_owner_with_generation(
+                            &spawn.spawn.session,
+                            run_workspace,
+                            team_key,
+                            generation,
+                        )
+                        .map_err(|error| LifecycleError::Transport(error.to_string()))?;
+                }
             }
         }
         let fresh = !matches!(decision.restart_mode, StartMode::Resumed);
