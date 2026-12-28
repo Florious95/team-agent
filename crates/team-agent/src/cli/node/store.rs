@@ -129,6 +129,10 @@ pub(super) fn save(path: &Path, registry: &impl Serialize) -> io::Result<()> {
 }
 
 impl Registry {
+    fn first_alias(&self, target: &str) -> Option<&String> {
+        self.nodes.iter().find_map(|(name, n)| (n.ssh_target == target).then_some(name))
+    }
+
     fn missing(&self, name: &str) -> Failure {
         let names = self.nodes.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
         Failure::new(
@@ -142,6 +146,15 @@ impl Registry {
 pub(super) fn lookup(workspace: &Path, name: &str) -> Result<Node, Failure> {
     let mut registry = read(&path(workspace))?;
     registry.nodes.remove(name).ok_or_else(|| registry.missing(name))
+}
+
+pub(super) fn registered_name(workspace: &Path, target: &str, preferred: &str) -> Option<String> {
+    let registry = read(&path(workspace)).ok()?;
+    if registry.nodes.get(preferred).is_some_and(|n| n.ssh_target == target) {
+        Some(preferred.to_owned())
+    } else {
+        registry.first_alias(target).cloned()
+    }
 }
 
 pub(super) fn lock(workspace: &Path) -> Result<fs::File, Failure> {
@@ -162,7 +175,7 @@ fn update(workspace: &Path, name: &str, node: Option<Node>) -> Result<Value, Fai
     let path = path(workspace);
     let _lock = lock(workspace)?;
     let mut registry = read(&path)?;
-    let remove = node.is_none();
+    let mut last_target = None;
     let receipt = if let Some(node) = node {
         let previous = registry.nodes.get(name);
         if previous.is_some_and(|n| n != &node) {
@@ -181,13 +194,19 @@ fn update(workspace: &Path, name: &str, node: Option<Node>) -> Result<Value, Fai
         registry.nodes.insert(name.into(), node);
         receipt
     } else {
-        registry.nodes.remove(name).ok_or_else(|| registry.missing(name))?;
+        let removed = registry.nodes.remove(name).ok_or_else(|| registry.missing(name))?;
+        if registry.first_alias(&removed.ssh_target).is_none() {
+            last_target = Some(removed.ssh_target);
+        }
         json!({"ok":true, "status":"removed", "node":name})
     };
     save(&path, &registry).map_err(|_| invalid(&path))?;
-    if remove {
-        let residuals =
-            super::returns::stop(workspace, |route| route.node == name, std::time::Duration::from_secs(10));
+    if let Some(target) = last_target {
+        let residuals = super::returns::stop(
+            workspace,
+            |route| route.target == target,
+            std::time::Duration::from_secs(10),
+        );
         if !residuals.is_empty() {
             return Ok(
                 json!({"ok":false, "status":"failed","node":name, "residuals":{"processes":residuals}}),

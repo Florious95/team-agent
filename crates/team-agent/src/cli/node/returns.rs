@@ -70,7 +70,7 @@ pub(super) fn identify(local: &Path, team: String) -> Option<Leader> {
 pub(in crate::cli) struct Route {
     pub team: String,
     pub node: String,
-    target: String,
+    pub(super) target: String,
     workspace: String,
     remote: String,
     after: String,
@@ -117,9 +117,11 @@ impl Route {
             })
     }
 
-    fn keep(&self, local: &Path) -> bool {
-        store::lookup(local, &self.node).is_ok_and(|node| node.ssh_target == self.target)
-            && alive(local, &self.team)
+    fn active_name(&self, local: &Path) -> Option<String> {
+        if !alive(local, &self.team) {
+            return None;
+        }
+        store::registered_name(local, &self.target, &self.node)
     }
 
     fn reap(&self, local: &Path) -> Vec<Value> {
@@ -146,7 +148,7 @@ impl Route {
         residuals
     }
 
-    fn fetch(&self, local: &Path) -> Result<page::Page, Problem> {
+    fn fetch(&self, local: &Path, node: &str) -> Result<page::Page, Problem> {
         for limit in [20, 1] {
             let args = [
                 "inbox",
@@ -164,12 +166,12 @@ impl Route {
                 "--json",
             ];
             let request = Request {
-                node: self.node.clone(),
+                node: node.to_owned(),
                 argv: args.into_iter().map(str::to_owned).collect(),
                 content_len: 0,
                 reply: Some(Return { holder: self.holder.clone(), hold: true }),
             };
-            match client::fetch(&self.target, &request, &mut || self.keep(local)) {
+            match client::fetch(&self.target, &request, &mut || self.active_name(local).is_some()) {
                 Ok(output) => return page::Page::parse(output, &self.remote, &self.after, limit),
                 Err(client::ReadError::Disconnected) => return Err(Problem::Offline),
                 Err(client::ReadError::Oversize) if limit == 20 => continue,
@@ -192,11 +194,9 @@ impl Route {
         let mut offline = None;
         let mut prior = None;
         let mut warned = false;
-        while self.keep(local) {
-            let result = self.fetch(local);
-            if !self.keep(local) {
-                break;
-            }
+        while let Some(node) = self.active_name(local) {
+            let result = self.fetch(local, &node);
+            let Some(node) = self.active_name(local) else { break };
             match result {
                 Ok(page) => {
                     retry = 1;
@@ -210,16 +210,13 @@ impl Route {
                         .as_ref()
                         .is_some_and(|p| p == &page.cursor || page.messages.iter().any(|m| p == &m.cursor))
                     {
-                        page::notify(local,&self.team,&self.node,"The node returned a repeated position. Check the mailbox with team-agent inbox leader.");
+                        page::notify(local,&self.team,&node,"The node returned a repeated position. Check the mailbox with team-agent inbox leader.");
                         break;
                     }
                     if page.cursor != self.after {
                         prior = Some(self.after.clone());
                     }
                     for message in page.messages {
-                        if !self.keep(local) {
-                            return Ok(());
-                        }
                         let cursor = message.cursor.clone();
                         let id = format!(
                             "node-{}",
@@ -228,8 +225,9 @@ impl Route {
                         // A prior reader can die between the durable append and
                         // the cursor rename. Never ask the station to replay it.
                         let stored = if first { page::stored(local, &self.team, &id) } else { Ok(false) };
+                        let Some(node) = self.active_name(local) else { return Ok(()) };
                         if stored.is_err()
-                            || (stored == Ok(false) && !message.deliver(local, &self.team, &self.node, &id))
+                            || (stored == Ok(false) && !message.deliver(local, &self.team, &node, &id))
                         {
                             failed = true;
                             first = true;
@@ -256,7 +254,7 @@ impl Route {
                 Err(Problem::Offline) => {
                     let since = offline.get_or_insert_with(Instant::now);
                     if !warned && since.elapsed().as_secs() >= 300 {
-                        page::notify(local,&self.team,&self.node,
+                        page::notify(local,&self.team,&node,
                             "The node has been unreachable for five minutes. Check the SSH connection. Automatic replies will keep retrying.");
                         warned = true;
                     }
@@ -270,14 +268,14 @@ impl Route {
                     if matches!(reason, Problem::Lost | Problem::Taken) {
                         fs::remove_file(&path)?;
                     }
-                    page::notify(local, &self.team, &self.node, note);
+                    page::notify(local, &self.team, &node, note);
                     break;
                 }
             }
             let until = Instant::now() + Duration::from_secs(retry);
             retry = (retry * 2).min(60);
             while Instant::now() < until {
-                if self.unknown && start.elapsed().as_secs() >= 120 || !self.keep(local) {
+                if self.unknown && start.elapsed().as_secs() >= 120 || self.active_name(local).is_none() {
                     return Ok(());
                 }
                 thread::sleep(
@@ -312,7 +310,7 @@ pub(super) fn activate(
     // Reuse the registry's transaction: removal cannot pass between checking
     // the address and publishing the child. The reader itself does not lock.
     let Ok(_lock) = store::lock(local) else { return false };
-    if !route.keep(local) {
+    if route.active_name(local).is_none() {
         return false;
     }
     let path = route.path(local);
