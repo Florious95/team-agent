@@ -79,6 +79,7 @@ fn register_app_server_binding_in_registry(
                     "source": "attach-app-server-leader",
                 }),
             );
+            crate::leader::registry_sweep::after_binding(&event_log);
             serde_json::json!({"status": "registered", "path": path.display().to_string()})
         }
         None => {

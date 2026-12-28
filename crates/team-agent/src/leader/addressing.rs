@@ -6,18 +6,98 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Eq, Hash, PartialEq)]
-pub(super) enum Conversation {
+pub(crate) enum Conversation {
     Pane(PathBuf, String),
     Host(u32, String),
     AppServer(String, String),
     Mailbox(String),
 }
 
+impl Conversation {
+    pub(crate) fn pane(socket: &str, pane: &str) -> Self {
+        Self::Pane(super::occupancy::socket_key(socket), pane.into())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn host(
+        workspace: &Path,
+        key: &str,
+        team: &Value,
+        published: bool,
+    ) -> Result<Self, String> {
+        use super::start::rpc;
+        let receiver = &team["leader_receiver"];
+        let unavailable = "leader_probe_unavailable";
+        let pid = rpc::process::pid(receiver).ok_or(unavailable)?;
+        if receiver["workspace"] != json!(workspace) || rpc::process::alive(receiver) != Some(true)
+        {
+            return Err(unavailable.into());
+        }
+        let session = if receiver["host"] == "external" {
+            rpc::external::probe(receiver).map_err(|_| unavailable)?;
+            let external = &receiver["external"];
+            external["native_session"]
+                .as_str()
+                .or_else(|| external["session"].as_str())
+                .ok_or(unavailable)?
+                .to_owned()
+        } else {
+            let directory = crate::direct_delivery::Directory {
+                workspace: workspace.into(),
+                team: Some(key.into()),
+                state: team.clone(),
+            };
+            let client =
+                crate::pi_rpc::Client::resolve(&directory, "leader").map_err(|_| unavailable)?;
+            // Discovery checks publication. A workspace lookup only needs the native proof.
+            let proof = if published {
+                client.ready()
+            } else {
+                client.probe()
+            }
+            .map_err(|_| unavailable)?;
+            if proof.cwd != workspace {
+                return Err(unavailable.into());
+            }
+            proof.session_id
+        };
+        Ok(Self::Host(pid, session))
+    }
+
+    pub(crate) fn app_server(receiver: &Value) -> Result<Self, String> {
+        let unavailable = "leader_probe_unavailable";
+        let binding =
+            crate::codex_app_server::binding_from_receiver(receiver).map_err(|_| unavailable)?;
+        let probe = crate::codex_app_server::attach_probe(&binding.socket, &binding.thread_id)
+            .map_err(|_| unavailable)?;
+        if probe.session_id != binding.session_id || probe.cwd != binding.cwd {
+            return Err(unavailable.into());
+        }
+        Ok(Self::AppServer(binding.socket, binding.thread_id))
+    }
+}
+
+/// Only group endpoints which the caller has already verified as live.
+pub(crate) fn representatives<'a>(
+    state: &'a Value,
+    groups: HashMap<Conversation, Vec<&'a str>>,
+) -> impl Iterator<Item = (&'a str, Vec<&'a str>)> {
+    groups.into_values().map(move |mut keys| {
+        keys.sort_unstable();
+        let key = state["active_team_key"]
+            .as_str()
+            .filter(|k| keys.contains(k))
+            .unwrap_or(keys[0]);
+        (key, keys)
+    })
+}
+
 pub(crate) struct Leader {
     pub team: String,
-    teams: Vec<String>,
+    pub teams: Vec<String>,
+    pub receiver: Value,
     parent: Option<String>,
-    recorded_parent: Option<String>,
+    pub recorded_parent: Option<String>,
 }
 
 pub(crate) fn live(workspace: &Path, state: &Value) -> Vec<Leader> {
@@ -48,18 +128,14 @@ pub(super) fn collect(
 
     let mut primary = HashMap::new();
     let mut leaders = BTreeMap::new();
-    for mut keys in groups.into_values() {
-        keys.sort_unstable();
-        let key = state["active_team_key"]
-            .as_str()
-            .filter(|k| keys.contains(k))
-            .unwrap_or(keys[0]);
+    for (key, keys) in representatives(state, groups) {
         primary.extend(keys.iter().map(|&team| (team, key)));
         leaders.insert(
             key,
             Leader {
                 team: key.into(),
                 teams: keys.into_iter().map(String::from).collect(),
+                receiver: teams[key]["leader_receiver"].clone(),
                 recorded_parent: teams[key]["parent_team_key"].as_str().map(String::from),
                 parent: None,
             },

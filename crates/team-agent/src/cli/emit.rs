@@ -45,7 +45,7 @@ fn emit_with_json_order(
         CmdOutput::Json(value) => {
             let value = crate::redaction::redact_external_value(value);
             if as_json {
-                if value["schema"] == "team-agent.leaders.v2" {
+                if value["schema"] == "team-agent.leaders.v2" && value["leaders"].is_array() {
                     // Keep a single JSON document, but give each route one searchable line.
                     let mut fields = value.as_object()?.iter().filter(|(k, _)| *k != "leaders")
                         .map(|(k, v)| format!("{}:{v}", json!(k))).collect::<Vec<_>>();
@@ -325,6 +325,10 @@ pub(super) fn emit_result(r: CmdResult) -> ExitCode {
     write_result(&r, text)
 }
 
+fn write_observation(rendered: output_limit::Rendered) -> ExitCode {
+    write_result(&rendered.result, rendered.text)
+}
+
 fn write_result(r: &CmdResult, text: Option<String>) -> ExitCode {
     let persisted_message_id = match &r.output {
         CmdOutput::Json(value) => value["message_id"].as_str(),
@@ -485,25 +489,28 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
         },
         Locate => {
             let parsed = parse_args(args);
-            let workspace = workspace(&parsed, cwd);
+            let parsed = LocateArgs {
+                workspace: workspace(&parsed, cwd),
+                team: parsed.team,
+                search: parsed.search,
+                all: super::arguments::has_flag(command, args, "--all"),
+                json: parsed.json,
+            };
             let team = parsed.team.as_deref();
-            let mut value = match crate::direct_delivery::locate(&workspace, team) {
+            let value = match crate::direct_delivery::locate_filtered(
+                &parsed.workspace, team, parsed.search.as_deref(), parsed.all,
+            ) {
                 Ok(value) => value,
-                Err(_) if crate::direct_delivery::directory_with_reason(&workspace, team)
-                    .is_err_and(|e| matches!(e.code, "team_key_not_found" | "state_not_found" | "workspace_not_found")) =>
+                Err(error) if matches!(error.code, "team_key_not_found" | "state_not_found" | "workspace_not_found") =>
                 {
                     let error = team.map_or_else(|| "team not started".into(), |name| format!("team not started: {name}"));
                     return Ok(emit_unlogged_error(
                         command, error, "Use team-agent start AGENT [--team TEAM] before looking up endpoints.", parsed.json,
                     ));
                 }
-                Err(error) => return Err(CliError::Usage(error)),
+                Err(error) => return Err(CliError::Usage(error.message)),
             };
-            if parsed.json {
-                let state = crate::direct_delivery::snapshot(&workspace).map_err(CliError::Usage)?;
-                value["shared_rosters"] = crate::state::roster_siblings::shared_rosters(&workspace, &state, parsed.team.as_deref());
-            }
-            Ok(emit_result(CmdResult::from_json(value, parsed.json)))
+            Ok(write_observation(output_limit::locate(value, &parsed)))
         },
         Migrate => {
             #[cfg(unix)] {
@@ -553,7 +560,7 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
         }
         Doctor => cmd_doctor(&doctor_args(args, cwd)).map(emit_result),
 
-        Leaders => cmd_leaders(&leaders_args(args, cwd)?).map(emit_result),
+        Leaders => Ok(write_observation(leaders::render(&leaders_args(args, cwd)?))),
         Models => cmd_models(&models_args(args)?).map(emit_result),
         Kiro => Ok(emit_result(cmd_kiro_leader(args))),
 
@@ -671,7 +678,7 @@ pub(super) fn command_help(command: Option<&str>) -> String {
         "send" => ("Start does not send a task. Use team-agent send AGENT MESSAGE to assign the first task.\n<agent> is an agent name from the read-only endpoint snapshot.\nChoose exactly one message source: MESSAGE..., --file PATH or --stdin (read until EOF). Text must be nonempty UTF-8 without NUL. File and stdin preserve trailing newlines.\nPaste + Enter completes synchronously without coordinator queues or SQLite writes. Physical success is not provider acceptance.\n--socket SOCKET --pane TARGET [--dialect PROVIDER] pastes straight into any tmux pane without team state or caller checks. The snapshot provider, or for raw sends the pane's running command, selects the native sequence: Claude/Cursor/Antigravity 100ms, Grok 150ms, Pi/Codex no floor, then one Enter; unknown programs get one Enter.\nExplicit double-enter submits twice; cursor-double-enter retains Cursor\'s 100ms floor. A raw send presses one extra Enter only when its text is provably still in the composer; nothing is retyped and there is never a third Enter.\n--mailbox appends to the independent inbox without injecting into the conversation.\n--task ID opens a task for the recipient before live submission. Add --report-status done,failed to restrict report_result to a comma-separated list of exact, case-sensitive statuses. A stored result closes the task.\nUse --detail when sending for the full receipt (including dedupe_key and delivery evidence). Do not resend to get details.\n--bare is trusted leader/operator native input to one live non-leader worker (Claude/Codex/Pi only). It preserves one nonblank line up to 512 UTF-8 bytes, rejects control characters and /exit or /quit (use team-agent stop <agent>), and requires an empty idle composer. It conflicts with mailbox, fanout, raw endpoints and task/presentation flags. With --file or --stdin, --bare rejects even a trailing newline; nothing is trimmed.\nBare uses exact stdin-buffer bytes, no heading/token/Codex newline, a 100ms floor and one Enter. Pi uses bracketed paste; Claude/Codex do not. The inbox audit records framing=bare; uncertain input is never automatically replayed. In --detail, accepted=null and session_binding=not_reobserved are not native completion or session reconciliation. Tokens after -- are payload.",
             "team-agent send worker 'Calculate 245 * 37 and reply to the leader.'\nteam-agent send worker 'Review the changes' --workspace . --team help-demo\nteam-agent send leader 'Status update from my team' --workspace ../other-project --team other-team\nteam-agent send worker 'Read this when next available' --mailbox\nteam-agent send worker --stdin <<'EOF'\nReview `src/main.rs` and report back.\nEOF",
             "Physical submission is not acceptance or completion. Wait for pushed replies; use inbox/status/doctor only for a deliberate one-shot inspection, never polling or repeated sends."),
-        "locate" => ("Read the endpoint snapshot and list live tmux panes without starting or contacting the coordinator.",
+        "locate" => ("Read the endpoint snapshot and list live tmux panes without starting or contacting the coordinator.\nSeats recorded as running but not found are listed as unavailable. Stopped seats and ended teams are only counted; --all lists them.\n--search matches part of a team or agent name, or a whole pane id or provider. Output over 8192 bytes is refused with counts; narrow it with --search or --team.",
             "team-agent locate --workspace . --json\nteam-agent locate --team help-demo", "Use the socket, pane_id and dialect for raw send, or the agent name for workspace-scoped send."),
         "schedule" => ("add requires exactly one of --in or --every and non-empty --text. Durations are positive integers followed by ms, s, m, h or d.\nlist shows active reminders; cancel takes the sched_<hex> id returned by add.",
             "team-agent schedule add --in 10m --text 'Check progress'\nteam-agent schedule add --every 1h --text 'Review status'\nteam-agent schedule list --json\nteam-agent schedule cancel sched_1",
@@ -696,8 +703,8 @@ pub(super) fn command_help(command: Option<&str>) -> String {
             "team-agent agent fork worker --as experiment\nteam-agent agent fork worker --as experiment --workspace . --team help-demo --json", "Prefer team-agent agent fork worker --as experiment where admitted. Inspect status before sending work; finish with team-agent stop experiment or the explicit agent remove operation."),
         "remove-agent" => ("Explicit removal requires --confirm. Spec-defined agents also require --from-spec; dynamic agents do not.\nDeletes only the managed role copy, not external user files. Stop a running agent first.\n--force stops/removes a running agent only with explicit authorization and the original safety checks.",
             "team-agent agent remove reviewer --confirm\nteam-agent agent remove reviewer --from-spec --confirm --workspace . --team help-demo --json", "Prefer team-agent agent remove reviewer --confirm with any required --from-spec. Save replies first and verify the resulting scope/status; do not force-clean other agents."),
-        "leaders" => ("Lists live leaders by default; --all includes stale registrations and --stale selects stale entries.\nQUERY/--search filters workspace/team/name. --prune removes verified retired registrations; preview with --dry-run.",
-            "team-agent leaders\nteam-agent leaders --all --json\nteam-agent leaders --prune --dry-run", "One live leader: team-agent send leader 'message' --workspace DIR. Several: use the printed command. Registry cleanup is not process shutdown."),
+        "leaders" => ("Lists live leaders by default, one entry per leader; --all includes stale registrations and --stale selects stale entries.\nQUERY/--search matches part of a workspace, team or name, or a whole pane id, provider or session id. Output over 8192 bytes is refused with counts; narrow it with --search or --workspace.\n--prune removes verified retired registrations; preview with --dry-run.",
+            "team-agent leaders\nteam-agent leaders --search TEXT --json\nteam-agent leaders --prune --dry-run", "One live leader: team-agent send leader 'message' --workspace DIR. Several: use the printed command. Registry cleanup is not process shutdown."),
         "doctor" => ("Checks the selected team’s six runtime links: scope, host, seats, storage, dispatch, and return.\nDiagnosis does not execute repairs. The storage probe uses a self-cleaning scratch file.",
             "team-agent doctor --workspace .\nteam-agent doctor --workspace . --team help-demo --json", "Follow the actual issue and selected-team scope. A suggested repair is not an executed repair. Wait for pushed replies. Do not poll; rerun only after a new event, relevant action or explicit request."),
         "approvals" => ("Optional <agent> selects one agent. Observes permission prompts without granting approval.",
@@ -2108,6 +2115,14 @@ fn leaders_args(args: &[String], cwd: &Path) -> Result<LeadersArgs, CliError> {
                 prune = true;
             }
             "--dry-run" => dry_run = true,
+            "--" => {
+                if let Some(value) = args.get(i + 1) {
+                    if query.replace(value.clone()).is_some() {
+                        return Err(CliError::Usage("leaders accepts only one QUERY or --search TEXT".into()));
+                    }
+                }
+                break;
+            }
             "--search" => {
                 let Some(value) = args.get(i.saturating_add(1)) else {
                     return Err(CliError::Usage(
@@ -2127,7 +2142,7 @@ fn leaders_args(args: &[String], cwd: &Path) -> Result<LeadersArgs, CliError> {
                 }
             }
             value if value.starts_with("--search=") => {
-                let value = value.trim_start_matches("--search=").to_string();
+                let value = value["--search=".len()..].to_string();
                 if query.replace(value).is_some() {
                     return Err(CliError::Usage(
                         "leaders accepts only one QUERY or --search TEXT".to_string(),

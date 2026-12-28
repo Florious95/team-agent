@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) mod followup;
+mod locate;
+pub use locate::locate;
+pub(crate) use locate::locate_filtered;
 mod member;
 pub(crate) use member::member_directory;
 #[cfg(unix)]
@@ -152,12 +155,9 @@ fn matches_selector(requested: &str, key: &str, value: &Value) -> bool {
             .any(|name| field(value, name) == Some(requested))
 }
 
-fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str>, cli: bool)
-    -> Result<(Directory, bool), AddressError> {
-    let workspace = crate::model::paths::canonical_run_workspace(workspace)
-        .map_err(|e| AddressError::new("internal_runtime_error", e.to_string()))?;
-    let snapshot = snapshot(&workspace).map_err(|error| {
-        let runtime = crate::model::paths::runtime_dir(&workspace);
+fn snapshot_with_reason(workspace: &Path) -> Result<Value, AddressError> {
+    snapshot(workspace).map_err(|error| {
+        let runtime = crate::model::paths::runtime_dir(workspace);
         if matches!(runtime.parent().unwrap().try_exists(), Ok(false)) {
             return AddressError::new("workspace_not_found", "No Team Agent workspace found; select one with --workspace <path>.");
         }
@@ -167,7 +167,14 @@ fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str
             return AddressError::new("state_not_found", "No runtime state found; select an initialized workspace with --workspace <path>.");
         }
         AddressError::new("internal_runtime_error", error)
-    })?;
+    })
+}
+
+fn select_directory(workspace: &Path, team: Option<&str>, recipient: Option<&str>, cli: bool)
+    -> Result<(Directory, bool), AddressError> {
+    let workspace = crate::model::paths::canonical_run_workspace(workspace)
+        .map_err(|e| AddressError::new("internal_runtime_error", e.to_string()))?;
+    let snapshot = snapshot_with_reason(&workspace)?;
     let Some(teams) = snapshot
         .get("teams")
         .and_then(Value::as_object)
@@ -1441,98 +1448,6 @@ pub fn send(endpoint: &Endpoint, text: &str) -> Result<Value, String> {
         json!({"status": "sent", "recipient": endpoint.agent, "pane_id": endpoint.pane_id,
         "dialect": endpoint.dialect, "delivery": "physical", "accepted": null}),
     )
-}
-
-/// List proven live endpoints and explain unavailable worker addresses.
-pub fn locate(workspace: &Path, team: Option<&str>) -> Result<Value, String> {
-    let snapshot = snapshot(workspace)?;
-    let selectors: Vec<Option<String>> = if let Some(team) = team {
-        vec![Some(team.to_string())]
-    } else if let Some(teams) = snapshot
-        .get("teams")
-        .and_then(Value::as_object)
-        .filter(|t| !t.is_empty())
-    {
-        teams.keys().cloned().map(Some).collect()
-    } else {
-        vec![None]
-    };
-    let mut endpoints = Vec::new();
-    let mut unavailable: Vec<Value> = Vec::new();
-    for team in selectors {
-        let directory = directory(workspace, team.as_deref())?;
-        for agent in std::iter::once("leader".to_string()).chain(directory.agents()) {
-            #[cfg(unix)]
-            if agent == "leader" && directory.state["leader_receiver"].get("host").is_some() {
-                let r = &directory.state["leader_receiver"];
-                if crate::leader::start::rpc::process::live(&directory.workspace, r) {
-                    let mut item = json!({"workspace":directory.workspace,"team":directory.team,"agent":agent,"provider":r["provider"],"host":r["host"],"transport_kind":r["mode"]});
-                    if r["host"] == "process" {
-                        item["attach"] = json!(crate::structured::attach_command(
-                            &directory.workspace,
-                            directory.team.as_deref().unwrap_or_default(),
-                            &agent
-                        ))
-                    }
-                    endpoints.push(item);
-                } else {
-                    unavailable.push(json!({"workspace":directory.workspace,"team":directory.team,"agent":agent,"delivery_error":"structured leader not verified"}))
-                }
-                continue;
-            }
-            let live = (|| {
-                let endpoint = directory.endpoint(&agent)?;
-                #[cfg(unix)]
-                if crate::structured::managed(directory.recipient(&agent)?) {
-                    crate::pi_rpc::probe(&directory.workspace, directory.team.as_deref().ok_or("pi_rpc: team missing")?, &agent)?;
-                    return Ok(endpoint);
-                }
-                directory.verify_endpoint(&agent, &endpoint, Instant::now() + Duration::from_secs(5))?;
-                let output = tmux(&endpoint.socket)
-                    .args(["display-message", "-p", "-t", &endpoint.pane_id, "#{pane_dead}"])
-                    .output().map_err(|e| e.to_string())?;
-                if !output.status.success() {
-                    return Err(format!("tmux observation failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
-                }
-                if output.stdout != b"0\n" { return Err("pane_not_live".into()); }
-                Ok(endpoint)
-            })();
-            match live {
-                Ok(endpoint) => {
-                    let mut item = json!({"workspace":directory.workspace,"team":directory.team,
-                        "agent":endpoint.agent,"socket":endpoint.socket,"pane_id":endpoint.pane_id,"dialect":endpoint.dialect});
-                    #[cfg(unix)]
-                    {
-                        let recipient = directory.recipient(&agent)?;
-                        if recipient.get("nested_worker").is_none() {
-                            let team = directory.team.as_deref().unwrap_or_default();
-                            if crate::pi_rpc::selected(recipient) {
-                                item["pi_rpc_attach"] = json!(crate::pi_rpc::attach_command(
-                                    &directory.workspace,
-                                    team,
-                                    &agent
-                                ));
-                            } else if crate::structured::managed(recipient) {
-                                item["attach"] = json!(crate::structured::attach_command(
-                                    &directory.workspace,
-                                    team,
-                                    &agent
-                                ));
-                            }
-                        }
-                    }
-                    endpoints.push(item);
-                }
-                Err(error) if agent != "leader" || error.starts_with("leader_identity_") => {
-                    let action = directory.recovery_action(&agent, &error);
-                    unavailable.push(json!({"workspace":directory.workspace,"team":directory.team,"agent":agent,
-                        "candidate":null,"delivery_error":error,"action":action}));
-                }
-                Err(_) => {}
-            }
-        }
-    }
-    Ok(json!({"endpoints": endpoints, "unavailable":unavailable}))
 }
 
 #[cfg(test)]
