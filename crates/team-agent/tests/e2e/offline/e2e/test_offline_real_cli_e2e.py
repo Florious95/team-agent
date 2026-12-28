@@ -50,14 +50,14 @@ def test_e2e_offline_real_cli_core_flows():
     rows = _parallel()
     cases = {(r["lane"], r["scenario"]): r for r in rows}
     common = {"cold-0", "cold-100", "cold-500", "busy", "restart"}
-    extra = {"pi": {"leader", "instant", "stop"}, "claude": set(), "codex": {"leader"}}
+    extra = {"pi": {"leader", "instant", "stop", "fork"}, "claude": set(), "codex": {"leader"}}
     assert len(cases) == len(rows) and set(cases) == {
         (lane, case) for lane in CONFIGS for case in common | extra[lane]}
     for (lane, case), r in cases.items():
         assert r["ok"] and r["start"]["ok"] and r["requests"] > 0
         assert r["developer_role" if lane == "codex" else "worker_role_and_mcp"]
         assert r["egress"]["loopback"] == 204 and r["egress"]["tcp"] == "EPERM"
-        count = 2 if case in ("restart", "busy") else 1
+        count = 2 if case in ("restart", "busy", "fork") else 1
         for i in range(1, count + 1):
             assert r[f"send{i}"]["delivery"] == "physical"
             delivery = r["mcp_reply"] if lane == "claude" else r[f"reply{i}"]["delivery"]
@@ -79,6 +79,10 @@ def test_e2e_offline_real_cli_core_flows():
     assert cases["claude", "busy"]["queue"] == "absorbed_mid_turn"
     assert cases["codex", "busy"]["busy_input_seen"]
     assert cases["pi", "leader"]["empty_workspace"]
+    fork = cases["pi", "fork"]["fork"]
+    assert fork["ok"] and fork["status"] == "forked" and fork["backing_state"] == "verified"
+    assert fork["release_waiters"] == 0 and fork["source_unchanged"] and cases["pi", "fork"]["inherited_messages"] >= 4
+    assert len(set(cases["pi", "fork"]["native_uuids"])) == 2 and not cases["pi", "fork"]["exit"]["worker_alive"]
     assert cases["claude", "cold-0"]["isolated_config"]
     assert cases["codex", "leader"]["managed_leader"]
 
@@ -90,4 +94,4 @@ if __name__ == "__main__":
     if "--json" in sys.argv:
         print(json.dumps(_parallel()))
     else:
-        print("PASS test_e2e_offline_real_cli_core_flows: 21/21 flows, 19 clean cases, parallel overlap")
+        print("PASS test_e2e_offline_real_cli_core_flows: 22/22 flows, 20 clean cases, parallel overlap")

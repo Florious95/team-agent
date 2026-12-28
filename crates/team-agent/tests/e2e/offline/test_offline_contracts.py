@@ -75,7 +75,7 @@ def test_wire_requests_drive_tool_replay():
     for (lane, scenario), row in cases.items():
         assert row["requests"] >= 2 and row["start"]["ok"]
         assert row["developer_role" if lane == "codex" else "worker_role_and_mcp"]
-        for i in range(1, 3 if scenario in ("busy", "restart") else 2):
+        for i in range(1, 3 if scenario in ("busy", "restart", "fork") else 2):
             send = row[f"send{i}"]
             assert send["stored"] and send["live"] and send["delivery"] == "physical"
             assert (f"reply{i}" if lane == "codex" else f"result:reply{i}") in row["steps"]
@@ -113,13 +113,15 @@ def test_startup_and_busy_input_races():
 def test_parallel_runs_require_full_coverage():
     cases = _cases()
     common = {"cold-0", "cold-100", "cold-500", "busy", "restart"}
-    extra = {"pi": {"instant", "stop", "leader"}, "claude": set(), "codex": {"leader"}}
+    extra = {"pi": {"instant", "stop", "leader", "fork"}, "claude": set(), "codex": {"leader"}}
     require(set(cases) == {(p, s) for p in extra for s in common | extra[p]}, "incomplete lane coverage")
     assert len({r["binary_sha256"] for r in cases.values()}) == 1
     for r in cases.values():
         assert r["ok"] and r["stop"]["ok"] and r["cleanup"] == "clean"
     pi = cases["pi", "restart"]["native_uuids"]
     assert len(pi) == 2 and pi[0] == pi[1] and cases["pi", "stop"]["exit"]["tmux_listeners"] == 0
+    fork, twin = cases["pi", "fork"]["fork"], cases["pi", "fork"]["native_uuids"]
+    assert fork["status"] == "forked" and fork["release_waiters"] == 0 and len(set(twin)) == 2
     claude = cases["claude", "restart"]
     assert claude["restart"]["mode"] == "resumed" and claude["start"]["pid"] != claude["restart"]["pid"]
     codex = cases["codex", "restart"]

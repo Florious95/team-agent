@@ -23,8 +23,9 @@ a fresh private tree, home, work directory, tmux socket and pinned TCP port.
 `--scratch` must be a short local directory (default `/private/tmp`);
 `--timeout` is the per-case deadline in seconds (default 120). Each output
 line is JSON. Any failed case or forced process cleanup fails the command.
-The manifests run 19 isolated cases (Pi 8, Claude Code 5, Codex 6).
-Cases cover multiple checks. Require all seven flows for each provider:
+The manifests run 20 isolated cases (Pi 9, Claude Code 5, Codex 6).
+Cases cover multiple checks. Require the first seven flows for each provider,
+and the eighth for Pi:
 
 1. Check the worker role in system/developer instructions, not user input,
    and verify the advertised Team Agent MCP tools on actual model requests.
@@ -35,10 +36,28 @@ Cases cover multiple checks. Require all seven flows for each provider:
 5. Restart preserving the native session ID and verify another exchange.
 6. Require verified stop, empty residuals and fixture cleanup.
 7. Start a real leader in a fresh workspace and have it launch its worker.
+8. Pi `fork`: once the worker's first turn is on disk, the leader runs
+   `agent fork` and messages the new seat in the same shell command. The seat
+   must be released, answer once from a new session holding the whole earlier
+   exchange, and leave the source session file unchanged. Claude Code and Codex
+   forks have no offline case yet.
 
 Codex cannot nest its native shell sandbox under the outer profile on the
 tested host. The lane checks each displayed command and target pane before
 confirming the exact fixture operation. The outer policy remains enforced.
+
+## Every round
+
+Run `all` and `pi_rpc` (11 more cases) on one candidate, from the checkout root on
+the test host. This is not in CI or `scripts/gate.sh`:
+
+```sh
+TEAM_AGENT_OFFLINE_BIN="$PWD/target/release/team-agent" \
+TEAM_AGENT_OFFLINE_TOOLS=/private/prefix/node_modules/.bin \
+/usr/bin/python3 -IB crates/team-agent/tests/e2e/offline/test_offline_contracts.py
+```
+
+It must exit 0 and print five `PASS` lines. Run any other lane when its area changes.
 
 ## Cold sends before Claude's composer (M42)
 
