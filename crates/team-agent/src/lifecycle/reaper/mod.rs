@@ -7,7 +7,7 @@ use crate::platform::process_table::{
 };
 use crate::platform::reaper::{self, PinnedTarget, ReapHooks, StopPolicy};
 pub(crate) use protection::{
-    extend_protection_with_process_root, extend_protection_with_unowned_carriers,
+    extend_protection_with_process_root,
     protect_sibling_carriers, protect_unverified_panes, shutdown_protection_set,
     ShutdownProtection,
 };
@@ -87,6 +87,9 @@ pub(crate) fn process_residuals(
     protected: &ShutdownProtection,
     table: &ProcessTable,
 ) -> Vec<Value> {
+    // A surviving child may already have been reparented after tmux exited.
+    // Keep its pinned identity in the receipt without granting signal authority.
+    let survivors: BTreeSet<_> = protected.exemptions.survivors().collect();
     let mut residuals = matched_processes(workspace, root_pids, protected, table);
     let mut seen = residuals
         .iter()
@@ -95,6 +98,11 @@ pub(crate) fn process_residuals(
     // A matching argv is evidence for the receipt, never authority to signal.
     for process in table.iter() {
         if protected.contains_pid(process.pid) || seen.contains(&process.pid) {
+            continue;
+        }
+        if survivors.contains(&process.pid) {
+            seen.insert(process.pid);
+            residuals.push(process.clone());
             continue;
         }
         let argv = crate::platform::argv::argv_tokens(process.pid);
@@ -110,7 +118,7 @@ pub(crate) fn process_residuals(
             residuals.push(process.clone());
         }
     }
-    for pid in root_pids {
+    for pid in root_pids.iter().chain(&survivors) {
         if !protected.contains_pid(*pid) && seen.insert(*pid) {
             residuals.push(ProcessInfo {
                 pid: *pid,
@@ -123,7 +131,7 @@ pub(crate) fn process_residuals(
     }
     residuals
         .into_iter()
-        .filter(|process| !root_pids.contains(&process.pid) || shutdown_pid_is_alive(process.pid))
+        .filter(|p| (!root_pids.contains(&p.pid) && !survivors.contains(&p.pid)) || shutdown_pid_is_alive(p.pid))
         .map(|process| {
             json!({
                 "pid": process.pid,
@@ -233,7 +241,7 @@ impl ReapHooks for ShutdownHooks<'_> {
             "positive per-pid process ownership",
         )
         .is_ok();
-        extend_protection_with_unowned_carriers(&mut self.protected, self.state, self.table);
+        self.protected.protect_carriers(self.state, self.table);
         ok
     }
     fn still_owned(&mut self, pid: u32) -> bool {
@@ -246,7 +254,7 @@ impl ReapHooks for ShutdownHooks<'_> {
         let Ok(live) = probed_process_table() else {
             return BTreeSet::new();
         };
-        extend_protection_with_unowned_carriers(&mut self.protected, self.state, &live);
+        self.protected.protect_carriers(self.state, &live);
         survivors
             .iter()
             .copied()
@@ -281,7 +289,7 @@ pub(crate) fn reap_process_tree(
         event_log,
         protected: protected.clone(),
     };
-    extend_protection_with_unowned_carriers(&mut hooks.protected, state, table);
+    hooks.protected.protect_carriers(state, table);
     let mut seen = BTreeSet::new();
     let targets = reaper::pin(
         root_pids

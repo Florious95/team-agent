@@ -1,7 +1,11 @@
 //! A PID is an address, not a seat identity. These observations never authorize
 //! signalling: callers must still prove pane/workspace ownership separately.
+use crate::platform::process_table::ProcessRow;
+use crate::transport::{PaneInfo, PaneLiveness, Transport};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CarrierState {
@@ -139,49 +143,172 @@ pub(crate) fn observe(row: &Value, pid: u32) -> CarrierObservation {
     }
 }
 
-/// The projected root holds the selected team's seats. Signal protection includes
-/// siblings too; a scoped shutdown verdict only needs its own unresolved identities.
-pub(crate) fn protected_roots(state: &Value, include_siblings: bool) -> std::collections::BTreeMap<u32, CarrierObservation> {
-    let mut roots = std::collections::BTreeMap::new();
-    for scope in std::iter::once(state).chain(
-        state
-            .get("teams")
-            .filter(|_| include_siblings)
-            .and_then(Value::as_object)
-            .into_iter()
-            .flat_map(|teams| teams.values()),
-    ) {
-        for row in scope
-            .get("agents")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flat_map(|agents| agents.values())
-        {
-            for key in ["provider_pid", "process_id", "pid", "child_pid", "pane_pid"] {
-                let Some(pid) = row
-                    .get(key)
-                    .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
-                    .and_then(|pid| u32::try_from(pid).ok())
-                    .filter(|pid| *pid > 1)
-                else {
-                    continue;
-                };
-                let observation = observe(row, pid);
-                if (matches!(
-                    observation.state,
-                    CarrierState::Reused | CarrierState::Unknown
-                ) || (observation.state == CarrierState::Possible
-                    && row["status"] == "stopped"))
-                    && roots
-                        .get(&pid)
-                        .is_none_or(|old: &CarrierObservation| old.state == CarrierState::Reused)
-                {
-                    roots.insert(pid, observation);
+fn carriers<'a>(
+    state: &'a Value, team: &'a str, include_siblings: bool,
+) -> impl Iterator<Item = (&'a str, &'a str, &'a Value, u32)> {
+    let peers = state["teams"].as_object().filter(|_| include_siblings)
+        .into_iter().flatten().map(move |(key, scope)| {
+            (if scope["team_key"] == team { team } else { key.as_str() }, scope)
+        });
+    std::iter::once((team, state)).chain(peers).flat_map(|(key, scope)| {
+        scope["agents"].as_object().into_iter().flatten().flat_map(move |(id, row)| {
+            ["provider_pid", "process_id", "pid", "child_pid", "pane_pid"]
+                .into_iter().filter_map(move |field| {
+                    let value = row.get(field)?;
+                    let pid = u32::try_from(value.as_u64().or_else(|| value.as_str()?.parse().ok())?).ok()?;
+                    (pid > 1).then_some((key, id.as_str(), row, pid))
+                })
+        })
+    })
+}
+
+#[derive(Clone, Debug)]
+struct ProvenCarrier {
+    team: String,
+    seat: String,
+    birth: String,
+}
+
+/// Only a stopped row's reuse claim can be superseded. These pins carry no
+/// signal authority and never remove a PID from an expanded protection set.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CarrierExemptions(BTreeMap<u32, ProvenCarrier>);
+
+impl CarrierExemptions {
+    /// The caller supplies the original projection, even during replacement.
+    /// Shutdown also requires the live edges to agree with its entry snapshot.
+    pub(crate) fn capture(
+        workspace: &Path, state: &Value, transport: &dyn Transport, panes: &[PaneInfo],
+        seat: Option<&str>, table: Option<&[ProcessRow]>,
+    ) -> Self {
+        let team = crate::state::projection::team_state_key(state);
+        let candidates: BTreeSet<_> = carriers(state, &team, true)
+            .filter(|(_, _, row, pid)| row["status"] == "stopped"
+                && observe(row, *pid).state == CarrierState::Reused)
+            .map(|(_, _, _, pid)| pid).collect();
+        let mut pins = Self::default();
+        if candidates.is_empty() { return pins; }
+        for (id, row) in state["agents"].as_object().into_iter().flatten() {
+            if seat.is_some_and(|seat| seat != id)
+                || row["status"].as_str().is_none_or(|s| s.is_empty() || s == "stopped")
+                || row["agent_id"].as_str().is_some_and(|agent| agent != id)
+            {
+                continue;
+            }
+            let Some(pane) = panes.iter().find(|p| row["pane_id"] == p.pane_id.as_str()) else { continue };
+            let Some(root) = pane.pane_pid else { continue };
+            let Some(birth) = row["pane_birth_identity"].as_str().filter(|b| !b.is_empty()) else { continue };
+            if pane_pid(row) != Some(root) || observe(row, root).state != CarrierState::Possible
+                || !owned_pane(workspace, state, &team, row, transport, pane)
+            {
+                continue;
+            }
+            for &pid in &candidates {
+                if let Some(birth) = verified_birth(pid, root, birth, table) {
+                    pins.0.insert(pid, ProvenCarrier { team: team.clone(), seat: id.clone(), birth });
                 }
             }
         }
+        pins
     }
-    roots
+
+    pub(crate) fn exempts(&self, team: &str, id: &str, row: &Value, pid: u32, obs: &CarrierObservation) -> bool {
+        let Some(pin) = self.0.get(&pid) else { return false };
+        if row["status"] != "stopped" || obs.state != CarrierState::Reused
+            || obs.birth.as_ref() != Some(&pin.birth) || (pin.team == team && pin.seat == id)
+        {
+            return false;
+        }
+        // The boot-time branch in observe precedes the recorded birth check.
+        // A null, malformed or matching birth still vetoes the exception.
+        pane_pid(row) != Some(pid) || row.get("pane_birth_identity").is_none_or(|recorded| {
+            recorded.as_str().is_some_and(|old| old != pin.birth
+                && old.split(':').all(|part| !part.is_empty()) && recorded_start_time(old).is_some())
+        })
+    }
+
+    pub(crate) fn survivors(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0.iter().filter_map(|(&pid, pin)| (birth_identity(pid).as_ref() == Some(&pin.birth)).then_some(pid))
+    }
+
+    pub(crate) fn protected_roots(
+        &self, state: &Value, include_siblings: bool, seat: Option<&str>,
+    ) -> BTreeMap<u32, CarrierObservation> {
+        let mut roots = BTreeMap::new();
+        let selected = crate::state::projection::team_state_key(state);
+        for (team, id, row, pid) in carriers(state, &selected, include_siblings) {
+            let observation = observe(row, pid);
+            let protect = match observation.state {
+                CarrierState::Dead => false,
+                CarrierState::Reused => !self.exempts(team, id, row, pid, &observation),
+                CarrierState::Unknown => true,
+                CarrierState::Possible => row["status"] == "stopped"
+                    || seat.is_some_and(|target| team != selected || id != target)
+                    || self.0.get(&pid).is_some_and(|pin| pin.team != team || pin.seat != id),
+            };
+            if protect && roots.get(&pid).is_none_or(|old: &CarrierObservation| old.state == CarrierState::Reused) {
+                roots.insert(pid, observation);
+            }
+        }
+        roots
+    }
+}
+
+fn owned_pane(
+    workspace: &Path, state: &Value, team: &str, row: &Value, transport: &dyn Transport, pane: &PaneInfo,
+) -> bool {
+    fn endpoint_of(value: &Value) -> Option<&str> {
+        value["tmux_endpoint"].as_str().or_else(|| value["tmux_socket"].as_str())
+    }
+    let Some(endpoint) = transport.tmux_endpoint().filter(|s| !s.is_empty()) else { return false };
+    let same_endpoint = |recorded: &str| crate::topology::same_endpoint(recorded, &endpoint);
+    let same_workspace = |path: &Path| path == workspace || path.canonicalize()
+        .is_ok_and(|p| workspace.canonicalize().is_ok_and(|w| p == w));
+    if !endpoint_of(row).or_else(|| endpoint_of(state)).is_some_and(same_endpoint)
+        || !endpoint_of(state).is_none_or(same_endpoint)
+        || state["workspace"].as_str().is_some_and(|w| !same_workspace(Path::new(w)))
+        || row["workspace"].as_str().is_some_and(|w| !same_workspace(Path::new(w)))
+        || row["owner_team_id"].as_str().is_some_and(|key| key != team)
+        || row["team_key"].as_str().is_some_and(|key| key != team)
+        || row["session_name"].as_str().is_some_and(|s| s != pane.session.as_str())
+        || state["session_name"] != pane.session.as_str()
+        || pane.session.as_str().starts_with(crate::leader::LEADER_SESSION_PREFIX)
+        || !pane.window_name.as_ref().is_some_and(|window| row["window"] == window.as_str())
+        || !matches!(transport.liveness(&pane.pane_id), Ok(PaneLiveness::Live))
+    {
+        return false;
+    }
+    let Ok(Some(owner)) = transport.session_owner(&pane.session) else { return false };
+    owner.team == team && !owner.generation.is_empty()
+        && crate::state::projection::session_generation(state) == Some(owner.generation.as_str())
+        && same_workspace(Path::new(&owner.workspace))
+}
+
+fn verified_birth(pid: u32, root: u32, root_birth: &str, table: Option<&[ProcessRow]>) -> Option<String> {
+    use crate::platform::argv::parent_pid;
+    let mut edges = Vec::new();
+    let mut child = pid;
+    while child != root {
+        if child <= 1 || edges.iter().any(|(seen, _, _)| *seen == child) { return None; }
+        let birth = birth_identity(child)?;
+        let parent = parent_pid(child)?;
+        if table.is_some_and(|rows| !rows.iter().any(|p| p.pid == child && p.ppid == parent)) { return None; }
+        edges.push((child, birth, parent));
+        child = parent;
+    }
+    if table.is_some_and(|rows| !rows.iter().any(|p| p.pid == root))
+        || birth_identity(root).as_deref() != Some(root_birth)
+        || edges.iter().any(|(child, birth, parent)| {
+            parent_pid(*child) != Some(*parent) || birth_identity(*child).as_ref() != Some(birth)
+        })
+    {
+        return None;
+    }
+    Some(edges.into_iter().next().map_or_else(|| root_birth.to_owned(), |(_, birth, _)| birth))
+}
+
+pub(crate) fn protected_roots(state: &Value, include_siblings: bool) -> BTreeMap<u32, CarrierObservation> {
+    CarrierExemptions::default().protected_roots(state, include_siblings, None)
 }
 
 /// Closing a containing pane also threatens a protected child. Conversely, a

@@ -544,7 +544,8 @@ fn restart_with_selected_team_and_transport(
         for id in ids {
             let original = &persisted["agents"][id.as_str()];
             let now = &current.state["agents"][id.as_str()];
-            if ["pane_id", "spawn_epoch", "status", "explicit_stop", "station_instance_id", "pi_rpc"].iter()
+            if ["pane_id", "pane_pid", "pane_birth_identity", "window", "spawned_at",
+                "spawn_epoch", "status", "explicit_stop", "station_instance_id", "pi_rpc"].iter()
                 .any(|&key| original.get(key) != now.get(key)) {
                 return Err(LifecycleError::RequirementUnmet(format!(
                     "seat {id} changed during restart preparation; retry team restart"
@@ -612,7 +613,7 @@ fn restart_with_selected_team_and_transport(
         if crate::lifecycle::carrier::observe(row, pid).state.gone() {
             continue;
         }
-        require_safe_carrier_targets(&carrier_state, transport, |p| {
+        check_carrier_targets(&original, transport, Some((&selected.run_workspace, id)), |p| {
             row["pane_id"] == p.pane_id.as_str()
         })?;
         let guard = crate::lifecycle::launch::rpc_worker::Frozen::acquire(
@@ -947,9 +948,10 @@ fn restart_with_selected_team_and_transport(
     {
         // A pane added by a bystander during spawn is evidence, not ours to kill.
         if let Err(proof) = check_replacement_cohorts(
+            &selected.run_workspace,
             transport,
             &session_name,
-            &carrier_state,
+            &batch.original,
             &successful_targets,
             &same_role_cohort_targets,
         ) {
@@ -1043,9 +1045,10 @@ fn restart_with_selected_team_and_transport(
                 && target.expected_pane_id.as_ref().is_some_and(|id| pre_spawn_pane_ids.contains(id))
         });
         check_replacement_cohorts(
+            &selected.run_workspace,
             transport,
             &session_name,
-            &carrier_state,
+            &batch.original,
             &successful_targets,
             &old_successful_targets,
         )
@@ -1174,7 +1177,7 @@ fn restart_with_selected_team_and_transport(
                 retire_expected_same_role_cohorts(
                     &selected.run_workspace,
                     transport,
-                    &carrier_state,
+                    &batch.original,
                     "restart",
                     std::slice::from_ref(old),
                 )
