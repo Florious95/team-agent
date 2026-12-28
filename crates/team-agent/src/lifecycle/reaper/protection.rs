@@ -14,9 +14,17 @@ impl ShutdownProtection {
     }
 
     pub(crate) fn protect_carriers(&mut self, state: &Value, table: &[ProcessInfo]) {
-        for root in self.exemptions.protected_roots(state, true, None).into_keys() {
-            extend_protection_with_process_root(self, root, table);
-        }
+        extend_protection_with_unowned_carriers(self, state, table);
+    }
+}
+
+pub(crate) fn extend_protection_with_unowned_carriers(
+    protected: &mut ShutdownProtection,
+    state: &Value,
+    table: &[ProcessInfo],
+) {
+    for root in protected.exemptions.protected_roots(state, true, None).into_keys() {
+        extend_protection_with_process_root(protected, root, table);
     }
 }
 
