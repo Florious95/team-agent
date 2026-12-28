@@ -556,7 +556,9 @@ fn leaders_snr_r4_prune_retires_dead_panes_and_deleted_workspaces_but_keeps_unmo
 
     // D2 guard: unmounted volume root. The workspace's parent chain is absent,
     // like /Volumes/nvme/... while the disk is unmounted.
-    let unmounted = fx.env.root().join(format!("unmounted-vol-{}", next())).join("Projects").join("ws");
+    // It is outside every system temp root, where an absent parent proves nothing (M75).
+    let unmounted = PathBuf::from(format!("/Volumes/unmounted-vol-{}-{}", std::process::id(), next())).join("Projects").join("ws");
+    assert!(!unmounted.parent().unwrap().exists(), "fixture: the volume is absent");
     let unmounted_path = fx.register(&unmounted, "current", json!({"pane_id": "%1"}));
 
     let before = fx.registry_files();
@@ -1231,16 +1233,16 @@ fn m32_d4_d5_rows_carry_their_terminal_and_one_terminals_registrations_sit_toget
     let out = fx.cli(&ws, &["leaders", "--all"]);
     assert!(out.status.success(), "{}", text(&out));
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let lines: Vec<&str> = stdout.lines().collect();
+    let lines: Vec<&str> = stdout.lines().filter(|line| !line.is_empty()).collect();
     assert_eq!(lines[0], "status\tterminal\taddress", "{stdout}");
     let terminal = |line: &str| line.split('\t').nth(1).unwrap_or_default().to_string();
-    let index = |team: &str| lines.iter().position(|l| l.ends_with(&format!("::{team}/leader"))).unwrap_or_else(|| panic!("{team}: {stdout}"));
-    let (first, second, middle) = (index("a-first"), index("z-second"), index("m-middle"));
-    assert_eq!(terminal(lines[first]), socket_terminal(&a), "{stdout}");
-    assert_eq!(terminal(lines[second]), socket_terminal(&a), "{stdout}");
+    let index = |team: &str| lines.iter().position(|l| l.contains(&format!("::{team}/leader"))).unwrap_or_else(|| panic!("{team}: {stdout}"));
+    let (first, middle) = (index("a-first"), index("m-middle"));
     assert_eq!(terminal(lines[middle]), socket_terminal(&b), "{stdout}");
-    assert_eq!(first.abs_diff(second), 1, "one terminal's registrations are adjacent: {stdout}");
-    assert_eq!(lines[first], format!("LIVE\t{}\t{}", socket_terminal(&a), a.address()), "{stdout}");
+    assert!(lines[middle].ends_with("::m-middle/leader"), "one team adds nothing to the row: {stdout}");
+    // One live conversation is one row, which says how many more teams it leads (M75).
+    assert_eq!(lines[first], format!("LIVE\t{}\t{}\t+1 teams", socket_terminal(&a), a.address()), "{stdout}");
+    assert_eq!(lines.len(), 3, "a header and one row per leader: {stdout}");
     // An unreadable registry file has no terminal.
     let bad = fx.env.home().join(".team-agent/leaders/broken.json");
     std::fs::write(&bad, b"{").unwrap();

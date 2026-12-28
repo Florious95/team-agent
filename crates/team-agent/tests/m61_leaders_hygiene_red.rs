@@ -1,10 +1,10 @@
 // r6-hermetic-static-guard: real-machine isolation. Every case runs the real CLI inside HermeticTestEnv, with
 // a private HOME, TMUX_TMPDIR and registry. TMUX and TMUX_PANE only ever name the fixture's own tmux servers,
 // and TEAM_AGENT_WORKSPACE is never inherited. No model is called.
-//! M61: the default `team-agent leaders` view is short and lists only leaders that are still there.
+//! M61: the default `team-agent leaders` view lists only leaders that are still there.
 //!
-//! - It lists at most eight leaders, after every filter and the sort, and then says how many there are and how to
-//!   narrow the list. `--all` and `--stale` are never cut. With nothing cut or hidden, nothing is added.
+//! - M75 reversed the first M61 rule: a view lists every leader or refuses, see `m75_observation_snr_red`. It
+//!   never shows the first eight, so there is no `total` and no `hint`. With nothing hidden, nothing is added.
 //! - A leader pane left with only an idle shell is `STALE leader_provider_exited`. A program wrapped by a shell, a
 //!   running script, a suspended job or an unreadable process sample keeps it LIVE.
 //! - M66 reversed the third M61 rule: a LIVE leader is listed whatever its members are, closed ones included, and
@@ -40,10 +40,6 @@ fn next() -> u64 {
 
 fn hex(s: &str, bytes: usize) -> String {
     Sha256::digest(s.as_bytes())[..bytes].iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn cut_hint(total: usize) -> String {
-    format!("showing 8 of {total} live leaders; use --search TEXT to narrow or --all to list every registration")
 }
 
 /// The text of a workspace with `n` live leaders that shows `teams`, none of which has a leader above it.
@@ -262,8 +258,9 @@ fn rows(v: &Value) -> Vec<Value> {
     v["leaders"].as_array().cloned().unwrap_or_default()
 }
 
+/// The row of `team`, which may be one of several teams of that row's leader.
 fn row(v: &Value, team: &str) -> Option<Value> {
-    rows(v).into_iter().find(|r| r["team_key"] == team)
+    rows(v).into_iter().find(|r| r["team_key"] == team || r["team_keys"].as_array().is_some_and(|keys| keys.contains(&json!(team))))
 }
 
 fn address(row: &Value) -> String {
@@ -289,7 +286,7 @@ fn keys(v: &Value) -> BTreeSet<&str> {
     v.as_object().unwrap().keys().map(String::as_str).collect()
 }
 
-// ---- 1. At most eight rows ------------------------------------------------------------------------
+// ---- 1. Every row, never the first few ------------------------------------------------------------
 
 /// Twelve live leaders: squad-a..squad-i in the first workspace; squad-j, other-a and other-b in the second.
 fn twelve(fx: &Fx) -> (PathBuf, PathBuf) {
@@ -307,36 +304,39 @@ fn twelve(fx: &Fx) -> (PathBuf, PathBuf) {
 
 #[test]
 #[serial(env)]
-fn r_default_view_lists_the_first_eight_rows_and_how_many_there_are() {
+fn r_default_view_lists_every_live_leader() {
     let fx = Fx::new("cap");
-    let (first_ws, _) = twelve(&fx);
+    let (first_ws, second_ws) = twelve(&fx);
     let first = first_ws.display().to_string();
     let mut wrong = Vec::new();
-    for (filter, total) in [
-        (vec!["leaders"], 12),
-        (vec!["leaders", "--search", "SQUAD-"], 10),
-        (vec!["leaders", "squad-"], 10),
-        (vec!["leaders", "--workspace", first.as_str()], 9),
+    // The number in a workspace's first line counts all its leaders, whatever the search left.
+    for (filter, total, in_second) in [
+        (vec!["leaders"], 12, &["other-a", "other-b", "squad-j"][..]),
+        (vec!["leaders", "--search", "SQUAD-"], 10, &["squad-j"]),
+        (vec!["leaders", "squad-"], 10, &["squad-j"]),
+        (vec!["leaders", "--workspace", first.as_str()], 9, &[]),
     ] {
         let all = rows(&fx.json(&[&filter[..], &["--all", "--json"]].concat()));
         assert_eq!(all.len(), total, "fixture: {filter:?}: {all:#?}");
-        let cut = fx.json(&[&filter[..], &["--json"]].concat());
-        // The same rows in the same order as --all, field for field, up to the eighth.
-        if rows(&cut) != all[..8] {
-            wrong.push(format!("{filter:?}: lists {} rows, not the first 8 of --all", rows(&cut).len()));
+        let listed = fx.json(&[&filter[..], &["--json"]].concat());
+        // The same rows in the same order as --all, field for field.
+        if rows(&listed) != all {
+            wrong.push(format!("{filter:?}: lists {} rows, not the {total} of --all", rows(&listed).len()));
         }
-        if (&cut["total"], &cut["hint"]) != (&json!(total), &json!(cut_hint(total))) {
-            wrong.push(format!("{filter:?}: total={} hint={}", cut["total"], cut["hint"]));
+        if listed.get("total").is_some() || listed.get("hint").is_some() {
+            wrong.push(format!("{filter:?}: total={} hint={}", listed["total"], listed["hint"]));
         }
         // Every pane leads one team here, so leaders and rows are equally many. The text goes by workspace.
-        let mut expected = workspace_lines(&first_ws, 9, &["squad-a", "squad-b", "squad-c", "squad-d", "squad-e", "squad-f", "squad-g", "squad-h"]);
-        expected.push(cut_hint(total));
+        let mut expected = workspace_lines(&first_ws, 9, &["squad-a", "squad-b", "squad-c", "squad-d", "squad-e", "squad-f", "squad-g", "squad-h", "squad-i"]);
+        if !in_second.is_empty() {
+            expected.extend(workspace_lines(&second_ws, 3, in_second));
+        }
         let human = fx.text(&filter);
         if collapsed(&human) != expected {
             wrong.push(format!("{filter:?}: text is\n{human}"));
         }
     }
-    assert!(wrong.is_empty(), "the default view is cut to 8 rows after filtering and sorting:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "the default view lists every row left after filtering:\n{}", wrong.join("\n"));
 }
 
 #[test]
@@ -352,7 +352,7 @@ fn g_a_leader_past_the_eighth_row_is_found_by_search_and_all_is_never_cut() {
     for hidden in &rows(&all)[8..] {
         let team = hidden["team_key"].as_str().unwrap();
         let found = fx.json(&["leaders", "--search", team, "--json"]);
-        assert_eq!(rows(&found), [hidden.clone()], "--search {team}: {found:#}");
+        assert_eq!(rows(&found), std::slice::from_ref(hidden), "--search {team}: {found:#}");
         assert!(found.get("total").is_none() && found.get("hint").is_none(), "one row is not cut: {found:#}");
     }
 }
@@ -408,12 +408,11 @@ fn r_an_ambiguous_short_name_is_in_json_and_all_but_not_in_the_default_text() {
     let fx = Fx::new("twin");
     twelve(&fx);
     let all = rows(&fx.json(&["leaders", "--all", "--json"]));
-    // twin: two listed rows and a cut one. solo: one listed row and a cut one. unseen: two cut rows.
     for (index, name) in [(0, "twin"), (3, "twin"), (8, "twin"), (5, "solo"), (9, "solo"), (10, "unseen"), (11, "unseen")] {
         fx.rename(&all[index], name);
     }
     let v = fx.json(&["leaders", "--json"]);
-    assert_eq!(v["ambiguous_names"], json!(["solo", "twin"]), "listed names, counting cut registrations: {v:#}");
+    assert_eq!(v["ambiguous_names"], json!(["solo", "twin", "unseen"]), "{v:#}");
     let said = |text: &str| text.lines().filter(|line| line.contains("mbiguous")).map(str::to_string).collect::<Vec<_>>();
     let all = fx.text(&["leaders", "--all"]);
     assert_eq!(
@@ -449,22 +448,19 @@ fn r_extra_lines_come_in_a_fixed_order() {
 
     let text = fx.text(&["leaders"]);
     // The leader of the team whose member is closed is one of the ten.
-    let mut expected = workspace_lines(&ws, 10, &["closed", "team-0", "team-1", "team-2", "team-3", "team-4", "team-5", "team-6"]);
+    let mut expected = workspace_lines(&ws, 10, &["closed", "team-0", "team-1", "team-2", "team-3", "team-4", "team-5", "team-6", "team-7", "team-8"]);
     expected.extend(
         [
             "hidden 1 stale entries; use --stale to view or --prune to clean",
             "hidden 1 temporary-workspace entries; use --all to view",
-            cut_hint(10).as_str(),
         ]
         .map(str::to_string),
     );
     assert_eq!(collapsed(&text), expected, "{text}");
     let v = fx.json(&["leaders", "--json"]);
-    assert_eq!(
-        (&v["total"], &v["hint"], v.get("hidden_closed_teams")),
-        (&json!(10), &json!(cut_hint(10)), None),
-        "total counts the rows left after hiding: {v:#}"
-    );
+    assert_eq!(rows(&v).len(), 10, "{v:#}");
+    assert_eq!((&v["hidden_stale"], &v["hidden_temporary"]), (&json!(1), &json!(1)), "JSON counts what it hides: {v:#}");
+    assert!(["total", "hint", "hidden_closed_teams"].iter().all(|key| v.get(*key).is_none()), "{v:#}");
 }
 
 // ---- 2. A leader pane left with an idle shell -----------------------------------------------------
@@ -780,7 +776,7 @@ fn r_a_team_whose_members_are_all_closed_is_listed_like_any_other() {
     let p = panes(&fx, &socket);
     let teams = lead(&fx, &ws, &socket, closed_teams(&p));
     let n = teams.len();
-    // One at a time first: the row limit must not be what hides a team.
+    // One at a time: the JSON of all of them may be over the output limit.
     let mut wrong = Vec::new();
     for &team in &teams {
         let found = fx.json(&["leaders", "--search", team, "--json"]);
@@ -800,12 +796,10 @@ fn r_a_team_whose_members_are_all_closed_is_listed_like_any_other() {
     }
     let ws_s = ws.display().to_string();
     for args in [vec!["leaders"], vec!["leaders", "--workspace", &ws_s]] {
-        let v = fx.json(&[&args[..], &["--json"]].concat());
-        if rows(&v).len() != 8 || v["total"] != json!(n) || v.get("hidden_closed_teams").is_some() {
-            wrong.push(format!("{args:?}: {} rows, total={}, hidden_closed_teams={}", rows(&v).len(), v["total"], v["hidden_closed_teams"]));
-        }
+        let mut every = teams.clone();
+        every.sort_unstable();
         let text = fx.text(&args);
-        if text.contains("closed") && text.contains("hidden") {
+        if collapsed(&text) != workspace_lines(&ws, n, &every) {
             wrong.push(format!("{args:?}: text is\n{text}"));
         }
     }
@@ -860,19 +854,20 @@ fn g_listing_a_closed_team_changes_no_other_command_and_no_file() {
         files
     };
     let before = files();
-    fx.json(&["leaders", "--json"]);
-    let all = fx.json(&["leaders", "--all", "--json"]);
+    fx.text(&["leaders"]);
+    fx.text(&["leaders", "--all"]);
     let stale = fx.json(&["leaders", "--stale", "--json"]);
     let prune = fx.json(&["leaders", "--prune", "--dry-run", "--json"]);
     for team in &teams {
+        let all = fx.json(&["leaders", "--all", "--json", "--search", team]);
         assert_eq!(verdict(&all, team), live(), "{team}: --all lists it LIVE: {all:#}");
+        assert!(all.get("hidden_closed_teams").is_none(), "--all hides nothing: {all:#}");
         assert!(row(&stale, team).is_none(), "{team}: --stale omits it: {stale:#}");
         let kept = prune["prune"]["kept"].as_array().unwrap().iter().find(|item| item["team_key"] == **team);
         assert_eq!(kept.map(|item| &item["reason"]), Some(&json!("LIVE")), "{team}: prune keeps it: {prune:#}");
     }
-    assert!(all.get("hidden_closed_teams").is_none(), "--all hides nothing: {all:#}");
     assert_eq!(files(), before, "listing writes no registry or state file");
-    let to = address(&row(&all, "stopped").unwrap());
+    let to = address(&row(&fx.json(&["leaders", "--all", "--json", "--search", "stopped"]), "stopped").unwrap());
     let sent = fx.cli(&ws, &["send", &to, "scope control", "--mailbox", "--json"], None);
     assert!(sent.status.success(), "its live leader can still be sent to: {sent:?}");
 }

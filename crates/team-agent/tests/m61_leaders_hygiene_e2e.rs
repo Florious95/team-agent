@@ -1,8 +1,8 @@
 // r6-hermetic-static-guard: real-machine isolation. Every process starts from env_clear with a private
 // HOME, TMUX_TMPDIR and TMPDIR under this test's own root; TMUX and TMUX_PANE only ever name that root's
 // own tmux servers, and TEAM_AGENT_WORKSPACE is never inherited.
-//! M61: what `team-agent leaders` shows. The default view is a short list of teams that can still be worked
-//! with, and it says how to narrow the list. A team that was closed, or whose leader pane is back at a plain
+//! M61: what `team-agent leaders` shows. The default view lists every team that can still be worked with. When
+//! that is too long to print it lists none and says how to narrow it (M75). A team that was closed, or whose leader pane is back at a plain
 //! shell, is not in it. A live leader is, whether or not any of its members still runs (M66).
 //!
 //! Every leader is a real one: a `pi` started from an interactive bash or by `team-agent pi`, bound by the
@@ -21,9 +21,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const NO_PI: &str = "no Pi on the pane tty";
-/// Enough leaders to overflow a tool reply at today's row size.
+/// Enough leaders for the JSON listing, but not the text, to pass the output limit.
 const MANY: usize = 24;
-const DEFAULT_JSON_BUDGET: usize = 4096;
+const LIMIT: usize = 8192;
 
 /// Runs the commands a test hands it, as Pi's own tool shell would, until told to quit.
 const PI_JS: &str = r#"
@@ -302,23 +302,28 @@ fn many(rig: &Rig) -> Vec<Leader<'_>> {
 }
 
 #[test]
-fn default_listing_is_short_and_says_how_to_narrow_it() {
+fn many_leaders_are_all_listed_or_refused_with_a_way_to_narrow() {
     let rig = Rig::new("");
-    let _leaders = many(&rig);
-    let body = rig.plain(&["leaders", "--json"]);
+    let leaders = many(&rig);
     let human = rig.plain(&["leaders"]);
-    let rows = serde_json::from_str::<Value>(&body).unwrap()["leaders"].as_array().unwrap().len();
-    let mut bad = Vec::new();
-    if body.len() > DEFAULT_JSON_BUDGET {
-        bad.push(format!("leaders --json prints {} bytes for {MANY} leaders ({rows} rows); at most {DEFAULT_JSON_BUDGET}", body.len()));
+    assert!(human.len() <= LIMIT, "{} bytes", human.len());
+    for leader in &leaders {
+        assert!(human.lines().any(|line| line == leader.ws.to_str().unwrap()), "{} is missing:\n{human}", leader.ws.display());
     }
-    if !body.contains("--search") {
-        bad.push("leaders --json does not say how to search".into());
-    }
-    if !human.contains("--search") {
-        bad.push(format!("leaders does not say how to search ({} lines, {} bytes)", human.lines().count(), human.len()));
-    }
-    assert!(bad.is_empty(), "{}\nfirst rows:\n{}", bad.join("\n"), body.lines().take(3).collect::<Vec<_>>().join("\n"));
+    let out = run(rig.command(env!("CARGO_BIN_EXE_team-agent")).current_dir(&rig.root).args(["leaders", "--json"]));
+    let body = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{MANY} rows take {} bytes, which is refused", body.len());
+    assert!(body.len() <= LIMIT && body.lines().count() == 1, "{body}");
+    let refusal: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (&refusal["ok"], &refusal["reason"], &refusal["match_count"], &refusal["counts"]),
+        (&json!(false), &json!("output_too_large"), &json!(MANY), &json!({"LIVE": MANY})),
+        "{refusal:#}"
+    );
+    assert!(refusal.get("leaders").is_none(), "no list at all, not an empty one: {refusal:#}");
+    assert!(refusal["action"].as_str().unwrap().contains("--search"), "{refusal:#}");
+    let found: Value = serde_json::from_str(&rig.plain(&["leaders", "--search", "project-17", "--json"])).unwrap();
+    assert_eq!((leaders[17].rows(&found).len(), found["leaders"].as_array().unwrap().len()), (1, 1), "{found:#}");
 }
 
 #[test]
