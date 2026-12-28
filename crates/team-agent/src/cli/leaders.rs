@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::{
     output_limit::{Counts, Rendered},
     types::{LeadersArgs, LeadersView},
-    CliError, CmdResult, ExitCode,
+    CmdResult, ExitCode,
 };
 use crate::leader::addressing::{self, quote as quote_cli_arg};
 use crate::leader::registry::{LeaderRegistryEntry, RegistryPruneItem, RegistryPruneReport};
@@ -33,11 +33,7 @@ struct LeaderRow {
 /// The default view contains only canonical-live entries. `--all` preserves
 /// live and retained stale entries, while `--stale` selects only stale rows.
 /// None of the listing views mutates the host registry.
-pub fn cmd_leaders(args: &LeadersArgs) -> Result<CmdResult, CliError> {
-    Ok(render(args).result)
-}
-
-pub(super) fn render(args: &LeadersArgs) -> Rendered {
+pub fn cmd_leaders(args: &LeadersArgs) -> Rendered {
     let dir = crate::leader::registry::registry_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "~/.team-agent/leaders".to_string());

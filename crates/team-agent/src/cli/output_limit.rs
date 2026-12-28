@@ -8,7 +8,7 @@ const LIMIT: usize = 8192;
 const MAX_REASONS: usize = 16;
 
 /// Keep the exact bytes measured here for write_result, including its final newline.
-pub(super) struct Rendered {
+pub struct Rendered {
     pub result: CmdResult,
     pub text: Option<String>,
 }

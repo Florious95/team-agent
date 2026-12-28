@@ -497,18 +497,24 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
                 json: parsed.json,
             };
             let team = parsed.team.as_deref();
-            let value = match crate::direct_delivery::locate_filtered(
-                &parsed.workspace, team, parsed.search.as_deref(), parsed.all,
-            ) {
+            let located = if parsed.search.is_none() && !parsed.all {
+                crate::direct_delivery::locate(&parsed.workspace, team)
+            } else {
+                crate::direct_delivery::locate_filtered(
+                    &parsed.workspace, team, parsed.search.as_deref(), parsed.all,
+                ).map_err(|error| error.message)
+            };
+            let value = match located {
                 Ok(value) => value,
-                Err(error) if matches!(error.code, "team_key_not_found" | "state_not_found" | "workspace_not_found") =>
+                Err(error) if error == "team not started" || crate::direct_delivery::directory_with_reason(&parsed.workspace, team)
+                    .is_err_and(|e| matches!(e.code, "team_key_not_found" | "state_not_found" | "workspace_not_found")) =>
                 {
                     let error = team.map_or_else(|| "team not started".into(), |name| format!("team not started: {name}"));
                     return Ok(emit_unlogged_error(
                         command, error, "Use team-agent start AGENT [--team TEAM] before looking up endpoints.", parsed.json,
                     ));
                 }
-                Err(error) => return Err(CliError::Usage(error.message)),
+                Err(error) => return Err(CliError::Usage(error)),
             };
             Ok(write_observation(output_limit::locate(value, &parsed)))
         },
@@ -560,7 +566,7 @@ fn dispatch_prepared(kind: PreparedCommand, command: &str, checked: super::argum
         }
         Doctor => cmd_doctor(&doctor_args(args, cwd)).map(emit_result),
 
-        Leaders => Ok(write_observation(leaders::render(&leaders_args(args, cwd)?))),
+        Leaders => Ok(write_observation(cmd_leaders(&leaders_args(args, cwd)?))),
         Models => cmd_models(&models_args(args)?).map(emit_result),
         Kiro => Ok(emit_result(cmd_kiro_leader(args))),
 
