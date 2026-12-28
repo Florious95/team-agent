@@ -178,6 +178,21 @@ sandbox. Before and after, both computers must show the same port 9900 owner, `~
 times (contents are never read), installed binary, account-wide node file and proxy settings.
 This does not cover the installed candidate or the account's real login: that is segment B, after the merge.
 
+## What `leaders` and `locate` cost the caller (M75)
+
+`--provider observation --timeout 300` is a separate lane, not part of `all`. Real Pi leaders run each command
+with their own shell tool. Sizes are UTF-8 bytes of the tool result in the next model request, limit 8192.
+
+- `leaders`: one conversation leads three teams, another leads one. With 1300 registrations of deleted temporary
+  workspaces and 63 other stale entries, `--all` must refuse and change nothing; the search it names must work by
+  team, pane and conversation. Starting a fourth team removes exactly the 1300. `--all` must still refuse.
+- `locate`: one seat stopped, one killed, one team finished. The default lists the live and the killed seat and
+  counts the rest. A finished team too large to print never blocks it. The stopped seat starts again and answers.
+
+Failures listed in `failures` (error `product: ...`) are product results. Any other error proves nothing.
+The large finished team is written into the case's own state file while no command runs.
+`e2e/test_offline_observation.py` runs the lane when `TEAM_AGENT_OFFLINE_BIN` is set.
+
 ## Isolation and diagnostics
 
 The parent binds 127.0.0.1:0, passes the listening descriptor to the sandbox
