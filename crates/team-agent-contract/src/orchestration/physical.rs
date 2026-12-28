@@ -365,6 +365,86 @@ impl<'a> PhysicalRuntime<'a> {
             },
         )?)
     }
+
+    fn wait_for_exit_composer(
+        &self, target: &TargetReceipt, profile: &str, deadline: Duration,
+    ) -> Result<(), Error> {
+        // Track only the last declined frame and its journal attempt number.
+        let mut declined = None;
+        let mut reason = loop {
+            if crate::host::process::sample_process(&target.process) == ProcessState::Exited { return Ok(()); }
+            if self.clock.now() >= deadline { break "graceful exit composer not ready".to_owned(); }
+            match self.poll_exit_composer(target, profile, deadline, &mut declined) {
+                Ok(true) => return Ok(()),
+                Ok(false) => self.clock.sleep(self.settings.limits.poll_interval.min(deadline.saturating_sub(self.clock.now()))),
+                Err(error) => break format!("graceful exit read-only preflight: {error}"),
+            }
+        };
+        if declined.is_some() { reason.push_str("; Escape sent to decline a command approval"); }
+        Err(Error::StopNoEffect(reason))
+    }
+
+    /// A decline is independent of the guarded exit attempt. Only a fresh
+    /// ready composer can hand control back to the exit executor.
+    fn poll_exit_composer(
+        &self, target: &TargetReceipt, profile: &str, deadline: Duration,
+        declined: &mut Option<(Digest, u64)>,
+    ) -> Result<bool, Error> {
+        use crate::runtime::journal::{AttemptJournal, AttemptMetadata, Correlation, JournalKind, JournalRecord};
+
+        let mut host = self.reopen_scoped(target, deadline, true)?;
+        let interaction = self.registration.hooks.interaction.require("H6 Interaction")?;
+        let observe = |host: &mut dyn PhysicalTransport| -> Result<_, Error> {
+            let capture = host.capture(target, self.clock, deadline, self.settings.freshness).map_err(host_error)?;
+            if capture.mode != PaneMode::Normal { return Ok((false, None)); }
+            let frame = CaptureFrame {
+                scope: capture.scope, text: capture.text, cwd: Some(target.cwd.path.clone()),
+                input: None, baseline: None, profile_id: profile.into(), operation: Operation::Stop,
+                message: None, attempt: None, after_step: None, paste_latch: PasteLatch::NeverSeen,
+            };
+            let observed = interaction.interpret(&frame);
+            if observed.scope != frame.scope { return Ok((false, None)); }
+            let approval = (observed.surface == InputSurface::ShellOrUnknown
+                && observed.predicate.as_deref() == Some("codex-command-approval"))
+                .then(|| (digest(frame.text.as_bytes()), frame.scope.sequence))
+                .filter(|(hash, _)| !declined.is_some_and(|(last, _)| last == *hash));
+            Ok((observed.surface == InputSurface::ComposerReady, approval))
+        };
+        let (ready, approval) = observe(&mut host)?;
+        if approval.is_none() { return Ok(ready); }
+        let _lane = match host.acquire_lane(target) {
+            Ok(lane) => lane,
+            Err(error) if error.kind == crate::host::HostErrorKind::Conflict => return Ok(false),
+            Err(error) => return Err(host_error(error)),
+        };
+        let (_, Some((hash, sequence))) = observe(&mut host)? else { return Ok(false); };
+        let policy = self.policy(target, profile, Operation::Stop)?;
+        let number = declined.map_or(1, |(_, n)| n + 1);
+        let mut journal = FileJournal::new(
+            ScopedDirectory::reopen(target.directory.clone()).map_err(host_error)?,
+            self.settings.journal_bytes,
+        ).map_err(host_error)?;
+        journal.begin(&AttemptMetadata {
+            owner: target.identity().clone(),
+            attempt: AttemptId::new(format!("approval-{}-{number}", self.operation.as_str()))?,
+            correlation: Correlation::NativeControl(self.operation.clone()), operation: Operation::Stop,
+            policy_sha256: policy.profile().policy_sha256, payload_sha256: digest(&[]), payload_bytes: 0,
+        }).map_err(host_error)?;
+        let record = |kind, ordinal, outcome| JournalRecord {
+            kind, ordinal, at: self.clock.now(), effect: DeliveryEffect::NoEffect, step: None, outcome,
+            sequence: Some(sequence), surface: Some(InputSurface::ShellOrUnknown),
+            code: Some("command-approval-escape-once"), control_paste: None,
+        };
+        journal.append(&record(JournalKind::ActionIntent, 0, None)).map_err(host_error)?;
+        let action = host.key(target, PhysicalKey::Escape, self.clock, deadline);
+        if action.outcome != StepOutcome::NoEffect { *declined = Some((hash, number)); }
+        journal.append(&record(JournalKind::ActionResult, 1, Some(action.outcome))).map_err(host_error)?;
+        if action.outcome == StepOutcome::NoEffect {
+            return Err(action.error.map(host_error).unwrap_or(Error::Host("command approval Escape refused")));
+        }
+        journal.append(&record(JournalKind::Complete, 2, None)).map_err(host_error)?;
+        Ok(false)
+    }
 }
 impl LifecycleHost for PhysicalRuntime<'_> {
     fn spawn(
@@ -520,18 +600,16 @@ impl LifecycleHost for PhysicalRuntime<'_> {
             }
         }
         if self.registration.controls.iter().any(|definition| definition.profile_id == seat.profile && definition.kind == ControlKind::Exit) {
-            // A just-written tool result may precede the last native render.
-            // Wait read-only for the registered control surface; never type an
-            // exit command into a busy/queued composer or add an interrupt key.
-            while crate::host::process::sample_process(&target.process) != ProcessState::Exited {
-                if self.clock.now() >= deadline { return Err(Error::StopNoEffect("graceful exit composer not ready".into())); }
-                let (pane, _) = self.surface_scoped(seat, true).map_err(|error| Error::StopNoEffect(format!("graceful exit read-only preflight: {error}")))?;
-                if matches!(pane.outcome, crate::contract::probe::ProbeOutcome::Observed(ref pane) if pane.surface == InputSurface::ComposerReady) { break; }
-                self.clock.sleep(self.settings.limits.poll_interval);
-            }
+            self.wait_for_exit_composer(&target, &seat.profile, deadline)?;
             let result = if crate::host::process::sample_process(&target.process) == ProcessState::Exited {
                 Ok(DeliveryEffect::NoEffect)
-            } else { self.control(seat, &NativeControl::Exit) };
+            } else {
+                // The exit executor shares the original stop deadline.
+                let previous = self.budget_end.replace(deadline);
+                let result = self.control(seat, &NativeControl::Exit);
+                self.budget_end = previous;
+                result
+            };
             // A graceful native exit ends terminal observation. Do not confuse
             // its capture failure with business acceptance, or fall back to kill
             // on a still-live/unknown/replaced process. Close only the dead pane.

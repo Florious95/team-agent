@@ -75,6 +75,22 @@ fn modal(lines: &[&str], index: usize) -> Option<&'static str> {
     else if above.iter().any(|line| line.trim() == "Hooks need review") { Some("codex-hooks-review-modal") }
     else { None }
 }
+/// Only a complete command approval has a known Escape meaning. A numbered
+/// row, the word "esc", or a historical question alone is insufficient.
+fn command_approval(lines: &[&str], index: usize) -> bool {
+    let Some(header) = lines[..index].iter().rposition(|row| row.trim() == "Would you like to run the following command?")
+        else { return false; };
+    let panel = &lines[header + 1..];
+    if panel.iter().rev().find(|row| !row.is_empty()).map(|row| row.trim()) != Some("Press enter to confirm or esc to cancel") {
+        return false;
+    }
+    panel.iter().any(|row| {
+        let row = row.trim();
+        let option = row.strip_prefix("› ").or_else(|| row.strip_prefix("» ")).unwrap_or(row).trim_start();
+        numbered(option) && option.split_once(". ").is_some_and(|(_, label)|
+            label.trim() == "No, and tell Codex what to do differently (esc)")
+    })
+}
 fn horizontal_rule(row: &str) -> bool { !row.is_empty() && row.chars().all(|c| c == '─') }
 
 /// Codex replaces the closing rule with a blank row in a plain terminal.
@@ -253,7 +269,13 @@ impl InteractionHook for CodexAdapter {
         let lines = rows(&frame.text);
         let current = composer(&lines);
         if let Some((index, first)) = &current {
-            if numbered(first) { observation.predicate = modal(&lines, *index).map(Into::into); }
+            if numbered(first) {
+                if observation.surface == InputSurface::ShellOrUnknown && command_approval(&lines, *index) {
+                    observation.predicate = Some("codex-command-approval".into());
+                    return observation;
+                }
+                observation.predicate = modal(&lines, *index).map(Into::into);
+            }
         }
         if matches!(frame.operation, Operation::FirstBusiness | Operation::OrdinarySend) {
             if !folded(frame, &mut observation) {
