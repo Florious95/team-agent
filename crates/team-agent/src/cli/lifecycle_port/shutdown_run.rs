@@ -322,14 +322,8 @@ pub(super) fn shutdown_with_transport_and_state(
     }
     deadline.check("reap_workspace_residuals")?;
     reap_workspace_process_residuals(
-        &run_workspace,
-        &state,
-        &root_pids,
-        transport,
-        reap_scope,
-        &mut probe_degraded,
-        &native_receipts,
-        &process_protection,
+        &run_workspace, &state, &root_pids, transport, reap_scope,
+        &mut probe_degraded, &native_receipts, &process_protection,
     );
     if team.is_none() {
         deadline.check("shared_socket_cleanup")?;
