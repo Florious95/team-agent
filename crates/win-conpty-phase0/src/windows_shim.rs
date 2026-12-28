@@ -40,7 +40,7 @@ mod windows_shim {
     use std::time::Duration;
 
     use anyhow::{anyhow, Context, Result};
-    use conpty_transport::protocol::{read_frame, write_frame, Request};
+    use conpty_transport::protocol::{read_frame, write_frame, Op, Request};
     use conpty_transport::shim::{PaneRuntime, Shim};
     use windows::core::PWSTR;
     use windows::Win32::Foundation::{
@@ -178,7 +178,8 @@ mod windows_shim {
                 continue;
             }
             eprintln!("windows-shim: client connected");
-            if let Err(e) = serve(handle, Arc::clone(&shim)) {
+            let mut shutdown = false;
+            if let Err(e) = serve(handle, Arc::clone(&shim), &mut shutdown) {
                 eprintln!("windows-shim: connection error: {e:?}");
             }
             // Clean shutdown of this pipe instance so the next
@@ -188,6 +189,9 @@ mod windows_shim {
                 let _ = FlushFileBuffers(handle);
                 let _ = DisconnectNamedPipe(handle);
                 let _ = CloseHandle(handle);
+            }
+            if shutdown {
+                return Ok(());
             }
         }
     }
@@ -215,9 +219,9 @@ mod windows_shim {
         }
     }
 
-    fn serve(handle: HANDLE, shim: Arc<Shim>) -> Result<()> {
+    fn serve(handle: HANDLE, shim: Arc<Shim>, shutdown: &mut bool) -> Result<()> {
         let mut reader = PipeIo(handle);
-        loop {
+        while !*shutdown {
             let frame = match read_frame(&mut reader) {
                 Ok(f) => f,
                 Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
@@ -226,6 +230,8 @@ mod windows_shim {
             let req: Request =
                 serde_json::from_slice(&frame).context("parse request frame as JSON")?;
             let resp = shim.handle(&req);
+            // An accepted shutdown is final even if the client disconnects before the reply.
+            *shutdown = req.op == Op::Shutdown && resp.ok;
             let resp_bytes = serde_json::to_vec(&resp).context("serialize response")?;
             let mut writer = PipeIo(handle);
             write_frame(&mut writer, &resp_bytes)?;
