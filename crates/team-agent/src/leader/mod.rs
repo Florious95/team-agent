@@ -39,6 +39,7 @@ pub mod owner_bind;
 pub mod provider_attribution;
 pub mod prompt;
 pub mod registry;
+pub(crate) mod registry_sweep;
 #[cfg(unix)]
 mod attach_events;
 pub mod start;

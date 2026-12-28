@@ -29,7 +29,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::addressing::Conversation;
-use super::occupancy::{socket_key, Probes};
+use super::occupancy::Probes;
+use super::registry_sweep;
 use std::collections::{BTreeMap, HashMap};
 
 /// Current file schema_version for `~/.team-agent/leaders/*.json`.
@@ -277,6 +278,9 @@ pub fn register_binding_from_state_best_effort(
                 "source": source,
             }),
         );
+        if source != "pi-pane" {
+            registry_sweep::after_binding(&event_log);
+        }
         "registered"
     } else {
         let _ = event_log.write(
@@ -426,10 +430,15 @@ fn prune_item(entry: &LeaderRegistryEntry, reason: impl Into<String>) -> Registr
     }
 }
 
-/// Only an absent leaf under an available parent proves a removed workspace.
-fn workspace_removed(workspace: &Path) -> bool {
-    workspace.parent().is_some_and(Path::is_dir)
-        && std::fs::symlink_metadata(workspace).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+/// A missing parent outside the system temp roots could be an unmounted volume.
+fn missing_workspace_reason(workspace: &Path) -> Option<&'static str> {
+    registry_sweep::missing(workspace).then(|| {
+        if registry_sweep::temporary(workspace) || workspace.parent().is_some_and(Path::is_dir) {
+            "workspace_removed"
+        } else {
+            "workspace_no_state"
+        }
+    })
 }
 
 fn prune_reason(reason: Option<&str>) -> Option<&str> {
@@ -463,7 +472,7 @@ fn prune_entry_if_current(
                 // Never act on a listing's cached probe; refresh the evidence inside the lock.
                 let retired = match state.as_ref() {
                     Some(state) => prune_reason(classify_loaded(&current, state, &mut Probes::new()).err().as_deref()).is_some(),
-                    None => workspace_removed(&current.workspace),
+                    None => missing_workspace_reason(&current.workspace) == Some("workspace_removed"),
                 };
                 if !retired {
                     return PruneAttempt::Skipped("canonical_state_changed");
@@ -493,12 +502,12 @@ fn replace_entry_bytes_locked(path: &Path, bytes: &[u8]) -> bool {
     true
 }
 
-struct RegistryLock {
+pub(super) struct RegistryLock {
     file: std::fs::File,
 }
 
 impl RegistryLock {
-    fn acquire(dir: &Path) -> Option<Self> {
+    pub(super) fn acquire(dir: &Path) -> Option<Self> {
         let path = dir.join(".registry.lock");
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -596,7 +605,7 @@ pub(crate) fn unregister_rpc(workspace: &Path, team: &str, receiver: &Value) -> 
 /// Retain unreadable paths for discovery and maintenance, and the observed
 /// bytes for a lock-held comparison before deletion.
 #[must_use]
-fn read_all_entries_with_bytes() -> Vec<(PathBuf, Option<LeaderRegistryEntry>, Option<Vec<u8>>)> {
+pub(super) fn read_all_entries_with_bytes() -> Vec<(PathBuf, Option<LeaderRegistryEntry>, Option<Vec<u8>>)> {
     let Some(dir) = registry_dir() else {
         return Vec::new();
     };
@@ -657,8 +666,8 @@ pub(crate) fn snapshots() -> Vec<LeaderRegistryEntry> {
 type Classification = Result<Conversation, String>;
 
 fn load(workspace: &Path) -> Result<Value, &'static str> {
-    if workspace_removed(workspace) {
-        return Err("workspace_removed");
+    if let Some(reason) = missing_workspace_reason(workspace) {
+        return Err(reason);
     }
     crate::state::persist::load_runtime_state_without_migrations(workspace)
         .map_err(|_| "workspace_no_state")
@@ -712,34 +721,13 @@ pub(super) fn classify_team(
             return Err("leader_identity_mismatch".into());
         }
         if receiver.get("host").is_some() {
-            let pid = rpc::process::pid(receiver).ok_or(unavailable)?;
-            if receiver["workspace"] != json!(workspace) || rpc::process::alive(receiver) != Some(true) {
-                return Err(unavailable.into());
-            }
-            let session = if receiver["host"] == "external" {
-                rpc::external::probe(receiver).map_err(|_| unavailable)?;
-                let external = &receiver["external"];
-                external["native_session"].as_str().or_else(|| external["session"].as_str())
-                    .ok_or(unavailable)?.to_owned()
-            } else {
-                let directory = crate::direct_delivery::Directory {
-                    workspace: workspace.into(), team: Some(key.into()), state: team.clone(),
-                };
-                let client = crate::pi_rpc::Client::resolve(&directory, "leader").map_err(|_| unavailable)?;
-                // ready() also checks publication; count unregistered hosts by
-                // the generation-bound native probe without requiring the index.
-                let proof = if entry.is_some() { client.ready() } else { client.probe() }
-                    .map_err(|_| unavailable)?;
-                if proof.cwd != workspace { return Err(unavailable.into()); }
-                proof.session_id
-            };
-            return Ok(Conversation::Host(pid, session));
+            return Conversation::host(workspace, key, team, entry.is_some());
         }
         let socket = receiver["tmux_socket"].as_str().ok_or("leader_locator_missing")?;
         let pane = receiver["pane_id"].as_str().ok_or("leader_locator_missing")?;
         let transport = crate::transport_factory::leader_endpoint_transport(socket);
         return match crate::messaging::resolve_live_leader_channel(workspace, receiver, transport.as_ref()) {
-            crate::messaging::LeaderChannelResolution::Live(_) => Ok(Conversation::Pane(socket_key(socket), pane.into())),
+            crate::messaging::LeaderChannelResolution::Live(_) => Ok(Conversation::pane(socket, pane)),
             _ => Err(unavailable.into()),
         };
     }
@@ -751,13 +739,7 @@ pub(super) fn classify_team(
             if entry.is_some_and(|e| e.channel != *receiver && e.channel != receiver["app_server"]) {
                 return Err(unavailable.into());
             }
-            let binding = crate::codex_app_server::binding_from_receiver(receiver).map_err(|_| unavailable)?;
-            let probe = crate::codex_app_server::attach_probe(&binding.socket, &binding.thread_id)
-                .map_err(|_| unavailable)?;
-            if probe.session_id != binding.session_id || probe.cwd != binding.cwd {
-                return Err(unavailable.into());
-            }
-            return Ok(Conversation::AppServer(binding.socket, binding.thread_id));
+            return Conversation::app_server(receiver);
         }
         "direct_tmux" => {}
         _ => return Err("leader_transport_unknown".into()),
@@ -785,7 +767,7 @@ pub(super) fn classify_team(
     if shell.is_some_and(|pid| probes.provider_exited(pid, text("pane_current_command"), text("provider"))) {
         return Err("leader_provider_exited".into());
     }
-    Ok(Conversation::Pane(socket_key(socket), id.into()))
+    Ok(Conversation::pane(socket, id))
 }
 
 /// Explicit only: prune proven retirement; keep unavailable or ambiguous probes.
@@ -865,15 +847,15 @@ pub(crate) struct Listing {
 }
 
 /// Classify each registration and its workspace against the same read-only
-/// snapshot. Only the default human view needs unregistered conversations.
+/// snapshot. All views that list live leaders need their canonical conversations.
 pub(crate) fn list(workspace: Option<&Path>, group: bool) -> Listing {
     let mut listing = Listing::default();
     let mut by_workspace = BTreeMap::<_, Vec<_>>::new();
     for (path, entry, _) in read_all_entries_with_bytes() {
         match entry {
             Some(entry) => {
-                if workspace.is_some_and(|w| w != entry.workspace) { continue; }
                 *listing.names.entry(entry.delivery_name.clone()).or_default() += 1;
+                if workspace.is_some_and(|w| w != entry.workspace) { continue; }
                 by_workspace.entry(entry.workspace.clone()).or_default().push(entry);
             }
             None if workspace.is_none() => {

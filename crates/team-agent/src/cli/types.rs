@@ -453,6 +453,15 @@ pub enum DoctorGate {
     Unknown(String),
 }
 
+/// The same selection drives endpoint discovery and the narrowing instructions.
+pub(super) struct LocateArgs {
+    pub workspace: PathBuf,
+    pub team: Option<String>,
+    pub search: Option<String>,
+    pub all: bool,
+    pub json: bool,
+}
+
 /// E7 (0.5.9 host-leader-registry-design §4.1): `team-agent leaders`
 /// enumerates the host discovery index and classifies each entry as
 /// LIVE, STALE, or AMBIGUOUS after re-validating against canonical

@@ -99,7 +99,8 @@ fn schema(command: &str) -> Option<Schema> {
             1,
         ),
         "node" => (&[], 3),
-        "locate" | "migrate" => (&[], 0),
+        "locate" => (&[("--all", Switch), ("--search", Token)], 0),
+        "migrate" => (&[], 0),
         "restart" => (
             &[
                 ("--allow-fresh", Switch),
@@ -348,6 +349,9 @@ pub(super) fn parse(command: &str, args: &[String]) -> Result<CheckedArgs, CliEr
                 Some(value) if valid_value(kind, value) => {
                     zero_limit |= flag == "--limit" && value.parse::<usize>() == Ok(0);
                     tokens.push(format!("{flag}={value}"));
+                }
+                Some(_) if command == "locate" && flag == "--search" => {
+                    error.get_or_insert_with(|| "locate --search cannot be blank".into());
                 }
                 Some(_) => {
                     error.get_or_insert_with(|| format!("invalid value for {flag}"));
