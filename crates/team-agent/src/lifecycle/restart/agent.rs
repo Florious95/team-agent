@@ -774,7 +774,7 @@ fn pane_conflicts_with_leader_or_other(
     pane_conflicts_with_pane_id(state, agent_id, agent, pane_id)
 }
 
-fn pane_conflicts_with_pane_id(
+pub(super) fn pane_conflicts_with_pane_id(
     state: &serde_json::Value,
     agent_id: &crate::model::ids::AgentId,
     agent: &serde_json::Value,
@@ -1195,7 +1195,7 @@ pub(crate) fn stop_agent_at_paths(
             return Err(LifecycleError::RequirementUnmet(observation.detail.clone()));
         }
     }
-    let carrier_gone = carrier.is_some_and(|observation| observation.state.gone());
+    let carrier_gone = carrier.as_ref().is_some_and(|observation| observation.state.gone());
     // Persisted-only seats must remain stoppable. Build the minimal provider
     // projection consumed by mark_agent_stopped instead of requiring a spec
     // row that is precisely what recovery is repairing.
@@ -1261,9 +1261,14 @@ pub(crate) fn stop_agent_at_paths(
         } else {
             Vec::new()
         };
-    let stopped = !carrier_gone && (stored_pane_live
+    let has_target = stored_pane_live
         || !same_role_panes.is_empty()
-        || (pane_id.is_none() && window_exists(transport, &session_name, &window)));
+        || (pane_id.is_none() && window_exists(transport, &session_name, &window));
+    if let Some(obs) = carrier.filter(|o| has_target && o.state == crate::lifecycle::carrier::CarrierState::Reused) {
+        return Err(LifecycleError::RequirementUnmet(format!(
+            "cannot retire pane {target_str}: protected carrier; {}", obs.detail)));
+    }
+    let stopped = !carrier_gone && has_target;
     if stopped {
         let stop_targets =
             if let Some(pane) = pane_id.as_ref().filter(|_| stored_pane_live) {
@@ -1279,7 +1284,7 @@ pub(crate) fn stop_agent_at_paths(
                     window: WindowName::new(&window),
                 }]
             };
-        require_safe_carrier_targets(&state, transport, |pane| stop_targets.iter().any(|target| match target {
+        check_carrier_targets(&state, transport, Some((workspace, agent_id.as_str())), |pane| stop_targets.iter().any(|target| match target {
             Target::Pane(id) => pane.pane_id == *id,
             Target::SessionWindow { session, window } => pane.session == *session && pane.window_name.as_ref() == Some(window),
         }))?;

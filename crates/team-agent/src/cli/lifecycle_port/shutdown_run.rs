@@ -109,8 +109,6 @@ pub(super) fn shutdown_with_transport_and_state(
     let mut probe_degraded = !unverified_carriers.is_empty();
     let entry_table = shutdown_table_snapshot(&run_workspace, &mut probe_degraded, "entry");
     let mut protected = shutdown_protection_set(&entry_table);
-    extend_protection_with_leader_panes(&mut protected, transport, &state, &entry_table);
-    extend_protection_with_native_failures(&mut protected, &native_receipts, transport, &entry_table);
     let reap_scope = if team.is_some() {
         ShutdownReapScope::ScopedTeam
     } else {
@@ -121,6 +119,13 @@ pub(super) fn shutdown_with_transport_and_state(
     let owned = session_name.as_ref().zip(panes.as_ref().ok()).is_some_and(|(session, targets)|
         session_ownership(&run_workspace, &state, transport, session, targets) == SessionOwnership::Owned);
     let scoped = matches!(reap_scope, ShutdownReapScope::ScopedTeam);
+    if owned {
+        protected.exemptions = crate::lifecycle::carrier::CarrierExemptions::capture(
+            &run_workspace, &state, transport, panes.as_deref().unwrap_or_default(), None, Some(&entry_table),
+        );
+    }
+    extend_protection_with_leader_panes(&mut protected, transport, &state, &entry_table);
+    extend_protection_with_native_failures(&mut protected, &native_receipts, transport, &entry_table);
     if scoped { protect_sibling_carriers(&mut protected, &state, &entry_table); }
     // Whole-session ownership and process-tree ownership are separate:
     // an unregistered shell in an owned session is not a process root.
@@ -317,14 +322,8 @@ pub(super) fn shutdown_with_transport_and_state(
     }
     deadline.check("reap_workspace_residuals")?;
     reap_workspace_process_residuals(
-        &run_workspace,
-        &state,
-        &root_pids,
-        transport,
-        reap_scope,
-        &mut probe_degraded,
-        &native_receipts,
-        &process_protection,
+        &run_workspace, &state, &root_pids, transport, reap_scope,
+        &mut probe_degraded, &native_receipts, &process_protection,
     );
     if team.is_none() {
         deadline.check("shared_socket_cleanup")?;
@@ -389,6 +388,7 @@ pub(super) fn shutdown_with_transport_and_state(
     // the world; #248 post-verify facts must be current, not the entry view).
     let verify_table =
         shutdown_table_snapshot(&run_workspace, &mut probe_degraded, "post_verify");
+    process_protection.protect_carriers(&state, &verify_table);
     let mut process_residuals = process_residuals(
         &run_workspace,
         team,

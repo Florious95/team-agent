@@ -2,7 +2,7 @@ use super::shutdown_ownership::socket_file_for_endpoint;
 use std::path::Path;
 use crate::cli::types::CliError;
 use serde_json::{Value, json};
-use crate::lifecycle::reaper::{ShutdownProtection, extend_protection_with_unowned_carriers};
+use crate::lifecycle::reaper::ShutdownProtection;
 use crate::platform::process_table::{ProcessRow as ProcessInfo, process_tree_from_table};
 
 ///
@@ -290,7 +290,7 @@ pub(crate) fn extend_protection_with_leader_panes(
     state: &Value,
     table: &[ProcessInfo],
 ) {
-    extend_protection_with_unowned_carriers(protected, state, table);
+    protected.protect_carriers(state, table);
     let mut leader_pane_pids: Vec<u32> = Vec::new();
     #[cfg(unix)]
     for row in std::iter::once(state).chain(

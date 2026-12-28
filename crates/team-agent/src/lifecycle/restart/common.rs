@@ -143,6 +143,7 @@ pub(super) fn cleanup_unverified_replacements(
 /// The only allowed companion of a replacement is its own live original.
 /// Prove the entire batch safe before any individual retirement can start.
 pub(super) fn check_replacement_cohorts(
+    workspace: &Path,
     transport: &dyn crate::transport::Transport,
     session_name: &SessionName,
     carrier_state: &serde_json::Value,
@@ -157,11 +158,12 @@ pub(super) fn check_replacement_cohorts(
     {
         return Err(LifecycleError::RequirementUnmet(error));
     }
-    require_safe_carrier_targets(carrier_state, transport, |pane| {
-        originals
-            .iter()
-            .any(|old| old.expected_pane_id.as_deref() == Some(pane.pane_id.as_str()))
-    })
+    for old in originals {
+        check_carrier_targets(carrier_state, transport, Some((workspace, &old.agent_id)), |pane| {
+            old.expected_pane_id.as_deref() == Some(pane.pane_id.as_str())
+        })?;
+    }
+    Ok(())
 }
 
 /// Refuse teardown or adoption of a protected carrier's containing pane.
@@ -170,14 +172,32 @@ pub(in crate::lifecycle) fn require_safe_carrier_targets(
     transport: &dyn crate::transport::Transport,
     selected: impl Fn(&crate::transport::PaneInfo) -> bool,
 ) -> Result<(), LifecycleError> {
-    let roots = crate::lifecycle::carrier::protected_roots(state, true);
-    if roots.is_empty() { return Ok(()); }
+    check_carrier_targets(state, transport, None, selected)
+}
+
+pub(super) fn check_carrier_targets(
+    state: &serde_json::Value,
+    transport: &dyn crate::transport::Transport,
+    original: Option<(&Path, &str)>,
+    selected: impl Fn(&crate::transport::PaneInfo) -> bool,
+) -> Result<(), LifecycleError> {
+    use crate::lifecycle::carrier::{self, CarrierExemptions};
+    let strict = carrier::protected_roots(state, true);
+    if strict.is_empty() { return Ok(()); }
     let panes = transport.list_targets()
         .map_err(|error| LifecycleError::Transport(error.to_string()))?;
     for pane in panes.iter().filter(|pane| selected(pane)) {
         let pid = pane.pane_pid.ok_or_else(|| LifecycleError::RequirementUnmet(
             format!("cannot retire pane {}: carrier PID is unreadable", pane.pane_id.as_str())))?;
-        if let Some(detail) = crate::lifecycle::carrier::protected_target(pid, &roots) {
+        let with_proof = original.filter(|(_, id)| {
+            !super::agent::pane_conflicts_with_pane_id(
+                state, &AgentId::new(*id), &state["agents"][*id], pane.pane_id.as_str(),
+            )
+        }).map(|(workspace, id)| {
+            CarrierExemptions::capture(workspace, state, transport, std::slice::from_ref(pane), Some(id), None)
+                .protected_roots(state, true, Some(id))
+        });
+        if let Some(detail) = carrier::protected_target(pid, with_proof.as_ref().unwrap_or(&strict)) {
             return Err(LifecycleError::RequirementUnmet(format!(
                 "cannot retire pane {}: protected carrier; {detail}", pane.pane_id.as_str())));
         }
@@ -206,7 +226,7 @@ pub(super) fn retire_expected_same_role_cohorts(
         if original_pane_gone(transport, &pane) {
             continue;
         }
-        require_safe_carrier_targets(carrier_state, transport, |target| target.pane_id == pane)
+        check_carrier_targets(carrier_state, transport, Some((workspace, &target.agent_id)), |p| p.pane_id == pane)
             .map_err(|error| error.to_string())?;
         crate::kill_audit::kill_seat_target(workspace, transport, "restart.same_role_cohort",
             &crate::transport::Target::Pane(pane)).map_err(|error| {
