@@ -230,11 +230,14 @@ impl Rig {
         self.text(&["leaders", "--workspace", self.dir()])
     }
 
-    /// Every live registration row, by team.
+    /// Every team with a live leader, and the row that lists it: a leader of several teams has one row with `team_keys`.
     fn live(&self) -> Vec<(String, Value)> {
         self.json(&["leaders", "--all", "--workspace", self.dir(), "--json"])["leaders"].as_array().unwrap().iter()
             .filter(|row| row["status"] == "LIVE")
-            .map(|row| (row["team_key"].as_str().unwrap().to_owned(), row.clone())).collect()
+            .flat_map(|row| {
+                let teams = row["team_keys"].as_array().cloned().unwrap_or_else(|| vec![row["team_key"].clone()]);
+                teams.into_iter().map(|team| (team.as_str().unwrap().to_owned(), row.clone()))
+            }).collect()
     }
 
     fn wait_live(&self, teams: &[&str]) {
