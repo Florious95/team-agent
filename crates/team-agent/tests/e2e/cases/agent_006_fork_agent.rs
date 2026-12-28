@@ -1,12 +1,7 @@
-//! E2E-AGENT-006 Fork-agent either creates the target or refuses explicitly.
+//! E2E-AGENT-006 Fork-agent refuses a provider without a verified native fork.
 //!
-//! Fake provider workers have no native session fork. The guard accepts that
-//! black-box refusal, but rejects silent green or half-created state.
-//!
-//! The shimmed native-fork success path is covered by the CI-runnable
-//! `fork_team_scope_verifier_contract` integration test: fork -> short send ->
-//! qualified-name send -> team status -> stop-agent. Keep this fake-provider
-//! case focused on explicit refusal and absence of half-created state.
+//! Fake provider workers have no native session fork. A reported success, a
+//! refusal without the reason and a half-created target all fail.
 
 use crate::framework::*;
 
@@ -31,26 +26,24 @@ fn agent_006_fork_agent_reports_success_or_explicit_refusal() {
         ],
     );
     let j = out.json();
-    let ok = j.pointer("/ok").and_then(|v| v.as_bool()).unwrap_or(false);
     let state = ws.read_state();
-    if ok {
-        assert_json_field_eq_str(&j, "/source_agent_id", "a");
-        assert_json_field_eq_str(&j, "/new_agent_id", "forked");
-        assert!(
-            state_has_agent(&state, "forked"),
-            "forked agent missing from state"
-        );
-    } else {
-        let dump = serde_json::to_string(&j).unwrap();
-        assert!(
-            dump.contains("fork") || dump.contains("session") || dump.contains("provider"),
-            "fork refusal should explain provider/session reason; got {dump}"
-        );
-        assert!(
-            !state_has_agent(&state, "forked"),
-            "failed fork must not leave forked agent in state"
-        );
-    }
+    assert_eq!(
+        j.pointer("/ok").and_then(|v| v.as_bool()),
+        Some(false),
+        "a fake worker must not fork; got {j}"
+    );
+    let error = j
+        .pointer("/error")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    assert!(
+        error.contains("fake native session fork is unverified"),
+        "fork refusal should name the unverified native fork; got {j}"
+    );
+    assert!(
+        !state_has_agent(&state, "forked"),
+        "refused fork must not leave forked agent in state"
+    );
 
     let _ = run_ta(
         &ws,

@@ -250,6 +250,21 @@ fn pi_launch_fork_and_stored_resume() {
     let copy = fs::read_to_string(dst["rollout_path"].as_str().unwrap()).unwrap();
     assert!(copy.contains("fork marker"));
     assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    // A reported fork whose pane still waits to be released never runs Pi.
+    let f = c.record("pi", "copy");
+    common_worker(&c, &f, "copy");
+    pairs(
+        &f[15..],
+        &[
+            "-e",
+            "--append-system-prompt",
+            "--session-dir",
+            "--session",
+            "--name",
+        ],
+    );
+    assert_eq!(val(&f[15..], "--name"), "copy");
+    assert_eq!(val(&f[15..], "--session"), dst["rollout_path"]);
     c.seat("stop-agent", "worker", &[]).expect();
     c.patch("worker", capture);
     let s = restart(&c, "pi");
