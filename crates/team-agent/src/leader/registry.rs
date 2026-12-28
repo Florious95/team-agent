@@ -854,8 +854,8 @@ pub(crate) fn list(workspace: Option<&Path>, group: bool) -> Listing {
     for (path, entry, _) in read_all_entries_with_bytes() {
         match entry {
             Some(entry) => {
-                *listing.names.entry(entry.delivery_name.clone()).or_default() += 1;
                 if workspace.is_some_and(|w| w != entry.workspace) { continue; }
+                *listing.names.entry(entry.delivery_name.clone()).or_default() += 1;
                 by_workspace.entry(entry.workspace.clone()).or_default().push(entry);
             }
             None if workspace.is_none() => {
