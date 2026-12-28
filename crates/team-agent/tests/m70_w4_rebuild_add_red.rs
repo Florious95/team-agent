@@ -560,8 +560,9 @@ fn rows_that_cannot_be_put_back_end_no_original() {
     );
 }
 
-/// Another team's record claims beta's process under a different birth, so closing beta's pane is
-/// not proven safe. That must be found out before alpha is retired.
+/// Another team's record, not stopped, claims beta's process under a different birth, so closing
+/// beta's pane is not proven safe. (On a stopped record that claim would not count.) That must be
+/// found out before alpha is retired.
 #[test]
 fn an_original_that_is_unsafe_to_retire_ends_no_other_original() {
     let crew = Crew::start(&["alpha", "beta"]);
@@ -571,7 +572,7 @@ fn an_original_that_is_unsafe_to_retire_ends_no_other_original() {
     state["teams"]["other"] = json!({
         "team_key": "other", "session_name": "other", "status": "shutdown", "tasks": [],
         "agents": {"worker": {
-            "agent_id": "worker", "provider": "fake", "status": "stopped", "window": "worker",
+            "agent_id": "worker", "provider": "fake", "status": "running", "window": "worker",
             "pane_pid": crew.row("beta")["pane_pid"], "pane_birth_identity": another_birth,
         }},
     });
