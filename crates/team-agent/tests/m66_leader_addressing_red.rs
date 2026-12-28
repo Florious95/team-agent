@@ -325,9 +325,10 @@ fn r_one_live_leader_is_shown_as_its_directory_alone() {
     for args in [vec!["leaders"], vec!["leaders", "--workspace", &ws_s], vec!["leaders", "--search", "also"]] {
         assert_eq!(fx.text(&args), ws_s, "{args:?}");
     }
-    // JSON keeps one row per registration.
+    // JSON has one row per leader too; the row names both teams (M75).
     let v = fx.json(&["leaders", "--json"]);
-    assert_eq!(rows(&v).len(), 2, "{v:#}");
+    let listed: Vec<_> = rows(&v).iter().map(|row| (row["team_key"].clone(), row["team_keys"].clone())).collect();
+    assert_eq!(listed, [(json!("crew"), json!(["also", "crew"]))], "{v:#}");
 }
 
 #[test]
@@ -439,7 +440,7 @@ fn r_broken_or_indirect_parents_never_lose_a_leader() {
 
 #[test]
 #[serial(env)]
-fn r_text_is_cut_by_leaders_and_json_by_registrations() {
+fn r_text_and_json_both_list_one_entry_per_leader() {
     let fx = Fx::new("cap");
     let ws = fx.env.workspace("cap");
     let socket = fx.server("cap");
@@ -451,23 +452,31 @@ fn r_text_is_cut_by_leaders_and_json_by_registrations() {
     }
     fx.team(&ws, "zeta", &first, json!({}));
     let v = fx.json(&["leaders", "--json"]);
-    assert_eq!((rows(&v).len(), &v["total"]), (8, &json!(9)), "nine registrations: {v:#}");
+    // Nine registrations, eight leaders.
+    let listed: Vec<_> = rows(&v).iter().map(|row| row["team_key"].as_str().unwrap().to_string()).collect::<BTreeSet<_>>().into_iter().collect();
+    assert_eq!((rows(&v).len(), listed), (8, teams.clone()), "{v:#}");
+    for row in rows(&v) {
+        let both = (row["team_key"] == "team-0").then(|| json!(["team-0", "zeta"]));
+        assert_eq!(row.get("team_keys"), both.as_ref(), "only a leader of several teams names them: {row:#}");
+    }
+    assert!(v.get("total").is_none() && v.get("hint").is_none(), "nothing is cut: {v:#}");
     let text = fx.text(&["leaders"]);
     let expected: Vec<_> = teams.iter().map(|team| (2, team.as_str())).collect();
     assert_eq!(leader_lines(&text), expected_lines(&ws, &expected), "{text}");
-    assert_eq!(text.lines().count(), 9, "eight leaders are not cut:\n{text}");
+    assert_eq!(text.lines().count(), 9, "the workspace and its eight leaders:\n{text}");
 }
 
 #[test]
 #[serial(env)]
-fn r_json_rows_carry_a_recorded_parent_and_nothing_else_new() {
+fn r_json_rows_carry_a_recorded_parent_and_team_keys_and_nothing_else_new() {
     let fx = Fx::new("json");
     let ws = fx.env.workspace("json");
     let panes = fx.family(&ws);
     fx.team(&ws, "orphan", &Pane { id: "%9999".into(), ..panes[0].clone() }, json!({"parent_team_key": "nowhere"}));
     let v = fx.json(&["leaders", "--all", "--json"]);
     assert_eq!(v["schema"], "team-agent.leaders.v2");
-    assert_eq!(rows(&v).len(), 7, "{v:#}");
+    // Five live leaders, one of which leads two teams, and one stale registration.
+    assert_eq!(rows(&v).len(), 6, "{v:#}");
     for row in rows(&v) {
         let parent = match row["team_key"].as_str().unwrap() {
             "kid" | "kin" => Some("root"),
@@ -479,6 +488,9 @@ fn r_json_rows_carry_a_recorded_parent_and_nothing_else_new() {
         let mut fields = BTreeSet::from(ROW_FIELDS);
         fields.extend(parent.map(|_| "parent_team_key"));
         fields.extend((row["status"] == "STALE").then_some("stale_reason"));
+        let several = (row["team_key"] == "root").then(|| json!(["root", "zeta"]));
+        fields.extend(several.as_ref().map(|_| "team_keys"));
+        assert_eq!(row.get("team_keys"), several.as_ref(), "{row:#}");
         assert_eq!(row.as_object().unwrap().keys().map(String::as_str).collect::<BTreeSet<_>>(), fields, "{row:#}");
     }
 }
