@@ -16,7 +16,7 @@ import threading
 import time
 
 from core import require
-from pi import cold_send, command, prepare, roster, send, start
+from pi import cold_send, command, prepare, roster, send, spawn_dir_emptied, start
 from wire import Reply
 
 ARGS = ["--offline", "--no-skills", "--mode", "rpc"]
@@ -720,7 +720,7 @@ def stop(team, leader, worker):
         return True
 
     c.wait(stopped, "tmux listener survived host exit")
-    require(not any((c.root / "t").glob("team-agent-spawn-*/*")), "temporary spawn file residue")
+    spawn_dir_emptied(c)
     for path in (c.root / "t").rglob("*.lock"):
         with path.open() as stream:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)

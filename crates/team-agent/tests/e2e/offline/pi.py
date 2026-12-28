@@ -36,8 +36,12 @@ def start(role):
                    "--bypass", "false", "--role", role)
 
 
-def send(task):
-    return command("send", "--detail", "echo", task)
+def send(task, seat="echo"):
+    return command("send", "--detail", seat, task)
+
+
+def fork():
+    return command("agent", "fork", "echo", "--as", "twin")
 
 
 def cold_send(delay, role, task, extra=()):
@@ -61,8 +65,31 @@ def roster(c):
     return json.loads((c.work / ".team/runtime/state.json").read_text())["teams"]["current"]
 
 
-def native(c, tasks):
+def settled(c):
+    """The source transcript once its whole turn, final text included, is on disk; else None."""
     row = roster(c)["agents"]["echo"]
+    if row.get("capture_state") != "captured":
+        return None
+    data = Path(row["rollout_path"]).read_bytes()
+    if not data.endswith(b"\n"):
+        return None
+    last = json.loads(data.splitlines()[-1])
+    message = last.get("message", {})
+    return data if message.get("role") == "assistant" and "DELIVERED" in str(message["content"]) else None
+
+
+def release_waiters(c, seat):
+    """Live tmux clients in this seat's own pane that still wait for its release signal."""
+    team = roster(c)
+    pane = team["agents"][seat]["pane_id"]
+    tty = c.tmux("display-message", "-p", "-t", pane, "#{pane_tty}", endpoint=team["tmux_socket"])
+    rows = c.call("ps", "-ww", "-t", tty.removeprefix("/dev/"), "-o", "args=").splitlines()
+    # The launching shell quotes the same words, so match the tmux client itself.
+    return [r for r in rows if r.split()[1:2] == ["-S"] and " wait-for team-agent-publish-" in r]
+
+
+def native(c, tasks, seat="echo"):
+    row = roster(c)["agents"][seat]
     path = Path(row["rollout_path"]).resolve()
     require(c.root / "pi/sessions" in path.parents, "non-native Pi transcript")
     header, *entries = [json.loads(line) for line in path.read_text().splitlines()]
@@ -72,6 +99,16 @@ def native(c, tasks):
     require(len(users) == len(tasks) and all(t in str(m["content"]) for m, t in zip(users, tasks)),
             "missing, replayed or reordered native task")
     return session, path, row["pane_pid"]
+
+
+def spawn_dir_emptied(c):
+    """A stopped Pi seat's launch-environment helper exits a moment later: allow it 5 s, no more."""
+    began = time.monotonic()
+    while left := sorted(p.name for p in (c.root / "t").glob("team-agent-spawn-*/*")):
+        waited = time.monotonic() - began
+        require(waited < 5, f"spawn file residue after {waited:.2f} s: {', '.join(left)}")
+        time.sleep(0.05)
+    c.report["spawn_wait_s"] = round(time.monotonic() - began, 2)
 
 
 def verify_exit(c, endpoint, leader_panes, dirs, worker_pid):
@@ -90,7 +127,7 @@ def verify_exit(c, endpoint, leader_panes, dirs, worker_pid):
         require(path.suffix == ".lock" and path.is_file(), "non-lock input residue")
         with path.open() as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    require(not any(tmp.glob("team-agent-spawn-*/*")), "spawn file residue")
+    spawn_dir_emptied(c)
 
     def closed(path):
         with socket.socket(socket.AF_UNIX) as probe:
@@ -105,18 +142,19 @@ def verify_exit(c, endpoint, leader_panes, dirs, worker_pid):
 def run(c):
     require(not any(c.work.iterdir()), "workspace not empty")
     prepare(c)
-    busy, restart = c.scenario == "busy", c.scenario == "restart"
-    count = 2 if busy or restart else 1
+    busy, restart, forked = (c.scenario == s for s in ("busy", "restart", "fork"))
+    count = 2 if busy or restart or forked else 1
     delay = {"cold-0": 0, "cold-100": 100, "cold-500": 500}.get(c.scenario)
     cold = delay is not None
-    require(cold or c.scenario in ("leader", "instant", "busy", "restart", "stop"), "unknown Pi case")
+    require(cold or c.scenario in ("leader", "instant", "busy", "restart", "stop", "fork"), "unknown Pi case")
     role, boot = "ROLE" + c.token, "BOOT" + c.token
     tasks = ["TASK" + str(i) + c.token for i in range(1, count + 1)]
     answers = ["ANSWER" + str(i) + c.token for i in range(1, count + 1)]
+    seats = ["echo", "twin"] if forked else ["echo"] * count
     held, release, replied = threading.Event(), threading.Event(), threading.Event()
     seen = c.report["steps"] = []
     c.report.update(scope="team_core", empty_workspace=True)
-    deliveries, sessions, wire = {}, [], {}
+    deliveries, sessions, wire, source, pids = {}, [], {}, [], []
 
     def once(step, request):
         require(step not in seen, "duplicate " + step)
@@ -128,8 +166,15 @@ def run(c):
         keys = ("ok", "status", "reason", "live", "delivery", "stored")
         summary = c.report[step] = {k: data[k] for k in keys if k in data}
         require(data["ok"], "failed " + step)
+        if step == "fork":
+            summary["backing_state"] = data["backing_state"]
+            require(data["status"] == "forked" and data["backing_state"] == "verified"
+                    and data["source_agent_id"] == "echo" and data["new_agent_id"] == "twin"
+                    and data["source_session_id"] == sessions[0][0]
+                    and data["session_id"] == data["new_session_id"] != data["source_session_id"], "unverified fork")
+            return
         if step.startswith(("send", "reply")):
-            recipient = "leader" if step.startswith("reply") else "echo"
+            recipient = "leader" if step.startswith("reply") else seats[int(step[-1]) - 1]
             require(data["recipient"] == recipient and data["stored"] and data["live"]
                     and data["delivery"] == "physical" and not data["duplicate"], "bad delivery: " + step)
             deliveries[step] = data["message_id"]
@@ -178,6 +223,14 @@ def run(c):
                 require(delay <= actual < delay + 25, "missed cold timing window")
                 receipt("start")
                 step = "send1"
+            if step == "fork":
+                receipt("fork")
+                waiting = release_waiters(c, "twin")
+                c.report["fork"]["release_waiters"] = len(waiting)
+                sent = json.loads((c.root / "send2.json").read_text())
+                require(not waiting, "fork reported success but twin still waits to be released; "
+                        f"send: {sent.get('status')}, {sent.get('reason')}, live={sent.get('live')}")
+                step = "send2"
             receipt(step, result["content"] if step.startswith("reply") else None)
             if step == "start":
                 return shell("send1", send(tasks[0]))
@@ -187,10 +240,10 @@ def run(c):
             if step == "stop":
                 return Reply(text="STOPPED")
             if step.startswith("reply"):
-                if restart:
-                    sessions.append(native(c, tasks[:len(sessions) + 1]))
+                if restart or forked:
+                    sessions.append(native(c, tasks[:len(sessions) + 1], seats[len(sessions)]))
                     c.report["native_uuids"] = [s[0] for s in sessions]
-                if step == f"reply{count}" or restart:
+                if step == f"reply{count}" or restart or forked:
                     replied.set()
             elif busy:
                 if step == "send1":
@@ -216,6 +269,13 @@ def run(c):
                 require(role in system and role not in str(users), "wrong role placement")
                 require(users == [[dict(type="text", text="Team Agent message from leader:\n\n" + t)]
                                   for t in tasks[:i]], "polluted or reordered worker input")
+                if forked and i == 2:
+                    # The fork sees the source's whole exchange, tool call and result included.
+                    past = wire["result:reply1"]["body"]["messages"][1:]
+                    require(messages[1:len(past) + 1] == past and len(messages) == len(past) + 3
+                            and messages[-2]["role"] == "assistant" and "DELIVERED" in str(messages[-2]["content"]),
+                            "fork did not inherit exactly the source conversation")
+                    c.report["inherited_messages"] = len(past) + 1  # this request can beat the fork receipt
                 c.report.update(worker_role_and_mcp=True, mcp=mcp)
                 pause = busy and i == 1
                 if pause:
@@ -225,13 +285,23 @@ def run(c):
                              hold=release if pause else None)
         for i, answer in enumerate(answers, 1):
             if answer in content:
-                require(last["content"] == [dict(type="text", text="Team Agent message from echo:\n\n" + answer)],
+                require(last["content"] == [dict(type="text", text=f"Team Agent message from {seats[i - 1]}:\n\n" + answer)],
                         "wrong leader reply envelope")
                 once(f"leader{i}", request)
                 if i < count:
                     if restart:
                         return shell("restart", command("restart", "--session", "preserve"), replied)
+                    if forked:
+                        # Not a readiness wait for the fork: only the source must have finished writing.
+                        require(replied.wait(10), "source reply not finished")
+                        replied.clear()
+                        source.append(c.wait(lambda: settled(c), "source turn not on disk", 10))
+                        # One shell command: the first message leaves as soon as the fork reports success.
+                        both = f"{shlex.join(fork())} > ../fork.json && {shlex.join(send(tasks[1], 'twin'))} > ../send2.json"
+                        return Reply(tool="bash", args={"command": both}, call_id="fork")
                     return Reply(text="RECEIVED")
+                if forked:
+                    pids.extend(str(roster(c)["agents"][s]["pane_pid"]) for s in seats)
                 return shell("stop", command("stop"), replied)
         raise RuntimeError("unexpected user turn")
 
@@ -243,7 +313,7 @@ def run(c):
         return c.tmux("capture-pane", "-p", "-t", "leader", check=False)
 
     c.wait(lambda: "• leader" in frame(), "Pi leader prompt", 10)
-    if c.scenario == "stop":
+    if c.scenario in ("stop", "fork"):
         tmp = c.root / "t"
         endpoint, = tmp.glob("tmux-*/*")
         panes = c.tmux("list-panes", "-a", "-F", "#{pane_id}:#{pane_pid}", endpoint=endpoint)
@@ -256,23 +326,33 @@ def run(c):
         c.wait(lambda: "worker1" in seen, "worker first POST")
         worker_pid = roster(c)["agents"]["echo"]["pane_pid"]
         require(c.call("ps", "-p", str(worker_pid), "-o", "pid=") == str(worker_pid), "worker PID not live")
-    c.wait(lambda: "STOPPED" in frame(), "leader final text", 30)
+    c.wait(lambda: "STOPPED" in frame(), "leader final text", 90 if forked else 30)  # a stuck fork's send gives up after 60 s
     expected = {"launch", "result:stop", "result:cold" if cold else "result:start"}
     if restart:
         expected.add("result:restart")
         before, after = sessions
         require(before[:2] == after[:2] and before[2] != after[2], "restart changed UUID/path or reused PID")
+    if forked:
+        expected.add("result:fork")
+        (origin, path, _), (child, copy, _) = sessions
+        report = json.loads((c.root / "fork.json").read_text())
+        header = json.loads(copy.read_text().splitlines()[0])
+        require(child == report["new_session_id"] != origin and copy != path
+                and Path(report["backing_path"]).resolve() == copy
+                and Path(header["parentSession"]).resolve() == path, "fork is not an independent copy")
+        require(path.read_bytes() == source[0], "source transcript changed")
+        c.report["fork"]["source_unchanged"] = True
     for i in range(1, count + 1):
         expected.update((f"worker{i}", f"result:reply{i}", f"leader{i}"))
-        if not cold:
+        if not cold and not (forked and i == 2):  # that send shares the fork's shell command
             expected.add(f"result:send{i}")
     require(len(seen) == len(expected) and set(seen) == expected, "missing or duplicate round trip")
-    for sender, recipient, prefix, contents in (("leader", "echo", "send", tasks),
-                                                 ("echo", "leader", "reply", answers)):
+    mail = [("leader", s, t, deliveries[f"send{i}"]) for i, (s, t) in enumerate(zip(seats, tasks), 1)]
+    mail += [(s, "leader", a, deliveries[f"reply{i}"]) for i, (s, a) in enumerate(zip(seats, answers), 1)]
+    for recipient in sorted({*seats, "leader"}):
         inbox = json.loads(c.call(*command("inbox", recipient, "-n", str(count + 1))))
         require([(m["sender"], m["recipient"], m["content"], m["message_id"]) for m in inbox["messages"]]
-                == [(sender, recipient, t, deliveries[prefix + str(i)]) for i, t in enumerate(contents, 1)],
-                "wrong ordered inbox: " + recipient)
+                == [m for m in mail if m[1] == recipient], "wrong ordered inbox: " + recipient)
     c.report["round_trips"] = count
     first = wire["worker1"]
     c.report["first_tool_ms"] = (first["sent_ns"] - first["at_ns"]) / 1e6
@@ -292,6 +372,8 @@ def run(c):
         }
     if c.scenario == "stop":
         verify_exit(c, endpoint, panes, dirs, worker_pid)
+    elif forked:
+        verify_exit(c, endpoint, panes, dirs, ",".join(pids))
 
 
 if __name__ == "__main__":
