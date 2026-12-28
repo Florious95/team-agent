@@ -384,7 +384,11 @@ fn remove_agent_at_paths(
         &preflight.seat.team_key,
         agent_id,
     )?;
-    rollback.restore_running = force && preflight.seat.physical.is_some();
+    if let Some(pane) = preflight.seat.physical.as_ref().filter(|_| force) {
+        super::common::check_carrier_targets(&preflight.seat.state, transport,
+            Some((workspace, agent_id.as_str())), |target| target.pane_id == pane.pane_id)?;
+        rollback.restore_running = true;
+    }
     let result = remove_agent_inner(
         &paths,
         agent_id,
@@ -618,7 +622,6 @@ fn remove_agent_inner(
     let mut stopped = false;
     let mut cleared_locations = Vec::new();
     if let Some(pane) = stop_pane {
-        super::common::require_safe_carrier_targets(&working_state, transport, |target| target.pane_id == pane.pane_id)?;
         transport.kill_pane(&pane.pane_id).map_err(|error| {
             LifecycleError::Transport(format!(
                 "failed to stop exact seat pane {} for {agent_id}: {error}",

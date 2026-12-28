@@ -359,6 +359,7 @@ pub(super) fn reap_workspace_process_residuals(
     for _ in 0..5 {
         let round_table = shutdown_table_snapshot(workspace, probe_degraded, "residual_round");
         let mut protected = shutdown_protection_set(&round_table);
+        protected.exemptions = entry_protection.exemptions.clone();
         protected.pids.extend(entry_protection.pids.iter().copied());
         protected.pgids.extend(entry_protection.pgids.iter().copied());
         if matches!(scope, ShutdownReapScope::ScopedTeam) {

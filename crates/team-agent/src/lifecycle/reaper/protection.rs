@@ -1,14 +1,22 @@
 use super::{process_tree_from_table, ProcessInfo, Value};
+use crate::lifecycle::carrier::{self, CarrierExemptions};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ShutdownProtection {
     pub(crate) pids: std::collections::BTreeSet<u32>,
     pub(crate) pgids: std::collections::BTreeSet<u32>,
+    pub(crate) exemptions: CarrierExemptions,
 }
 
 impl ShutdownProtection {
     pub(crate) fn contains_pid(&self, pid: u32) -> bool {
         self.pids.contains(&pid)
+    }
+
+    pub(crate) fn protect_carriers(&mut self, state: &Value, table: &[ProcessInfo]) {
+        for root in self.exemptions.protected_roots(state, true, None).into_keys() {
+            extend_protection_with_process_root(self, root, table);
+        }
     }
 }
 
@@ -46,18 +54,15 @@ pub(crate) fn protect_sibling_carriers(
     table: &[ProcessInfo],
 ) {
     let team = crate::state::projection::team_state_key(state);
-    for (_, peer) in state["teams"]
+    for (key, peer) in state["teams"]
         .as_object()
         .into_iter()
         .flatten()
         .filter(|(key, _)| *key != &team)
     {
-        for row in peer["agents"]
-            .as_object()
-            .into_iter()
-            .flat_map(|rows| rows.values())
-        {
-            if let Some(pid) = crate::lifecycle::carrier::pane_pid(row) {
+        for (id, row) in peer["agents"].as_object().into_iter().flatten() {
+            let Some(pid) = carrier::pane_pid(row) else { continue };
+            if !protected.exemptions.exempts(key, id, row, pid, &carrier::observe(row, pid)) {
                 extend_protection_with_process_root(protected, pid, table);
             }
         }
@@ -86,17 +91,6 @@ pub(crate) fn protect_unverified_panes(
         if !own {
             extend_protection_with_process_root(protected, pid, table);
         }
-    }
-}
-
-// Also applied in every residual round, before orphan and PGID sweeps.
-pub(crate) fn extend_protection_with_unowned_carriers(
-    protected: &mut ShutdownProtection,
-    state: &Value,
-    table: &[ProcessInfo],
-) {
-    for root in crate::lifecycle::carrier::protected_roots(state, true).keys() {
-        extend_protection_with_process_root(protected, *root, table);
     }
 }
 
