@@ -244,6 +244,8 @@ impl Fx {
     /// Fixture workspaces live under the system temp dir, which the default view hides, so commands get a
     /// private TMPDIR.
     fn cli(&self, args: &[&str]) -> Output {
+        // `run_cli_env` finds this same binary at run time; naming it here links this file to it in the static graph.
+        let _ = env!("CARGO_BIN_EXE_team-agent");
         let tmp = self.listing_tmp().display().to_string();
         self.env
             .run_cli_env(&self.outside, args, &[("TMPDIR", tmp.as_str())])
