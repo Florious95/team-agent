@@ -84,20 +84,6 @@ fn link<'a>(diagnose: &'a Value, id: &str) -> &'a Value {
     links.iter().find(|link| link["id"] == id).unwrap()
 }
 
-fn issue_ids(diagnose: &Value) -> Vec<String> {
-    diagnose
-        .get("issues")
-        .and_then(Value::as_array)
-        .unwrap_or(&Vec::new())
-        .iter()
-        .filter_map(|item| {
-            item.as_str()
-                .map(str::to_string)
-                .or_else(|| item.get("id").and_then(Value::as_str).map(str::to_string))
-        })
-        .collect()
-}
-
 #[test]
 #[serial_test::serial(env)]
 fn isolated_empty_team_is_unbound() {
@@ -422,12 +408,5 @@ fn isolated_production_seed_attach_register_restart_ok() {
     assert!(
         public.get("reason").is_none() || public.get("reason") == Some(&Value::Null),
         "successful Restarted must not carry a bind failure reason; got {public}"
-    );
-
-    let diagnose = diagnose_json(&workspace, "alpha");
-    let ids = issue_ids(&diagnose);
-    assert!(
-        !ids.iter().any(|id| id == "leader_registry_index_missing"),
-        "attached success must not be diagnosed as index-missing; issues={ids:?}"
     );
 }

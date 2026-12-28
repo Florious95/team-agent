@@ -28,8 +28,10 @@ fn isolated(name: &str, body: impl FnOnce()) {
         .env(CHILD, name)
         .output()
         .unwrap();
+    // libtest also exits zero when the filter matches no test.
     assert!(
-        output.status.success(),
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
         "isolated test failed: {:?}\n{}\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),
