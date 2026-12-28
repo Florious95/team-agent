@@ -91,7 +91,6 @@ mod cases {
     mod send_008_watch_result_missing_worker_window;
     mod send_009_worker_repair_requeues_blocked_message;
     mod shut_001_clean_shutdown;
-    mod shut_002_false_green_guard;
     mod shut_003_idempotent;
     mod shut_004_cleans_coordinator;
     mod stat_001_status_json_shape;

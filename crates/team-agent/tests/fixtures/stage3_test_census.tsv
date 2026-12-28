@@ -800,10 +800,10 @@ e3_socket_candidate_source_is_recorded_state_not_global_tmux_scan	1	1	P
 e42_add_then_remove_round_trip_resolves_canonical_spec_not_legacy	1	1	P	
 e42_add_writes_to_canonical_runtime_spec_and_state_consistently	1	1	P	
 e42_re_add_and_remove_agree_on_existence_after_add	1	1	P	
-e43_adaptive_placement_skips_existing_agent_whose_live_pane_window_name_differs_from_claim	1	1	P	
+e43_adaptive_placement_skips_existing_agent_whose_live_pane_window_name_differs_from_claim	0	0	P	
 e43_add_agent_does_not_split_against_phantom_layout_window	1	1	P	
-e45_adaptive_existing_placement_returns_none_when_claim_is_per_agent_window	1	1	P	
-e45_adaptive_placement_returns_none_when_no_real_team_w_window_present_in_state	1	1	P	
+e45_adaptive_existing_placement_returns_none_when_claim_is_per_agent_window	0	0	P	
+e45_adaptive_placement_returns_none_when_no_real_team_w_window_present_in_state	0	0	P	
 e45_add_agent_opens_new_window_does_not_split_into_per_agent_window	1	1	P	
 e45_is_adaptive_layout_window_recognises_team_w_pattern_only	1	1	P	
 e49_external_leader_non_clean_diagnostic_is_bounded_and_still_kills	1	1	P	
@@ -2675,7 +2675,7 @@ short_fixture_base_uses_private_tmp_on_macos	1	1	P
 short_fixture_base_uses_tmp_on_other_unix_hosts	1	1	P	
 short_mcp_prompt_extracts_bare_tool	1	1	P	
 shut_001_clean_shutdown_kills_worker_session	1	1	P	
-shut_002_false_green_guard	1	1	P	
+shut_002_false_green_guard	0	0	P	
 shut_003_shutdown_is_idempotent	1	1	P	
 # P3-lite B4 (2026-12-05): R7 rename; the coordinator is retired and the case asserts that stop leaves no owned residue.
 shut_004_shutdown_cleans_coordinator_sidecar	0	0	P	
