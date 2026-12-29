@@ -224,15 +224,14 @@ fn project_status_nodes(
                 let activity = if node.provider.eq_ignore_ascii_case("pi") {
                     pi_session_activity(rows, &node.name)
                 } else if parse_provider(&node.provider).is_some_and(is_claude_family) {
-                    let activity = claude_activity::session_activity(sample, target, &rows[&node.name]);
-                    brief.health = if activity.is_some() { "normal" } else { "unknown" }.into();
-                    activity
+                    claude_activity::session_activity(sample, target, &rows[&node.name])
                 } else {
                     return (brief, attach);
                 };
+                let observed = matches!(activity, Some("working" | "idle"));
                 brief.activity = activity.unwrap_or("unknown").into();
-                brief.observation_reason = (brief.activity == "unknown" || brief.health == "unknown")
-                    .then_some("activity_or_health_not_observed");
+                brief.health = if observed { "normal" } else { "unknown" }.into();
+                brief.observation_reason = (!observed).then_some("activity_or_health_not_observed");
             }
             (brief, attach)
         })
