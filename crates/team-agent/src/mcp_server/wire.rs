@@ -472,15 +472,18 @@ pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
         let binding = read_capture(header)?;
         line.clear();
         stdin.read_until(b'\n', &mut line)?;
-        // Even a refused capture must come from the server before we check again.
+        // A standalone invocation cannot supply its own launch receipt.
         #[cfg(unix)]
-        let parent_error = crate::platform::process::current_parent_pid()
-            .is_none_or(|pid| !crate::platform::argv::names_workspace_mcp_server(pid, workspace))
-            .then_some("invalid MCP worker parent");
+        if binding.is_ok()
+            && crate::platform::process::current_parent_pid().is_none_or(|pid| {
+                !crate::platform::argv::names_workspace_mcp_server(pid, workspace)
+            })
+        {
+            return Err(std::io::Error::other("invalid MCP worker parent").into());
+        }
         #[cfg(not(unix))]
-        let parent_error = Some("unsupported MCP worker parent");
-        if let Some(message) = parent_error {
-            return Err(std::io::Error::other(message).into());
+        if binding.is_ok() {
+            return Err(std::io::Error::other("unsupported MCP worker parent").into());
         }
         if binding.is_ok() {
             TeamOrchestratorTools::from_binding(workspace, binding)
