@@ -545,7 +545,7 @@ fn mcp_status_scope_and_readiness() {
                         // An unbound start names why no seat was captured: the recorded
                         // ancestor belongs to another team, or no record names a process.
                         expected["hint"] = json!(if tag == "wrong" {
-                            "caller conflicts with a team record"
+                            "caller conflicts with a team record or could not be verified; the next call checks again"
                         } else {
                             "no team record belongs to this process"
                         });

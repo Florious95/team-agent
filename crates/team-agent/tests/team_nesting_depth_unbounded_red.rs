@@ -921,7 +921,10 @@ fn assert_both_refused(fx: &Fixture, seat: &str, prefix: &str) {
     assert_eq!(rpc.json["result"]["isError"], true, "{}", rpc.body);
     let reason: Value =
         serde_json::from_str(rpc.json["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_unbound_refusal(&reason, "caller conflicts with a team record");
+    assert_unbound_refusal(
+        &reason,
+        "caller conflicts with a team record or could not be verified; the next call checks again",
+    );
     let cli = fx.request(seat, &format!("{prefix}{REPLY_CLI} --team {}", fx.team(1)));
     assert_eq!(cli.code, Some(2), "{}", cli.body);
     assert!(cli.body.contains("invalid_caller_tuple"), "{}", cli.body);
@@ -958,7 +961,10 @@ fn reused_pane_cannot_be_borrowed_by_an_unrelated_terminal() {
     assert_eq!(rpc.json["result"]["isError"], true, "{}", rpc.body);
     let reason: Value =
         serde_json::from_str(rpc.json["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_unbound_refusal(&reason, "caller conflicts with a team record");
+    assert_unbound_refusal(
+        &reason,
+        "caller conflicts with a team record or could not be verified; the next call checks again",
+    );
     let team = fx.team(1);
     let own = fx.request("root", &format!("team-agent send n1 m32-own --mailbox --json --team {team}"));
     assert!(own.ok(), "control send from the root terminal: {}", own.body);
@@ -1000,7 +1006,8 @@ fn g3_guard_member_cannot_borrow_another_seats_pane() {
 
 // ──────────── identity is the recorded process lifetime ────────────
 
-const HINT_CONFLICT: &str = "caller conflicts with a team record";
+const HINT_CONFLICT: &str =
+    "caller conflicts with a team record or could not be verified; the next call checks again";
 const HINT_NO_RECORD: &str = "no team record belongs to this process";
 const HINT_AMBIGUOUS: &str = "more than one team could own this process";
 const HINT_UNREADABLE: &str = "runtime state could not be read";

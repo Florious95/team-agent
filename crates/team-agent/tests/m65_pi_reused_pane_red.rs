@@ -34,7 +34,8 @@ const SEAT: &str = "worker-a";
 const SESSION: &str = "00000000-0000-4000-8000-0000000000a1";
 const OTHER_SESSION: &str = "00000000-0000-4000-8000-0000000000b2";
 const NONCE: &str = "m65-live-nonce";
-const CONFLICT: &str = "caller conflicts with a team record";
+const CONFLICT: &str =
+    "caller conflicts with a team record or could not be verified; the next call checks again";
 const NO_RECORD: &str = "no team record belongs to this process";
 
 /// Runs one job at a time beneath its own parent. argv: box directory, "pi" or "shell".
@@ -701,38 +702,49 @@ fn g_a_pi_that_cannot_be_identified_stays_a_conflict() {
     uncertain_pane_stays_a_conflict("PATH='@ODD@' pi 120", "a process only named pi");
 }
 
-// ---- One capture for the life of a tool server ----
+// ---- A tool server that started without an identity ----
 
 #[test]
 #[serial_test::serial(env)]
-fn g_a_server_without_an_identity_never_gains_one_and_a_new_server_does() {
+fn r_a_server_without_an_identity_gains_one_once_the_conflict_is_gone() {
     let rig = Rig::new();
     let clash = rig.other_worker(json!({"binding_nonce": "another"}));
     rig.publish(Some(rig.seat_row()), &[("old", clash)]);
-    let ask = |id| {
+    let ask = |id, text| {
         tool(
             id,
             "send_message",
-            json!({"to": "leader", "content": "m65-first", "mailbox": true}),
+            json!({"to": "leader", "content": text, "mailbox": true}),
         )
     };
     let script = r#"{ printf '%s' "$1"; until [ -e go ]; do sleep 0.05; done; printf '%s' "$2"; } | team-agent mcp-server --workspace "$PWD" > replies"#;
     let running = rig.submit(
         "pi-box",
-        json!(["sh", "-c", script, "sh", ask(1), ask(2)]),
+        json!([
+            "sh",
+            "-c",
+            script,
+            "sh",
+            ask(1, "m65-first"),
+            ask(2, "m65-second")
+        ]),
         String::new(),
     );
     let replies = rig.ws.join("replies");
     let read = || std::fs::read_to_string(&replies).unwrap_or_default();
     until("the first refusal", || read().ends_with('\n'));
+    assert_eq!(rig.inbox("leader"), Vec::new(), "nothing was stored");
     rig.publish(Some(rig.seat_row()), &[]);
     std::fs::write(rig.ws.join("go"), "").unwrap();
     assert_eq!(Rig::result(&running)["code"], 0, "fixture: tool server");
     let both = answers(&read());
-    for id in [1, 2] {
-        let (ok, body) = &both[&id];
-        assert!(!ok && body["hint"] == CONFLICT, "request {id}: {body}");
-    }
-    assert_eq!(rig.inbox("leader"), Vec::new(), "nothing was stored");
-    rig.assert_served(&[], "a new server on the corrected state");
+    let (ok, body) = &both[&1];
+    assert!(!ok && body["hint"] == CONFLICT, "request 1: {body}");
+    let (ok, body) = &both[&2];
+    assert!(ok, "request 2 on the corrected state: {body}");
+    let stored = rig.inbox("leader");
+    assert!(
+        stored.len() == 1 && stored[0].0 == SEAT && stored[0].1.contains("m65-second"),
+        "only the second message is stored, from the seat: {stored:?}"
+    );
 }
