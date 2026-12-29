@@ -45,7 +45,7 @@ pub(super) fn refresh_pi(
     let Some((socket, pane)) = terminal else {
         return Ok(state);
     };
-    let mut changed = false;
+    let mut needs_reread = false;
     let teams = state["teams"].as_object().filter(|t| !t.is_empty());
     let legacy = teams
         .is_none()
@@ -89,13 +89,14 @@ pub(super) fn refresh_pi(
             // Pi can rebind across a root change. Ignore a stale pane address
             // only after a refusal, never after a failed commit.
             match pi.bind(&d, &e, Some(chain)) {
-                Ok(rebound) => changed |= rebound,
+                // A concurrent delivery may already have bound this Pi.
+                Ok(_) => needs_reread = true,
                 Err(err) if err == pi_pane::CLAIM && pane_ancestor(row, chain)?.is_none() => {}
                 Err(_) => return Err(CONFLICT),
             }
         }
     }
-    if changed {
+    if needs_reread {
         read_state(workspace).map_err(|_| CONFLICT)
     } else {
         Ok(state)

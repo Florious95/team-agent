@@ -59,7 +59,7 @@ impl TeamOrchestratorTools {
 
     pub(super) fn capture_hint(&self) -> Option<&'static str> {
         Some(match self.binding.as_ref().err()? {
-            CaptureFailure::Conflict => "caller conflicts with a team record",
+            CaptureFailure::Conflict => "caller conflicts with a team record or could not be verified; the next call checks again",
             CaptureFailure::Missing => "no team record belongs to this process",
             CaptureFailure::Ambiguous => "more than one team could own this process",
             CaptureFailure::Unreadable => "runtime state could not be read",

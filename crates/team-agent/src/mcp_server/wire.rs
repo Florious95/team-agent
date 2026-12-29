@@ -485,7 +485,11 @@ pub fn tool_once(workspace: &Path) -> Result<i32, McpError> {
         if binding.is_ok() {
             return Err(std::io::Error::other("unsupported MCP worker parent").into());
         }
-        TeamOrchestratorTools::from_binding(workspace, binding)
+        if binding.is_ok() {
+            TeamOrchestratorTools::from_binding(workspace, binding)
+        } else {
+            TeamOrchestratorTools::for_call(workspace)
+        }
     } else {
         TeamOrchestratorTools::for_call(workspace)
     };
