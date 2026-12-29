@@ -36,7 +36,8 @@ const SEAT: &str = "worker-a";
 const SESSION: &str = "00000000-0000-4000-8000-0000000000a1";
 const OTHER_SESSION: &str = "00000000-0000-4000-8000-0000000000b2";
 const NONCE: &str = "m67-live-nonce";
-const CONFLICT: &str = "caller conflicts with a team record";
+const CONFLICT: &str =
+    "caller conflicts with a team record or could not be verified; the next call checks again";
 const NO_RECORD: &str = "no team record belongs to this process";
 /// A pane number this private tmux server never hands out.
 const OLD_PANE: &str = "%999";
@@ -764,11 +765,11 @@ fn g_a_live_seat_without_a_birth_keeps_its_identity() {
     }
 }
 
-// ---- One capture for the life of a tool server ----
+// ---- A tool server that started without an identity ----
 
 #[test]
 #[serial_test::serial(env)]
-fn g_a_refused_server_stays_refused_until_it_is_replaced() {
+fn r_a_refused_server_works_once_the_conflict_is_gone() {
     let rig = Rig::new();
     rig.publish(Some(rig.seat_row()), &[("old", rig.stopped(rig.before(1_000)))]);
     let script = r#"{ printf '%s' "$1"; until [ -e go ]; do sleep 0.05; done; printf '%s' "$2"; } | team-agent mcp-server --workspace "$PWD" > replies"#;
@@ -777,17 +778,16 @@ fn g_a_refused_server_stays_refused_until_it_is_replaced() {
     let running = rig.submit(argv, String::new());
     let read = || std::fs::read_to_string(rig.ws.join("replies")).unwrap_or_default();
     until("the first refusal", || read().ends_with('\n'));
+    assert_eq!(rig.stored(TEAM, "leader"), Vec::<Value>::new(), "nothing was stored");
     rig.publish(Some(rig.seat_row()), &[]);
     std::fs::write(rig.ws.join("go"), "").unwrap();
     assert_eq!(Rig::result(&running)["code"], 0, "fixture: tool server");
     let replies = read();
     let replies: Vec<_> = replies.lines().map(answer).collect();
     assert_eq!(replies.len(), 2, "fixture: one answer per call: {replies:?}");
-    for (ok, body) in &replies {
-        assert!(!ok && body["hint"] == CONFLICT, "{body}");
-    }
-    for text in &texts {
-        assert_eq!(rig.senders(TEAM, "leader", text), Vec::<String>::new(), "{text}");
-    }
+    assert!(!replies[0].0 && replies[0].1["hint"] == CONFLICT, "the first call: {}", replies[0].1);
+    assert!(replies[1].0, "the second call, on the corrected state: {}", replies[1].1);
+    assert_eq!(rig.senders(TEAM, "leader", &texts[0]), Vec::<String>::new(), "a refused message is not stored");
+    assert_eq!(rig.senders(TEAM, "leader", &texts[1]), [SEAT], "the second is stored once, from the seat");
     rig.assert_served(&[], "a new server on the corrected state");
 }
