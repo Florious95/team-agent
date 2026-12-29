@@ -4,7 +4,9 @@
 //! providers without evidence, and the explanation a running seat then carries.
 //!
 //! M58: the Claude record that settles a seat's activity also makes its health normal, without an
-//! explanation. While the activity is unknown so is the health. Pi has no health evidence.
+//! explanation. While the activity is unknown so is the health.
+//!
+//! M77: the same holds for a legacy Pi seat, whose evidence is the latest turn of its own session.
 //!
 //! Each case runs the real binary, private tmux and live processes under an isolated HOME. The test
 //! writes the registry records itself, so one live seat can be judged under many records.
@@ -189,6 +191,21 @@ impl Seat {
         let next = if node.get("next_action").is_some() { "a next step" } else { "no next step" };
         format!("{}/{}, {reason}, {next}", node["activity"].as_str().unwrap(), node["health"].as_str().unwrap())
     }
+
+    /// The reading when this Pi seat's session file opens with session `id` and then holds `rows`.
+    fn pi_reading(&self, id: &str, rows: &str) -> String {
+        let path = self.root.join("home/.pi/agent/sessions/s.jsonl");
+        let header = json!({"type": "session", "version": 3, "id": id, "cwd": self.root.join("ws")});
+        write(&path, &format!("{header}\n{rows}"));
+        self.reading(json!({"rollout_path": path}))
+    }
+}
+
+/// One line of a Pi session. The seat was started at midnight.
+fn pi_turn(time: &str, role: &str, stop: Value) -> String {
+    let turn = json!({"type": "message", "timestamp": format!("2026-01-01T{time}Z"),
+        "message": {"role": role, "stopReason": stop, "content": []}});
+    format!("{turn}\n")
 }
 
 const HEALTHY_WORKING: &str = "working/normal, no reason, no next step";
@@ -466,19 +483,53 @@ fn control_a_claude_record_that_settles_nothing_leaves_activity_and_health_unkno
 }
 
 #[test]
+fn a_pi_turn_that_settles_the_activity_makes_the_health_normal() {
+    let mut cases = Vec::new();
+    for front in [Front::Shell, Front::Provider] {
+        let seat = Seat::start("pi", "pi", front, false);
+        let mut rows = String::new();
+        for (case, role, stop, expected) in [("tool call", "assistant", json!("toolUse"), HEALTHY_WORKING),
+            ("tool result", "toolResult", Value::Null, HEALTHY_WORKING), ("completed", "assistant", json!("stop"), HEALTHY_IDLE),
+            ("new prompt", "user", Value::Null, HEALTHY_WORKING)] {
+            rows += &pi_turn("00:01:00", role, stop);
+            cases.push((format!("{front:?} {case}"), seat.pi_reading(SESSION, &rows), expected));
+        }
+    }
+    assert_all(cases);
+}
+
+#[test]
+fn control_a_pi_session_that_settles_nothing_leaves_activity_and_health_unknown() {
+    let mut cases = Vec::new();
+    for front in [Front::Shell, Front::Provider] {
+        let seat = Seat::start("pi", "pi", front, false);
+        cases.push((format!("{front:?} no session file"), seat.reading(json!({})), UNOBSERVED));
+        let done = pi_turn("00:01:00", "assistant", json!("stop"));
+        for (case, id, rows) in [("no turn yet", SESSION, String::new()),
+            ("another session", "99999999-2222-4333-8444-555555555555", done.clone()),
+            ("malformed last row", SESSION, format!("{done}{{\n")), ("truncated last row", SESSION, done.trim_end().to_owned()),
+            ("turn from before this start", SESSION, pi_turn("00:00:00", "assistant", json!("stop")).replace("2026", "2025")),
+            ("unrecognized ending", SESSION, pi_turn("00:01:00", "assistant", json!("paused")))] {
+            cases.push((format!("{front:?} {case}"), seat.pi_reading(id, &rows), UNOBSERVED));
+        }
+        let directory = json!({"rollout_path": seat.root.join("home")});
+        cases.push((format!("{front:?} unreadable"), seat.reading(directory), UNOBSERVED));
+    }
+    assert_all(cases);
+}
+
+#[test]
 fn a_running_seat_without_health_evidence_says_so_and_names_the_next_step() {
     let seat = Seat::start("pi", "pi", Front::Shell, false);
-    // A completed turn settles its activity, so health alone calls for the explanation.
+    // Its own session is open but holds no turn, so nothing settles activity or health.
     let path = seat.root.join("home/.pi/agent/sessions/s.jsonl");
     let header = json!({"type": "session", "version": 3, "id": SESSION, "cwd": seat.root.join("ws")});
-    let turn = json!({"type": "message", "timestamp": "2026-01-01T00:01:00Z",
-        "message": {"role": "assistant", "stopReason": "stop", "content": []}});
-    write(&path, &format!("{header}\n{turn}\n"));
+    write(&path, &format!("{header}\n"));
     let node = seat.node(json!({"rollout_path": path}));
     let mut keys: Vec<_> = node.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
     assert_eq!((&node["activity"], &node["health"], &node["observation_reason"]),
-        (&json!("idle"), &json!("unknown"), &json!("activity_or_health_not_observed")), "{node}");
+        (&json!("unknown"), &json!("unknown"), &json!("activity_or_health_not_observed")), "{node}");
     let doctor = format!("team-agent doctor --workspace '{}' --team '{TEAM}' --json; ", text(seat.root.join("ws")));
     assert!(node["next_action"].as_str().unwrap().starts_with(&doctor), "{node}");
     assert_eq!(keys, ["activity", "effort", "health", "model", "name", "next_action", "observation_reason", "provider",
