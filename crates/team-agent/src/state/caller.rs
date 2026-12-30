@@ -68,7 +68,10 @@ pub(crate) fn owns_process(pane: &PaneInfo) -> bool {
 fn observe(socket: &str, pane: &str, chain: &[u32]) -> Result<PaneInfo, Failure> {
     TmuxBackend::for_tmux_endpoint(socket)
         .list_targets()
-        .map_err(|_| Unverified(Stage::Terminal))?
+        .ok()
+        // tmux can report a failed listing as an empty pane list.
+        .filter(|panes| !panes.is_empty())
+        .ok_or(Unverified(Stage::Terminal))?
         .into_iter()
         .find(|info| {
             info.pane_id.as_str() == pane && info.pane_pid.is_some_and(|pid| chain.contains(&pid))
