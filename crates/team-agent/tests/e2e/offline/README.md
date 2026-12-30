@@ -199,8 +199,13 @@ The parent binds 127.0.0.1:0, passes the listening descriptor to the sandbox
 and closes its copy. The HTTP server, clients and tmux descendants share one
 profile: no TCP binds, outbound TCP only to this port, private UNIX sockets,
 writes within the case (plus terminal devices), no real home data except the
-explicit tool and run paths. The PATH includes an unprivileged copy of the
-system ps; setuid /bin/ps cannot run inside the sandbox. Nothing is installed
+explicit tool and run paths. Setuid /bin/ps cannot run inside
+the sandbox, so the harness calls an unprivileged copy, `ps/ps` in the case, by
+path. The `pi` lane keeps that copy off PATH: a seat there must find the system
+ps, be refused it, and still use its team tools (`seat_ps` in the report). Only
+the leader's `stop` and `restart` borrow the copy, one command at a time, listed
+with the reason in `leader_ps_exceptions`. Every other lane still has the copy
+on PATH, so its result says nothing about a seat without one. Nothing is installed
 or edited on the host by the test. A fresh tmux pane must verify the pinned
 endpoint, wrong-port and external TCP/UDP denial, failed DNS, rejected missing
 or malformed origins, and working ps **before** a client launches.

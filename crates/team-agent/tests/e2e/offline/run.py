@@ -166,18 +166,20 @@ StrictHostKeyChecking yes
 
 
 def launch(root, name, scenario, args):
-    for d in ("h", "w", "t", "bin", "code", "agenda", "pi", "claude", "codex", *lanes().get(name, ())):
+    for d in ("h", "w", "t", "bin", "ps", "code", "agenda", "pi", "claude", "codex", *lanes().get(name, ())):
         (root / d).mkdir(mode=0o700)
     peers = SUITE.parents[1] / "fixtures/m52"  # scripted protocol peers, for lanes that use one
     for path in [*SUITE.glob("*.sb"), *SUITE.glob("*.py"), *peers.glob("*.py")]:
         shutil.copyfile(path, root / "code" / path.name)
-    # Seatbelt refuses setuid /bin/ps. Same system binary, strictly fewer privileges.
+    # Seatbelt refuses setuid /bin/ps. Same system binary, strictly fewer privileges. The harness calls its copy
+    # by path. The `pi` lane never puts it on PATH: users have no such copy, and it hid a refused seat (M79).
     old = [(args.old, "../old/team-agent")] if getattr(args, "old", None) and (root / "old").is_dir() else []
-    for src, dest in [("/bin/ps", "ps"), (args.bin, "team-agent"), *old]:
+    ps = [("/bin/ps", "../ps/ps"), *([] if name == "pi" else [("/bin/ps", "ps")])]
+    for src, dest in [*ps, (args.bin, "team-agent"), *old]:
         if src:
             copy = root / "bin" / dest
             shutil.copyfile(src, copy)
-            if dest == "ps":  # with SIP on, macOS kills a moved Apple binary until it has a signature of its own
+            if src == "/bin/ps":  # with SIP on, macOS kills a moved Apple binary until it has a signature of its own
                 subprocess.run(["/usr/bin/codesign", "-f", "-s", "-", str(copy)], check=True, capture_output=True, timeout=30)
             copy.chmod(0o555)
     py = Path(sys.executable).resolve()
