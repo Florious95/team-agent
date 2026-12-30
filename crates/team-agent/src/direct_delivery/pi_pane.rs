@@ -21,6 +21,11 @@ pub(super) fn identity_changed(error: &str) -> bool {
     error == CLAIM || error == CHANGED
 }
 
+pub(crate) enum BindFailure {
+    Check(String),
+    Commit(String),
+}
+
 pub(crate) fn is_pi(row: &Value) -> bool {
     matches!(row["provider"].as_str(), Some("pi" | "pi_tui"))
         && !crate::contract_runtime::framework::is_contract(row)
@@ -313,6 +318,30 @@ impl PiPane {
         e: &Endpoint,
         caller: Option<&[u32]>,
     ) -> Result<bool, String> {
+        self.try_bind(d, e, caller).map_err(|failure| match failure {
+            BindFailure::Check(err) | BindFailure::Commit(err) => err,
+        })
+    }
+
+    pub(crate) fn try_bind(
+        &self,
+        d: &Directory,
+        e: &Endpoint,
+        caller: Option<&[u32]>,
+    ) -> Result<bool, BindFailure> {
+        let Some(next) = self.next_binding(d, e, caller).map_err(BindFailure::Check)? else {
+            return Ok(false);
+        };
+        self.commit(d, e, next).map_err(BindFailure::Commit)?;
+        Ok(true)
+    }
+
+    fn next_binding(
+        &self,
+        d: &Directory,
+        e: &Endpoint,
+        caller: Option<&[u32]>,
+    ) -> Result<Option<Value>, String> {
         let row = d.recipient(&e.agent)?;
         let leader = e.agent == "leader";
         if d.requires_structured(&e.agent)
@@ -421,11 +450,7 @@ impl PiPane {
         if next["session"].is_null() {
             next["session"] = json!(session);
         }
-        if old == &next && !carrier_changed {
-            return Ok(false);
-        }
-        self.commit(d, e, next)?;
-        Ok(true)
+        Ok((old != &next || carrier_changed).then_some(next))
     }
 
     pub(super) fn commit(&self, d: &Directory, e: &Endpoint, next: Value) -> Result<(), String> {

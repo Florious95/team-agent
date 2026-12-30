@@ -59,10 +59,21 @@ impl TeamOrchestratorTools {
 
     pub(super) fn capture_hint(&self) -> Option<&'static str> {
         Some(match self.binding.as_ref().err()? {
-            CaptureFailure::Conflict => "caller conflicts with a team record or could not be verified; the next call checks again",
+            CaptureFailure::Conflict | CaptureFailure::Unverified(_) => "caller conflicts with a team record or could not be verified; the next call checks again",
             CaptureFailure::Missing => "no team record belongs to this process",
             CaptureFailure::Ambiguous => "more than one team could own this process",
             CaptureFailure::Unreadable => "runtime state could not be read",
+        })
+    }
+
+    fn call_hint(&self) -> Option<String> {
+        Some(match self.binding.as_ref().err()? {
+            CaptureFailure::Conflict => "caller conflicts with a team record; the next call checks again".to_owned(),
+            CaptureFailure::Unverified(stage) => format!(
+                "caller could not be verified ({}); the next call checks again",
+                stage.label()
+            ),
+            _ => self.capture_hint()?.to_owned(),
         })
     }
 
@@ -169,7 +180,7 @@ impl TeamOrchestratorTools {
             "provided_agent_id".to_string(),
             provided.map_or(Value::Null, |value| Value::String(value.to_string())),
         );
-        if let Some(hint) = self.capture_hint().filter(|_| expected == "<missing>") {
+        if let Some(hint) = self.call_hint().filter(|_| expected == "<missing>") {
             error.extra.insert("hint".into(), Value::from(hint));
         }
         error

@@ -1,8 +1,12 @@
 //! Resolve the calling process, not the terminal named by a request. The native
 //! tmux address is a locator; the process tree and the published lifetime bind it.
 mod binding;
+mod failure;
 #[cfg(unix)]
 mod pi;
+pub(crate) use failure::CaptureFailure;
+use failure::{Failure, Stage};
+use Failure::{Conflict, ProviderUnresolved, Unreadable, Unverified};
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -61,14 +65,15 @@ pub(crate) fn owns_process(pane: &PaneInfo) -> bool {
     pane.pane_pid.is_some_and(|pid| ancestors().contains(&pid))
 }
 
-fn observe(socket: &str, pane: &str, chain: &[u32]) -> Option<PaneInfo> {
+fn observe(socket: &str, pane: &str, chain: &[u32]) -> Result<PaneInfo, Failure> {
     TmuxBackend::for_tmux_endpoint(socket)
         .list_targets()
-        .ok()?
+        .map_err(|_| Unverified(Stage::Terminal))?
         .into_iter()
         .find(|info| {
             info.pane_id.as_str() == pane && info.pane_pid.is_some_and(|pid| chain.contains(&pid))
         })
+        .ok_or(Conflict)
 }
 
 fn env_pane() -> Option<String> {
@@ -76,24 +81,20 @@ fn env_pane() -> Option<String> {
 }
 
 fn locate_terminal(pane: &str, chain: &[u32]) -> Option<(String, PaneInfo)> {
-    let socket = tmux_backend::socket_name_from_tmux_env()?;
-    let info = observe(&socket, pane, chain)?;
-    Some((socket, info))
+    check_terminal(pane, chain).ok()
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub(crate) enum CaptureFailure {
-    Conflict,
-    Missing,
-    Ambiguous,
-    Unreadable,
+fn check_terminal(pane: &str, chain: &[u32]) -> Result<(String, PaneInfo), Failure> {
+    let socket = tmux_backend::socket_name_from_tmux_env().ok_or(Unverified(Stage::Terminal))?;
+    let info = observe(&socket, pane, chain)?;
+    Ok((socket, info))
 }
 
 pub(crate) type Capture = Result<Binding, CaptureFailure>;
 
 pub(crate) fn capture(workspace: &Path) -> Capture {
     let state = read_state(workspace)?;
-    let caller = resolve_state(workspace, state, false).map_err(|_| CaptureFailure::Conflict)?;
+    let caller = resolve_state(workspace, state, false)?;
     let ambiguous = caller.leaders.len() > 1 && caller.managed_team.is_none();
     caller.tool_binding().ok_or(if ambiguous {
         CaptureFailure::Ambiguous
@@ -103,11 +104,11 @@ pub(crate) fn capture(workspace: &Path) -> Capture {
 }
 
 pub(crate) fn resolve(workspace: &Path) -> Result<Caller, &'static str> {
-    resolve_state(workspace, read_state(workspace).map_err(|_| CONFLICT)?, false)
+    resolve_state(workspace, read_state(workspace)?, false).map_err(Into::into)
 }
 
 pub(crate) fn probe(workspace: &Path) -> Result<Caller, &'static str> {
-    resolve_state(workspace, read_state(workspace).map_err(|_| CONFLICT)?, true)
+    resolve_state(workspace, read_state(workspace)?, true).map_err(Into::into)
 }
 
 pub(crate) fn resolve_sender(workspace: &Path, readonly: bool) -> Result<Caller, &'static str> {
@@ -124,33 +125,29 @@ pub(crate) fn resolve_sender(workspace: &Path, readonly: bool) -> Result<Caller,
     check_workspace(workspace, &state, caller)
 }
 
-fn read_state(workspace: &Path) -> Result<Value, CaptureFailure> {
+fn read_state(workspace: &Path) -> Result<Value, Failure> {
     match super::persist::runtime_state_path(workspace).try_exists() {
         Ok(false) => Ok(Value::Null),
-        Ok(true) => {
-            crate::direct_delivery::snapshot(workspace).map_err(|_| CaptureFailure::Unreadable)
-        }
-        Err(_) => Err(CaptureFailure::Unreadable),
+        Ok(true) => crate::direct_delivery::snapshot(workspace).map_err(|_| Unreadable),
+        Err(_) => Err(Unreadable),
     }
 }
 
-fn resolve_state(workspace: &Path, state: Value, readonly: bool) -> Result<Caller, &'static str> {
+fn resolve_state(workspace: &Path, state: Value, readonly: bool) -> Result<Caller, Failure> {
     let chain = ancestors();
-    let terminal = env_pane()
-        .map(|pane| locate_terminal(&pane, &chain).ok_or(CONFLICT))
-        .transpose()?;
+    let terminal = env_pane().map(|pane| check_terminal(&pane, &chain)).transpose()?;
     #[cfg(unix)]
     let state = if readonly { state } else { pi::refresh_pi(workspace, state, terminal.as_ref(), &chain)? };
     let mut caller = match_records(&state, &chain, terminal)?;
-    if let Some(owner) = session_workspace(&caller).map_err(|_| CONFLICT)? {
+    if let Some(owner) = session_workspace(&caller).map_err(|_| Unverified(Stage::SessionOwner))? {
         // Session ownership is a fence, not a credential. A lost worker row
         // on our own server cannot turn its live process into an operator.
         if same_path(workspace, &owner) {
-            return Err(CONFLICT);
+            return Err(Conflict);
         }
         caller.other_worker_workspace = Some(owner.into());
     }
-    check_workspace(workspace, &state, caller)
+    check_workspace(workspace, &state, caller).map_err(|_| Conflict)
 }
 
 fn session_workspace(caller: &Caller) -> Result<Option<String>, TransportError> {
@@ -188,10 +185,8 @@ fn same_path(workspace: &Path, candidate: &str) -> bool {
 
 pub(crate) fn from_state(state: &Value) -> Result<Caller, &'static str> {
     let chain = ancestors();
-    let terminal = env_pane()
-        .map(|pane| locate_terminal(&pane, &chain).ok_or(CONFLICT))
-        .transpose()?;
-    match_records(state, &chain, terminal)
+    let terminal = env_pane().map(|pane| check_terminal(&pane, &chain)).transpose()?;
+    match_records(state, &chain, terminal).map_err(Into::into)
 }
 
 /// Verify only the selected lease. Do not refresh, claim, or infer from a pane number.
@@ -220,7 +215,7 @@ fn match_records(
     state: &Value,
     chain: &[u32],
     terminal: Option<(String, PaneInfo)>,
-) -> Result<Caller, &'static str> {
+) -> Result<Caller, Failure> {
     let mut caller = Caller {
         terminal,
         ..Caller::default()
@@ -241,7 +236,7 @@ fn match_records(
             .zip(observed)
             .is_some_and(|(bound, actual)| !crate::leader::provider_matches(bound, actual))
         {
-            return Err(CONFLICT);
+            return Err(Conflict);
         }
     }
     Ok(caller)
@@ -255,17 +250,18 @@ fn endpoint(team: &Value, row: &Value) -> Option<String> {
         .or_else(|| tmux_backend::runtime_tmux_endpoint_from_state_pub(Some(team)).map(|v| v.0))
 }
 
-fn pane_ancestor(row: &Value, chain: &[u32]) -> Result<Option<u32>, &'static str> {
+fn pane_ancestor(row: &Value, chain: &[u32]) -> Result<Option<u32>, Failure> {
     let pid = carrier::pane_pid(row).filter(|pid| chain.contains(pid));
     if let (Some(pid), Some(recorded)) = (pid, row.get("pane_birth_identity")) {
-        let expected = recorded.as_str().ok_or(CONFLICT)?;
-        return Ok((carrier::birth_identity(pid).ok_or(CONFLICT)? == expected).then_some(pid));
+        let expected = recorded.as_str().ok_or(Conflict)?;
+        let birth = carrier::birth_identity(pid).ok_or(Unverified(Stage::ProcessIdentity))?;
+        return Ok((birth == expected).then_some(pid));
     }
     Ok(pid.filter(|&pid| !carrier::legacy_pid_reused(row, pid)))
 }
 
 impl Caller {
-    fn matches(&mut self, team: &Value, row: &Value, chain: &[u32]) -> Result<bool, &'static str> {
+    fn matches(&mut self, team: &Value, row: &Value, chain: &[u32]) -> Result<bool, Failure> {
         #[cfg(unix)]
         if row.get("host").is_some() {
             use crate::leader::start::rpc::process;
@@ -288,18 +284,18 @@ impl Caller {
         let pane = row["pane_id"]
             .as_str()
             .or_else(|| row["native_pane"].as_str())
-            .ok_or(CONFLICT)?;
-        let socket = endpoint(team, row).ok_or(CONFLICT)?;
+            .ok_or(Conflict)?;
+        let socket = endpoint(team, row).ok_or(Conflict)?;
         if self.terminal.is_none() {
-            let info = observe(&socket, pane, chain).ok_or(CONFLICT)?;
+            let info = observe(&socket, pane, chain)?;
             self.terminal = Some((socket.clone(), info));
         }
-        let (endpoint, info) = self.terminal.as_ref().ok_or(CONFLICT)?;
+        let (endpoint, info) = self.terminal.as_ref().ok_or(Conflict)?;
         if info.pane_id.as_str() != pane
             || !same_endpoint(endpoint, &socket)
             || info.pane_pid != Some(pid)
         {
-            return Err(CONFLICT);
+            return Err(Conflict);
         }
         let nonce = row["binding_nonce"].as_str().filter(|s| !s.is_empty());
         if nonce.is_some_and(|expected| {
@@ -308,12 +304,12 @@ impl Caller {
                 .map(String::as_str)
                 != Some(expected)
         }) {
-            return Err(CONFLICT);
+            return Err(Conflict);
         }
         Ok(true)
     }
 
-    fn match_team(&mut self, key: &str, team: &Value, chain: &[u32]) -> Result<(), &'static str> {
+    fn match_team(&mut self, key: &str, team: &Value, chain: &[u32]) -> Result<(), Failure> {
         let shutdown = team["status"] == "shutdown";
         for (id, row) in team["agents"].as_object().into_iter().flatten() {
             if !self.matches(team, row, chain)? {
@@ -331,7 +327,7 @@ impl Caller {
                     Some("stopped" | "removed" | "failed" | "spawn_failed" | "terminated" | "dead")
                 )
             {
-                return Err(CONFLICT);
+                return Err(Conflict);
             }
             let provider = row["provider"].as_str();
             #[cfg(unix)]
@@ -387,7 +383,7 @@ impl Caller {
                 || !rpc::process::native(record, chain)
                 || !retained && !rpc::valid(team, key, record)
             {
-                return Err(CONFLICT);
+                return Err(Conflict);
             }
         }
         let launched = launched || record["host"].is_string();
@@ -401,13 +397,13 @@ impl Caller {
                 .zip(record["tmux_socket"].as_str())
                 .is_some_and(|(left, right)| !same_endpoint(left, right))
         {
-            return Err(CONFLICT);
+            return Err(Conflict);
         }
         if launched
             && !record["host"].is_string()
             && client["leader_session_uuid"] != record["leader_session_uuid"]
         {
-            return Err(CONFLICT);
+            return Err(Conflict);
         }
         if record["provider_attribution"] == "attributed" || launched {
             self.record_provider(record)?;
@@ -446,7 +442,7 @@ impl Caller {
             };
             if launched {
                 if self.managed_team.replace(key.to_owned()).is_some() {
-                    return Err(CONFLICT);
+                    return Err(Conflict);
                 }
                 self.leaders.insert(0, binding);
             } else {
@@ -456,18 +452,18 @@ impl Caller {
         Ok(())
     }
 
-    fn record_provider(&mut self, row: &Value) -> Result<(), &'static str> {
+    fn record_provider(&mut self, row: &Value) -> Result<(), Failure> {
         let provider = match row["provider"].as_str() {
             Some("pi_tui") => Some(Provider::Pi),
             other => other.and_then(crate::provider::wire::parse_provider),
         }
-        .ok_or("provider_unresolved")?;
+        .ok_or(ProviderUnresolved)?;
         if self
             .provider
             .replace(provider)
             .is_some_and(|other| !crate::leader::provider_matches(other, provider))
         {
-            return Err(CONFLICT);
+            return Err(Conflict);
         }
         Ok(())
     }
