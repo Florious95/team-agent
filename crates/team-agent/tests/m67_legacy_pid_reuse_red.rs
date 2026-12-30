@@ -36,8 +36,7 @@ const SEAT: &str = "worker-a";
 const SESSION: &str = "00000000-0000-4000-8000-0000000000a1";
 const OTHER_SESSION: &str = "00000000-0000-4000-8000-0000000000b2";
 const NONCE: &str = "m67-live-nonce";
-const CONFLICT: &str =
-    "caller conflicts with a team record or could not be verified; the next call checks again";
+const CONFLICT: &str = "caller conflicts with a team record; the next call checks again";
 const NO_RECORD: &str = "no team record belongs to this process";
 /// A pane number this private tmux server never hands out.
 const OLD_PANE: &str = "%999";

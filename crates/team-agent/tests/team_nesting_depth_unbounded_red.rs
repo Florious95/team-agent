@@ -923,7 +923,7 @@ fn assert_both_refused(fx: &Fixture, seat: &str, prefix: &str) {
         serde_json::from_str(rpc.json["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_unbound_refusal(
         &reason,
-        "caller conflicts with a team record or could not be verified; the next call checks again",
+        "caller conflicts with a team record; the next call checks again",
     );
     let cli = fx.request(seat, &format!("{prefix}{REPLY_CLI} --team {}", fx.team(1)));
     assert_eq!(cli.code, Some(2), "{}", cli.body);
@@ -963,7 +963,7 @@ fn reused_pane_cannot_be_borrowed_by_an_unrelated_terminal() {
         serde_json::from_str(rpc.json["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_unbound_refusal(
         &reason,
-        "caller conflicts with a team record or could not be verified; the next call checks again",
+        "caller conflicts with a team record; the next call checks again",
     );
     let team = fx.team(1);
     let own = fx.request("root", &format!("team-agent send n1 m32-own --mailbox --json --team {team}"));

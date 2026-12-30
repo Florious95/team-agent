@@ -36,10 +36,10 @@ const TEAM: &str = "live";
 const SEAT: &str = "worker-a";
 const SESSION: &str = "00000000-0000-4000-8000-0000000000a1";
 const NONCE: &str = "m78-live-nonce";
-const CONFLICT: &str =
+/// The start event has one text for a conflict and for a check that failed.
+const AT_START: &str =
     "caller conflicts with a team record or could not be verified; the next call checks again";
-/// What the conflict hint has always begun with. The controls check no more of it.
-const CONFLICT_START: &str = "caller conflicts with a team record";
+const CONFLICT: &str = "caller conflicts with a team record; the next call checks again";
 const NO_RECORD: &str = "no team record belongs to this process";
 const UNREADABLE: &str = "runtime state could not be read";
 const TOOLS: [&str; 3] = ["get_team_status", "send_message", "report_result"];
@@ -634,7 +634,7 @@ impl Rig {
                     "{why}: {tool}: {body}"
                 );
                 let given = body["hint"].as_str().unwrap_or_default();
-                assert!(given.starts_with(hint), "{why}: {tool}: {body}");
+                assert_eq!(given, hint, "{why}: {tool}: {body}");
             }
         }
         assert_eq!(
@@ -744,11 +744,11 @@ fn r_a_conflict_is_refused_for_as_long_as_it_lasts_and_no_longer() {
     let clash = rig.clash(&settled);
     rig.write_state(&clash);
     let server = rig.server("pi");
-    rig.assert_refused(&server, CONFLICT_START, "a second live claim");
+    rig.assert_refused(&server, CONFLICT, "a second live claim");
     rig.write_state(&settled);
     rig.assert_served(&server, TOOLS, "m78-first", "the claim is gone");
     rig.write_state(&clash);
-    rig.assert_refused(&server, CONFLICT_START, "the claim is back");
+    rig.assert_refused(&server, CONFLICT, "the claim is back");
     rig.write_state(&settled);
     rig.assert_served(&server, TOOLS, "m78-second", "the claim is gone again");
 }
@@ -759,7 +759,7 @@ fn r_the_conflict_hint_admits_a_failed_check_and_a_later_one() {
     let rig = Rig::new();
     rig.write_state(&rig.clash(&rig.settled()));
     let server = rig.server("pi");
-    assert_eq!(rig.started()["hint"], CONFLICT, "the start event");
+    assert_eq!(rig.started()["hint"], AT_START, "the start event");
     for tool in ["send_message", "report_result"] {
         let (ok, body) = server.call(tool, "m78-hint");
         assert!(!ok && body["hint"] == CONFLICT, "{tool}: {body}");
@@ -782,11 +782,7 @@ fn r_each_refusal_names_the_reason_its_own_check_found() {
     let server = rig.server("pi");
     assert_eq!(hint(&server), UNREADABLE, "state cannot be read");
     rig.write_state(&rig.clash(&settled));
-    let given = hint(&server);
-    assert!(
-        given.starts_with(CONFLICT_START),
-        "a second live claim: {given}"
-    );
+    assert_eq!(hint(&server), CONFLICT, "a second live claim");
     // Without its tags the session belongs to nobody, so a Pi without a seat is no conflict.
     rig.tmux(&[
         "set-option",
@@ -880,7 +876,7 @@ fn g_a_refused_server_of_an_earlier_pi_never_becomes_the_next_one() {
     assert_eq!(rig.pane, pane, "fixture: the same pane address");
     rig.publish(Some(rig.seat_row()));
     rig.assert_served(&rig.server("pi"), TOOLS, "m78-next", "the next Pi");
-    rig.assert_refused(&old, CONFLICT_START, "a server of the earlier Pi");
+    rig.assert_refused(&old, CONFLICT, "a server of the earlier Pi");
 }
 
 /// The pane's own shell is above this server too, but the seat's Pi is not.
@@ -890,9 +886,9 @@ fn g_a_server_beside_the_pi_on_its_pane_stays_refused() {
     let rig = Rig::new();
     rig.settled();
     let beside = rig.server("shell");
-    rig.assert_refused(&beside, CONFLICT_START, "beside the Pi");
+    rig.assert_refused(&beside, CONFLICT, "beside the Pi");
     rig.assert_served(&rig.server("pi"), TOOLS, "m78-beneath", "beneath the Pi");
-    rig.assert_refused(&beside, CONFLICT_START, "beside the Pi, after it worked");
+    rig.assert_refused(&beside, CONFLICT, "beside the Pi, after it worked");
 }
 
 /// A new server on the same state is served, so only the rule against a second capture refuses this one.
@@ -960,7 +956,7 @@ fn g_a_stopped_seat_is_refused_on_every_call() {
     for status in ["stopped", "removed"] {
         state["teams"][TEAM]["agents"][SEAT]["status"] = status.into();
         rig.write_state(&state);
-        rig.assert_refused(&rig.server("pi"), CONFLICT_START, status);
+        rig.assert_refused(&rig.server("pi"), CONFLICT, status);
     }
 }
 
@@ -992,5 +988,5 @@ fn g_an_unrelated_process_with_a_borrowed_pane_is_refused_on_every_call() {
         .unwrap();
     server.own = Some(child);
     server.method("initialize");
-    rig.assert_refused(&server, CONFLICT_START, "outside the pane");
+    rig.assert_refused(&server, CONFLICT, "outside the pane");
 }
