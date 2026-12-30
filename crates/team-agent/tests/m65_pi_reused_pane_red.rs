@@ -34,8 +34,11 @@ const SEAT: &str = "worker-a";
 const SESSION: &str = "00000000-0000-4000-8000-0000000000a1";
 const OTHER_SESSION: &str = "00000000-0000-4000-8000-0000000000b2";
 const NONCE: &str = "m65-live-nonce";
-const CONFLICT: &str =
-    "caller conflicts with a team record or could not be verified; the next call checks again";
+const CONFLICT: &str = "caller conflicts with a team record; the next call checks again";
+const NO_CERTAIN_PI: &str =
+    "caller could not be verified (foreground Pi); the next call checks again";
+const NO_SEAT_RECORD: &str =
+    "caller could not be verified (seat record); the next call checks again";
 const NO_RECORD: &str = "no team record belongs to this process";
 
 /// Runs one job at a time beneath its own parent. argv: box directory, "pi" or "shell".
@@ -618,7 +621,7 @@ fn g_a_proven_rebind_that_cannot_be_written_stays_a_conflict() {
     let mode = |mode| std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(mode));
     mode(0o555).unwrap();
     let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        rig.assert_unbound(CONFLICT, "state cannot be written");
+        rig.assert_unbound(NO_SEAT_RECORD, "state cannot be written");
     }));
     mode(0o755).unwrap();
     if let Err(failure) = tried {
@@ -682,9 +685,9 @@ fn uncertain_pane_stays_a_conflict(second: &str, why: &str) {
     let others = [("old", rig.old_leader(None))];
     rig.second_pi(&second.replace("@ODD@", rig.root.join("odd").to_str().unwrap()));
     rig.publish(None, &others);
-    rig.assert_unbound(CONFLICT, &format!("{why}, old record only"));
+    rig.assert_unbound(NO_CERTAIN_PI, &format!("{why}, old record only"));
     rig.publish(Some(rig.seat_row()), &others);
-    rig.assert_unbound(CONFLICT, &format!("{why}, beside the seat"));
+    rig.assert_unbound(NO_CERTAIN_PI, &format!("{why}, beside the seat"));
 }
 
 #[test]
