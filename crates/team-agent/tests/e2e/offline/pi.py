@@ -1,19 +1,43 @@
 """Cold Pi leader/worker exchanges, including physical MCP replies and native resume."""
+import ctypes
 import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
 import uuid
 
-from core import require
+from core import PS, require
 from wire import Reply
+
+
+# Leader commands that cannot run in this sandbox without the harness's copy of ps, and why. Each use lends it
+# to that one command and is reported. A seat never gets it: see keep_ps_from_seats.
+LENT_PS = {
+    "restart": "runs ps -axo to see whether each seat is still live before replacing it",
+    "stop": "runs ps -axo to prove that no process of the team is left",
+}
+
+
+def lend_ps(c, name, *args):
+    c.report.setdefault("leader_ps_exceptions", []).append(dict(command=name, reason=LENT_PS[name]))
+    return ["/usr/bin/env", f"PATH={Path(PS).parent}:{c.env['PATH']}", *command(name, *args)]
+
+
+def keep_ps_from_seats(c):
+    """A restarted seat inherits the restart command's PATH. Give Pi, and all it starts, the usual one back."""
+    wrapper = c.root / "bin/pi"
+    wrapper.write_text(f"#!/bin/sh\nexport PATH={shlex.quote(c.env['PATH'])}\n"
+                       f"exec {shlex.quote(shutil.which('pi', path=c.env['PATH']))} \"$@\"\n")
+    wrapper.chmod(0o500)
 
 
 def prepare(c):
@@ -88,6 +112,37 @@ def release_waiters(c, seat):
     return [r for r in rows if r.split()[1:2] == ["-S"] and " wait-for team-agent-publish-" in r]
 
 
+def search_path(pid):
+    """PATH in a live process's own environment, or None. ps cannot show it: Pi's process title hides the rest."""
+    mib, size, data = (ctypes.c_int * 3)(1, 49, pid), ctypes.c_size_t(1 << 20), ctypes.create_string_buffer(1 << 20)
+    if ctypes.CDLL(None).sysctl(mib, 3, data, ctypes.byref(size), None, 0):  # CTL_KERN, KERN_PROCARGS2
+        return None
+    paths = [word[5:].decode() for word in data.raw[:size.value].split(b"\0") if word.startswith(b"PATH=")]
+    return paths[-1] if paths else None
+
+
+def seat_ps(c, seat):
+    """Every Pi and team tool process of this seat must find the machine's own setuid ps, and be refused it."""
+    table = [line.split(None, 2) for line in c.call("ps", "-axo", "pid=,ppid=,comm=").splitlines()]
+    family = [str(roster(c)["agents"][seat]["pane_pid"])]
+    for pid in family:
+        family.extend(row[0] for row in table if row[1] == pid)
+    found = {}
+    for pid, _, comm in table:
+        name = Path(comm).name
+        # A tool call's own process may end while we look; the server and Pi stay.
+        if pid in family and name in ("pi", "team-agent") and (path := search_path(int(pid))):
+            found.setdefault(name, set()).add(shutil.which("ps", path=path))
+    require(found == {"pi": {"/bin/ps"}, "team-agent": {"/bin/ps"}}, f"seat {seat} does not find the system ps: {found}")
+    require(os.stat("/bin/ps").st_mode & stat.S_ISUID, "the system ps is not setuid: this lane proves nothing")
+    try:
+        subprocess.run(["/bin/ps", "-p", str(os.getpid())], capture_output=True)
+    except PermissionError:
+        c.report.setdefault("seat_ps", {})[seat] = {**{name: "/bin/ps" for name in found}, "setuid": True, "start": "EPERM"}
+        return
+    raise RuntimeError("the sandbox runs the system ps: this lane proves nothing")
+
+
 def native(c, tasks, seat="echo"):
     row = roster(c)["agents"][seat]
     path = Path(row["rollout_path"]).resolve()
@@ -143,6 +198,8 @@ def run(c):
     require(not any(c.work.iterdir()), "workspace not empty")
     prepare(c)
     busy, restart, forked = (c.scenario == s for s in ("busy", "restart", "fork"))
+    if restart:
+        keep_ps_from_seats(c)
     count = 2 if busy or restart or forked else 1
     delay = {"cold-0": 0, "cold-100": 100, "cold-500": 500}.get(c.scenario)
     cold = delay is not None
@@ -165,7 +222,8 @@ def run(c):
         data = json.loads(payload if payload is not None else (c.root / (step + ".json")).read_text())
         keys = ("ok", "status", "reason", "live", "delivery", "stored")
         summary = c.report[step] = {k: data[k] for k in keys if k in data}
-        require(data["ok"], "failed " + step)
+        why = data.get("hint") or data.get("blockers") or data.get("error") or data.get("reason")
+        require(data["ok"], f"failed {step}: {why}")
         if step == "fork":
             summary["backing_state"] = data["backing_state"]
             require(data["status"] == "forked" and data["backing_state"] == "verified"
@@ -218,10 +276,10 @@ def run(c):
             step = result["tool_call_id"]
             once("result:" + step, request)
             if step == "cold":
+                receipt("start")
                 actual = int((c.root / "delay.json").read_text()) / 1e6
                 c.report["start_to_send_ms"] = actual
                 require(delay <= actual < delay + 25, "missed cold timing window")
-                receipt("start")
                 step = "send1"
             if step == "fork":
                 receipt("fork")
@@ -288,9 +346,10 @@ def run(c):
                 require(last["content"] == [dict(type="text", text=f"Team Agent message from {seats[i - 1]}:\n\n" + answer)],
                         "wrong leader reply envelope")
                 once(f"leader{i}", request)
+                seat_ps(c, seats[i - 1])
                 if i < count:
                     if restart:
-                        return shell("restart", command("restart", "--session", "preserve"), replied)
+                        return shell("restart", lend_ps(c, "restart", "--session", "preserve"), replied)
                     if forked:
                         # Not a readiness wait for the fork: only the source must have finished writing.
                         require(replied.wait(10), "source reply not finished")
@@ -302,7 +361,7 @@ def run(c):
                     return Reply(text="RECEIVED")
                 if forked:
                     pids.extend(str(roster(c)["agents"][s]["pane_pid"]) for s in seats)
-                return shell("stop", command("stop"), replied)
+                return shell("stop", lend_ps(c, "stop"), replied)
         raise RuntimeError("unexpected user turn")
 
     c.wire.script = script

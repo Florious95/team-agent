@@ -72,9 +72,13 @@ def egress(port):
     c.close()
     require(proof["loopback"] == 204, "mock unreachable")
     pid = str(os.getpid())
-    proof["ps"] = subprocess.check_output(["ps", "-p", pid, "-o", "pid="], text=True).strip() == pid
+    proof["ps"] = subprocess.check_output([PS, "-p", pid, "-o", "pid="], text=True).strip() == pid
     require(proof["ps"], "cannot inspect own process")
     return proof
+
+
+# The harness's own copy of ps (see run.py). Not on the `pi` lane's PATH, so name it by path.
+PS = str(Path(__file__).resolve().parents[1] / "ps/ps")
 
 
 class Case:
@@ -91,6 +95,8 @@ class Case:
         self.report = {}
 
     def call(self, *args, check=True, timeout=30):
+        if args[0] == "ps":
+            args = (PS, *args[1:])
         out = subprocess.run(args, env=self.env, cwd=self.work, text=True,
                              stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
         if check:
