@@ -1,7 +1,9 @@
 //! The tmux carrier can be a persistent shell. Neither its PID nor its
 //! current-command label establishes who is reading the terminal.
+mod foreground;
 mod session;
 
+use self::foreground::foreground;
 use self::session::{launch_session, shell_session};
 use super::{native_output, tmux, Directory, Endpoint};
 use crate::lifecycle::carrier;
@@ -17,6 +19,11 @@ pub(crate) const CLAIM: &str = "pi_pane: identity or session mismatch; explicit 
 
 pub(super) fn identity_changed(error: &str) -> bool {
     error == CLAIM || error == CHANGED
+}
+
+pub(crate) enum BindFailure {
+    Check(String),
+    Commit(String),
 }
 
 pub(crate) fn is_pi(row: &Value) -> bool {
@@ -43,56 +50,6 @@ pub(crate) struct PiPane {
 fn output(cmd: &Command, deadline: Instant) -> Result<String, String> {
     let out = native_output(cmd, deadline)?;
     out.success.then_some(out.stdout).ok_or(UNKNOWN.into())
-}
-
-fn foreground(tty: &str, root: u32, deadline: Instant) -> Result<u32, String> {
-    let term = tty.strip_prefix("/dev/").ok_or(UNKNOWN)?;
-    let list = output(
-        Command::new("ps").args([
-            "-ww",
-            "-t",
-            term,
-            "-o",
-            "pid=,ppid=,pgid=,tpgid=,stat=,comm=",
-        ]),
-        deadline,
-    )?;
-    let mut parents = std::collections::HashMap::new();
-    let mut pi = None;
-    for line in list.lines() {
-        let mut parts = line.split_whitespace();
-        let mut number = || parts.next()?.parse::<u32>().ok();
-        let (pid, parent, group, fg) = (
-            number().ok_or(UNKNOWN)?,
-            number().ok_or(UNKNOWN)?,
-            number(),
-            number(),
-        );
-        let status = parts.next().ok_or(UNKNOWN)?;
-        parents.insert(pid, parent);
-        if parts.next() == Some("pi") {
-            // Linux comm names a shell script after the script, not its
-            // interpreter. A non-exec wrapper is not a second Pi.
-            let image = team_agent_contract::host::process::process_executable_path(pid)
-                .map_err(|_| UNKNOWN)?;
-            match image.file_name().and_then(|s| s.to_str()) {
-                Some("node" | "pi" | "bun") => {}
-                #[cfg(target_os = "linux")]
-                Some("bash" | "sh" | "dash" | "zsh" | "fish" | "ksh") => continue,
-                _ => return Err(UNKNOWN.into()),
-            }
-            if pi.is_some() || group.is_none() || group != fg || status.starts_with(['T', 'Z']) {
-                return Err(UNKNOWN.into());
-            }
-            pi = Some(pid);
-        }
-    }
-    let pid = pi.ok_or(EMPTY)?;
-    let mut p = pid;
-    while p != root {
-        p = parents.remove(&p).ok_or(UNKNOWN)?;
-    }
-    Ok(pid)
 }
 
 #[cfg(target_os = "linux")]
@@ -361,6 +318,30 @@ impl PiPane {
         e: &Endpoint,
         caller: Option<&[u32]>,
     ) -> Result<bool, String> {
+        self.try_bind(d, e, caller).map_err(|failure| match failure {
+            BindFailure::Check(err) | BindFailure::Commit(err) => err,
+        })
+    }
+
+    pub(crate) fn try_bind(
+        &self,
+        d: &Directory,
+        e: &Endpoint,
+        caller: Option<&[u32]>,
+    ) -> Result<bool, BindFailure> {
+        let Some(next) = self.next_binding(d, e, caller).map_err(BindFailure::Check)? else {
+            return Ok(false);
+        };
+        self.commit(d, e, next).map_err(BindFailure::Commit)?;
+        Ok(true)
+    }
+
+    fn next_binding(
+        &self,
+        d: &Directory,
+        e: &Endpoint,
+        caller: Option<&[u32]>,
+    ) -> Result<Option<Value>, String> {
         let row = d.recipient(&e.agent)?;
         let leader = e.agent == "leader";
         if d.requires_structured(&e.agent)
@@ -469,11 +450,7 @@ impl PiPane {
         if next["session"].is_null() {
             next["session"] = json!(session);
         }
-        if old == &next && !carrier_changed {
-            return Ok(false);
-        }
-        self.commit(d, e, next)?;
-        Ok(true)
+        Ok((old != &next || carrier_changed).then_some(next))
     }
 
     pub(super) fn commit(&self, d: &Directory, e: &Endpoint, next: Value) -> Result<(), String> {

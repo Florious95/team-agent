@@ -438,6 +438,7 @@ fn run_call(
 fn write_capture(out: impl Write, capture: &Capture) -> serde_json::Result<()> {
     match capture {
         Ok(binding) => serde_json::to_writer(out, binding),
+        Err(CaptureFailure::Unverified(_)) => serde_json::to_writer(out, &CaptureFailure::Conflict),
         Err(reason) => serde_json::to_writer(out, reason),
     }
 }
