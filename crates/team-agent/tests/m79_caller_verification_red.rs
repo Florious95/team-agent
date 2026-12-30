@@ -127,9 +127,12 @@ finally:
 
 /// A Pi that is a child of the helper, and so within the pane's process tree.
 const SECOND_PI: &str = "second_pi()";
-/// A Pi whose starter has ended: on the terminal and in its foreground, but beneath launchd.
+/// A Pi whose starter has ended: on the terminal and in its foreground, but beneath launchd. The helper ends it by its
+/// number, and it ends itself after 120 seconds if the helper cannot. proc_guard's detached() would give it a process
+/// group of its own, outside the foreground.
 const PI_OUTSIDE_THE_TREE: &str = r#"
-out = subprocess.run(['sh', '-c', 'node -e "$1" </dev/null >/dev/null 2>&1 & echo $!', 'sh', PI], capture_output=True)
+starter = 'import sys, subprocess as s; n = s.DEVNULL; print(s.Popen(sys.argv[1:], stdin=n, stdout=n, stderr=n).pid)'
+out = subprocess.run([sys.executable, '-c', starter, 'node', '-e', PI], capture_output=True)
 pids.append(int(out.stdout))
 until(lambda: ps(pids[0], 'comm') == 'pi' and ps(pids[0], 'ppid') == '1')"#;
 /// It calls itself pi, but its program is not one a Pi runs in.
